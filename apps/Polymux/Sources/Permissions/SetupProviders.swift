@@ -10,19 +10,19 @@ enum SetupProviderPage: Hashable {
 struct SetupBrand: Identifiable {
     let type: String
     let name: String
-    var symbol = "cloud.fill"
-    var tint: Color = .blue
+    /// The company's logo in the asset catalogue (Lobe Icons, MIT).
+    let logo: String
     var id: String { type }
 
     static let popular = [
-        SetupBrand(type: "openai", name: "OpenAI", symbol: "circle.hexagongrid.fill", tint: .primary),
-        SetupBrand(type: "anthropic", name: "Anthropic", symbol: "asterisk", tint: .orange),
-        SetupBrand(type: "gemini", name: "Google Gemini", symbol: "sparkle", tint: .blue),
-        SetupBrand(type: "openrouter", name: "OpenRouter", symbol: "arrow.triangle.branch", tint: .indigo),
+        SetupBrand(type: "openai", name: "OpenAI", logo: "brand-openai"),
+        SetupBrand(type: "anthropic", name: "Anthropic", logo: "brand-anthropic"),
+        SetupBrand(type: "gemini", name: "Google Gemini", logo: "brand-gemini"),
+        SetupBrand(type: "openrouter", name: "OpenRouter", logo: "brand-openrouter"),
     ]
 
     var mark: some View {
-        Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint)
+        Image(logo).resizable().scaledToFit().frame(width: 22, height: 22).foregroundStyle(.primary)
         .frame(width: 40, height: 40)
         .background(.quinary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityHidden(true)
