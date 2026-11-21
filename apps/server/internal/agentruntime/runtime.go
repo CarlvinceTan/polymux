@@ -35,9 +35,11 @@ type Definition struct {
 	Worktree   string            `json:"-"`
 	ExtraTools []agent.AgentTool `json:"-"`
 	// CodeTools are reached through codemode, as MCP tools are.
-	CodeTools  []agent.AgentTool        `json:"-"`
-	Scope      string                   `json:"-"`
-	Intro      bool                     `json:"-"`
+	CodeTools []agent.AgentTool `json:"-"`
+	Scope     string            `json:"-"`
+	Intro     bool              `json:"-"`
+	// Worker runs a task or subagent: plain working instructions, without the bot's chat voice.
+	Worker     bool                     `json:"-"`
 	Ephemeral  bool                     `json:"-"`
 	Automatic  bool                     `json:"-"`
 	BeforeTool agent.BeforeToolCallHook `json:"-"`
@@ -53,6 +55,9 @@ type Definition struct {
 
 // SystemPrompt is the bot's instructions, or the default ones when it has none of its own.
 func (d Definition) SystemPrompt() string {
+	if d.Worker {
+		return WorkerPrompt(d.Agent.Role)
+	}
 	if strings.TrimSpace(d.Prompt) != "" {
 		return d.Prompt
 	}

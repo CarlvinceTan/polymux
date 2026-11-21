@@ -1978,6 +1978,8 @@ func (s *Server) turnSession(runCtx, writeCtx context.Context, a *actor, work st
 	if scopeErr != nil {
 		err = errors.Join(err, scopeErr)
 	}
+	// A changed skill list reloads the session too.
+	configJSON = append(configJSON, strings.Join(d.Skills, "\n")...)
 	chat := a.threadID
 	if chat == "" {
 		chat = a.id
@@ -2035,9 +2037,13 @@ func (s *Server) turnSession(runCtx, writeCtx context.Context, a *actor, work st
 				d.Scope = run.ConversationID
 				d.Ephemeral, d.Automatic = true, true
 			}
+			d.Worker = work.Trigger == contract.RunTriggerChild || work.Trigger == contract.RunTriggerTask
 		} else if a.threadID != "" {
 			path, pathErr = s.Store.GroupSession(runCtx, a.threadID, a.id)
 			d.Scope = a.threadID
+			if task, taskErr := s.Store.IsTask(runCtx, a.threadID); taskErr == nil {
+				d.Worker = task
+			}
 		} else {
 			path, pathErr = s.Store.Session(runCtx, a.id)
 		}

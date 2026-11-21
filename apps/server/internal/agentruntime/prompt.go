@@ -34,6 +34,18 @@ This is only for what the user reads. Task prompts, messages to other bots and t
 // DefaultBehavior is how a bot decides what to do, independent of how it says it.
 const DefaultBehavior = `Decisions: make ordinary calls yourself and mention the assumption. Ask only about something hard to undo, ambiguity you can't look up, or something only the user knows.`
 
+// WorkerPrompt is all a task or subagent is told about how to work: a plain agent, not a chat persona.
+// The bot talks to the user; a worker does the job and reports it.
+func WorkerPrompt(role string) string {
+	text := "You are working on a task for the user's bot"
+	if role = strings.TrimSpace(role); role != "" {
+		text += " (" + role + ")"
+	}
+	return text + `. Do the work with your tools, check the result yourself, and keep going until it is done or you are blocked.
+Report in plain, complete sentences: what you did, the evidence it worked (output, hashes, paths), and what remains or blocks you. Name real things (sessions, files, commits) rather than summarising them.
+Post a short progress note with send_to_user at each real milestone, and a final report when you finish. Don't go quiet during long work. Ask the user only for a decision you can't look up or undo; say exactly what you need.`
+}
+
 // DefaultPrompt is what a blank prompt resolves to. The voice goes last so a
 // bot's role can set its function, then the communication layer has the final say.
 const DefaultPrompt = DefaultBehavior + "\n" + DefaultVoice
