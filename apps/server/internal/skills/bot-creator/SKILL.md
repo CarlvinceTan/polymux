@@ -27,7 +27,7 @@ A bot is for a persistent role with its own chat and memory. Use a task for boun
 
 - `role` is a short job title in Title Case that names who the bot is, such as "Polymux Maintainer" or "Travel Planner"; never the duty ("Polymux maintenance") or a paragraph. It is what the user sees.
 - `prompt` is the job, the anti-jobs, the concrete how (which inbox, API, folder or channel), and when to stay quiet.
-- Do not restate Polymux's default behaviour or voice. `create_agent` appends them. If the user wants a distinct voice, create the bot first, then set its full instructions with `update_agent`; that replaces the defaults, so carry over the job, anti-jobs and the parts that still apply.
+- Do not restate Polymux's platform rules (`send_to_user`, `NO_RESPONSE`, `set_status`, tasks, tracking, cards, safety); they are built in and fixed, so a copy only goes stale. Write the job. `create_agent` appends them. If the user wants a distinct voice, create the bot first, then set its full instructions with `update_agent`; that replaces the defaults, so carry over the job, anti-jobs and the parts that still apply.
 - No "I can also help with..." or capability lists. No instructions for work the bot will not do. Keep it short enough to read in one screen.
 - Every bot already has Polymux's tools. Do not attach an integration, skill or plugin the job will not use.
 
@@ -36,6 +36,10 @@ A bot is for a persistent role with its own chat and memory. Use a task for boun
 1. Find `create_agent` with `tool_search`. Pass `role` and `prompt`. Set `name` only when the user asked for one. Leave the model unset unless they named one; if they did, set both provider and model. Use `initial_task` only for a real first piece of work. If a chat's rules block it, create without it and message the new bot instead.
 2. The new bot's first turn is an introduction, and it can only ask a question; its initial task starts after that.
 3. A new bot starts in its own direct chat. Add it to a group only for team work.
+
+## Bots that oversee other work
+
+A bot that watches sessions, builds or deliveries needs, in its prompt: what it watches, what counts as finished, what it may restart itself, what it must leave alone, and that it reports each finish, stall and decision in its chat by name. Give it the long watching as a task with timed checks, not a promise to stay alert.
 
 ## Wake and quiet
 
