@@ -630,3 +630,29 @@ func TestCapabilitiesAreChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBundledDriverIsOnlyUsedWhenItShipsNextToTheServer(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := filepath.Join(filepath.Dir(binary), "cua-driver")
+	if _, err := os.Stat(beside); err == nil {
+		t.Skip("a cua-driver already sits next to the test binary")
+	}
+	if bundledDriver() != "" {
+		t.Fatal("reported a driver that isn't there")
+	}
+	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(beside)
+	if bundledDriver() != beside {
+		t.Fatalf("bundledDriver = %q, want %q", bundledDriver(), beside)
+	}
+	m := &Manager{}
+	env := m.serviceEnv(Manifest{Name: "computer-use"})
+	if !slices.Contains(env, "POLYMUX_CUA_DRIVER="+beside) {
+		t.Fatalf("env %v lacks the bundled driver", env)
+	}
+}

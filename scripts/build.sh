@@ -15,6 +15,8 @@ DIST="$ROOT/dist"
 . "$ROOT/scripts/lib/sign.sh"
 # shellcheck source=lib/server-app.sh
 . "$ROOT/scripts/lib/server-app.sh"
+# shellcheck source=lib/cua-driver.sh
+. "$ROOT/scripts/lib/cua-driver.sh"
 
 # Sparkle compares CFBundleVersion, so derive a monotonic build number from the
 # marketing version (0.4.0 -> 4000, 0.4.10 -> 4010, 1.0.0 -> 1000000).
@@ -51,6 +53,7 @@ stage_macos() {
   symbols
   # The app runs this copy itself on a Mac with no other server.
   server
+  fetch_cua_driver
   server_app "$DIST/server/polymux" "$DIST/macos/Polymux.app"
   if [ -n "${POLYMUX_FEED_URL:-}" ]; then
     plist="$DIST/macos/Polymux.app/Contents/Info.plist"

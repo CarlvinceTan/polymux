@@ -488,10 +488,27 @@ func (m *Manager) launch(manifest Manifest) {
 
 func (m *Manager) serviceEnv(manifest Manifest) []string {
 	env := []string{"POLYMUX_PLUGIN_SETTINGS=" + m.settingsPath(manifest.Name)}
+	// A desktop driver shipped inside Polymux Server.app runs under its grants, so plugins use it first.
+	if driver := bundledDriver(); driver != "" {
+		env = append(env, "POLYMUX_CUA_DRIVER="+driver)
+	}
 	if slices.Contains(manifest.Provides, CapabilityTransport) {
 		env = append(env, "POLYMUX_PUBLISH_API="+m.config.Publish.API, "POLYMUX_PUBLISH_DEVICE="+m.config.Publish.Device)
 	}
 	return env
+}
+
+// bundledDriver is the cua-driver next to the server binary, or "" when this server ships without one.
+func bundledDriver() string {
+	binary, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(filepath.Dir(binary), "cua-driver")
+	if info, err := os.Stat(path); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		return ""
+	}
+	return path
 }
 
 func (m *Manager) setHealth(name, state, issue string) {
