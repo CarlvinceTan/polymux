@@ -92,6 +92,14 @@ public struct VaultClient: Sendable {
         try await decode("vault/items/\(id)")
     }
 
+    /// Values for an exact origin, only the requested `fields` (`username`, `password`, `code`).
+    /// Needs the owner-granted vault-fill grant; failures throw `VaultFillError` with the server's code.
+    public func fill(_ id: String, origin: String, fields: [String]) async throws -> [String: String] {
+        let body = try JSONEncoder().encode(VaultFill(origin: origin, fields: fields))
+        let data = try await send("vault/items/\(id)/fill", method: "POST", body: body, fillErrors: true)
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
     private func decode<Value: Decodable>(_ path: String, method: String = "GET",
                                           body: Data? = nil, contentType: String = "application/json") async throws -> Value {
         let data = try await send(path, method: method, body: body, contentType: contentType)
@@ -100,7 +108,7 @@ public struct VaultClient: Sendable {
 
     private func send(_ path: String, method: String = "GET",
                       body: Data? = nil, contentType: String = "application/json",
-                      query: [URLQueryItem] = []) async throws -> Data {
+                      query: [URLQueryItem] = [], fillErrors: Bool = false) async throws -> Data {
         let baseURL = try await endpoint()
         guard Tunnel.trusted(baseURL) else {
             throw ClientError.response(403, "Use an encrypted connection to open the vault.")
@@ -119,10 +127,22 @@ public struct VaultClient: Sendable {
         guard let response = response as? HTTPURLResponse else { throw ClientError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else {
             let error = try? JSONDecoder().decode(WireError.self, from: data)
+            if fillErrors, let error {
+                throw VaultFillError(status: response.statusCode, code: error.code, message: error.message)
+            }
             throw ClientError.response(response.statusCode, error?.message ?? "Couldn’t complete this vault action.")
         }
         return data
     }
+}
+
+/// A refused fill. `code` is the server's, such as `vault_fill_grant`, `vault_fill_origin`,
+/// `vault_fill_unbound`, `vault_fill_locked`, `vault_fill_invalid` or `vault_fill_field`.
+public struct VaultFillError: LocalizedError, Sendable, Equatable {
+    public let status: Int
+    public let code: String
+    public let message: String
+    public var errorDescription: String? { message }
 }
 
 private final class VaultTransport: NSObject, URLSessionTaskDelegate, Sendable {

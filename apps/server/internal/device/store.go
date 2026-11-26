@@ -42,6 +42,8 @@ type Pairing struct {
 	Client string `json:"client,omitempty"`
 	// System is what the device runs, such as "macOS 26.1"; empty until it reports one.
 	System string `json:"system,omitempty"`
+	// FillLocked means the device went past a vault-fill limit; the owner must turn the grant on again.
+	FillLocked bool `json:"fillLocked,omitempty"`
 }
 
 type Enrollment struct {
@@ -100,6 +102,9 @@ CREATE TABLE IF NOT EXISTS invitations(hash TEXT PRIMARY KEY, expires INTEGER NO
 	}
 	if err == nil {
 		err = s.addNetwork(ctx)
+	}
+	if err == nil {
+		err = s.addFill(ctx)
 	}
 	if err == nil {
 		err = s.identity(ctx, hostname)
@@ -258,7 +263,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Pairing, error)
 }
 
 func (s *Store) List(ctx context.Context) ([]Pairing, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,label,agent,capabilities,revoked,paired,client,system FROM devices ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,label,agent,capabilities,revoked,paired,client,system,fill_locked FROM devices ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +272,7 @@ func (s *Store) List(ctx context.Context) ([]Pairing, error) {
 	for rows.Next() {
 		var p Pairing
 		var caps string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Agent, &caps, &p.Revoked, &p.Paired, &p.Client, &p.System); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Agent, &caps, &p.Revoked, &p.Paired, &p.Client, &p.System, &p.FillLocked); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(caps), &p.Capabilities); err != nil {

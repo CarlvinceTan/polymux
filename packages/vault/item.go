@@ -37,6 +37,14 @@ func Validate(item Item) error {
 			return err
 		}
 	}
+	if len(item.Origins) > 20 {
+		return ErrInvalid
+	}
+	for _, origin := range item.Origins {
+		if exact, err := StrictOrigin(origin); err != nil || exact != origin {
+			return ErrInvalid
+		}
+	}
 	if len(item.Codes) > 100 || item.Fields == nil || item.Codes == nil {
 		return ErrInvalid
 	}
@@ -85,7 +93,8 @@ func Summarize(item Item) Summary {
 		}
 	}
 	slices.Sort(fields)
-	return Summary{ID: item.ID, Kind: item.Kind, Title: item.Title, Origin: origin, Fields: fields, Revision: item.Revision}
+	origins := append([]string{}, item.Origins...)
+	return Summary{ID: item.ID, Kind: item.Kind, Title: item.Title, Origin: origin, Origins: origins, Fields: fields, Revision: item.Revision}
 }
 
 // Origin normalizes scheme/host/port, allowing HTTP only on loopback destinations.

@@ -12,9 +12,24 @@ The standalone Go module [`packages/vault`](../packages/vault/) owns the vault f
 
 Entries are encrypted in a KeePass file whose password is held by macOS Keychain, or an owner-only file on Linux. Until a sync location is set, that password is random and nobody needs to know it. A missing or wrong password fails closed and never creates a replacement vault over an existing file. Keep the password with the vault folder when moving or recovering a server.
 
-Paired-device authentication and encrypted transport protect management requests. Read and save responses contain metadata, empty field values and recovery-code identifiers/status only. The server merges replacements with the stored entry under its revision check. Password, biometric, reveal and TOTP-read endpoints are removed. Clients use ephemeral requests without cookies, disk caching or redirects, and responses are `Cache-Control: no-store`. Typed replacements are cleared when their editor closes; saved values never reach the client.
+Paired-device authentication and encrypted transport protect management requests. Read and save responses contain metadata, empty field values and recovery-code identifiers/status only. The one exception is [client fill](#client-fill), which a device can use only after the owner allows it. The server merges replacements with the stored entry under its revision check. Password, biometric, reveal and TOTP-read endpoints are removed. Clients use ephemeral requests without cookies, disk caching or redirects, and responses are `Cache-Control: no-store`. Typed replacements are cleared when their editor closes; saved values never reach the client.
 
-This removes ordinary readback and its unlock flow; it is not protection against a compromised host or an agent deliberately extracting secrets with unrestricted tools. Trusted server adapters still resolve values for origin-bound credential use. Names, websites and field names are discoverable metadata, so do not put secrets in titles. Private cards store references and acknowledgements, never decrypted fields, in chat history.
+This removes ordinary readback and its unlock flow; it is not protection against a compromised host or an agent deliberately extracting secrets with unrestricted tools. Trusted server adapters still resolve values for origin-bound credential use, and so does client fill for an owner-trusted device. Names, websites and field names are discoverable metadata, so do not put secrets in titles. Private cards store references and acknowledgements, never decrypted fields, in chat history.
+
+## Client fill
+
+A paired client app, such as a browser, can fill a login from the vault. This moves the boundary on purpose: values otherwise leave only through server-side adapters, while `POST /vault/items/{id}/fill` returns them to the client.
+
+- **Grant.** A device needs the `vault-fill` grant in its `capabilities`. Pairing never gives it and an invitation can't carry it. Only the owner (the server's own `devices/local-token`) turns it on or off: `PUT /network/devices/{id}/vault-fill` with `{"enabled":true}`, or `polymux server device vault-fill -id ID [-off]` on the server.
+- **Request.** `{"origin":"https://accounts.google.com","fields":["username","password"]}`, or `["code"]` for the current TOTP code. The response holds only the requested fields, such as `{"username":"…","password":"…"}`. Recovery codes, notes, cards and passkeys are never released this way.
+- **Matching.** The origin must be bare (no path, query or wildcard) and HTTPS; HTTP only on `localhost` or `127.0.0.1`. It must equal the entry's saved origin or one of its extra `origins` exactly, after normalization (lowercase host, default port dropped). There is no registrable-domain or subdomain matching. An entry without a saved website never fills.
+- **Extra origins.** An entry's `origins` list (up to 20 bare origins) is edited through the ordinary `PUT /vault/items/{id}` and shown in summaries. Leaving `origins` out of a PUT keeps the list; an empty list clears it. It is stored in the entry's `polymux.origins` field.
+- **Limits.** More than 10 requests in a minute or 100 in a day, counting refused ones, removes the grant rather than throttling. The request that crosses the limit gets `429 vault_fill_locked`, later ones `403 vault_fill_locked`, and the device shows `fillLocked` until the owner turns the grant on again, which also restarts the count.
+- **Audit.** Every request a granted device makes is recorded in the pairing database (`vault_fills`: device, item ID, origin, fields, time, outcome `released`, `refused` or `locked`) and in the server log, never with values. A value is returned only after its release is recorded. `polymux server device fills [-id ID]` lists the newest records.
+
+Other errors: `403 vault_fill_grant` (no grant), `403 vault_fill_origin` (no exact match), `403 vault_fill_unbound` (no saved website), `400 vault_fill_invalid` (bad origin or fields), `404 vault_fill_field` (no value for a requested field), and the usual `vault_transport` and `vault_missing`.
+
+The transport rule is the same as for every vault route: TLS, or a loopback peer. The API listener only admits loopback peers, so remote clients arrive through a tunnel (Iroh, the HTTPS tunnel, or an `ssh -L` forward) that ends on loopback. The server doesn't know whether such a tunnel is encrypted; the device credential, the grant and the limits are what protect fill.
 
 ## Agent operations
 
@@ -68,7 +83,7 @@ This is a signing oracle rather than an origin binding: a command that can reach
 
 ## Management API
 
-The wire types and routes are in `contracts/polymux.schema.json`. All routes require device authentication and HTTPS or loopback transport. Browser-origin requests are refused. There is no separate unlock token. Item responses contain metadata and blank replacement fields only.
+The wire types and routes are in `contracts/polymux.schema.json`. All routes require device authentication and HTTPS or loopback transport. Browser-origin requests are refused. There is no separate unlock token. Item responses contain metadata and blank replacement fields only; only the fill route returns values.
 
 | Route | Operation |
 | --- | --- |
@@ -76,6 +91,7 @@ The wire types and routes are in `contracts/polymux.schema.json`. All routes req
 | `GET /vault/items` | List value-free summaries |
 | `GET /vault/items/{id}` | Read metadata and blank replacement fields |
 | `PUT /vault/items/{id}` | Create or replace fields; current revision required for edits |
+| `POST /vault/items/{id}/fill` | Return requested login fields for an exact origin to a device with `vault-fill` ([Client fill](#client-fill)) |
 | `DELETE /vault/items/{id}?revision=N` | Delete only the specified current revision |
 | `GET /vault/browser`, `PUT /vault/browser` | Manage the browser endpoint |
 | `GET /vault/sync`, `PUT /vault/sync` | Read or set the sync location; the password is accepted, never returned |
@@ -112,6 +128,7 @@ Tests use throwaway vault folders, synthetic credentials, and disposable Chromiu
 ```sh
 cd apps/server
 go test -race -tags sqlite_fts5 ./internal/server -run 'Test(Vault|Credential|Merge)'
+go test -race ./internal/device -run TestFill
 (cd ../../packages/vault && GOWORK=off go test -race ./... && GOWORK=off go test -tags integration -run '^TestChromium' -v)
 ```
 

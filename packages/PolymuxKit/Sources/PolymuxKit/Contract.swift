@@ -2144,6 +2144,7 @@ public struct VaultItem: Codable, Hashable, Sendable {
     public var codes: [VaultCode]
     public var revision: Int64
     public var removed: [String]
+    public var origins: [String]?
 
     public init(
         id: String = "",
@@ -2153,7 +2154,8 @@ public struct VaultItem: Codable, Hashable, Sendable {
         fields: [String: String] = [:],
         codes: [VaultCode] = [],
         revision: Int64 = 0,
-        removed: [String] = []
+        removed: [String] = [],
+        origins: [String]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -2163,6 +2165,7 @@ public struct VaultItem: Codable, Hashable, Sendable {
         self.codes = codes
         self.revision = revision
         self.removed = removed
+        self.origins = origins
     }
 }
 
@@ -2182,6 +2185,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
     public var kind: String
     public var title: String
     public var origin: String
+    public var origins: [String]?
     public var fields: [String]
     public var revision: Int64
 
@@ -2190,6 +2194,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
         kind: String = "",
         title: String = "",
         origin: String = "",
+        origins: [String]? = nil,
         fields: [String] = [],
         revision: Int64 = 0
     ) {
@@ -2197,6 +2202,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
         self.kind = kind
         self.title = title
         self.origin = origin
+        self.origins = origins
         self.fields = fields
         self.revision = revision
     }
@@ -3716,5 +3722,44 @@ public struct HubMailSent: Codable, Hashable, Sendable {
         draft: HubMailDraft? = nil
     ) {
         self.draft = draft
+    }
+}
+
+public struct VaultFill: Codable, Hashable, Sendable {
+    public var origin: String
+    public var fields: [String]
+
+    public init(
+        origin: String = "",
+        fields: [String] = []
+    ) {
+        self.origin = origin
+        self.fields = fields
+    }
+}
+
+public struct VaultRelease: Codable, Hashable, Sendable {
+    public var username: String?
+    public var password: String?
+    public var code: String?
+
+    public init(
+        username: String? = nil,
+        password: String? = nil,
+        code: String? = nil
+    ) {
+        self.username = username
+        self.password = password
+        self.code = code
+    }
+}
+
+public struct DeviceVaultFill: Codable, Hashable, Sendable {
+    public var enabled: Bool
+
+    public init(
+        enabled: Bool = false
+    ) {
+        self.enabled = enabled
     }
 }

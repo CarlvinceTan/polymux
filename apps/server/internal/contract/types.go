@@ -1034,6 +1034,7 @@ type VaultItem struct {
 	Codes    []VaultCode       `json:"codes"`
 	Revision int64             `json:"revision"`
 	Removed  []string          `json:"removed"`
+	Origins  []string          `json:"origins,omitempty"`
 }
 
 const (
@@ -1052,6 +1053,7 @@ type VaultSummary struct {
 	Kind     string   `json:"kind"`
 	Title    string   `json:"title"`
 	Origin   string   `json:"origin"`
+	Origins  []string `json:"origins"`
 	Fields   []string `json:"fields"`
 	Revision int64    `json:"revision"`
 }
@@ -1657,4 +1659,19 @@ type HubMailDraft struct {
 
 type HubMailSent struct {
 	Draft *HubMailDraft `json:"draft,omitempty"`
+}
+
+type VaultFill struct {
+	Origin string   `json:"origin"`
+	Fields []string `json:"fields"`
+}
+
+type VaultRelease struct {
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
+	Code     *string `json:"code,omitempty"`
+}
+
+type DeviceVaultFill struct {
+	Enabled bool `json:"enabled"`
 }

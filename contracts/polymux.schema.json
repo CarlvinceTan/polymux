@@ -2744,6 +2744,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "maxItems": 20
         }
       },
       "required": [
@@ -2773,6 +2781,13 @@
         "origin": {
           "type": "string"
         },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-swift-optional": true
+        },
         "fields": {
           "type": "array",
           "items": {
@@ -2788,6 +2803,7 @@
         "kind",
         "title",
         "origin",
+        "origins",
         "fields",
         "revision"
       ]
@@ -4820,6 +4836,61 @@
         }
       },
       "required": []
+    },
+    "VaultFill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "username",
+              "password",
+              "code"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "origin",
+        "fields"
+      ]
+    },
+    "VaultRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "DeviceVaultFill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
     }
   },
   "oneOf": [
@@ -5138,6 +5209,31 @@
     },
     "ANY /plugins/hub/api/{path...}": {
       "description": "The Hub plugin's API: status, chats, sync, media, logins, links, broadcasts and mail. Its types are the Hub definitions here; docs/plugins.md lists the routes."
+    },
+    "POST /vault/items/{id}/fill": {
+      "request": {
+        "$ref": "#/$defs/VaultFill"
+      },
+      "response": {
+        "$ref": "#/$defs/VaultRelease"
+      },
+      "authentication": "Paired device holding the owner-granted vault-fill grant, over TLS or loopback, non-browser. Returns only the requested fields, and only when origin exactly matches the entry's saved origin or one of its extra origins (HTTPS; HTTP only on localhost or 127.0.0.1; no wildcards or domain matching). More than 10 requests a minute or 100 a day locks the grant until the owner turns it on again. Every request is audited without values.",
+      "errors": {
+        "vault_fill_grant": "403: this device has no vault-fill grant.",
+        "vault_fill_locked": "429 when this request went past a limit, 403 afterwards: the grant is locked until the owner turns it on again.",
+        "vault_fill_origin": "403: the origin doesn't match the entry's origin or extra origins.",
+        "vault_fill_unbound": "403: the entry has no saved origin.",
+        "vault_fill_invalid": "400: origin isn't a bare HTTPS (or local HTTP) origin, or fields aren't a non-empty subset of username, password, code.",
+        "vault_fill_field": "404: a requested field has no value on this entry.",
+        "vault_transport": "403: not TLS or loopback."
+      }
+    },
+    "PUT /network/devices/{id}/vault-fill": {
+      "request": {
+        "$ref": "#/$defs/DeviceVaultFill"
+      },
+      "status": 204,
+      "authentication": "Owner credential only (the server's own devices/local-token). Turning the grant on clears a lock and restarts the limits. Pairing never grants vault-fill."
     }
   }
 }

@@ -15,7 +15,7 @@ func vaultItem(item contract.VaultItem) vault.Item {
 	}
 	return vault.Item{
 		ID: item.ID, Kind: item.Kind, Title: item.Title, URL: item.URL,
-		Fields: item.Fields, Codes: codes, Revision: item.Revision,
+		Fields: item.Fields, Codes: codes, Revision: item.Revision, Origins: item.Origins,
 	}
 }
 
@@ -32,6 +32,6 @@ func wireItem(item vault.Item) contract.VaultItem {
 	}
 	return contract.VaultItem{
 		ID: item.ID, Kind: item.Kind, Title: item.Title, URL: item.URL,
-		Fields: fields, Codes: codes, Revision: item.Revision, Removed: []string{},
+		Fields: fields, Codes: codes, Revision: item.Revision, Removed: []string{}, Origins: item.Origins,
 	}
 }

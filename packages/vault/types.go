@@ -9,6 +9,8 @@ type Item struct {
 	Fields   map[string]string `json:"fields"`
 	Codes    []Code            `json:"codes"`
 	Revision int64             `json:"revision"`
+	// Origins are extra exact origins a paired client may fill this entry on, besides URL.
+	Origins []string `json:"origins,omitempty"`
 }
 
 // Code tracks whether a recovery code has already been reserved for use.
@@ -24,6 +26,7 @@ type Summary struct {
 	Kind     string   `json:"kind"`
 	Title    string   `json:"title"`
 	Origin   string   `json:"origin"`
+	Origins  []string `json:"origins"`
 	Fields   []string `json:"fields"`
 	Revision int64    `json:"revision"`
 }

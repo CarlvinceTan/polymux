@@ -652,6 +652,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PATCH /network/devices/self", s.renameDevice)
 	s.mux.HandleFunc("PATCH /network/devices/{id}", s.labelDevice)
 	s.mux.HandleFunc("DELETE /network/devices/{id}", s.removeDevice)
+	s.mux.HandleFunc("PUT /network/devices/{id}/vault-fill", s.setVaultFill)
 	s.networkRoutes()
 	s.moveRoutes()
 	s.mux.HandleFunc("GET /agents", func(w http.ResponseWriter, r *http.Request) {
