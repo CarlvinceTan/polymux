@@ -108,6 +108,62 @@ struct SettingsNav: View {
     }
 }
 
+/// iPhone's Settings home: search above a grouped list of tabs that push into their pane.
+struct SettingsList: View {
+    @Binding var category: SettingsTab
+    let open: () -> Void
+    @State private var query = ""
+
+    private var text: String { query.trimmingCharacters(in: .whitespaces) }
+    private var entries: [SettingsEntry] {
+        text.isEmpty ? SettingsTab.allCases.map { SettingsEntry(tab: $0) } : SettingsEntry.all.filter { $0.matches(text) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                PanelSearch("Search settings", text: $query)
+                    .padding(.horizontal, PanelStyle.headingInset)
+                    .frame(height: 40)
+                    .glassEffect(.regular, in: Capsule())
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            Section {
+                ForEach(entries) { entry in
+                    Button {
+                        category = entry.tab
+                        open()
+                    } label: {
+                        HStack(spacing: 12) {
+                            TabIcon(tab: entry.tab)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.title).lineLimit(1)
+                                if !entry.isTab {
+                                    Text(entry.tab.title).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.muted)
+                        }
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry.isTab ? entry.title : "\(entry.title), \(entry.tab.title)")
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .panelRow()
+                }
+            }
+            if entries.isEmpty {
+                Text("No results.").foregroundStyle(.muted).frame(maxWidth: .infinity).listRowBackground(Color.clear)
+            }
+        }
+        .settingsForm()
+        .scrollContentBackground(.hidden)
+    }
+}
+
 /// A tab's glyph on its coloured tile, like System Settings.
 struct TabIcon: View {
     let tab: SettingsTab

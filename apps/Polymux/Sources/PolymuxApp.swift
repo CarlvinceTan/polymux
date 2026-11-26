@@ -481,6 +481,7 @@ struct ConnectionView: View {
     private var network: NetworkInfo? { networkStore?.value }
     private var providers: [Provider] { providerStore?.providers ?? [] }
     @State private var networkPage = SettingsTab.verifiesPage ? UserDefaults.standard.string(forKey: "serverAddress") : nil
+    @State private var tabOpen: Bool
     @State private var joining = false
     @State private var adding = false
     @State private var providerTarget: ProviderTarget?
@@ -505,6 +506,9 @@ struct ConnectionView: View {
         _joined = joined
         _category = category
         self.onClose = onClose
+        // A pairing failure or UI check opens its tab straight away.
+        _tabOpen = State(initialValue: (SettingsTab.verifying != nil && !CommandLine.arguments.contains("--verify-settings-list"))
+            || joinIssue != nil || CommandLine.arguments.contains("--verify-settings-tab"))
     }
 
     var body: some View {
@@ -512,8 +516,11 @@ struct ConnectionView: View {
             if compact {
                 VStack(spacing: 0) {
                     header
-                    if !subpage { compactTabs.padding(.bottom, 12) }
-                    pane
+                    if listing {
+                        SettingsList(category: $category) { tabOpen = true }
+                    } else {
+                        pane
+                    }
                 }
             } else {
                 HStack(spacing: 0) {
@@ -602,14 +609,19 @@ struct ConnectionView: View {
     private var header: some View {
         let page = subpage ? crumb : nil
         let enabled = page?.enabled ?? true
-        let title = page?.title ?? category.title
+        let title = listing ? "Settings" : page?.title ?? category.title
+        // On iPhone a tab's own page goes back to the list of tabs.
+        let hasBack = page?.back != nil || (compact && tabOpen && !subpage)
         return HStack(spacing: 10) {
             if let back = page?.back {
                 PanelNavButton(symbol: "chevron.left", label: "Back", enabled: enabled) { nav.pop { back() } }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            } else if hasBack {
+                PanelNavButton(symbol: "chevron.left", label: "Back") { tabOpen = false }
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
             HStack(spacing: 8) {
-                TabIcon(tab: category)
+                if !listing { TabIcon(tab: category) }
                 if page != nil {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold)).foregroundStyle(.muted)
@@ -636,7 +648,7 @@ struct ConnectionView: View {
         }
         .frame(minHeight: 44)
         // The icon sits over the section icons below; Back and Close sit at the cards' edges.
-        .padding(.leading, page?.back == nil ? PanelStyle.formInset + 10 : PanelStyle.formInset)
+        .padding(.leading, !hasBack && !listing ? PanelStyle.formInset + 10 : PanelStyle.formInset)
         .padding(.trailing, PanelStyle.formInset)
         .padding(.vertical, 16)
         .motion(Motion.page, value: page)
@@ -664,16 +676,8 @@ struct ConnectionView: View {
 
     private var compact: Bool { sizeClass == .compact }
 
-    /// iPhone keeps tabs on top; the sidebar column needs a regular width.
-    private var compactTabs: some View {
-        ScrollView(.horizontal) {
-            PillPicker("Settings tab", selection: $category,
-                       options: SettingsTab.allCases.map { ($0.title, $0) })
-        }
-        .edgeFade()
-        .scrollIndicators(.hidden)
-        .padding(.horizontal, 14)
-    }
+    /// iPhone lists the tabs as rows before one is opened.
+    private var listing: Bool { compact && !tabOpen && !subpage }
 
     @ViewBuilder private var settingsPane: some View {
         switch category {
@@ -845,9 +849,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String { self == .updates ? "Versions" : rawValue.capitalized }
 
     /// UI checks open Settings at launch: --verify-network, or its page with --verify-network-page;
-    /// --verify-voice opens the Voice tab.
+    /// --verify-voice opens the Voice tab; --verify-settings-list and --verify-settings-tab open the iPhone list and a tab page.
     static var verifying: SettingsTab? {
         #if DEBUG
+        if CommandLine.arguments.contains("--verify-settings-list") || CommandLine.arguments.contains("--verify-settings-tab") { return .general }
         if CommandLine.arguments.contains("--verify-voice") { return .voice }
         return CommandLine.arguments.contains("--verify-network") || verifiesPage ? .network : nil
         #else

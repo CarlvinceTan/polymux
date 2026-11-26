@@ -13,7 +13,7 @@ enum SetupDefaults {
     static var pending: Bool {
         #if DEBUG
         // Fixture runs are fresh by design; only the explicit check opens setup.
-        if CommandLine.arguments.contains("--verify-fixture") { return false }
+        if CommandLine.arguments.contains("--verify-fixture") || CommandLine.arguments.contains("--verify-settings-list") || CommandLine.arguments.contains("--verify-settings-tab") { return false }
         if Bundle.main.bundleIdentifier?.hasSuffix(".fixture") == true { return false }
         #endif
         return fresh && !UserDefaults.standard.bool(forKey: "onboarding.completed")
