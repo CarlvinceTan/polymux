@@ -126,13 +126,29 @@ public struct ClientRequest: Codable, Hashable, Sendable {
 public struct ClientResult: Codable, Hashable, Sendable {
     public var output: String?
     public var error: String?
+    public var images: [ClientImage]?
 
     public init(
         output: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        images: [ClientImage]? = nil
     ) {
         self.output = output
         self.error = error
+        self.images = images
+    }
+}
+
+public struct ClientImage: Codable, Hashable, Sendable {
+    public var data: String
+    public var mimeType: String
+
+    public init(
+        data: String = "",
+        mimeType: String = ""
+    ) {
+        self.data = data
+        self.mimeType = mimeType
     }
 }
 

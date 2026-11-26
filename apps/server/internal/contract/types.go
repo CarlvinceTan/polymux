@@ -50,8 +50,14 @@ type ClientRequest struct {
 }
 
 type ClientResult struct {
-	Output *string `json:"output,omitempty"`
-	Error  *string `json:"error,omitempty"`
+	Output *string       `json:"output,omitempty"`
+	Error  *string       `json:"error,omitempty"`
+	Images []ClientImage `json:"images,omitempty"`
+}
+
+type ClientImage struct {
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
 }
 
 type Settings struct {

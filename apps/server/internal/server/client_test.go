@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
+	"github.com/MichaelKinsy/PiG/ai"
 )
 
 func TestClientHubRelaysToReportingDevice(t *testing.T) {
@@ -209,5 +211,79 @@ func TestComputerControlIsMacOnlyAndNeedsKnownPermissions(t *testing.T) {
 func TestComputerControlGetsLongerThanASensorRead(t *testing.T) {
 	if timeoutFor("computer") <= timeoutFor("location") {
 		t.Fatal("computer control should wait longer than a location read")
+	}
+}
+
+// A Mac that allows computer control is driven end to end: the model names it, the request reaches it,
+// and a screenshot answer bigger than the usual 1 MiB limit comes back as a picture.
+func TestControlComputerReturnsABigScreenshot(t *testing.T) {
+	s := &Server{}
+	s.clients.report("local", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := s.clients.attach("local")
+	defer s.clients.detach("local", stream)
+	picture := strings.Repeat("A", 2<<20)
+	go func() {
+		request := <-stream
+		body := `{"output":"Screenshot taken.","images":[{"data":"` + picture + `","mimeType":"image/png"}]}`
+		r := httptest.NewRequest("POST", "/client/requests/"+request.ID, strings.NewReader(body))
+		r.SetPathValue("id", request.ID)
+		s.answerClient(httptest.NewRecorder(), r)
+	}()
+	tool := &clientTool{server: s, capability: "computer"}
+	result, err := tool.Execute(t.Context(), "", json.RawMessage(`{"device":"this device","tool":"get_screen_size","args":{}}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content = %d parts, want text and a picture", len(result.Content))
+	}
+	if image, ok := result.Content[1].(ai.ImageContent); !ok || len(image.Data) != len(picture) {
+		t.Fatalf("picture = %T", result.Content[1])
+	}
+}
+
+func TestControlComputerMustNameAnAllowedMac(t *testing.T) {
+	s := &Server{}
+	tool := &clientTool{server: s, capability: "computer"}
+	if _, err := tool.Execute(t.Context(), "", json.RawMessage(`{"device":"x","tool":"list_apps"}`), nil); err == nil || !strings.Contains(err.Error(), "Settings > Connections") {
+		t.Fatalf("no Mac allows it: %v", err)
+	}
+	s.clients.report("local", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := s.clients.attach("local")
+	defer s.clients.detach("local", stream)
+	for _, args := range []string{`{"tool":"list_apps"}`, `{"device":"Studio","tool":"list_apps"}`} {
+		_, err := tool.Execute(t.Context(), "", json.RawMessage(args), nil)
+		if err == nil || !strings.Contains(err.Error(), "this device") {
+			t.Fatalf("%s: error %v should list the choices", args, err)
+		}
+	}
+}
+
+// Two computer-control requests for one Mac never run together, so a click and the typing after it keep their order.
+func TestComputerRequestsRunOneAtATime(t *testing.T) {
+	var hub clientHub
+	hub.report("mac", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := hub.attach("mac")
+	defer hub.detach("mac", stream)
+	results := make(chan error, 2)
+	for _, id := range []string{"first", "second"} {
+		go func() {
+			_, err := hub.call(t.Context(), "mac", contract.ClientRequest{ID: id, Capability: "computer", Input: `{}`})
+			results <- err
+		}()
+	}
+	first := <-stream
+	select {
+	case other := <-stream:
+		t.Fatalf("%s was sent while %s was still running", other.ID, first.ID)
+	case <-time.After(300 * time.Millisecond):
+	}
+	hub.answer("mac", first.ID, contract.ClientResult{})
+	second := <-stream
+	hub.answer("mac", second.ID, contract.ClientResult{})
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

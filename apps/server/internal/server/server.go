@@ -1055,7 +1055,12 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) (contract.Thread
 	return t, true
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return decodeUpTo(w, r, v, 1<<20)
+}
+
+// decodeUpTo reads one JSON object of at most limit bytes.
+func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {

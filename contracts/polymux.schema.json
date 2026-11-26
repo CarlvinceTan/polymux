@@ -196,9 +196,33 @@
         },
         "error": {
           "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClientImage"
+          },
+          "description": "Pictures the device took, such as screenshots."
         }
       },
       "required": []
+    },
+    "ClientImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A base64 picture a device sends back.",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mimeType"
+      ]
     },
     "Settings": {
       "type": "object",
