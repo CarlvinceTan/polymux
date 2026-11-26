@@ -111,15 +111,18 @@ public struct ClientRequest: Codable, Hashable, Sendable {
     public var id: String
     public var capability: String
     public var input: String
+    public var expiresAt: Int64?
 
     public init(
         id: String = "",
         capability: String = "",
-        input: String = ""
+        input: String = "",
+        expiresAt: Int64? = nil
     ) {
         self.id = id
         self.capability = capability
         self.input = input
+        self.expiresAt = expiresAt
     }
 }
 

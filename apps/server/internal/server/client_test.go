@@ -287,3 +287,22 @@ func TestComputerRequestsRunOneAtATime(t *testing.T) {
 		}
 	}
 }
+
+// Every relayed request says when the server stops waiting, so a device that wakes late can drop it.
+func TestRelayedRequestsCarryAnExpiry(t *testing.T) {
+	var hub clientHub
+	hub.report("mac", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := hub.attach("mac")
+	defer hub.detach("mac", stream)
+	go func() {
+		_, _ = hub.call(t.Context(), "mac", contract.ClientRequest{ID: "r", Capability: "computer", Input: `{}`})
+	}()
+	request := <-stream
+	if request.ExpiresAt == nil {
+		t.Fatal("no expiry")
+	}
+	left := time.Until(time.UnixMilli(*request.ExpiresAt))
+	if left < clientTimeout || left > clientDelivery+computerTimeout+time.Second {
+		t.Fatalf("expires in %v, want about the delivery and answer time", left)
+	}
+}

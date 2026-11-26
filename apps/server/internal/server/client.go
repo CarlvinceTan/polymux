@@ -254,6 +254,9 @@ func (h *clientHub) call(ctx context.Context, id string, request contract.Client
 		delete(h.calls, request.ID)
 		h.mu.Unlock()
 	}()
+	// A device that wakes late must not run what the server has already given up on.
+	expires := time.Now().Add(clientDelivery + timeoutFor(request.Capability)).UnixMilli()
+	request.ExpiresAt = &expires
 	select {
 	case stream <- request:
 	case <-time.After(clientDelivery):

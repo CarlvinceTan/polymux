@@ -178,6 +178,10 @@
         "input": {
           "type": "string",
           "description": "JSON-encoded tool arguments."
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Unix milliseconds after which the server has stopped waiting; the device must not run the request then."
         }
       },
       "required": [

@@ -163,6 +163,10 @@ final class Connections {
     private func run(_ request: ClientRequest, _ client: APIClient, _ address: String) async {
         var result = ClientResult()
         do {
+            // The server stopped waiting, and a retry may be running, so this must not act late.
+            if let expires = request.expiresAt, Date.now.timeIntervalSince1970 * 1000 > Double(expires) {
+                throw ConnectionError("This request expired before the device ran it.")
+            }
             guard grants[address]?.contains(request.capability) == true else {
                 throw ConnectionError("\(Self.title(request.capability)) is turned off on this device.")
             }

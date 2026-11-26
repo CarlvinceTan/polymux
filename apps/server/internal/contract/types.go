@@ -47,6 +47,7 @@ type ClientRequest struct {
 	ID         string `json:"id"`
 	Capability string `json:"capability"`
 	Input      string `json:"input"`
+	ExpiresAt  *int64 `json:"expiresAt,omitempty"`
 }
 
 type ClientResult struct {
