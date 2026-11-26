@@ -34,8 +34,6 @@ struct PluginLayoutEditor: View {
         PanelView("Arrange", onClose: { close() }, onBack: onBack, width: PanelSize.width, height: PanelSize.maximumHeight,
                   closeLabel: "Close Settings") {
             Form {
-                Section { preview.stageRow() }
-                    .panelRow()
                 if hasGlobal { switcherSection }
                 if !buttons.isEmpty { buttonSection }
             }
@@ -52,6 +50,9 @@ struct PluginLayoutEditor: View {
 
     private var switcherSection: some View {
         Section {
+            switcherPreview
+                .stageRow()
+                .moveDisabled(true)
             ForEach(switcher, id: \.self) { name in
                 HStack {
                     Label(title(name), pluginSymbol: symbol(name)).labelStyle(PluginLabel()).lineLimit(1)
@@ -68,6 +69,9 @@ struct PluginLayoutEditor: View {
 
     private var buttonSection: some View {
         Section {
+            buttonsPreview
+                .stageRow()
+                .moveDisabled(true)
             ForEach($buttons) { $row in
                 HStack {
                     Label(title(row.id), pluginSymbol: symbol(row.id)).labelStyle(PluginLabel()).lineLimit(1)
@@ -90,21 +94,32 @@ struct PluginLayoutEditor: View {
         .panelRow()
     }
 
-    /// A small window laid out like the app, with the real switcher and buttons where they sit, to try out.
-    private var preview: some View {
-        DemoStage(interactive: true) {
-            PreviewWindow {
-                if hasGlobal {
-                    PluginSwitcher(tabs: switcherTabs, selection: $previewTab)
-                }
-            } header: {
+    /// The switcher where it sits: the foot of the sidebar, in the window's bottom-left corner.
+    private var switcherPreview: some View {
+        DemoStage(interactive: true, inset: false) {
+            PluginSwitcher(tabs: switcherTabs, selection: $previewTab)
+                .frame(width: WindowCrop.sidebar)
+                .background(alignment: .bottomLeading) { WindowCrop(corner: .bottomLeading) }
+                .frame(height: WindowCrop.stage - WindowCrop.margin, alignment: .bottom)
+                .frame(height: WindowCrop.stage, alignment: .top)
+        }
+        .animation(Motion.move.unless(reduceMotion), value: switcher)
+    }
+
+    /// The buttons where they sit: the chat header, in the window's top-right corner.
+    private var buttonsPreview: some View {
+        DemoStage(interactive: true, inset: false) {
+            HStack(spacing: 8) {
                 PluginButtons(groups: previewGroups, selected: previewPanel) { plugin in
                     previewPanel = previewPanel == plugin.name ? nil : plugin.name
                 }
                 PanelNavButton(symbol: "phone", label: "Speech conversation") {}
             }
+            .padding(12)
+            .background(alignment: .topTrailing) { WindowCrop(corner: .topTrailing) }
+            .frame(height: WindowCrop.stage - WindowCrop.margin, alignment: .top)
+            .frame(height: WindowCrop.stage, alignment: .bottom)
         }
-        .animation(Motion.move.unless(reduceMotion), value: switcher)
         .animation(Motion.move.unless(reduceMotion), value: groups)
     }
 
@@ -164,74 +179,79 @@ private extension View {
     }
 }
 
-/// The app in miniature: a sidebar with chats over its footer, and a chat with its header controls.
-private struct PreviewWindow<Footer: View, Header: View>: View {
-    @ViewBuilder let footer: () -> Footer
-    @ViewBuilder let header: () -> Header
+/// A corner of the app's window, larger than the stage so its other edges run out of view.
+private struct WindowCrop: View {
+    enum Corner { case bottomLeading, topTrailing }
+    let corner: Corner
     @Environment(\.colorScheme) private var scheme
+
+    static let sidebar: CGFloat = 250
+    /// The stage's height, and the gap between the window's corner and the stage's edge.
+    static let stage: CGFloat = 132
+    static let margin: CGFloat = 22
+    private let radius: CGFloat = 16
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    ForEach(0..<3, id: \.self) { _ in Circle().fill(.primary.opacity(0.15)).frame(width: 9, height: 9) }
-                }
-                .padding(.leading, 6)
-                ForEach([0.7, 0.5, 0.62], id: \.self) { width in chatRow(width) }
-                Spacer(minLength: 0)
-                footer().padding(.horizontal, -ComposerMetrics.edge + 6).padding(.bottom, -ComposerMetrics.edge + 6)
-            }
-            .padding(10)
-            .frame(width: 210)
-            .background(surface)
+            sidebarSide
+                .frame(width: Self.sidebar)
+                .background(sidebarSurface)
             Divider()
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    header()
-                }
-                Spacer(minLength: 0)
-                bubble(0.55, mine: false)
-                bubble(0.4, mine: true)
-                Capsule().fill(.primary.opacity(0.06)).frame(height: 30)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity)
-            .background(PanelSurface.color(scheme))
+            chatSide
+                .frame(width: 520)
+                .background(PanelSurface.color(scheme))
         }
-        .frame(height: 250)
-        .clipShape(.rect(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+        .frame(height: 320)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        // Only the corner shows: the window extends past the stage away from it.
+        .frame(width: corner == .bottomLeading ? Self.sidebar : nil, alignment: corner == .bottomLeading ? .leading : .trailing)
+        .allowsHitTesting(false)
     }
 
-    private var surface: Color {
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(bottomLeadingRadius: corner == .bottomLeading ? radius : 0,
+                               topTrailingRadius: corner == .topTrailing ? radius : 0, style: .continuous)
+    }
+
+    /// Chats fill the sidebar down to the switcher.
+    private var sidebarSide: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            ForEach([0.5, 0.7, 0.6], id: \.self) { width in line(width, dot: true) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, PluginSwitcher.height + ComposerMetrics.edge * 2 + 4)
+    }
+
+    /// The chat's first message sits under its header.
+    private var chatSide: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Spacer().frame(height: 60)
+            line(0.45, dot: false)
+            line(0.3, dot: false)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func line(_ width: CGFloat, dot: Bool) -> some View {
+        HStack(spacing: 8) {
+            if dot { Circle().fill(.primary.opacity(0.1)).frame(width: 20, height: 20) }
+            GeometryReader { proxy in
+                Capsule().fill(.primary.opacity(0.08)).frame(width: proxy.size.width * width, height: 8)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(height: 20)
+        }
+    }
+
+    private var sidebarSurface: Color {
         #if os(macOS)
         SidebarFade.surface(scheme)
         #else
         AppBackground.color(scheme)
         #endif
-    }
-
-    private func chatRow(_ width: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Circle().fill(.primary.opacity(0.12)).frame(width: 22, height: 22)
-            GeometryReader { proxy in
-                Capsule().fill(.primary.opacity(0.1)).frame(width: proxy.size.width * width, height: 7)
-                    .frame(maxHeight: .infinity)
-            }
-            .frame(height: 22)
-        }
-    }
-
-    private func bubble(_ width: CGFloat, mine: Bool) -> some View {
-        GeometryReader { proxy in
-            Capsule().fill(mine ? Color.accentColor.opacity(0.35) : .primary.opacity(0.08))
-                .frame(width: proxy.size.width * width, height: 26)
-                .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        }
-        .frame(height: 26)
     }
 }

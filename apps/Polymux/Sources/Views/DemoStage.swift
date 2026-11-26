@@ -4,14 +4,16 @@ import SwiftUI
 struct DemoStage<Content: View>: View {
     /// Lets the control inside be tried out.
     var interactive = false
+    /// Off when the content runs to the stage's edges, such as a cropped window.
+    var inset = true
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         content()
             .frame(maxWidth: .infinity, minHeight: 112)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.horizontal, inset ? 20 : 0)
+            .padding(.vertical, inset ? 16 : 0)
             .background { backdrop }
             .clipShape(.rect(cornerRadius: 14, style: .continuous))
             .overlay {

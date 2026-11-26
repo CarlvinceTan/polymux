@@ -1,5 +1,5 @@
 // @fixture --verify-fixture --verify-plugins --verify-call-ready
-// Arrange's preview can be tried: its switcher and buttons respond in place without leaving Settings.
+// Arrange's previews can be tried: the switcher and buttons respond in place without leaving Settings.
 const app = await cua.getApp(APP);
 await app.waitFor({ role: "button", name: "Settings", timeout_ms: 10000 });
 await app.click({ role: "button", name: "Settings" });
