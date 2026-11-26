@@ -233,6 +233,15 @@ Keep SSH or another independent coding route available if the app/server fails. 
 
 Enable the repository's Git hooks once per clone with `git config core.hooksPath .githooks`. The pre-commit hook allows commits only on `dev` (or a detached worktree) and runs `scripts/docs_check.py`, which fails when `README.md`, `AGENTS.md`, `DESIGN.md` or `docs/` link to or name files that no longer exist, or when `docs/README.md` omits a guide. The pre-push hook allows pushing only `dev`. Hooks are local, so CI repeats the docs check on every push and pull request.
 
+### Merging into dev
+
+Work in a worktree made by `wt start <name>` (from the `dev` checkout) and merge it with `wt finish`, run from that worktree. [`.cstack/wt.conf`](../.cstack/wt.conf) holds the rules: the worktree is on a detached HEAD, and the checks listed there (`scripts/check.sh all` and every `scripts/test.sh` suite) must pass before `dev` moves.
+
+- The checks run before `dev` is locked, so agents test in parallel and the lock is held only for the rebase and fast-forward. If `dev` moved while they ran, `wt` rebases and checks again; let it run, and don't start a second `wt finish`.
+- Uncommitted files in the `dev` checkout block a merge only when it changes those same files.
+- `wt finish` moves local `dev` and removes the worktree; it does not push. Experimental branches stay out of `dev` ([experiments](experiments.md)).
+- After every start and finish, `wt` removes worktrees idle for two days that have nothing unmerged or uncommitted, and deletes the build output named in [`.cstack/worktree-builds`](../.cstack/worktree-builds) from idle ones that still hold work. `wt list` shows them all.
+
 Use the shared entrypoints rather than duplicating build commands:
 
 | Command | Purpose |
@@ -243,7 +252,7 @@ Use the shared entrypoints rather than duplicating build commands:
 | `scripts/test.sh tools` | Script regression tests, without contacting deployment services. |
 | `scripts/test.sh all` | All four suites; select an explicit suite to pass arguments. |
 | `scripts/check.sh [macos\|ios\|all]` | Compile without launching, with no index store. A new worktree's build folder starts from the dev checkout's resolved packages (an APFS clone, so it costs no disk). Shares the build lock with app runners and packaging. |
-| `scripts/prune.sh [--apply] [--days n]` | Remove build output from agent worktrees idle for n days (default 2); a dry run unless `--apply`. `scripts/integrate.sh` runs it after each integration. |
+| `scripts/prune.sh [--apply] [--days n]` | Remove build output from agent worktrees idle for n days (default 2); a dry run unless `--apply`. Rarely needed by hand: `wt` does this after every start and finish. |
 | `scripts/run.sh --server` | A server with throwaway data; also used by `make run` in `apps/server`. |
 | `scripts/run.sh --fixture <flags>` | An isolated fixture app without building or launching the Go server. |
 | `scripts/run.sh --fresh` | The app as a new install: no server is started, so it runs its own under a launchd job of that instance's. |
