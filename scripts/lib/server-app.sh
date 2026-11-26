@@ -2,6 +2,14 @@
 # Puts the server inside the app as Polymux Server.app, so System Settings lists it with an icon and
 # the bots it runs inherit what it's granted. Usage: server_app BINARY APP [BUNDLE_ID]
 # Set CUA_DRIVER (fetch_cua_driver) to ship the desktop driver inside it.
+
+# Puts what lets a server on another device drive this Mac, the Computer Use plugin and the driver,
+# inside the app, so they run under the app's own grants. Usage: computer_helpers APP
+computer_helpers() {
+  mkdir -p "$1/Contents/Helpers" || return 1
+  (cd "$ROOT/plugins" && GOWORK=off go build -o "$1/Contents/Helpers/polymux-computer-use" ./computer-use) || return 1
+  cp "$CUA_DRIVER" "$1/Contents/Helpers/cua-driver" || return 1
+}
 server_app() {
   bundle="$2/Contents/Helpers/Polymux Server.app"
   rm -rf "$bundle"

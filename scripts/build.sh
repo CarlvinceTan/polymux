@@ -55,6 +55,7 @@ stage_macos() {
   server
   fetch_cua_driver
   server_app "$DIST/server/polymux" "$DIST/macos/Polymux.app"
+  computer_helpers "$DIST/macos/Polymux.app"
   if [ -n "${POLYMUX_FEED_URL:-}" ]; then
     plist="$DIST/macos/Polymux.app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :SUFeedURL $POLYMUX_FEED_URL" "$plist"

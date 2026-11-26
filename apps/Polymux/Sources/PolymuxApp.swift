@@ -252,6 +252,13 @@ struct AppRoot: View {
         .neutralBackground()
         // Decodes the avatars the first frame shows, while the session is still loading.
         .task { await Task.detached(priority: .userInitiated) { preloadMascots() }.value }
+        .task {
+            #if DEBUG && os(macOS)
+            if let flag = CommandLine.arguments.firstIndex(of: "--verify-computer"), flag + 1 < CommandLine.arguments.count {
+                await ComputerBridge.verify(CommandLine.arguments[flag + 1])
+            }
+            #endif
+        }
         .task(id: address) {
             #if DEBUG
             guard !CommandLine.arguments.contains("--verify-approval"),

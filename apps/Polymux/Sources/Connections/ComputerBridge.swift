@@ -46,6 +46,26 @@ actor ComputerBridge {
         return result
     }
 
+    #if DEBUG
+    /// `--verify-computer`: runs one request the way a server's would arrive and writes the answer to the file.
+    static func verify(_ path: String) async {
+        var lines: [String] = []
+        do {
+            for input in [#"{"device":"x","tool":"get_screen_size","args":{}}"#,
+                          #"{"device":"x","tool":"set_config","args":{}}"#,
+                          #"{"device":"x","tool":"click","args":{}}"#] {
+                let answer = try await shared.run(input)
+                lines.append("\(answer.error.map { "error: \($0)" } ?? "output: \(answer.output ?? "")")")
+            }
+        } catch {
+            lines.append("failed: \(error.localizedDescription)")
+        }
+        lines.append("helper processes: \(await shared.process?.processIdentifier ?? 0)")
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        await shared.stop()
+    }
+    #endif
+
     /// Stops the plugin and with it the driver, as when the user turns the connection off.
     func stop() {
         process?.terminate()

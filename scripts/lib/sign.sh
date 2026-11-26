@@ -19,7 +19,9 @@ sign_app() (
     cp "$POLYMUX_MAC_PROFILE" "$1/Contents/embedded.provisionprofile" || exit 1
     entitlements=$prepared
   fi
-  for item in "$1/Contents/Helpers/Polymux Server.app/Contents/MacOS/cua-driver" \
+  for item in "$1/Contents/Helpers/polymux-computer-use" \
+    "$1/Contents/Helpers/cua-driver" \
+    "$1/Contents/Helpers/Polymux Server.app/Contents/MacOS/cua-driver" \
     "$1/Contents/Helpers/Polymux Server.app" \
     "$1/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
     "$1/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \

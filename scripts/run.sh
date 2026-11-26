@@ -37,6 +37,8 @@ esac
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 # shellcheck source=lib/server-app.sh
 . "$ROOT/scripts/lib/server-app.sh"
+# shellcheck source=lib/cua-driver.sh
+. "$ROOT/scripts/lib/cua-driver.sh"
 # Share instance numbers even when callers override TMPDIR.
 PLATFORM=$(uname -s)
 if [ "$PLATFORM" = Darwin ]; then
@@ -166,6 +168,10 @@ build_app() {
   # A new install's copy of the server; other instances run theirs from here instead.
   if [ "$fresh" = 1 ]; then
     server_app "$STATE/polymux" "$staged" "$BUNDLE.server" || return 1
+  fi
+  # POLYMUX_COMPUTER_HELPERS=1 ships what Computer control on this Mac needs, as a release app does.
+  if [ "${POLYMUX_COMPUTER_HELPERS:-}" = 1 ]; then
+    fetch_cua_driver && computer_helpers "$staged" || return 1
   fi
   # Rename the build so it has its own name, bundle id and preferences.
   PLIST="$staged/Contents/Info.plist"
