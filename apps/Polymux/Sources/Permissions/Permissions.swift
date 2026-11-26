@@ -119,7 +119,7 @@ final class Permissions {
     }
 
     /// What System Settings has granted this app itself.
-    private static func local() -> PrivacyStatus {
+    static func local() -> PrivacyStatus {
         let tcc = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/com.apple.TCC/TCC.db")
         let handle = try? FileHandle(forReadingFrom: tcc)
