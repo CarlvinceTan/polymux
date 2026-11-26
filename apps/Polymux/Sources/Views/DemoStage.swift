@@ -2,6 +2,8 @@ import SwiftUI
 
 /// A live preview of a setting: the real control centred on a soft backdrop, so glass reads as it does in the app.
 struct DemoStage<Content: View>: View {
+    /// Lets the control inside be tried out.
+    var interactive = false
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var scheme
 
@@ -9,14 +11,18 @@ struct DemoStage<Content: View>: View {
         content()
             .frame(maxWidth: .infinity, minHeight: 112)
             .padding(.horizontal, 20)
+            .padding(.vertical, 16)
             .background { backdrop }
             .clipShape(.rect(cornerRadius: 14, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .allowsHitTesting(interactive)
+            // A preview that can be tried is reachable like any control.
+            .accessibilityElement(children: interactive ? .contain : .ignore)
+            .accessibilityLabel("Preview")
+            .accessibilityHidden(!interactive)
     }
 
     /// A blurred wash with two light bands, like a desktop seen through a window.
