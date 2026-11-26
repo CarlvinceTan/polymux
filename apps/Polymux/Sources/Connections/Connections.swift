@@ -34,7 +34,27 @@ final class Connections {
     private var links: [String: Link] = [:]
     private let defaults = UserDefaults.standard
 
-    var enabled: Set<String> { grants[current] ?? [] }
+    var enabled: Set<String> { allowed(current) }
+
+    /// What the user allowed, plus Computer control, which is on by default once this Mac has granted the app
+    /// Accessibility and Screen Recording, until the user turns it off.
+    private func allowed(_ address: String) -> Set<String> {
+        var result = grants[address] ?? []
+        #if os(macOS)
+        if computerOnByDefault(address) { result.insert("computer") }
+        #endif
+        return result
+    }
+
+    #if os(macOS)
+    private func offKey(_ address: String) -> String { "connections.off.\(address)" }
+
+    private func computerOnByDefault(_ address: String) -> Bool {
+        guard Self.available.contains("computer"), !(defaults.stringArray(forKey: offKey(address)) ?? []).contains("computer") else { return false }
+        let status = Permissions.local()
+        return status.accessibility && status.screenRecording
+    }
+    #endif
 
     private init() {
         let center = NotificationCenter.default
@@ -77,13 +97,19 @@ final class Connections {
                 return
             }
             grants[current, default: []].insert(capability)
+            #if os(macOS)
+            if capability == "computer" { defaults.set([], forKey: offKey(current)) }
+            #endif
         } else {
             grants[current, default: []].remove(capability)
+            #if os(macOS)
+            if capability == "computer" { defaults.set(["computer"], forKey: offKey(current)) }
+            #endif
             #if os(macOS)
             if capability == "computer" { await ComputerBridge.shared.stop() }
             #endif
         }
-        defaults.set(enabled.sorted(), forKey: key(current))
+        defaults.set((grants[current] ?? []).sorted(), forKey: key(current))
         issue = nil
         report(current)
     }
@@ -113,7 +139,7 @@ final class Connections {
         let permissions: [String]? = nil
         #endif
         return ClientState(platform: platform, timezone: TimeZone.current.identifier,
-                           capabilities: (grants[address] ?? []).filter(Self.available.contains).sorted(),
+                           capabilities: allowed(address).filter(Self.available.contains).sorted(),
                            permissions: permissions)
     }
 
@@ -167,7 +193,7 @@ final class Connections {
             if let expires = request.expiresAt, Date.now.timeIntervalSince1970 * 1000 > Double(expires) {
                 throw ConnectionError("This request expired before the device ran it.")
             }
-            guard grants[address]?.contains(request.capability) == true else {
+            guard allowed(address).contains(request.capability) else {
                 throw ConnectionError("\(Self.title(request.capability)) is turned off on this device.")
             }
             let output: Data
