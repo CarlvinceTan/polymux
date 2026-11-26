@@ -884,7 +884,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .general, .models, .updates, .shortcuts: .gray
+        case .general, .updates, .shortcuts: .gray
+        case .models: .purple
         case .voice: .pink
         case .network, .vault: .blue
         case .plugins: .orange
