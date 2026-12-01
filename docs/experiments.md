@@ -7,13 +7,19 @@ Experimental work lives on `experimental/*` branches so `dev` and `main` stay fr
 | `experimental/tauri` | A work-in-progress Tauri port of the app. |
 | `experimental/kmp` | A Kotlin Multiplatform client and shared Compose Multiplatform UI in `apps/kmp/` for Android, iOS, macOS, Windows and Linux, generated from `contracts/`. |
 | `experimental/dreaming` | Ambient ingestion through an attention filter, short-lived impressions, and dreaming that turns goals and references into ideas, replayed over past repository days. See [Proactivity](proactivity.md). |
-| `experimental/octet` | Qualifies Octet as a possible replacement for embedded PiG. The fixture is not wired into the server. |
+| `experimental/rust` | Ports Polymux to Rust in parity-tested slices, starting with Octet as a replacement for embedded PiG. No default changes yet. |
 | `experimental/canvas` | Native graph and board prototypes, separate from the Canvas plugin's packaged workspace. |
 | `experimental/menubar-notch` | An optional menu bar icon listing recent and working chats, and a pill around the MacBook notch while bots work (`apps/Polymux/Sources/StatusBar/`). |
 
 Add a row when you start a new experimental branch, and remove it when the branch is merged or deleted.
 
-## Octet
+## Rust
+
+The existing Polymux build is the reference. A replacement must preserve
+public APIs, saved state, and user-visible behavior on the same platforms
+before it can take over. Port behavior first; compare performance separately.
+
+### Octet runtime
 
 The [runtime fixture](../packages/runtime/octet_parity_test.go) compares Octet
 native-host 0.10.7 with the PiG 0.7.0 library Polymux embeds. Both get the same
