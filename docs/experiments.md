@@ -42,11 +42,14 @@ On macOS, build in a private scratch directory and run the qualification:
 ```sh
 build=$(mktemp -d) &&
 worker=$(sh apps/rust/runtime/build.sh "$build") &&
+cargo test --locked --offline --manifest-path "$build/octet/Cargo.toml" -p polymux-runtime &&
 (cd packages/runtime && POLYMUX_OCTET_HOST="$worker" GOWORK=off go test -count=1 -run '^TestOctet')
 ```
 
 The suite checks final text, per-turn tokens, reopening a completed
 conversation, live Octet text before settlement, and aborting a held stream.
+It also sends another turn through the same handle after an interrupted first
+turn, which must reopen the session the host already created.
 The fixture refuses PiG conversation IDs, ephemeral definitions and empty
 input rather than silently changing their behavior.
 

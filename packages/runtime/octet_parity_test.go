@@ -280,16 +280,27 @@ func TestOctetAbort(t *testing.T) {
 	opened, disconnected := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) != 1 {
-			http.Error(w, "late model retry", http.StatusBadRequest)
+		var body modelRequest
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.Error(w, "invalid model request", http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		textChunk(w, "held")
-		w.(http.Flusher).Flush()
-		close(opened)
-		<-r.Context().Done()
-		close(disconnected)
+		switch calls.Add(1) {
+		case 1:
+			w.Header().Set("Content-Type", "text/event-stream")
+			textChunk(w, "held")
+			w.(http.Flusher).Flush()
+			close(opened)
+			<-r.Context().Done()
+			close(disconnected)
+		case 2:
+			w.Header().Set("Content-Type", "text/event-stream")
+			textChunk(w, "after abort")
+			fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		default:
+			http.Error(w, "late model retry", http.StatusBadRequest)
+		}
 	}))
 	defer provider.Close()
 	session, closeRun := openTextRun(t, t.TempDir(), provider.URL+"/v1", binary, "")
@@ -324,5 +335,11 @@ func TestOctetAbort(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("Octet retried after abort")
+	}
+	// A session created by an interrupted first turn must reopen, not try to
+	// create its JSONL again.
+	sent, err := session.Send(ctx, turn("Try again."), nil)
+	if err != nil || sent.Text != "after abort" {
+		t.Fatalf("send after abort: %+v %v", sent, err)
 	}
 }

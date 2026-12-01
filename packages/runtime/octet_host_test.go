@@ -24,7 +24,7 @@ import (
 type octetText struct {
 	binary, dir, endpoint, model, prompt, id string
 	mu                                       sync.Mutex
-	resume, closed                           bool
+	created, resumed, closed                 bool
 	cancel                                   context.CancelFunc
 }
 
@@ -66,7 +66,7 @@ func openOctetText(binary, dir, endpoint, model string, d Definition, path strin
 	}
 	// PiG wraps the configured instructions in its provider-visible transcript.
 	prompt = "\n\n<instructions>\n" + prompt + "\n</instructions>"
-	return &octetText{binary: binary, dir: dir, endpoint: endpoint, model: model, prompt: prompt, id: id, resume: path != ""}, nil
+	return &octetText{binary: binary, dir: dir, endpoint: endpoint, model: model, prompt: prompt, id: id, resumed: path != ""}, nil
 }
 
 func (s *octetText) Path() string { return octetPrefix + s.id }
@@ -132,9 +132,13 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 		s.mu.Unlock()
 		return Result{}, errors.New("Octet fixture session is closed or busy")
 	}
+	resume, create := s.resumed, !s.created
+	if resume {
+		create = false
+	}
+	s.created, s.resumed = true, true // The file exists once the host starts.
 	ctx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
-	resume := s.resume
 	s.mu.Unlock()
 	defer func() {
 		cancel()
@@ -216,16 +220,15 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 		"prompt": clock + "\n" + text, "prompt_display_text": text, "system_prompt": s.prompt,
 		"tools": []string{}, "context_files": false, "allow_file_mutation": false, "offline": true,
 	}
-	if resume {
-		request["resume_session"] = filepath.Join(s.dir, s.id+".jsonl")
-	}
 	if capabilities.Features.PolymuxWire {
 		request = map[string]any{
 			"protocol_version": 1, "request_id": run, "command": "run", "run_id": run,
-			"session_id": s.id, "dir": s.dir, "resume": resume, "model": s.model,
+			"session_id": s.id, "dir": s.dir, "create": create, "resume": resume, "model": s.model,
 			"base_url": s.endpoint, "context_window_tokens": DefaultWindow,
 			"input_parts": append([]string{clock}, texts...), "display_text": text, "system_prompt": s.prompt,
 		}
+	} else if resume {
+		request["resume_session"] = filepath.Join(s.dir, s.id+".jsonl")
 	}
 	if err := encoder.Encode(request); err != nil {
 		return Result{}, err
@@ -294,7 +297,7 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 				return Result{}, fmt.Errorf("close Octet host: %w", err)
 			}
 			s.mu.Lock()
-			s.resume = true
+			s.created, s.resumed = true, true // The JSONL exists after settlement.
 			s.mu.Unlock()
 			result.Text = final.Output
 			return result, nil

@@ -19,6 +19,10 @@ if [ "$(git -C "$source" rev-parse HEAD)" != "$revision" ]; then
     echo "expected Octet $revision in $source" >&2
     exit 1
 fi
+if [ -n "$(git -C "$source" ls-files --others --exclude-standard)" ]; then
+    echo "Octet source has untracked files; use a fresh build directory" >&2
+    exit 1
+fi
 
 if git -C "$source" diff --quiet HEAD; then
     git -C "$source" apply --unidiff-zero "$here/octet.patch"

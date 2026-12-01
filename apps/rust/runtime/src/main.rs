@@ -36,6 +36,8 @@ struct Turn {
     run_id: String,
     session_id: String,
     dir: PathBuf,
+    #[serde(default)]
+    create: bool,
     resume: bool,
     model: String,
     base_url: Url,
@@ -84,10 +86,22 @@ impl Turn {
                 .all(|id| valid_id(id)),
             "invalid run identity"
         );
+        ensure!(
+            self.create != self.resume,
+            "exactly one of create and resume is required"
+        );
         ensure!(self.input_parts.len() >= 2, "text parts are required");
         ensure!(
             self.input_parts.iter().all(|part| !part.is_empty()),
             "empty text part"
+        );
+        ensure!(
+            !self
+                .system_prompt
+                .chars()
+                .chain(self.display_text.chars())
+                .any(|c| c.is_control() && !"\n\t".contains(c)),
+            "control characters in host text"
         );
         ensure!(
             self.context_window_tokens > 0 && !self.model.is_empty(),
@@ -181,8 +195,8 @@ impl Events<'_> {
     }
 }
 
-fn open_session(path: &Path, resume: bool) -> Result<Session> {
-    if !resume {
+fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
+    if turn.create {
         return Ok(Session::create(path)?);
     }
     let file = octet_agent::secure_fs::open_regular_file_for_append(path)?;
@@ -192,12 +206,15 @@ fn open_session(path: &Path, resume: bool) -> Result<Session> {
 async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     turn.validate()?;
     let dir = fs::canonicalize(&turn.dir)?;
-    ensure!(dir == std::env::current_dir()?, "invalid fixture directory");
+    ensure!(
+        dir == fs::canonicalize(std::env::current_dir()?)? && dir.join(&turn.session_id) != dir,
+        "invalid fixture directory"
+    );
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     let mut agent = Agent::new(AgentConfig {
         client: octet_ai::AiClient::new(),
         model: turn.model()?,
-        session: open_session(&path, turn.resume)?,
+        session: open_session(&path, turn)?,
         system: turn.system_prompt.clone(),
         sandbox: SandboxConfig::new(dir),
         effect_broker: EffectBroker::default(),
@@ -295,7 +312,8 @@ mod tests {
     fn turn() -> Value {
         json!({
             "protocol_version": 1, "command": "run", "request_id": "run", "run_id": "run",
-            "session_id": "session-1", "dir": "/fixture", "resume": false, "model": "fixture",
+            "session_id": "session-1", "dir": "/fixture", "create": true, "resume": false,
+            "model": "fixture",
             "base_url": "http://127.0.0.1:1234/v1", "context_window_tokens": 32768,
             "input_parts": ["clock", "message"], "display_text": "message", "system_prompt": "system"
         })
@@ -326,9 +344,19 @@ mod tests {
             request[name] = json!(1000);
             assert!(serde_json::from_value::<Turn>(request).is_err(), "{name}");
         }
-        let mut request = turn();
-        request["base_url"] = json!("http://example.test:1234/v1");
-        assert!(serde_json::from_value::<Turn>(request)?.validate().is_err());
+        for (field, value) in [
+            ("base_url", json!("http://example.test:1234/v1")),
+            ("create", json!(false)),
+            ("system_prompt", json!("escape\u{1b}[2J")),
+            ("input_parts", json!(["clock", ""])),
+        ] {
+            let mut request = turn();
+            request[field] = value;
+            assert!(
+                serde_json::from_value::<Turn>(request)?.validate().is_err(),
+                "{field}"
+            );
+        }
         Ok(())
     }
 }
