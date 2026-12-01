@@ -23,9 +23,31 @@ before it can take over. Port behavior first; compare performance separately.
 | --- | --- |
 | Runtime and providers | Scripted provider requests, stream and usage, durable tools, crash recovery, steering, fallback and compaction. |
 | Server, CLI and shared libraries | Real routes, including events, speech and maintenance; persisted SQLite, settings, keys and attachments; move, merge and rollback over populated data. |
-| Plugins | Same packaged executable protocol, authorization, stored formats and install/restart/uninstall behavior. |
+| Plugins | Same packaged executable protocol, authorization, stored formats and install/restart/uninstall behavior. The Canvas port passes its Go/Rust differential suite apart from encoder-specific thumbnail bytes. |
 | macOS and iOS clients | Same screens, interactions, offline state and native integrations. Keep platform APIs behind narrow adapters while porting shared behavior. |
 | Site and distribution | Same pages, installer and update endpoints, signed artifacts and existing upgrade paths. |
+
+### Canvas plugin
+
+[`apps/rust/canvas`](../apps/rust/canvas/) is the native Rust Canvas service.
+It keeps the Go plugin's routes, authorization, HTTP framing, error text,
+`reports.json` format and per-chat board files. It is not wired into packaging
+or a running installation.
+
+```sh
+cd apps/rust/canvas
+cargo test --release --locked
+```
+
+Fourteen unit tests cover Go-compatible JSON decoding, HTML escaping and
+number formatting, report validation and expiry, board revision conflicts and
+atomic writes, graph scoping, scans and thumbnail limits. A separate scratch
+differential run compared the Go and Rust services on disposable data and
+matched status, headers, bodies and stored files; only JPEG encoder bytes differ
+for thumbnails, though type, status, cache header and 400×225 dimensions match.
+The differential runner was not kept in this commit, so that run is not
+reproducible from the branch alone. Packaging, install, uninstall and the
+installed app are unverified.
 
 ### Octet runtime
 
