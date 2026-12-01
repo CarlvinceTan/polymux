@@ -89,10 +89,17 @@ session per connection with a fixed workspace and no extensions. The follow-up
 32 ms batching cut bytes but raised combined CPU, so neither socket nor
 batching is part of this fixture. No Polymux speedup is established.
 
+`TestOctetHostTool` exercises one Go-hosted tool through the worker: the
+model calls `side_effect`, Go executes it once, the result reaches the next
+model request, and both engines finish with the same text. The worker refuses
+tools without an explicit schema and keeps unknown effects unsafe to replay.
+
 The next runtime gate is the real server's `TestX2PersistedToolResult` eval:
 one Go-hosted tool call, one effect, one reply after a controlled restart.
-Test a process kill separately. Before
-switching any defaults, the replacement must also preserve existing history,
-steering and cancellation, approvals and effect replay, MCP/codemode,
-provider routing and fallback, and compaction. Measure [performance](benchmarks.md)
-only after those behaviors pass on both engines.
+That needs a worker continuation from a persisted tool-result head without
+appending a new user message; the fixture only proves a live tool call. Test a
+process kill separately. Before switching any defaults, the replacement must
+also preserve existing history, steering and cancellation, approvals and
+effect replay, MCP/codemode, provider routing and fallback, and compaction.
+Measure [performance](benchmarks.md) only after those behaviors pass on both
+engines.

@@ -19,6 +19,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
 )
 
 const fixtureModel = "polymux-fixture"
@@ -245,6 +248,94 @@ func TestOctetExactRequests(t *testing.T) {
 			got, _ := json.Marshal(gotBody)
 			t.Errorf("turn %d provider-visible request differs\nPiG:   %s\nOctet: %s", i+1, want, got)
 		}
+	}
+}
+
+type sideEffectTool struct{ calls *atomic.Int32 }
+
+func (*sideEffectTool) Name() string                           { return "side_effect" }
+func (*sideEffectTool) Label() string                          { return "Side effect" }
+func (*sideEffectTool) Description() string                    { return "Run one side effect." }
+func (*sideEffectTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeSequential }
+func (*sideEffectTool) Schema() ai.ToolSchema {
+	return ai.ToolSchema{Name: "side_effect", Description: "Run one side effect.", Parameters: map[string]any{
+		"type": "object", "additionalProperties": false, "properties": map[string]any{},
+	}}
+}
+func (s *sideEffectTool) Execute(context.Context, string, json.RawMessage, agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
+	s.calls.Add(1)
+	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "effect-ok"}}}, nil
+}
+
+// TestOctetHostTool proves a Go-hosted tool runs once and its result reaches
+// the model in the same turn on both engines.
+func TestOctetHostTool(t *testing.T) {
+	binary := octetBinary(t)
+	isolatePiG(t)
+	for _, backend := range []struct{ name, binary string }{{"PiG", ""}, {"Octet", binary}} {
+		t.Run(backend.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := &atomic.Int32{}
+			tool := &sideEffectTool{calls: calls}
+			definition := textDefinition
+			definition.ExtraTools = []agent.AgentTool{tool}
+			var providerCalls atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body modelRequest
+				if err := json.NewDecoder(r.Body).Decode(&body.wire); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				providerCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if !strings.Contains(string(body.wire), `"tool_calls"`) && !strings.Contains(string(body.wire), `"role":"tool"`) {
+					fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"side_effect\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n")
+					fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				if !strings.Contains(string(body.wire), "effect-ok") {
+					http.Error(w, "missing tool result", http.StatusBadRequest)
+					return
+				}
+				textChunk(w, "tool done")
+				fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer provider.Close()
+			var session Session
+			var err error
+			var closeRun func()
+			if backend.binary != "" {
+				session, err = openOctetText(backend.binary, dir, provider.URL+"/v1", fixtureModel, definition, "")
+				if err == nil {
+					closeRun = func() { _ = session.Close() }
+				}
+			} else {
+				storage, release, err := NewDurableStorage(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				runner, err := NewDurable(t.Context(), dir, provider.URL+"/v1", fixtureModel, "fixture", Client{}, storage)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session, err = runner.Open(t.Context(), definition, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeRun = func() { _ = session.Close(); _ = runner.Close(); _ = release() }
+			}
+			if err != nil || session == nil {
+				t.Fatal(err)
+			}
+			defer closeRun()
+			result, err := session.Send(t.Context(), turn("use the tool"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Text != "tool done" || calls.Load() != 1 || providerCalls.Load() != 2 {
+				t.Fatalf("text=%q calls=%d provider=%d", result.Text, calls.Load(), providerCalls.Load())
+			}
+		})
 	}
 }
 

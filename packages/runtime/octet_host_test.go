@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -17,12 +18,16 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
 )
 
 // octetText is an experimental native-host session for offline text fixtures.
 // It is not a DurableSession: the host cannot resume an interrupted submission.
 type octetText struct {
 	binary, dir, endpoint, model, prompt, id string
+	tools                                    []agent.AgentTool
 	mu                                       sync.Mutex
 	created, resumed, closed                 bool
 	cancel                                   context.CancelFunc
@@ -38,9 +43,9 @@ func openOctetText(binary, dir, endpoint, model string, d Definition, path strin
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("Octet fixture requires a literal loopback HTTP provider")
 	}
-	if d.Tools == nil || len(d.Tools)+len(d.MCP)+len(d.Skills)+len(d.Devices)+len(d.ExtraTools)+len(d.CodeTools) != 0 ||
+	if d.Tools == nil || len(d.Tools)+len(d.MCP)+len(d.Skills)+len(d.Devices)+len(d.CodeTools) != 0 ||
 		d.Workspace != "" || d.Worktree != "" || d.BeforeTool != nil || d.AfterInner != nil || d.TurnContext != nil {
-		return nil, errors.New("Octet fixture only supports explicitly tool-free text conversations")
+		return nil, errors.New("Octet fixture only supports extra tools and text conversations")
 	}
 	if d.Ephemeral || d.Intro || d.Automatic || d.Agent.Provider != "" || d.Agent.Reasoning != "" ||
 		d.Agent.Fallback.Mode != "" || len(d.Agent.Fallback.Models) != 0 {
@@ -66,7 +71,7 @@ func openOctetText(binary, dir, endpoint, model string, d Definition, path strin
 	}
 	// PiG wraps the configured instructions in its provider-visible transcript.
 	prompt = "\n\n<instructions>\n" + prompt + "\n</instructions>"
-	return &octetText{binary: binary, dir: dir, endpoint: endpoint, model: model, prompt: prompt, id: id, resumed: path != ""}, nil
+	return &octetText{binary: binary, dir: dir, endpoint: endpoint, model: model, prompt: prompt, id: id, tools: append([]agent.AgentTool(nil), d.ExtraTools...), resumed: path != ""}, nil
 }
 
 func (s *octetText) Path() string { return octetPrefix + s.id }
@@ -102,18 +107,55 @@ type octetFrame struct {
 
 const octetFrameLimit = 1 << 20
 
-func readOctetFrame(stdout *bufio.Scanner, request string, seq int) (octetFrame, error) {
-	if !stdout.Scan() {
-		return octetFrame{}, errors.Join(errors.New("Octet host ended before settlement"), stdout.Err())
-	}
+func parseOctetFrame(line []byte, request string, seq int) (octetFrame, error) {
 	var frame octetFrame
-	if err := json.Unmarshal(stdout.Bytes(), &frame); err != nil {
+	if err := json.Unmarshal(line, &frame); err != nil {
 		return octetFrame{}, fmt.Errorf("decode Octet host frame: %w", err)
 	}
 	if frame.Version != 1 || frame.RequestID != request || frame.Seq != seq {
 		return octetFrame{}, errors.New("unexpected Octet host frame identity")
 	}
 	return frame, nil
+}
+
+// runOctetTool executes one tool call from the Rust worker. The worker blocks
+// until this exact result arrives, so the parent keeps authority and effects.
+func (s *octetText) runOctetTool(ctx context.Context, line []byte, in io.Writer) error {
+	var call struct {
+		Type   string          `json:"type"`
+		CallID string          `json:"call_id"`
+		Name   string          `json:"name"`
+		Args   json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal(line, &call); err != nil {
+		return err
+	}
+	result := struct {
+		Type    string `json:"type"`
+		CallID  string `json:"call_id"`
+		Content string `json:"content"`
+		IsError bool   `json:"is_error,omitempty"`
+	}{Type: "tool_result", CallID: call.CallID}
+	for _, tool := range s.tools {
+		if tool.Name() != call.Name {
+			continue
+		}
+		value, err := tool.Execute(ctx, call.CallID, call.Args, nil)
+		for _, part := range value.Content {
+			if text, ok := part.(ai.TextContent); ok {
+				result.Content += text.Text
+			}
+		}
+		result.IsError = err != nil || value.IsError
+		if err != nil {
+			result.Content = err.Error()
+		}
+		break
+	}
+	if result.Content == "" && !result.IsError {
+		result.Content = "No result."
+	}
+	return json.NewEncoder(in).Encode(result)
 }
 
 func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) error) (Result, error) {
@@ -186,7 +228,10 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 	if err := encoder.Encode(map[string]any{"protocol_version": 1, "request_id": "hello", "command": "hello"}); err != nil {
 		return Result{}, err
 	}
-	hello, err := readOctetFrame(stdout, "hello", 1)
+	if !stdout.Scan() {
+		return Result{}, errors.Join(errors.New("Octet host ended before its handshake"), stdout.Err())
+	}
+	hello, err := parseOctetFrame(stdout.Bytes(), "hello", 1)
 	if err != nil {
 		return Result{}, err
 	}
@@ -221,11 +266,17 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 		"tools": []string{}, "context_files": false, "allow_file_mutation": false, "offline": true,
 	}
 	if capabilities.Features.PolymuxWire {
+		tools := make([]map[string]any, 0, len(s.tools))
+		for _, tool := range s.tools {
+			schema := tool.Schema()
+			tools = append(tools, map[string]any{"name": schema.Name, "description": schema.Description, "parameters": schema.Parameters})
+		}
 		request = map[string]any{
 			"protocol_version": 1, "request_id": run, "command": "run", "run_id": run,
 			"session_id": s.id, "dir": s.dir, "create": create, "resume": resume, "model": s.model,
 			"base_url": s.endpoint, "context_window_tokens": DefaultWindow,
 			"input_parts": append([]string{clock}, texts...), "display_text": text, "system_prompt": s.prompt,
+			"tools": tools,
 		}
 	} else if resume {
 		request["resume_session"] = filepath.Join(s.dir, s.id+".jsonl")
@@ -234,8 +285,28 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 		return Result{}, err
 	}
 	var result Result
-	for seq := 1; ; seq++ {
-		frame, err := readOctetFrame(stdout, run, seq)
+	for seq := 1; ; {
+		if !stdout.Scan() {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			return Result{}, errors.Join(errors.New("Octet host ended before settlement"), stdout.Err())
+		}
+		line := append([]byte(nil), stdout.Bytes()...)
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(line, &head); err != nil {
+			return Result{}, fmt.Errorf("decode Octet host frame: %w", err)
+		}
+		if head.Type == "tool_call" {
+			if err := s.runOctetTool(ctx, line, in); err != nil {
+				return Result{}, err
+			}
+			continue
+		}
+		frame, err := parseOctetFrame(line, run, seq)
+		seq++
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}

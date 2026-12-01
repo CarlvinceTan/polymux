@@ -1,20 +1,24 @@
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use octet_agent::{
-    Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, ExtensionHost, FinishReason,
-    InputPart, OutputChannel, SandboxConfig, Session, UserInput,
+    Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy, ExtensionHost,
+    FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session, Tool,
+    ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
 };
 use octet_ai::{
     Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
     Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
-    ReasoningConfig, ReasoningMode, RequestRuntime,
+    ReasoningConfig, ReasoningMode, RequestRuntime, ToolDef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use url::{Host, Url};
 
 const FRAME_LIMIT: usize = 1 << 20;
@@ -45,6 +49,78 @@ struct Turn {
     input_parts: Vec<String>,
     display_text: String,
     system_prompt: String,
+    #[serde(default)]
+    tools: Vec<ToolSpec>,
+}
+
+#[derive(Clone, Deserialize)]
+struct ToolSpec {
+    name: String,
+    description: String,
+    parameters: Value,
+}
+
+#[derive(Deserialize)]
+struct ToolResult {
+    #[serde(rename = "type")]
+    kind: String,
+    call_id: String,
+    content: String,
+    #[serde(default)]
+    is_error: bool,
+}
+
+type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
+
+struct HostTool {
+    spec: ToolSpec,
+    next: Arc<AtomicU64>,
+    results: Results,
+}
+
+/// A host tool parks on the parent's result for this exact call. It is never
+/// replayed automatically; the parent decides what an unresolved call means.
+#[async_trait::async_trait]
+impl Tool for HostTool {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            async_execution: false,
+            constrained_sampling: None,
+            name: self.spec.name.clone(),
+            description: self.spec.description.clone(),
+            parameters: self.spec.parameters.clone(),
+        }
+    }
+
+    fn effect(&self, _args: &Value, _ctx: &ToolContext<'_>) -> Result<ToolEffect, ToolError> {
+        Ok(ToolEffect::HostMutation)
+    }
+
+    fn replay_safety(&self) -> ReplaySafety {
+        ReplaySafety::Unsafe
+    }
+
+    async fn execute(&self, args: Value, _ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
+        let call = format!("call-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        write(&json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args}))
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let result = {
+            let mut results = self.results.lock().await;
+            loop {
+                let result = results
+                    .recv()
+                    .await
+                    .ok_or_else(|| ToolError::new("host closed before the tool result"))?;
+                if result.call_id == call {
+                    break result;
+                }
+            }
+        };
+        if result.is_error {
+            return Err(ToolError::new(result.content));
+        }
+        Ok(ToolOutput::new(result.content))
+    }
 }
 
 fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
@@ -107,6 +183,15 @@ impl Turn {
             self.context_window_tokens > 0 && !self.model.is_empty(),
             "invalid model limits"
         );
+        let mut names = std::collections::HashSet::new();
+        for tool in &self.tools {
+            ensure!(
+                valid_id(&tool.name)
+                    && tool.parameters.is_object()
+                    && names.insert(tool.name.as_str()),
+                "invalid or duplicate tool"
+            );
+        }
         ensure!(
             self.base_url.scheme() == "http"
                 && match self.base_url.host() {
@@ -154,7 +239,7 @@ impl Turn {
                 responses_features: Default::default(),
                 input_modalities: ModalitySet::none(),
                 output_modalities: ModalitySet::none(),
-                tools: false,
+                tools: !self.tools.is_empty(),
                 parallel_tool_calls: false,
                 reasoning: None,
                 responses_lite: false,
@@ -211,14 +296,40 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
         "invalid fixture directory"
     );
     let path = dir.join(format!("{}.jsonl", turn.session_id));
+    let (send, receive) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if let Ok(result) = serde_json::from_str::<ToolResult>(&line) {
+                if result.kind == "tool_result" && send.send(result).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let results: Results = Arc::new(AsyncMutex::new(receive));
+    let next = Arc::new(AtomicU64::new(0));
+    let mut extensions = ExtensionHost::new();
+    for spec in &turn.tools {
+        extensions.tool(HostTool {
+            spec: spec.clone(),
+            next: next.clone(),
+            results: results.clone(),
+        });
+    }
+    let policy = if turn.tools.is_empty() {
+        EffectPolicy::Controlled
+    } else {
+        EffectPolicy::UnsafeHost
+    };
     let mut agent = Agent::new(AgentConfig {
         client: octet_ai::AiClient::new(),
         model: turn.model()?,
         session: open_session(&path, turn)?,
         system: turn.system_prompt.clone(),
         sandbox: SandboxConfig::new(dir),
-        effect_broker: EffectBroker::default(),
-        extensions: ExtensionHost::new(),
+        effect_broker: EffectBroker::new(policy),
+        extensions,
         max_turns: None,
         reasoning: ReasoningConfig::Off,
         reasoning_mode: ReasoningMode::Standard,
