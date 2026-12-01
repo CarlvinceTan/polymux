@@ -112,11 +112,15 @@ does not run again.
 `TestX2Octet` runs the real server and its eval harness on the Rust worker. It
 records one `side_effect`, holds the next model call, restarts the server, and
 resumes from the saved tool result. The tool runs once, the resumed request
-carries `effect-ok`, and exactly one assistant reply completes. The adapter is
-test-only (`apps/server/evals/octet_fixture_test.go`); `resumeReady` recognizes
-an `octet:` JSONL path only for this experimental backend. A hard process kill,
-the actual desktop/server binary, and every other eval remain unverified on
-Rust.
+carries `effect-ok`, and exactly one assistant reply completes.
+
+`TestX2ProcessKill` runs the same turn in a child server process, waits for the
+held model call, kills the server and worker with SIGKILL, then starts a fresh
+server on the same data. The side-effect file contains one line, the resumed
+request carries `effect-ok`, and the run completes. The adapter is test-only
+(`apps/server/evals/octet_fixture_test.go`); `resumeReady` recognizes an
+`octet:` JSONL path only for this experimental backend. The actual desktop and
+server binaries and every other eval remain unverified on Rust.
 
 Before switching any defaults, the replacement must also preserve existing
 history, steering and cancellation, approvals and effect replay, MCP/codemode,

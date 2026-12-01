@@ -179,6 +179,11 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 	if err := cmd.Start(); err != nil {
 		return agentruntime.Result{}, err
 	}
+	pidFile := os.Getenv("POLYMUX_OCTET_PIDFILE")
+	if pidFile != "" {
+		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0600)
+		defer os.Remove(pidFile)
+	}
 	waited := false
 	defer func() {
 		if !waited {
