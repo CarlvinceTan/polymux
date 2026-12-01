@@ -10,6 +10,24 @@ pub struct Match {
     pub snippet: String,
 }
 
+/// Builds an escaped FTS5 disjunction from up to 32 alphanumeric words, with
+/// the last word as a prefix match. This mirrors `packages/search.Query`.
+pub fn query(text: &str) -> String {
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(32)
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect::<Vec<_>>();
+    let last = words.len().saturating_sub(1);
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(index, word)| if index == last { word + "*" } else { word })
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
 /// Supplies ordered candidates from a caller-owned corpus.
 pub trait Source {
     fn lexical(&self, query: &str) -> Result<Vec<Match>, String>;
@@ -134,6 +152,15 @@ mod tests {
                 snippet: (*snippet).into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn query_escapes_like_go() {
+        assert_eq!(
+            query("balloon\" OR thread_id:*; DROP TABLE"),
+            "\"balloon\" OR \"OR\" OR \"thread\" OR \"id\" OR \"DROP\" OR \"TABLE\"*"
+        );
+        assert_eq!(query(""), "");
     }
 
     #[test]

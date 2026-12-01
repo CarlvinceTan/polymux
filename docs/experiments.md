@@ -53,8 +53,9 @@ installed app are unverified.
 
 [`apps/rust/search`](../apps/rust/search/) ports the storage-independent
 reciprocal-rank fusion: lexical-only search, optional semantic ranking,
-snippet retention, the 40-hit cap and ID tie-break. Its three tests mirror the
-Go cases for hybrid fusion, degradation and failure. The embedding client,
+snippet retention, the 40-hit cap, ID tie-break and the escaped FTS5 query
+builder. Its four tests mirror the Go cases for hybrid fusion, degradation,
+failure and query escaping. The embedding client,
 llama.cpp startup, media extraction and video sampling in `packages/search`
 are not ported, and nothing consumes this crate yet.
 
