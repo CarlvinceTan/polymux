@@ -251,7 +251,10 @@ func TestOctetExactRequests(t *testing.T) {
 	}
 }
 
-type sideEffectTool struct{ calls *atomic.Int32 }
+type sideEffectTool struct {
+	calls     *atomic.Int32
+	terminate bool
+}
 
 func (*sideEffectTool) Name() string                           { return "side_effect" }
 func (*sideEffectTool) Label() string                          { return "Side effect" }
@@ -264,7 +267,10 @@ func (*sideEffectTool) Schema() ai.ToolSchema {
 }
 func (s *sideEffectTool) Execute(context.Context, string, json.RawMessage, agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
 	s.calls.Add(1)
-	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "effect-ok"}}}, nil
+	return agent.AgentToolResult{
+		Content:   []ai.ToolResultMessageContent{ai.TextContent{Text: "effect-ok"}},
+		Terminate: s.terminate,
+	}, nil
 }
 
 // TestOctetHostTool proves a Go-hosted tool runs once and its result reaches
@@ -336,6 +342,61 @@ func TestOctetHostTool(t *testing.T) {
 				t.Fatalf("text=%q calls=%d provider=%d", result.Text, calls.Load(), providerCalls.Load())
 			}
 		})
+	}
+}
+
+// TestOctetPersistedToolHead stops after a tool result, then resumes from that
+// persisted head without appending a user message.
+func TestOctetPersistedToolHead(t *testing.T) {
+	binary := octetBinary(t)
+	isolatePiG(t)
+	dir := t.TempDir()
+	calls := &atomic.Int32{}
+	definition := textDefinition
+	definition.ExtraTools = []agent.AgentTool{&sideEffectTool{calls: calls, terminate: true}}
+	var providerCalls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body modelRequest
+		if err := json.NewDecoder(r.Body).Decode(&body.wire); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch providerCalls.Add(1) {
+		case 1:
+			fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"side_effect\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n")
+			fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		case 2:
+			wire := string(body.wire)
+			if !strings.Contains(wire, `"role":"tool"`) || !strings.Contains(wire, "effect-ok") ||
+				strings.Count(wire, `"role":"user"`) != 1 {
+				http.Error(w, "resume did not start at the persisted tool result", http.StatusBadRequest)
+				return
+			}
+			textChunk(w, "resumed")
+			fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		default:
+			http.Error(w, "unexpected model request", http.StatusBadRequest)
+		}
+	}))
+	defer provider.Close()
+	session, err := openOctetText(binary, dir, provider.URL+"/v1", fixtureModel, definition, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.Send(t.Context(), turn("use the tool"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || providerCalls.Load() != 1 {
+		t.Fatalf("first turn calls=%d provider=%d", calls.Load(), providerCalls.Load())
+	}
+	result, err := session.Resume(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "resumed" || calls.Load() != 1 || providerCalls.Load() != 2 {
+		t.Fatalf("resume text=%q calls=%d provider=%d", result.Text, calls.Load(), providerCalls.Load())
 	}
 }
 

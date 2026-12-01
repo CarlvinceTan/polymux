@@ -23,6 +23,67 @@ index 144d3e9..b0befb5 100644
 +++ b/Cargo.toml
 @@ -3,0 +4 @@ members = [
 +    "crates/polymux-runtime",
+diff --git a/crates/octet-agent/src/agent.rs b/crates/octet-agent/src/agent.rs
+index fe7130b..e4d0e2f 100644
+--- a/crates/octet-agent/src/agent.rs
++++ b/crates/octet-agent/src/agent.rs
+@@ -1439 +1439 @@ impl Agent {
+-        self.prompt_with_tools(input.into(), true, false, None)
++        self.prompt_with_tools(input.into(), true, false, None, true)
+@@ -1442,0 +1443,7 @@ impl Agent {
++    /// Continues the persisted conversation head without appending another
++    /// user message. A host uses this after it has durably recorded a tool
++    /// result and needs the model turn that follows it.
++    pub async fn resume(&mut self) -> Result<Run<'_>, AgentError> {
++        self.prompt_with_tools(UserInput::from(Vec::<crate::InputPart>::new()), true, false, None, false)
++            .await
++    }
+@@ -1456 +1463,2 @@ impl Agent {
+-        self.prompt_with_tools(input.into(), true, true, None).await
++        self.prompt_with_tools(input.into(), true, true, None, true)
++            .await
+@@ -1466 +1474 @@ impl Agent {
+-        self.prompt_with_tools(input.into(), false, false, None)
++        self.prompt_with_tools(input.into(), false, false, None, true)
+diff --git a/crates/octet-agent/src/agent/prepared_prompt.rs b/crates/octet-agent/src/agent/prepared_prompt.rs
+index a6f32a2..72018c0 100644
+--- a/crates/octet-agent/src/agent/prepared_prompt.rs
++++ b/crates/octet-agent/src/agent/prepared_prompt.rs
+@@ -101,0 +102 @@ impl Agent {
++            true,
+diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
+index 7c9a01f..33d5740 100644
+--- a/crates/octet-agent/src/agent/turn_loop.rs
++++ b/crates/octet-agent/src/agent/turn_loop.rs
+@@ -156,0 +157 @@ impl Agent {
++        append_input: bool,
+@@ -203,3 +204,10 @@ impl Agent {
+-        let mut terminal_gate_evidence =
+-            TerminalGateEvidence::for_run(completion_policy, &self.session, &input)?;
+-        let input = prepare_user_images(input, &self.model, None).await?;
++        let mut terminal_gate_evidence = if append_input {
++            TerminalGateEvidence::for_run(completion_policy, &self.session, &input)?
++        } else {
++            None
++        };
++        let input = if append_input {
++            prepare_user_images(input, &self.model, None).await?
++        } else {
++            input
++        };
+@@ -214 +222,2 @@ impl Agent {
+-        let observer_input = (!self.extensions.observers.is_empty()).then(|| input.clone());
++        let observer_input =
++            (append_input && !self.extensions.observers.is_empty()).then(|| input.clone());
+@@ -219 +228,7 @@ impl Agent {
+-        let first_entry = input.append_to(&mut self.session, Some(prompt_metadata.clone()))?;
++        let first_entry = if append_input {
++            input.append_to(&mut self.session, Some(prompt_metadata.clone()))?
++        } else {
++            self.session
++                .head()
++                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
++        };
 diff --git a/crates/octet-ai/src/catalog.rs b/crates/octet-ai/src/catalog.rs
 index 759d434..8d02756 100644
 --- a/crates/octet-ai/src/catalog.rs

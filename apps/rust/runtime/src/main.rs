@@ -51,6 +51,8 @@ struct Turn {
     system_prompt: String,
     #[serde(default)]
     tools: Vec<ToolSpec>,
+    #[serde(default)]
+    resume_without_input: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -68,6 +70,8 @@ struct ToolResult {
     content: String,
     #[serde(default)]
     is_error: bool,
+    #[serde(default)]
+    terminate: bool,
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
@@ -119,7 +123,12 @@ impl Tool for HostTool {
         if result.is_error {
             return Err(ToolError::new(result.content));
         }
-        Ok(ToolOutput::new(result.content))
+        let output = ToolOutput::new(result.content);
+        Ok(if result.terminate {
+            output.requesting_termination()
+        } else {
+            output
+        })
     }
 }
 
@@ -166,7 +175,14 @@ impl Turn {
             self.create != self.resume,
             "exactly one of create and resume is required"
         );
-        ensure!(self.input_parts.len() >= 2, "text parts are required");
+        ensure!(
+            if self.resume_without_input {
+                self.input_parts.is_empty()
+            } else {
+                self.input_parts.len() >= 2
+            },
+            "resume without input must carry no text parts, and other runs need text"
+        );
         ensure!(
             self.input_parts.iter().all(|part| !part.is_empty()),
             "empty text part"
@@ -348,7 +364,11 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
 
     events.emit("accepted", json!({"registered_tools": []}))?;
-    let mut active = agent.prompt(input).await?;
+    let mut active = if turn.resume_without_input {
+        agent.resume().await?
+    } else {
+        agent.prompt(input).await?
+    };
     let mut output = String::new();
     while let Some(event) = active.next().await {
         match event {

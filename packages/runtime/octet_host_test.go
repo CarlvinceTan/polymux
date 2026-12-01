@@ -131,10 +131,11 @@ func (s *octetText) runOctetTool(ctx context.Context, line []byte, in io.Writer)
 		return err
 	}
 	result := struct {
-		Type    string `json:"type"`
-		CallID  string `json:"call_id"`
-		Content string `json:"content"`
-		IsError bool   `json:"is_error,omitempty"`
+		Type      string `json:"type"`
+		CallID    string `json:"call_id"`
+		Content   string `json:"content"`
+		IsError   bool   `json:"is_error,omitempty"`
+		Terminate bool   `json:"terminate,omitempty"`
 	}{Type: "tool_result", CallID: call.CallID}
 	for _, tool := range s.tools {
 		if tool.Name() != call.Name {
@@ -147,6 +148,7 @@ func (s *octetText) runOctetTool(ctx context.Context, line []byte, in io.Writer)
 			}
 		}
 		result.IsError = err != nil || value.IsError
+		result.Terminate = value.Terminate
 		if err != nil {
 			result.Content = err.Error()
 		}
@@ -159,22 +161,34 @@ func (s *octetText) runOctetTool(ctx context.Context, line []byte, in io.Writer)
 }
 
 func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) error) (Result, error) {
-	if message.Reply != nil || len(message.Parts) == 0 {
-		return Result{}, errors.New("Octet fixture requires nonempty unquoted text")
-	}
+	return s.send(ctx, message, emit, false)
+}
+
+// Resume asks the worker to continue the persisted head without a new user
+// message, as a host does after recording a tool result before a crash.
+func (s *octetText) Resume(ctx context.Context, emit func(Delta) error) (Result, error) {
+	return s.send(ctx, Message{}, emit, true)
+}
+
+func (s *octetText) send(ctx context.Context, message Message, emit func(Delta) error, resumeOnly bool) (Result, error) {
 	texts := make([]string, 0, len(message.Parts))
-	for _, part := range message.Parts {
-		if part.Text == nil || *part.Text == "" || part.Attachment != nil {
-			return Result{}, errors.New("Octet fixture requires nonempty text parts")
+	if !resumeOnly {
+		if message.Reply != nil || len(message.Parts) == 0 {
+			return Result{}, errors.New("Octet fixture requires nonempty unquoted text")
 		}
-		texts = append(texts, *part.Text)
+		for _, part := range message.Parts {
+			if part.Text == nil || *part.Text == "" || part.Attachment != nil {
+				return Result{}, errors.New("Octet fixture requires nonempty text parts")
+			}
+			texts = append(texts, *part.Text)
+		}
 	}
 	s.mu.Lock()
 	if s.closed || s.cancel != nil {
 		s.mu.Unlock()
 		return Result{}, errors.New("Octet fixture session is closed or busy")
 	}
-	resume, create := s.resumed, !s.created
+	resume, create := s.resumed || resumeOnly, !s.created || resumeOnly
 	if resume {
 		create = false
 	}
@@ -271,12 +285,17 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 			schema := tool.Schema()
 			tools = append(tools, map[string]any{"name": schema.Name, "description": schema.Description, "parameters": schema.Parameters})
 		}
+		inputParts := []string{}
+		if !resumeOnly {
+			inputParts = append(inputParts, clock)
+			inputParts = append(inputParts, texts...)
+		}
 		request = map[string]any{
 			"protocol_version": 1, "request_id": run, "command": "run", "run_id": run,
 			"session_id": s.id, "dir": s.dir, "create": create, "resume": resume, "model": s.model,
 			"base_url": s.endpoint, "context_window_tokens": DefaultWindow,
-			"input_parts": append([]string{clock}, texts...), "display_text": text, "system_prompt": s.prompt,
-			"tools": tools,
+			"input_parts": inputParts, "display_text": text, "system_prompt": s.prompt,
+			"resume_without_input": resumeOnly, "tools": tools,
 		}
 	} else if resume {
 		request["resume_session"] = filepath.Join(s.dir, s.id+".jsonl")
