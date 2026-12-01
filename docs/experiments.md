@@ -49,6 +49,15 @@ The differential runner was not kept in this commit, so that run is not
 reproducible from the branch alone. Packaging, install, uninstall and the
 installed app are unverified.
 
+### Search core
+
+[`apps/rust/search`](../apps/rust/search/) ports the storage-independent
+reciprocal-rank fusion: lexical-only search, optional semantic ranking,
+snippet retention, the 40-hit cap and ID tie-break. Its three tests mirror the
+Go cases for hybrid fusion, degradation and failure. The embedding client,
+llama.cpp startup, media extraction and video sampling in `packages/search`
+are not ported, and nothing consumes this crate yet.
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its
