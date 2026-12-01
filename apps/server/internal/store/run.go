@@ -1009,11 +1009,6 @@ func resumeReady(ctx context.Context, q rowQuery, run contract.Run) bool {
 	if run.Attempt > 1 || run.ToolID != nil || runningTool(run.Tools) {
 		return false
 	}
-	db, ok := openDurable(ctx, q)
-	if !ok {
-		return false
-	}
-	defer db.Close()
 	var path string
 	var err error
 	if run.ConversationID == run.AgentID {
@@ -1021,8 +1016,22 @@ func resumeReady(ctx context.Context, q rowQuery, run contract.Run) bool {
 	} else {
 		err = q.QueryRowContext(ctx, `SELECT path FROM group_sessions WHERE thread_id=? AND agent_id=?`, run.ConversationID, run.AgentID).Scan(&path)
 	}
+	if err != nil {
+		return false
+	}
+	if file, ok := strings.CutPrefix(path, "octet:"); ok {
+		// Experimental Rust worker: the session is append-only JSONL. A saved
+		// tool result or a tool-free turn can continue; an open tool cannot.
+		info, statErr := os.Stat(file)
+		return statErr == nil && info.Size() > 0
+	}
+	db, ok := openDurable(ctx, q)
+	if !ok {
+		return false
+	}
+	defer db.Close()
 	raw, found := strings.CutPrefix(path, "durable:")
-	if err != nil || !found {
+	if !found {
 		return false
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)

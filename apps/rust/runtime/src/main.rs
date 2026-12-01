@@ -46,6 +46,7 @@ struct Turn {
     model: String,
     base_url: Url,
     context_window_tokens: u64,
+    #[serde(default)]
     input_parts: Vec<String>,
     display_text: String,
     system_prompt: String,
@@ -53,6 +54,12 @@ struct Turn {
     tools: Vec<ToolSpec>,
     #[serde(default)]
     resume_without_input: bool,
+    #[serde(default = "fixture_key")]
+    api_key: String,
+}
+
+fn fixture_key() -> String {
+    "fixture".into()
 }
 
 #[derive(Clone, Deserialize)]
@@ -236,7 +243,11 @@ impl Turn {
         catalog.register_endpoint(Endpoint {
             id: endpoint.clone(),
             base_url: url,
-            auth: Auth::bearer("fixture"),
+            auth: Auth::bearer(if self.api_key.is_empty() {
+                "fixture"
+            } else {
+                &self.api_key
+            }),
             default_headers: Default::default(),
             transport: EndpointTransport::Http,
             runtime: RequestRuntime {

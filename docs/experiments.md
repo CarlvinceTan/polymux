@@ -106,8 +106,16 @@ tools without an explicit schema and keeps unknown effects unsafe to replay.
 `TestOctetPersistedToolHead` stops a turn after its tool result, then opens a
 new worker on the same JSONL head and continues without appending a user
 message. The resumed model request carries the original tool result; the tool
-does not run again. This is the worker-level shape `TestX2PersistedToolResult`
-needs, but the real server path and a process kill are still unverified.
+does not run again.
+
+`TestX2Octet` runs the real server and its eval harness on the Rust worker. It
+records one `side_effect`, holds the next model call, restarts the server, and
+resumes from the saved tool result. The tool runs once, the resumed request
+carries `effect-ok`, and exactly one assistant reply completes. The adapter is
+test-only (`apps/server/evals/octet_fixture_test.go`); `resumeReady` recognizes
+an `octet:` JSONL path only for this experimental backend. A hard process kill,
+the actual desktop/server binary, and every other eval remain unverified on
+Rust.
 
 Before switching any defaults, the replacement must also preserve existing
 history, steering and cancellation, approvals and effect replay, MCP/codemode,
