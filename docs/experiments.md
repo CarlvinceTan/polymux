@@ -19,33 +19,43 @@ The existing Polymux build is the reference. A replacement must preserve
 public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
+| Slice | Required comparison |
+| --- | --- |
+| Runtime and providers | Scripted provider requests, stream and usage, durable tools, crash recovery, steering, fallback and compaction. |
+| Server, CLI and shared libraries | Real routes, including events, speech and maintenance; persisted SQLite, settings, keys and attachments; move, merge and rollback over populated data. |
+| Plugins | Same packaged executable protocol, authorization, stored formats and install/restart/uninstall behavior. |
+| macOS and iOS clients | Same screens, interactions, offline state and native integrations. Keep platform APIs behind narrow adapters while porting shared behavior. |
+| Site and distribution | Same pages, installer and update endpoints, signed artifacts and existing upgrade paths. |
+
 ### Octet runtime
 
-The [runtime fixture](../packages/runtime/octet_parity_test.go) compares Octet
-native-host 0.10.7 with the PiG 0.7.0 library Polymux embeds. Both get the same
-scripted, loopback-only provider. Octet uses a fresh home, no tools or workspace
-context, and can reach only the fixture's port. Use a trusted binary: the
-process has a network sandbox, not a filesystem sandbox.
+The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its
+explicit Polymux profile preserves ordered text parts and PiG's OpenAI Chat
+request settings. The [fixture](../packages/runtime/octet_parity_test.go)
+compares it with the PiG 0.7.0 library Polymux embeds, using the same scripted
+provider. The worker uses a fresh home, no tools or workspace context, and
+can reach only the fixture's port. Use a trusted binary: the test process has
+a network sandbox, not a filesystem sandbox.
 
-On macOS, use `octet-host` from the [v0.10.7 release](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
+On macOS, build in a private scratch directory and run the qualification:
 
 ```sh
-export POLYMUX_OCTET_HOST=/absolute/path/to/octet-host
-cd packages/runtime
-GOWORK=off go test -count=1 -run '^TestOctet(TextSession|Abort|RejectsUnsupported)$'
-GOWORK=off go test -count=1 -run '^TestOctetExactRequests$'
+build=$(mktemp -d) &&
+worker=$(sh apps/rust/runtime/build.sh "$build") &&
+(cd packages/runtime && POLYMUX_OCTET_HOST="$worker" GOWORK=off go test -count=1 -run '^TestOctet')
 ```
 
-The first command checks final text, per-turn tokens, reopening a completed
+The suite checks final text, per-turn tokens, reopening a completed
 conversation, live Octet text before settlement, and aborting a held stream.
 The fixture refuses PiG conversation IDs, ephemeral definitions and empty
 input rather than silently changing their behavior.
 
-The second command is the request-parity gate and **fails on stock Octet**,
-even after matching the system prompt. It compares the entire provider JSON
-body (ignoring only the generated UTC clock). Octet joins plain user parts
-into one string, adds `max_completion_tokens`, and omits PiG's `store: false`.
-Treat those as behavior differences, not fields to ignore.
+`TestOctetExactRequests` compares the entire provider JSON body apart from
+the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
+at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
+it joins plain user parts, adds `max_completion_tokens`, and omits
+`store: false`. The Rust worker refuses hard ceilings rather than relying on
+a provider limit it does not send.
 
 The earlier `c2ce97a` Octet socket prototype on `cvmac` reduced streaming
 footprint at 50 sessions (49.2 vs 61.8 MiB) and increased full-turn CPU (2.09 vs
@@ -54,9 +64,9 @@ session per connection with a fixed workspace and no extensions. The follow-up
 32 ms batching cut bytes but raised combined CPU, so neither socket nor
 batching is part of this fixture. No Polymux speedup is established.
 
-The next gate is exact model requests through a Rust embedding and the real
-server's `TestX2PersistedToolResult` eval: one Go-hosted tool call, one effect,
-one reply after a controlled restart. Test a process kill separately. Before
+The next runtime gate is the real server's `TestX2PersistedToolResult` eval:
+one Go-hosted tool call, one effect, one reply after a controlled restart.
+Test a process kill separately. Before
 switching any defaults, the replacement must also preserve existing history,
 steering and cancellation, approvals and effect replay, MCP/codemode,
 provider routing and fallback, and compaction. Measure [performance](benchmarks.md)

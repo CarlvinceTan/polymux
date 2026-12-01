@@ -1,0 +1,334 @@
+use std::fs;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
+use octet_agent::{
+    Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, ExtensionHost, FinishReason,
+    InputPart, OutputChannel, SandboxConfig, Session, UserInput,
+};
+use octet_ai::{
+    Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
+    Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
+    ReasoningConfig, ReasoningMode, RequestRuntime,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use url::{Host, Url};
+
+const FRAME_LIMIT: usize = 1 << 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    protocol_version: u32,
+    command: String,
+    request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Turn {
+    protocol_version: u32,
+    command: String,
+    request_id: String,
+    run_id: String,
+    session_id: String,
+    dir: PathBuf,
+    resume: bool,
+    model: String,
+    base_url: Url,
+    context_window_tokens: u64,
+    input_parts: Vec<String>,
+    display_text: String,
+    system_prompt: String,
+}
+
+fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
+    let mut line = Vec::new();
+    input
+        .take(FRAME_LIMIT as u64)
+        .read_until(b'\n', &mut line)?;
+    ensure!(line.last() == Some(&b'\n'), "missing or oversized frame");
+    Ok(serde_json::from_slice(&line)?)
+}
+
+fn write(frame: &Value) -> Result<()> {
+    let encoded = serde_json::to_vec(frame)?;
+    ensure!(encoded.len() < FRAME_LIMIT, "outbound frame too large");
+    let mut out = io::stdout().lock();
+    out.write_all(&encoded)?;
+    out.write_all(b"\n")?;
+    out.flush()?;
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+impl Turn {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.protocol_version == 1 && self.command == "run",
+            "invalid run"
+        );
+        ensure!(
+            [&self.request_id, &self.run_id, &self.session_id]
+                .into_iter()
+                .all(|id| valid_id(id)),
+            "invalid run identity"
+        );
+        ensure!(self.input_parts.len() >= 2, "text parts are required");
+        ensure!(
+            self.input_parts.iter().all(|part| !part.is_empty()),
+            "empty text part"
+        );
+        ensure!(
+            self.context_window_tokens > 0 && !self.model.is_empty(),
+            "invalid model limits"
+        );
+        ensure!(
+            self.base_url.scheme() == "http"
+                && match self.base_url.host() {
+                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                    _ => false,
+                }
+                && self.base_url.port().is_some()
+                && self.base_url.username().is_empty()
+                && self.base_url.password().is_none()
+                && self.base_url.query().is_none()
+                && self.base_url.fragment().is_none(),
+            "only a literal loopback HTTP fixture is supported"
+        );
+        Ok(())
+    }
+
+    fn model(&self) -> Result<Model> {
+        let mut catalog = ModelCatalog::default();
+        let endpoint = EndpointId("polymux-fixture".into());
+        let model = ModelId(self.model.clone());
+        let url = Url::parse(&format!(
+            "{}/",
+            self.base_url.as_str().trim_end_matches('/')
+        ))?;
+        catalog.register_endpoint(Endpoint {
+            id: endpoint.clone(),
+            base_url: url,
+            auth: Auth::bearer("fixture"),
+            default_headers: Default::default(),
+            transport: EndpointTransport::Http,
+            runtime: RequestRuntime {
+                openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
+                ..Default::default()
+            },
+            timeout: Duration::from_secs(30),
+        })?;
+        catalog.register_model(ModelSpec {
+            id: model.clone(),
+            endpoint,
+            api_name: self.model.clone(),
+            display_name: None,
+            protocol: Protocol::OpenAiChat,
+            capabilities: Capabilities {
+                responses_features: Default::default(),
+                input_modalities: ModalitySet::none(),
+                output_modalities: ModalitySet::none(),
+                tools: false,
+                parallel_tool_calls: false,
+                reasoning: None,
+                responses_lite: false,
+                agent_delegation: None,
+                structured_output: false,
+                deferred_tool_loading: false,
+            },
+            limits: ModelLimits {
+                context_window: self.context_window_tokens,
+                max_output_tokens: 16384.min(self.context_window_tokens),
+            },
+            context_window_options: None,
+            pricing: None,
+            cache: Default::default(),
+            preset: Default::default(),
+        })?;
+        Ok(catalog.resolve(&model)?)
+    }
+}
+
+struct Events<'a> {
+    turn: &'a Turn,
+    seq: usize,
+}
+
+impl Events<'_> {
+    fn emit(&mut self, kind: &str, data: Value) -> Result<()> {
+        self.seq += 1;
+        write(&json!({
+            "protocol_version": 1,
+            "request_id": self.turn.request_id,
+            "run_id": self.turn.run_id,
+            "session_id": self.turn.session_id,
+            "seq": self.seq,
+            "type": kind,
+            "data": data,
+        }))
+    }
+}
+
+fn open_session(path: &Path, resume: bool) -> Result<Session> {
+    if !resume {
+        return Ok(Session::create(path)?);
+    }
+    let file = octet_agent::secure_fs::open_regular_file_for_append(path)?;
+    Ok(Session::open_with_file(path, file)?)
+}
+
+async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
+    turn.validate()?;
+    let dir = fs::canonicalize(&turn.dir)?;
+    ensure!(dir == std::env::current_dir()?, "invalid fixture directory");
+    let path = dir.join(format!("{}.jsonl", turn.session_id));
+    let mut agent = Agent::new(AgentConfig {
+        client: octet_ai::AiClient::new(),
+        model: turn.model()?,
+        session: open_session(&path, turn.resume)?,
+        system: turn.system_prompt.clone(),
+        sandbox: SandboxConfig::new(dir),
+        effect_broker: EffectBroker::default(),
+        extensions: ExtensionHost::new(),
+        max_turns: None,
+        reasoning: ReasoningConfig::Off,
+        reasoning_mode: ReasoningMode::Standard,
+        cache_retention: CacheRetention::None,
+        session_id: None,
+    })?;
+    agent.set_cache_warming_mode(CacheWarmMode::Off)?;
+    agent.set_max_network_wait(Some(Duration::ZERO));
+    agent.set_prompt_display_text(Some(turn.display_text.clone()));
+    let input = UserInput::from(
+        turn.input_parts
+            .iter()
+            .cloned()
+            .map(InputPart::Text)
+            .collect::<Vec<_>>(),
+    );
+
+    events.emit("accepted", json!({"registered_tools": []}))?;
+    let mut active = agent.prompt(input).await?;
+    let mut output = String::new();
+    while let Some(event) = active.next().await {
+        match event {
+            AgentEvent::OutputDelta { channel, text } => {
+                let channel = match channel {
+                    OutputChannel::Text => "text",
+                    OutputChannel::Reasoning => "reasoning",
+                };
+                events.emit("model_delta", json!({"channel": channel, "text": text}))?;
+            }
+            AgentEvent::TurnFinished { message, usage, .. } => {
+                output = message
+                    .content
+                    .into_iter()
+                    .filter_map(|part| match part {
+                        octet_ai::AssistantPart::Text(text) => Some(text),
+                        _ => None,
+                    })
+                    .collect();
+                events.emit("model_step", json!({"run_usage": usage}))?;
+            }
+            AgentEvent::RunFinished { reason, .. } => {
+                ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
+                return events.emit(
+                    "final_result",
+                    json!({"status": "completed", "output": output, "sessionFile": path}),
+                );
+            }
+            _ => {}
+        }
+    }
+    anyhow::bail!("run ended without a settlement")
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let (hello, turn) = {
+        let mut input = io::stdin().lock();
+        let hello: Hello = read(&mut input).context("handshake")?;
+        ensure!(
+            hello.protocol_version == 1 && hello.command == "hello" && valid_id(&hello.request_id),
+            "invalid handshake"
+        );
+        write(&json!({
+            "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
+            "data": {"sdk_version": "0.10.7", "features": {
+                "streaming": true, "inline_models": true, "persistent_sessions": true,
+                "prompt_display_text": true, "polymux_wire": true
+            }}
+        }))?;
+        let turn = read::<Turn>(&mut input).context("run request")?;
+        (hello, turn)
+    };
+    ensure!(hello.request_id != turn.request_id, "duplicate request ID");
+    let mut events = Events {
+        turn: &turn,
+        seq: 0,
+    };
+    if let Err(error) = run(&turn, &mut events).await {
+        events.emit(
+            "final_result",
+            json!({"status": "error", "error": error.to_string()}),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn() -> Value {
+        json!({
+            "protocol_version": 1, "command": "run", "request_id": "run", "run_id": "run",
+            "session_id": "session-1", "dir": "/fixture", "resume": false, "model": "fixture",
+            "base_url": "http://127.0.0.1:1234/v1", "context_window_tokens": 32768,
+            "input_parts": ["clock", "message"], "display_text": "message", "system_prompt": "system"
+        })
+    }
+
+    #[test]
+    fn only_polymux_profile_omits_the_wire_cap() -> Result<()> {
+        let request: Turn = serde_json::from_value(turn())?;
+        let mut model = request.model()?;
+        assert_eq!(
+            octet_ai::effective_output_token_cap(&model, Some(4000)),
+            None
+        );
+        std::sync::Arc::make_mut(&mut model.endpoint)
+            .runtime
+            .openai_chat_profile = OpenAiChatRuntimeProfile::Default;
+        assert_eq!(
+            octet_ai::effective_output_token_cap(&model, Some(4000)),
+            Some(4000)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_hard_budgets_and_nonfixture_routes() -> Result<()> {
+        for name in ["max_output_tokens", "max_cost_microdollars"] {
+            let mut request = turn();
+            request[name] = json!(1000);
+            assert!(serde_json::from_value::<Turn>(request).is_err(), "{name}");
+        }
+        let mut request = turn();
+        request["base_url"] = json!("http://example.test:1234/v1");
+        assert!(serde_json::from_value::<Turn>(request)?.validate().is_err());
+        Ok(())
+    }
+}

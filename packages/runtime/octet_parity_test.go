@@ -43,7 +43,7 @@ func octetBinary(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" {
-		t.Skip("set POLYMUX_OCTET_HOST to the Octet v0.10.7 octet-host binary")
+		t.Skip("set POLYMUX_OCTET_HOST to polymux-runtime or Octet v0.10.7 octet-host")
 	}
 	if !filepath.IsAbs(binary) {
 		t.Fatal("POLYMUX_OCTET_HOST must be an absolute path")
@@ -132,12 +132,17 @@ func textExchange(t *testing.T, binary string) []modelRequest {
 	defer provider.Close()
 
 	path := ""
-	for i, text := range []string{"Hello.\n\nKeep this newline.", "Continue from that."} {
+	turns := [][]string{{"Hello.\n\nKeep this newline.", "Separate block.\nStill the same block."}, {"Continue from that."}}
+	for i, parts := range turns {
 		session, closeRun := openTextRun(t, dir, provider.URL+"/v1", binary, path)
 		var once sync.Once
 		var streamed strings.Builder
 		var mu sync.Mutex
-		result, err := session.Send(ctx, turn(text), func(d Delta) error {
+		input := turn(parts[0])
+		for _, part := range parts[1:] {
+			input.Parts = append(input.Parts, Part{Kind: "text", Text: new(part)})
+		}
+		result, err := session.Send(ctx, input, func(d Delta) error {
 			mu.Lock()
 			defer mu.Unlock()
 			streamed.WriteString(d.Text)

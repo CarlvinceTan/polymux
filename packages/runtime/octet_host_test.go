@@ -117,9 +117,15 @@ func readOctetFrame(stdout *bufio.Scanner, request string, seq int) (octetFrame,
 }
 
 func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) error) (Result, error) {
-	if message.Reply != nil || len(message.Parts) != 1 || message.Parts[0].Text == nil ||
-		*message.Parts[0].Text == "" || message.Parts[0].Attachment != nil {
-		return Result{}, errors.New("Octet fixture requires one nonempty unquoted text part")
+	if message.Reply != nil || len(message.Parts) == 0 {
+		return Result{}, errors.New("Octet fixture requires nonempty unquoted text")
+	}
+	texts := make([]string, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		if part.Text == nil || *part.Text == "" || part.Attachment != nil {
+			return Result{}, errors.New("Octet fixture requires nonempty text parts")
+		}
+		texts = append(texts, *part.Text)
 	}
 	s.mu.Lock()
 	if s.closed || s.cancel != nil {
@@ -187,6 +193,7 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 			Inline      bool `json:"inline_models"`
 			Persist     bool `json:"persistent_sessions"`
 			DisplayText bool `json:"prompt_display_text"`
+			PolymuxWire bool `json:"polymux_wire"`
 		} `json:"features"`
 	}
 	if err := json.Unmarshal(hello.Data, &capabilities); err != nil {
@@ -197,20 +204,28 @@ func (s *octetText) Send(ctx context.Context, message Message, emit func(Delta) 
 		return Result{}, errors.New("expected Octet native host 0.10.7 with streaming, inline models and persistence")
 	}
 
-	text := *message.Parts[0].Text
+	text := strings.Join(texts, "\n")
 	now := time.Now().UTC()
-	prompt := fmt.Sprintf("Current UTC time: %s (%s)\n%s", now.Format(time.RFC3339), now.Weekday(), text)
+	clock := fmt.Sprintf("Current UTC time: %s (%s)", now.Format(time.RFC3339), now.Weekday())
 	const run = "text"
 	request := map[string]any{
 		"protocol_version": 1, "request_id": run, "command": "run", "run_id": run,
 		"session_id": s.id, "workspace": s.dir, "session_dir": s.dir,
 		"model": s.model, "provider": "local", "base_url": s.endpoint, "api_key": "fixture",
 		"provider_mode": "openai-compatible", "context_window_tokens": DefaultWindow,
-		"prompt": prompt, "prompt_display_text": text, "system_prompt": s.prompt,
+		"prompt": clock + "\n" + text, "prompt_display_text": text, "system_prompt": s.prompt,
 		"tools": []string{}, "context_files": false, "allow_file_mutation": false, "offline": true,
 	}
 	if resume {
 		request["resume_session"] = filepath.Join(s.dir, s.id+".jsonl")
+	}
+	if capabilities.Features.PolymuxWire {
+		request = map[string]any{
+			"protocol_version": 1, "request_id": run, "command": "run", "run_id": run,
+			"session_id": s.id, "dir": s.dir, "resume": resume, "model": s.model,
+			"base_url": s.endpoint, "context_window_tokens": DefaultWindow,
+			"input_parts": append([]string{clock}, texts...), "display_text": text, "system_prompt": s.prompt,
+		}
 	}
 	if err := encoder.Encode(request); err != nil {
 		return Result{}, err
