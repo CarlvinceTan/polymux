@@ -179,6 +179,11 @@ For run-linked cards, the probe checks rejection of late streaming writes,
 notice filtering for completed cards, and unchanged run rows. Updating run
 state and serving attachments over HTTP are separate.
 
+The run-read probe compares a run by ID, active-plus-latest runs per thread,
+and the runs referenced by a page of messages. It checks ordered lists,
+tool output on full reads, and failures for malformed rows or missing links.
+It does not exercise run transitions or recovery.
+
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
 Go's rejection of a source-only project's membership when its project is not
@@ -196,6 +201,8 @@ POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachme
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustAttachmentParity$'
 POLYMUX_RUST_DB_PUBLICATION="$PWD/apps/rust/store/target/debug/examples/publication_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(RunLinked)?PublicationParity$'
+POLYMUX_RUST_DB_RUN_READS="$PWD/apps/rust/store/target/debug/examples/run_reads_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustRunReadParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

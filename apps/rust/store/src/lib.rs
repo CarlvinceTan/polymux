@@ -8,6 +8,7 @@ mod journal;
 mod merge;
 mod migrate;
 mod repair;
+mod runs;
 mod secrets;
 mod transcripts;
 mod vector;
@@ -20,12 +21,14 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
+pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
 pub use transcripts::Cleanup;
 
 use rusqlite::{Connection, OpenFlags, params};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
@@ -99,6 +102,15 @@ impl Store {
         before: i64,
         limit: i64,
     ) -> Result<Vec<Value>, Box<dyn Error>> {
+        Ok(self.message_page(thread, before, limit)?)
+    }
+
+    fn message_page<T: DeserializeOwned>(
+        &self,
+        thread: &str,
+        before: i64,
+        limit: i64,
+    ) -> Result<Vec<T>, JournalError> {
         let before = if before <= 0 { 1 << 62 } else { before };
         let mut query = self.0.prepare(
             "SELECT data FROM (
@@ -110,7 +122,8 @@ impl Store {
         let rows = query.query_map(params![thread, before, limit], |row| {
             row.get::<_, String>(0)
         })?;
-        rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+        rows.map(|data| serde_json::from_str(&data?).map_err(JournalError::Decode))
+            .collect()
     }
 
     pub fn indexed_ids(&self, term: &str) -> rusqlite::Result<Vec<String>> {
