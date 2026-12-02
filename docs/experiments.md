@@ -119,6 +119,22 @@ yet. The catalogue uses recorded PiG metadata; live provider discovery,
 OAuth login and refresh, and macOS Keychain migration are not covered.
 Credential decode error wording is not compared.
 
+### SQLite
+
+[`apps/rust/store`](../apps/rust/store/) opens a Go-written `polymux.db`
+read-only. The live fixture comparison checks schema version, group history,
+cursor and limit behavior, silent-message filtering, and a lookup in the
+prebuilt FTS index. It also checks that the main database file is unchanged.
+This covers canonical Go-written rows after Go closes the database; it does
+not cover noncanonical rows, concurrent WAL access, indexing or search APIs,
+schema migrations, writes, or `durable.db`.
+
+```sh
+cargo build --manifest-path apps/rust/store/Cargo.toml --locked --example read_fixture
+POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
+  go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRustDBReadParity$'
+```
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its

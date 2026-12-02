@@ -1,0 +1,49 @@
+//! Read paths for the server's `polymux.db` format.
+
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::Value;
+use std::error::Error;
+use std::path::Path;
+use std::time::Duration;
+
+pub struct Store(Connection);
+
+impl Store {
+    pub fn open_read_only(file: &Path) -> rusqlite::Result<Self> {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self(db))
+    }
+
+    pub fn version(&self) -> rusqlite::Result<i64> {
+        self.0
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+    }
+
+    pub fn messages(
+        &self,
+        thread: &str,
+        before: i64,
+        limit: i64,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
+        let before = if before <= 0 { 1 << 62 } else { before };
+        let mut query = self.0.prepare(
+            "SELECT data FROM (
+                SELECT data, seq FROM messages
+                WHERE thread_id = ? AND status != 'silent' AND seq < ?
+                ORDER BY seq DESC LIMIT ?
+            ) ORDER BY seq",
+        )?;
+        let rows = query.query_map(params![thread, before, limit], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+    }
+
+    pub fn indexed_ids(&self, term: &str) -> rusqlite::Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT message_id FROM messages_fts WHERE messages_fts MATCH ? ORDER BY message_id",
+        )?;
+        query.query_map([term], |row| row.get(0))?.collect()
+    }
+}
