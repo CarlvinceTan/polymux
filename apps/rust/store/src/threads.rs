@@ -1,4 +1,5 @@
 use crate::{JournalError, Message, Run, Store};
+use rusqlite::Row;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -41,11 +42,52 @@ struct TaskInfo {
     workers: i64,
 }
 
+const THREAD_COLUMNS: &str = "t.id,t.agent_id,t.last_read_seq,t.last_seq,
+ COALESCE(NULLIF(t.title,''),json_extract(a.data,'$.name')),
+ (SELECT json_group_array(agent_id) FROM (SELECT agent_id FROM thread_members WHERE thread_id=t.id ORDER BY position)),
+ t.pinned,t.pin_order,t.section_id,t.section_order";
+
+fn scan_thread(row: &Row<'_>) -> Result<Thread, JournalError> {
+    let members: String = row.get(5)?;
+    Ok(Thread {
+        runs: Vec::new(),
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        last_read_seq: row.get(2)?,
+        last_seq: row.get(3)?,
+        unread_count: 0,
+        last_message: None,
+        title: row.get(4)?,
+        agent_ids: serde_json::from_str(&members).map_err(JournalError::Decode)?,
+        pinned: row.get(6)?,
+        pin_order: row.get(7)?,
+        task: None,
+        section_id: row.get(8)?,
+        section_order: row.get(9)?,
+    })
+}
+
 impl Store {
+    pub fn thread(&self, id: &str) -> Result<Option<Thread>, JournalError> {
+        let mut thread = {
+            let mut query = self.0.prepare_cached(&format!(
+                "SELECT {THREAD_COLUMNS} FROM threads t JOIN agents a ON a.id=t.agent_id WHERE t.id=?"
+            ))?;
+            let mut rows = query.query([id])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            scan_thread(row)?
+        };
+        thread.runs = self.runs(id)?;
+        thread.task = self.task_infos(id)?.remove(id);
+        Ok(Some(thread))
+    }
+
     pub fn chats(&self) -> Result<Vec<Thread>, JournalError> {
         let mut threads = self.chat_rows()?;
         let mut runs = self.thread_runs("")?;
-        let mut tasks = self.task_infos()?;
+        let mut tasks = self.task_infos("")?;
         let cutoff = OffsetDateTime::now_utc() - Duration::hours(72);
         threads.retain_mut(|thread| {
             thread.runs = runs.remove(&thread.id).unwrap_or_default();
@@ -61,59 +103,43 @@ impl Store {
     }
 
     fn chat_rows(&self) -> Result<Vec<Thread>, JournalError> {
-        let mut query = self.0.prepare(
-            "SELECT t.id,t.agent_id,t.last_read_seq,t.last_seq,
+        let mut query = self.0.prepare(&format!(
+            "SELECT {THREAD_COLUMNS},
              (SELECT count(*) FROM messages m WHERE m.thread_id=t.id AND m.status!='silent' AND m.role='assistant' AND m.seq>t.last_read_seq)
              + (SELECT count(*) FROM events e WHERE e.thread_id=t.id AND e.seq>t.last_read_seq
                 AND json_extract(e.data,'$.type')='activity'
                 AND json_extract(e.data,'$.payload.kind') IN ('agent.messaged','subagent.finished')),
-             (SELECT data FROM messages m WHERE m.thread_id=t.id AND m.status!='silent' ORDER BY seq DESC LIMIT 1),
-             COALESCE(NULLIF(t.title,''),json_extract(a.data,'$.name')),
-             (SELECT json_group_array(agent_id) FROM (SELECT agent_id FROM thread_members WHERE thread_id=t.id ORDER BY position)),
-             t.pinned,t.pin_order,t.section_id,t.section_order
+             (SELECT data FROM messages m WHERE m.thread_id=t.id AND m.status!='silent' ORDER BY seq DESC LIMIT 1)
              FROM threads t JOIN agents a ON a.id=t.agent_id
              ORDER BY t.pinned DESC,t.pin_order,CASE t.id WHEN 'assistant' THEN 0 ELSE 1 END,t.id",
-        )?;
+        ))?;
         let mut rows = query.query([])?;
         let mut threads = Vec::new();
         while let Some(row) = rows.next()? {
-            let last: Option<String> = row.get(5)?;
-            let members: String = row.get(7)?;
-            threads.push(Thread {
-                runs: Vec::new(),
-                id: row.get(0)?,
-                agent_id: row.get(1)?,
-                last_read_seq: row.get(2)?,
-                last_seq: row.get(3)?,
-                unread_count: row.get(4)?,
-                last_message: last
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(JournalError::Decode)?,
-                title: row.get(6)?,
-                agent_ids: serde_json::from_str(&members).map_err(JournalError::Decode)?,
-                pinned: row.get(8)?,
-                pin_order: row.get(9)?,
-                task: None,
-                section_id: row.get(10)?,
-                section_order: row.get(11)?,
-            });
+            let mut thread = scan_thread(row)?;
+            thread.unread_count = row.get(10)?;
+            let last: Option<String> = row.get(11)?;
+            thread.last_message = last
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(JournalError::Decode)?;
+            threads.push(thread);
         }
         Ok(threads)
     }
 
-    fn task_infos(&self) -> Result<BTreeMap<String, TaskInfo>, JournalError> {
+    fn task_infos(&self, id: &str) -> Result<BTreeMap<String, TaskInfo>, JournalError> {
         let mut query = self.0.prepare(
             "SELECT k.thread_id,k.description,k.status,k.pinned_at,k.updated_at,COALESCE(w.count,0)
              FROM task_threads k LEFT JOIN (
                SELECT p.thread_id,count(*) count FROM runs c JOIN runs p ON p.id=json_extract(c.data,'$.parentRunID')
                WHERE c.status IN('queued','running','waiting_peer','resuming')
                  AND json_extract(c.data,'$.trigger')='child' GROUP BY p.thread_id
-             ) w ON w.thread_id=k.thread_id",
+             ) w ON w.thread_id=k.thread_id WHERE ?1='' OR k.thread_id=?1",
         )?;
         Ok(query
-            .query_map([], |row| {
+            .query_map([id], |row| {
                 Ok((
                     row.get(0)?,
                     TaskInfo {

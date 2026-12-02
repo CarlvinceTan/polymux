@@ -43,7 +43,9 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var referenceAgents, referenceThreads, referenceSidebar any
+	var referenceAgents, referenceThreads, referenceSidebar, referenceReplay, referenceRead any
+	replayPath := "/threads/" + agentID + "/events"
+	readPath := "/threads/" + agentID + "/read"
 	for i, runtime := range []string{"go", "rust"} {
 		if !t.Run(runtime, func(t *testing.T) {
 			dir, db, def := reactionDB(t)
@@ -76,6 +78,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			}
 			seedAppThreads(t, db)
 			seedAppSidebar(t, db, other.ID)
+			assertServerRead(t, filepath.Join(dir, "db"), agentID, 0)
 			var base string
 			var stop func()
 			if i == 0 {
@@ -97,7 +100,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			cmd.Env = append(os.Environ(), "POLYMUX_E2E_PREBUILT=1", "POLYMUX_E2E_APP="+app)
 			cmd.Stderr = os.Stderr
 			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-			cmd.WaitDelay = 10 * time.Second
+			cmd.WaitDelay = 20 * time.Second
 			output, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -107,13 +110,15 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			}
 			exited := make(chan error, 1)
 			client := make(chan string, 1)
+			var instance string
 			go func() {
 				lines := bufio.NewScanner(output)
 				for lines.Scan() {
 					line := lines.Text()
 					fmt.Fprintln(os.Stdout, line)
 					if data, ok := strings.CutPrefix(line, "  data:   "); ok {
-						client <- filepath.Join(filepath.Dir(data), "client")
+						instance = filepath.Dir(data)
+						client <- filepath.Join(instance, "client")
 					}
 				}
 				exited <- cmd.Wait()
@@ -121,24 +126,43 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			}()
 			defer func() {
 				cancel()
-				<-exited
+				if err := <-exited; err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("packaged app launcher cleanup: %v", err)
+				}
+				if instance != "" {
+					if _, err := os.Stat(instance); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("disposable app instance was not removed: %s (%v)", instance, err)
+					}
+				}
 			}()
-			var agents, threads, sidebar *appRequest
-			for agents == nil || threads == nil || sidebar == nil {
+			var agents, threads, sidebar, replay, read *appRequest
+			for agents == nil || threads == nil || sidebar == nil || replay == nil || read == nil {
 				select {
 				case row := <-traffic:
 					switch row.path {
 					case "/agents":
-						agents = &row
+						if agents == nil {
+							agents = &row
+						}
 					case "/threads":
-						threads = &row
+						if threads == nil {
+							threads = &row
+						}
 					case "/sidebar":
 						sidebar = &row
+					case replayPath:
+						if row.after == "0" {
+							replay = &row
+						}
+					case readPath:
+						if row.readSeq == 1 {
+							read = &row
+						}
 					}
 				case err := <-exited:
 					t.Fatalf("packaged app launcher stopped before startup traffic: %v", err)
 				case <-ctx.Done():
-					t.Fatalf("packaged app did not request startup routes: agents=%v threads=%v sidebar=%v", agents != nil, threads != nil, sidebar != nil)
+					t.Fatalf("packaged app did not request startup routes: agents=%v threads=%v sidebar=%v replay=%v read=%v", agents != nil, threads != nil, sidebar != nil, replay != nil, read != nil)
 				}
 			}
 			t.Logf("packaged app startup: GET /agents %d, GET /threads %d, GET /sidebar %d", agents.status, threads.status, sidebar.status)
@@ -190,15 +214,112 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			} else if !reflect.DeepEqual(referenceSidebar, wire) {
 				t.Fatalf("the packaged app received different sidebar snapshots:\nGo   %v\nRust %v", referenceSidebar, wire)
 			}
+			var events []contract.Event
+			err = json.Unmarshal(replay.body, &events)
+			if replay.status != http.StatusOK || err != nil || len(events) != 1 ||
+				events[0].Type != contract.EventTypeMessageDone || events[0].Message == nil ||
+				events[0].Message.ID != "saved-reply" || events[0].Seq != 1 {
+				t.Fatalf("packaged app received incompatible chat replay: %d, %s (%v)", replay.status, replay.body, err)
+			}
+			if err := json.Unmarshal(replay.body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				referenceReplay = wire
+			} else if !reflect.DeepEqual(referenceReplay, wire) {
+				t.Fatalf("the packaged app received different chat replay:\nGo   %v\nRust %v", referenceReplay, wire)
+			}
+			var ack contract.Thread
+			err = json.Unmarshal(read.body, &ack)
+			if read.status != http.StatusOK || err != nil || ack.ID != agentID || ack.LastReadSeq != 1 ||
+				ack.LastSeq != 1 || ack.UnreadCount != 0 || ack.LastMessage != nil {
+				t.Fatalf("packaged app received incompatible read acknowledgement: %d, %s (%v)", read.status, read.body, err)
+			}
+			if err := json.Unmarshal(read.body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				referenceRead = wire
+			} else if !reflect.DeepEqual(referenceRead, wire) {
+				t.Fatalf("the packaged app received different read acknowledgements:\nGo   %v\nRust %v", referenceRead, wire)
+			}
+			assertServerRead(t, filepath.Join(dir, "db"), agentID, 1)
+			t.Log("packaged app acknowledged chat cursor 1")
 			select {
 			case dir := <-client:
 				assertAppCache(t, ctx, dir, chats, layout)
 			case <-ctx.Done():
 				t.Fatal("launcher did not report the disposable cache directory")
 			}
+			checkReadRequests(t, base, token, filepath.Join(dir, "db"))
 		}) {
 			return
 		}
+	}
+}
+
+func checkReadRequests(t *testing.T, base, token, db string) {
+	t.Helper()
+	client := &http.Client{Timeout: 3 * time.Second}
+	const hidden = "hidden-old"
+	for _, row := range []struct {
+		thread, request, code, message string
+		status                         int
+		read                           int64
+	}{
+		{hidden, `{"seq":-1}`, "cursor", "Invalid read cursor.", 400, 0},
+		{hidden, `{"seq":1.0}`, "invalid_request", "Invalid JSON request.", 400, 0},
+		{hidden, `{"seq":9223372036854775808}`, "invalid_request", "Invalid JSON request.", 400, 0},
+		{hidden, `{"seq":4,"extra":1}`, "invalid_request", "Invalid JSON request.", 400, 0},
+		{hidden, `{"seq":4} {}`, "invalid_request", "Expected one JSON object.", 400, 0},
+		{"missing", `!`, "not_found", "Conversation not found.", 404, 0},
+		{hidden, `null`, "", "", 200, 0},
+		{hidden, `{"SEQ":-0,"ſEQ":3,"seq":null}`, "", "", 200, 3},
+		{hidden, `{"seq":9223372036854775807}`, "", "", 200, 5},
+		{hidden, `{"seq":1}`, "", "", 200, 5},
+		{hidden, `{"seq":5}`, "", "", 200, 5},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/threads/"+row.thread+"/read", strings.NewReader(row.request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Polymux-Client", "polymux-kit")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != row.status {
+			t.Fatalf("read %q returned HTTP %d %s (%v), want %d", row.request, resp.StatusCode, body, err, row.status)
+		}
+		if row.code != "" {
+			var got contract.Error
+			if err := json.Unmarshal(body, &got); err != nil || got.Code != row.code || got.Message != row.message {
+				t.Fatalf("read %q error response: %s (%v)", row.request, body, err)
+			}
+		} else {
+			var got contract.Thread
+			if err := json.Unmarshal(body, &got); err != nil || got.ID != hidden || got.LastReadSeq != row.read ||
+				got.LastSeq != 5 || got.Task == nil || got.Task.Status != "done" || got.Runs == nil {
+				t.Fatalf("read %q thread response: %s (%v)", row.request, body, err)
+			}
+		}
+		assertServerRead(t, db, hidden, row.read)
+	}
+}
+
+func assertServerRead(t *testing.T, file, thread string, want int64) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro"}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var read int64
+	if err := db.QueryRowContext(t.Context(), `SELECT last_read_seq FROM threads WHERE id=?`, thread).Scan(&read); err != nil || read != want {
+		t.Fatalf("server thread %q read cursor = %d, want %d (%v)", thread, read, want, err)
 	}
 }
 
@@ -220,12 +341,17 @@ func assertAppCache(t *testing.T, parent context.Context, dir string, want []con
 	var data []byte
 	var got []contract.Thread
 	var layout contract.SidebarSnapshot
+	var cursor int64
+	var message contract.Message
 	for {
 		err := cache.QueryRowContext(ctx, `SELECT json FROM metadata WHERE key='threads'`).Scan(&data)
 		if err == nil && json.Unmarshal(data, &got) == nil && len(got) == len(want) {
 			err = cache.QueryRowContext(ctx, `SELECT json FROM metadata WHERE key='sidebar'`).Scan(&data)
 			if err == nil && json.Unmarshal(data, &layout) == nil && reflect.DeepEqual(sidebar, layout) {
-				break
+				err = cache.QueryRowContext(ctx, `SELECT m.json,c.seq FROM messages m JOIN cursors c USING(thread_id) WHERE m.id='saved-reply'`).Scan(&data, &cursor)
+				if err == nil && json.Unmarshal(data, &message) == nil && cursor == 1 && reflect.DeepEqual(want[0].LastMessage, &message) {
+					break
+				}
 			}
 		}
 		select {
@@ -235,11 +361,12 @@ func assertAppCache(t *testing.T, parent context.Context, dir string, want []con
 		}
 	}
 	for i, thread := range got {
-		if thread.ID != want[i].ID || thread.LastSeq != want[i].LastSeq || thread.UnreadCount != want[i].UnreadCount {
+		if thread.ID != want[i].ID || thread.LastSeq != want[i].LastSeq ||
+			(i != 0 && thread.UnreadCount != want[i].UnreadCount) {
 			t.Fatalf("packaged app persisted incompatible thread at index %d: %+v", i, thread)
 		}
 	}
-	t.Logf("packaged app cached %d chats and sidebar cursor %d", len(got), layout.Cursor)
+	t.Logf("packaged app cached %d chats, sidebar cursor %d and replayed message %q at chat cursor %d", len(got), layout.Cursor, message.ID, cursor)
 }
 
 func seedAppSidebar(t *testing.T, db *store.Store, chat string) {
@@ -281,8 +408,13 @@ func seedAppThreads(t *testing.T, db *store.Store) {
 	text := "Saved reply"
 	message := contract.Message{ID: "saved-reply", ThreadID: agentID, Role: "assistant", Status: "done",
 		CreatedAt: old, Parts: []contract.Part{{Kind: "text", Text: &text}}}
-	if _, err := db.Append(ctx, contract.Event{ConversationID: agentID, Type: "message.done"}, &message); err != nil {
+	if _, err := db.Append(ctx, contract.Event{ConversationID: agentID, Type: "message.done", CreatedAt: old}, &message); err != nil {
 		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := db.Append(ctx, contract.Event{ConversationID: "hidden-old", Type: contract.EventTypeMessageRead, CreatedAt: old}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -290,8 +422,12 @@ type appRequest struct {
 	path         string
 	status       int
 	cacheControl string
+	after        string
+	readSeq      int64
 	body         []byte
 }
+
+type appReadKey struct{}
 
 func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan appRequest) {
 	t.Helper()
@@ -304,11 +440,14 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 	traffic := make(chan appRequest, 16)
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		req := resp.Request
-		if req.Method != http.MethodGet || req.Header.Get("X-Polymux-Client") != "polymux-kit" {
+		if req.Header.Get("X-Polymux-Client") != "polymux-kit" {
 			return nil
 		}
 		path := req.URL.Path
-		if path != "/agents" && path != "/threads" && path != "/sidebar" {
+		switch {
+		case req.Method == http.MethodPost && path == "/threads/"+agentID+"/read":
+		case req.Method == http.MethodGet && (path == "/agents" || path == "/threads" || path == "/sidebar" || path == "/threads/"+agentID+"/events"):
+		default:
 			return nil
 		}
 		const limit = 1 << 20
@@ -321,12 +460,27 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 			return errors.New("startup fixture received an oversized response")
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
-		row := appRequest{path: path, status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control"), body: body}
+		readSeq, _ := req.Context().Value(appReadKey{}).(int64)
+		row := appRequest{path: path, status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control"), after: req.URL.Query().Get("after"), readSeq: readSeq, body: body}
 		select {
 		case traffic <- row:
 		default:
 		}
 		return nil
 	}
-	return httptest.NewServer(proxy), traffic
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/threads/"+agentID+"/read" {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, "could not record read request", http.StatusBadRequest)
+				return
+			}
+			var read contract.ReadRequest
+			_ = json.Unmarshal(body, &read)
+			r = r.WithContext(context.WithValue(r.Context(), appReadKey{}, read.Seq))
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		proxy.ServeHTTP(w, r)
+	})), traffic
 }

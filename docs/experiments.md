@@ -27,6 +27,12 @@ before it can take over. Port behavior first; compare performance separately.
 | macOS and iOS clients | Same screens, interactions, offline state and native integrations. Keep platform APIs behind narrow adapters while porting shared behavior. |
 | Site and distribution | Same pages, installer and update endpoints, signed artifacts and existing upgrade paths. |
 
+Before switching the default, run the signed candidate as the app's own
+server and as a standalone install. Verify fresh setup, configured-provider
+chat and crash recovery on populated Go data, then exercise drain, activation
+and rollback after Rust has written new state. An external Debug client
+against a fixture does not qualify any of those [activation gates](development.md#activation).
+
 ### Canvas plugin
 
 [`apps/rust/canvas`](../apps/rust/canvas/) is the native Rust Canvas service.
@@ -371,13 +377,17 @@ POLYMUX_SWIFT_PROBE="$scratch/debug/polymux-wire-probe" \
 The packaged macOS app probe launches disposable Debug `.app` copies via
 `scripts/run.sh --against`, with private credentials and caches. On equivalent
 Go-initialized stores, the app gets matching agent, chat and sidebar
-snapshots. It caches four chats and the custom section placement at sidebar
-cursor `42`. This does not cover fresh server provisioning, live sidebar
-updates, rendered UI or chat interactions.
+snapshots. It caches four chats and a custom placement at sidebar cursor
+`42`, replays a saved chat message and advances the server's read cursor
+from `0` to `1`. The read route comparison also checks invalid requests,
+clamping and repeated acknowledgements. This does not cover fresh server
+provisioning, live sidebar updates, rendered UI or sending from the app.
 
 ```sh
 scratch="$(mktemp -d)"
 scripts/check.sh macos "$scratch/Polymux.app"
+POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
+POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_PACKAGED_APP="$scratch/Polymux.app" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetPackagedApp$'
 ```

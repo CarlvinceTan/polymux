@@ -3,6 +3,7 @@ mod approval;
 mod auth;
 mod media;
 mod octet;
+mod read;
 mod tls;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -176,7 +177,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     } else if admit && admit::matches(&request) {
                         admit::post(state, &thread, request, device.as_deref()).await
                     } else {
-                        route(state, request)
+                        route(state, request).await
                     };
                     let reply = match (auth, device) {
                         (Some(auth), Some(device)) => auth.guard_stream(reply, device),
@@ -246,7 +247,7 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-fn route(state: State, req: Request<Incoming>) -> Response<Body> {
+async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     if matches!(req.uri().path(), "/agents" | "/threads" | "/sidebar") {
         if req.method() != Method::GET && req.method() != Method::HEAD {
             let mut reply = response(
@@ -301,7 +302,7 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         "",
         "threads",
         id,
-        action @ ("events" | "stream" | "tool-runs"),
+        action @ ("events" | "stream" | "tool-runs" | "read"),
     ] = parts.as_slice()
     else {
         return fail(
@@ -310,7 +311,7 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             "Conversation not found.",
         );
     };
-    if req.method() != Method::GET && req.method() != Method::HEAD {
+    if *action != "read" && req.method() != Method::GET && req.method() != Method::HEAD {
         let mut reply = response(
             StatusCode::METHOD_NOT_ALLOWED,
             "text/plain; charset=utf-8",
@@ -332,6 +333,9 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         );
     };
     let id = id.into_owned();
+    if *action == "read" {
+        return read::acknowledge(state, &id, req).await;
+    }
     match state.lock().unwrap().has_thread(&id) {
         Ok(true) => {}
         Ok(false) => {
