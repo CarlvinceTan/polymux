@@ -1,8 +1,44 @@
-use crate::{JournalError, Run, Store, sqlite};
+use crate::{ChatError, JournalError, Message, MessageEvent, Run, Store, journal, sqlite};
 use rusqlite::{Connection, OpenFlags};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Repairs streaming replies before recovering tasks and runs.
+    pub fn recover_replies(&mut self) -> Result<(), JournalError> {
+        let replies: Vec<Message> = recovery_rows(
+            &self.0,
+            "SELECT data FROM messages WHERE status='streaming'",
+        )?;
+        let resuming = self.resuming_runs()?;
+        for mut reply in replies {
+            if reply
+                .run_id
+                .as_ref()
+                .is_some_and(|id| resuming.contains(id))
+            {
+                continue;
+            }
+            reply.status = "error".to_owned();
+            let event = MessageEvent {
+                conversation_id: reply.thread_id.clone(),
+                kind: "message.error".to_owned(),
+                message_id: Some(reply.id.clone()),
+                error: Some(ChatError {
+                    code: "interrupted".to_owned(),
+                    message:
+                        "The server restarted during this reply. Send another message to continue."
+                            .to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let tx = self.0.transaction()?;
+            journal::append(&tx, event, Some(reply))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// Reports whether a saved turn can resume without replaying a tool call.
     pub fn resume_ready(&self, run: &Run) -> bool {
         if run.attempt > 1
@@ -31,25 +67,8 @@ impl Store {
     }
 
     pub fn resuming_runs(&self) -> Result<BTreeSet<String>, JournalError> {
-        let runs = {
-            let mut query = self
-                .0
-                .prepare("SELECT data FROM runs WHERE status='running'")?;
-            let mut rows = query.query([])?;
-            let mut runs = Vec::new();
-            while let Some(row) = rows.next()? {
-                let value = row.get_ref(0)?;
-                let data = value.as_bytes().map_err(|_| {
-                    rusqlite::Error::InvalidColumnType(0, "data".to_owned(), value.data_type())
-                })?;
-                runs.push(
-                    serde_json::from_slice::<Option<Run>>(data)
-                        .map_err(JournalError::Decode)?
-                        .unwrap_or_default(),
-                );
-            }
-            runs
-        };
+        let runs: Vec<Run> =
+            recovery_rows(&self.0, "SELECT data FROM runs WHERE status='running'")?;
         Ok(runs
             .into_iter()
             .filter(|run| run.trigger != "routine" && self.resume_ready(run))
@@ -93,4 +112,25 @@ impl Store {
         )?;
         Ok(live == 0)
     }
+}
+
+fn recovery_rows<T: serde::de::DeserializeOwned + Default>(
+    db: &Connection,
+    sql: &str,
+) -> Result<Vec<T>, JournalError> {
+    let mut query = db.prepare(sql)?;
+    let mut rows = query.query([])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let value = row.get_ref(0)?;
+        let data = value.as_bytes().map_err(|_| {
+            rusqlite::Error::InvalidColumnType(0, "data".to_owned(), value.data_type())
+        })?;
+        records.push(
+            serde_json::from_slice::<Option<T>>(data)
+                .map_err(JournalError::Decode)?
+                .unwrap_or_default(),
+        );
+    }
+    Ok(records)
 }

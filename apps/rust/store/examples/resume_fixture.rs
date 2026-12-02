@@ -2,7 +2,25 @@ use polymux_store::{JournalError, Run, Store};
 use std::{env, io, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let file = env::args_os().nth(1).ok_or("expected database")?;
+    let mut args = env::args_os().skip(1);
+    let file = args.next().ok_or("expected database")?;
+    if let Some(mode) = args.next() {
+        if mode != "recover-replies" {
+            return Err("unknown resume fixture mode".into());
+        }
+        let mut store = Store::open_existing(Path::new(&file))?;
+        match store.recover_replies() {
+            Ok(()) => println!("recovered"),
+            Err(JournalError::Decode(_)) => println!("decode"),
+            Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+            {
+                println!("trigger");
+            }
+            Err(error) => return Err(error.into()),
+        }
+        return Ok(());
+    }
     let store = Store::open_read_only(Path::new(&file))?;
     let runs: Vec<Run> = serde_json::from_reader(io::stdin().lock())?;
     let ready: Vec<_> = runs.iter().map(|run| store.resume_ready(run)).collect();

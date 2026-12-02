@@ -1051,6 +1051,16 @@ func (s *Store) Recover(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `UPDATE push_queue SET state='unknown' WHERE state='sending'`); err != nil {
 		return err
 	}
+	if err := s.recoverReplies(ctx); err != nil {
+		return err
+	}
+	if err := s.RecoverTasks(ctx); err != nil {
+		return err
+	}
+	return s.recoverRuns(ctx)
+}
+
+func (s *Store) recoverReplies(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT data FROM messages WHERE status='streaming'`)
 	if err != nil {
 		return err
@@ -1088,10 +1098,7 @@ func (s *Store) Recover(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.RecoverTasks(ctx); err != nil {
-		return err
-	}
-	return s.recoverRuns(ctx)
+	return nil
 }
 
 func (s *Store) SaveAttachment(ctx context.Context, a contract.Attachment, path string) error {
