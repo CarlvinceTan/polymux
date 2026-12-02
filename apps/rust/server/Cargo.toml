@@ -14,6 +14,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 polymux-chatstyle = { path = "../chatstyle" }
+polymux-settings = { path = "../settings" }
 polymux-store = { path = "../store" }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring", "x509-parser", "zeroize"] }
 ring = "0.17"

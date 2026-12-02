@@ -10,6 +10,7 @@ mod inbox;
 mod journal;
 mod merge;
 mod migrate;
+mod reactions;
 mod recovery;
 mod repair;
 mod runs;

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,10 +37,17 @@ import (
 type octetFactory struct {
 	dir, endpoint, model string
 	ids                  atomic.Int64
+	onlyTool             string
 }
 
 func newOctetFactory(dir, endpoint, model string) server.Factory {
 	return &octetFactory{dir: filepath.Join(dir, "octet"), endpoint: endpoint, model: model}
+}
+
+func reactionFactory(dir, endpoint string) server.Factory {
+	f := newOctetFactory(dir, endpoint, evalModel).(*octetFactory)
+	f.onlyTool = "react_to_message"
+	return f
 }
 
 func (f *octetFactory) Open(_ context.Context, d agentruntime.Definition, path string) (agentruntime.Session, error) {
@@ -224,6 +232,9 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 	}
 	tools := make([]map[string]any, 0, len(s.definition.ExtraTools))
 	for _, tool := range s.definition.ExtraTools {
+		if s.factory.onlyTool != "" && tool.Name() != s.factory.onlyTool {
+			continue
+		}
 		spec := toolDefinition(tool)
 		tools = append(tools, map[string]any{"name": spec.name, "description": spec.description, "parameters": spec.schema})
 	}
@@ -347,6 +358,11 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 	if err := json.Unmarshal(line, &call); err != nil {
 		return err
 	}
+	if s.factory.onlyTool != "" && (call.Name != s.factory.onlyTool || !slices.ContainsFunc(s.definition.ExtraTools, func(tool agent.AgentTool) bool {
+		return tool.Name() == call.Name
+	})) {
+		return errors.New("unsupported production tool call")
+	}
 	result := struct {
 		Type      string `json:"type"`
 		CallID    string `json:"call_id"`
@@ -370,6 +386,14 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 		}
 		if gate := s.definition.BeforeTool(ctx, call.CallID, call.Name, call.Args); gate.Block || gate.Err != nil {
 			return fmt.Errorf("Polymux declined the fixture effect: %s", gate.Reason)
+		}
+	}
+	if s.factory.onlyTool != "" {
+		if s.definition.BeforeTool == nil {
+			return errors.New("missing Polymux authorization hook")
+		}
+		if gate := s.definition.BeforeTool(ctx, call.CallID, call.Name, call.Args); gate.Block || gate.Err != nil {
+			return fmt.Errorf("Polymux declined the tool: %s", gate.Reason)
 		}
 	}
 	for _, tool := range s.definition.ExtraTools {

@@ -305,6 +305,15 @@ the marker write but before the tool returns leaves a `started` receipt;
 restart marks it `unknown` and interrupts the run without replaying it.
 This does not establish production tool authorization or exactly-once behavior.
 
+The opt-in `react_to_message` differential drives one real Go server tool
+through the Octet adapter and compares the Rust port. It covers a direct
+turn with a text follow-up, including a rejected cross-thread target.
+After a kill between the committed reaction and the worker saving its
+result, both preserve the reaction and resume with an indeterminate
+result. Reactions are reversible database writes and do not use the
+external-effect ledger. General dispatch, plugin approvals and silent
+reaction-only turns are outside this slice.
+
 `--octet-http-auth` requires the fixture's Go-created `devices/pairing.db`.
 The auth differential compares bearer checks on direct message admission,
 SSE, and event replay. It also revokes a device through a second store and
@@ -330,7 +339,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Reaction|ReactionRecovery|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

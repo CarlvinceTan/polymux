@@ -41,6 +41,8 @@ struct RequestProfile {
     fixture_effect_pause: bool,
     #[serde(default)]
     fixture_steering: bool,
+    #[serde(default)]
+    fixture_reaction: bool,
 }
 
 struct ReplyBuffer {
@@ -54,6 +56,7 @@ struct ReplyBuffer {
 const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const EFFECT_TOOL: &str = "side_effect";
+const REACTION_TOOL: &str = "react_to_message";
 const STEER_NOTE: &str = "The user sent this while you were working. Answer it now with send_to_user, in a line or two, then carry on from where you left off and finish the work, unless this message changes or stops it.";
 
 #[derive(Deserialize)]
@@ -113,6 +116,13 @@ impl Runtime {
         }
         if request.fixture_steering && !request.fixture_effect {
             return Err("fixture steering requires the scripted effect tool".into());
+        }
+        if request.fixture_reaction
+            && (request.fixture_effect
+                || request.tools.len() != 1
+                || request.tools[0]["name"] != REACTION_TOOL)
+        {
+            return Err("reaction fixture must declare only react_to_message".into());
         }
         Ok(Self {
             worker,
@@ -392,7 +402,7 @@ impl Runtime {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
             if raw["type"] == "tool_call" {
-                let result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
+                let result = self.dispatch_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
                 continue;
@@ -450,14 +460,20 @@ impl Runtime {
         result
     }
 
-    async fn fixture_tool(
+    async fn dispatch_tool(
         &self,
         state: &State,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
         call: ToolCall<'_>,
     ) -> Result<Value> {
-        if !call.allowed(self.request.fixture_effect)
+        let reaction = self.request.fixture_reaction
+            && call.name == REACTION_TOOL
+            && call.call_id == "call-0"
+            && run.status == "running"
+            && run.trigger == "message"
+            && run.agent_id == run.conversation_id;
+        if !(reaction || call.allowed(self.request.fixture_effect))
             || !run.tools.is_empty()
             || !buffer.text.is_empty()
         {
@@ -489,12 +505,19 @@ impl Runtime {
                 store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
             }
         }
-        let root = self.sessions.parent().ok_or("missing fixture directory")?;
-        let effect = write_effect(&root.join("effects"));
-        let failed = effect.is_err();
-        if !failed && self.request.fixture_effect_pause {
-            std::future::pending::<()>().await;
-        }
+        let result = if reaction {
+            react(state, run, call.args)
+        } else {
+            let root = self.sessions.parent().ok_or("missing fixture directory")?;
+            let effect = write_effect(&root.join("effects"));
+            if effect.is_ok() && self.request.fixture_effect_pause {
+                std::future::pending::<()>().await;
+            }
+            effect
+                .map(|()| "effect-ok".into())
+                .map_err(|_| "fixture effect could not be written".into())
+        };
+        let failed = result.is_err();
         tool.status = if failed { "failed" } else { "completed" }.to_owned();
         tool.output = Some(String::new());
         run.activity = "generating".to_owned();
@@ -508,10 +531,48 @@ impl Runtime {
         store.run_tool_event(run, "tool.done", &tool)?;
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
-            "content": if failed { "fixture effect could not be written" } else { "effect-ok" },
+            "content": result.unwrap_or_else(|err| err.to_string()),
             "is_error": failed,
         }))
     }
+}
+
+fn react(state: &State, run: &Run, args: &RawValue) -> Result<String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Input {
+        emoji: Option<String>,
+        message_id: Option<String>,
+        remove: Option<bool>,
+    }
+    let input = serde_json::from_str::<Option<Input>>(args.get())?.unwrap_or_default();
+    let id = input
+        .message_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or(run.source_message_id.as_deref())
+        .ok_or("reaction is unavailable")?;
+    let message = state
+        .lock()
+        .unwrap()
+        .react(
+            &run.conversation_id,
+            id,
+            &run.agent_id,
+            input.emoji.as_deref().unwrap_or_default(),
+            input.remove.unwrap_or_default(),
+        )?
+        .ok_or("reaction is unavailable")?;
+    #[derive(serde::Serialize)]
+    struct ReactionResult {
+        message_id: String,
+        reactions: Option<Vec<polymux_store::Reaction>>,
+    }
+    polymux_settings::to_json(&ReactionResult {
+        message_id: message.id,
+        reactions: message.reactions,
+    })
+    .ok_or_else(|| "could not encode reaction result".into())
 }
 
 type SteerBatch = (Vec<String>, Vec<Vec<String>>);

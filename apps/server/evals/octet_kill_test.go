@@ -69,6 +69,10 @@ func TestX2KillChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	factory := newOctetFactory(dir, os.Getenv("X2_MODEL"), evalModel)
+	if mode == "reaction" {
+		factory = reactionFactory(dir, os.Getenv("X2_MODEL"))
+	}
 	api, err := server.New(ctx, db, server.Config{
 		DataDir: dir, Model: evalModel,
 		Definitions: []agentruntime.Definition{{
@@ -76,7 +80,7 @@ func TestX2KillChild(t *testing.T) {
 			Tools:      []string{},
 			ExtraTools: []agent.AgentTool{&fileEffect{path: filepath.Join(dir, "effects"), hold: mode == "effect-ledger"}},
 		}},
-		Factory: newOctetFactory(dir, os.Getenv("X2_MODEL"), evalModel),
+		Factory: factory,
 		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -85,7 +89,7 @@ func TestX2KillChild(t *testing.T) {
 	defer api.Close()
 	http := httptest.NewServer(api)
 	defer http.Close()
-	if mode == "start" || mode == "effect-ledger" {
+	if mode == "start" || mode == "effect-ledger" || mode == "reaction" {
 		body, _ := json.Marshal(contract.SendRequest{ID: "x2k-user", Text: "effect then crash", AttachmentIDs: []string{}})
 		resp, err := http.Client().Post(http.URL+"/threads/"+agentID+"/messages", "application/json", bytes.NewReader(body))
 		if err != nil {

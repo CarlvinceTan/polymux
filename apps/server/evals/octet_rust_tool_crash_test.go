@@ -284,8 +284,12 @@ func checkLedgerRestartEvents(t *testing.T, trace []string) {
 	}
 }
 
-func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string, attempt, submission int64, active bool) contract.Run {
+func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string, attempt, submission int64, active bool, names ...string) contract.Run {
 	t.Helper()
+	name := "side_effect"
+	if len(names) > 0 {
+		name = names[0]
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		var got string
@@ -306,7 +310,7 @@ func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string,
 		wantRun, wantReply = "completed", "done"
 	}
 	if err != nil || run.Status != wantRun || run.Attempt != attempt || run.ToolID != nil ||
-		len(run.Tools) != 1 || run.Tools[0].Name != "side_effect" || run.Tools[0].ID != "call-0" || run.Tools[0].Status != "completed" {
+		len(run.Tools) != 1 || run.Tools[0].Name != name || run.Tools[0].ID != "call-0" || run.Tools[0].Status != "completed" {
 		t.Fatalf("unexpected tool run at %s: %+v (%v)", state, run, err)
 	}
 	reply, err := db.Message(t.Context(), "reply:"+id)
@@ -344,8 +348,12 @@ func checkToolRestartEvents(t *testing.T, trace []string) {
 	}
 }
 
-func readToolCut(t *testing.T, file string, finished bool) ([]byte, string) {
+func readToolCut(t *testing.T, file string, finished bool, names ...string) ([]byte, string) {
 	t.Helper()
+	name := "side_effect"
+	if len(names) > 0 {
+		name = names[0]
+	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -379,7 +387,7 @@ func readToolCut(t *testing.T, file string, finished bool) ([]byte, string) {
 			for _, part := range m.Content {
 				if call := part.ToolCall; call != nil {
 					calls++
-					if call.ID != scriptedCall || call.Name != "side_effect" {
+					if call.ID != scriptedCall || call.Name != name {
 						t.Fatalf("unexpected saved call: %+v", call)
 					}
 				}
