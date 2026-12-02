@@ -2,6 +2,7 @@
 
 mod attachments;
 mod clock;
+mod files;
 mod history;
 mod journal;
 mod merge;
@@ -11,6 +12,7 @@ mod secrets;
 mod transcripts;
 mod vector;
 pub use attachments::{Attachment, AttachmentError};
+pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
@@ -40,14 +42,7 @@ impl Store {
     /// Opens the database, applies schema migrations, and repairs startup cards.
     pub fn open(file: &Path) -> Result<Self, Box<dyn Error>> {
         if let Some(parent) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            let mut directory = std::fs::DirBuilder::new();
-            directory.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                directory.mode(0o700);
-            }
-            directory.create(parent)?;
+            files::private_dir(parent)?;
         }
         let mut store = Self::new(migrate::open_schema(file)?);
         store.repair_cards()?;

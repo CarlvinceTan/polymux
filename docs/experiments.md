@@ -198,6 +198,20 @@ POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture"
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```
 
+### Merge folders
+
+The folder-adoption probe compares Go and Rust on disposable incoming and
+destination directories. It checks the ordered allowlist, whole-directory
+renames, destination collisions, links, modes, and the partial state left
+after a later folder fails. It does not exercise transport or archive
+extraction.
+
+```sh
+cargo build --manifest-path apps/rust/store/Cargo.toml --locked --example adopt_merge_fixture
+POLYMUX_RUST_MERGE_FOLDERS="$PWD/apps/rust/store/target/debug/examples/adopt_merge_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustMergeFolderParity$'
+```
+
 ### Sealed credentials
 
 Rust and Go authenticate each other's SQLite credential rows with the same

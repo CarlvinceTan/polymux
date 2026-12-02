@@ -1,4 +1,4 @@
-use crate::{Store, clock};
+use crate::{Store, clock, files};
 use rand::SecureRandom;
 use ring::{aead, rand};
 use rusqlite::{OptionalExtension, params};
@@ -161,14 +161,7 @@ impl CredentialStore {
             "CREATE TABLE IF NOT EXISTS credentials (owner TEXT NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(owner,name))",
             [],
         )?;
-        let mut parent = fs::DirBuilder::new();
-        parent.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            parent.mode(0o700);
-        }
-        parent.create(dir)?;
+        files::private_dir(dir)?;
         let key_path = dir.join("key");
         let key = match fs::read(&key_path) {
             Ok(key) => Zeroizing::new(key),
