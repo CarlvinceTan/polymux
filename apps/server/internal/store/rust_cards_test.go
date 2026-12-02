@@ -114,7 +114,7 @@ BEGIN SELECT RAISE(ABORT,'fixture repair failure'); END;`, len(cards)); err != n
 func injectUnknownCardField(t *testing.T, raw []byte) []byte {
 	t.Helper()
 	const known = `"label":"Go"}`
-	result := strings.Replace(string(raw), known, `"label":"Go","retiredOption":true}`, 1)
+	result := strings.Replace(string(raw), known, `"label":null,"retiredOption":true}`, 1)
 	if result == string(raw) {
 		t.Fatal("raw legacy option fixture was not seeded")
 	}

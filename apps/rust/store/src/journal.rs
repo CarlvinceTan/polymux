@@ -115,8 +115,16 @@ pub struct Reaction {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ChoiceOption {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub label: String,
+}
+
+fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
