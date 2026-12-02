@@ -1,7 +1,9 @@
 //! Storage compatibility for the server's `polymux.db` format.
 
 mod migrate;
+mod transcripts;
 pub use migrate::{migrate_schema, upgrade_legacy};
+pub use transcripts::Cleanup;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
@@ -12,6 +14,13 @@ use std::time::Duration;
 pub struct Store(Connection);
 
 impl Store {
+    pub fn open_existing(file: &Path) -> rusqlite::Result<Self> {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self(db))
+    }
+
     pub fn open_read_only(file: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;

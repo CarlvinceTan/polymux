@@ -143,12 +143,19 @@ legacy notice JSON aborts the rebuild in both implementations without undoing
 earlier committed stages. Startup card repairs and server recovery are
 separate from this schema probe.
 
+The transcript probe writes direct and group session paths and cleanup items.
+Each implementation reopens the other's writes and checks path deduplication,
+foreign-key refusals, and persistent cleanup order. The paths are metadata;
+this does not exercise the transcript files or the cleanup worker.
+
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
   go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRustDBReadParity$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback)$'
+POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcript_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustTranscriptParity$'
 ```
 
 ### Octet runtime

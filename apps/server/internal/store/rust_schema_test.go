@@ -48,6 +48,9 @@ func TestRustSchemaParity(t *testing.T) {
 			}
 			clocks := schemaClocks(t, rustFile)
 			runSchema(t, probe, rustFile)
+			if again := rawSchema(t, rustFile); !reflect.DeepEqual(got, again) {
+				t.Fatal("second Rust schema migration changed the raw schema or projected history")
+			}
 			if again := schemaContent(t, rustFile, start, end, fixture.name != "fresh"); !reflect.DeepEqual(actual, again) ||
 				clocks != schemaClocks(t, rustFile) {
 				t.Fatal("second Rust schema migration changed stored rows")

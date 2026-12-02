@@ -1,0 +1,79 @@
+use crate::Store;
+use rusqlite::{Result, params};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cleanup {
+    pub kind: String,
+    pub target: String,
+}
+
+impl Store {
+    pub fn session(&self, agent: &str) -> Result<String> {
+        self.0.query_row(
+            "SELECT path FROM sessions WHERE agent_id=?",
+            [agent],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn save_session(&self, agent: &str, path: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO sessions(agent_id,path) VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET path=excluded.path",
+            params![agent, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn group_session(&self, thread: &str, agent: &str) -> Result<String> {
+        self.0.query_row(
+            "SELECT path FROM group_sessions WHERE thread_id=? AND agent_id=?",
+            params![thread, agent],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn save_group_session(&self, thread: &str, agent: &str, path: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO group_sessions(thread_id,agent_id,path) VALUES(?,?,?) ON CONFLICT(thread_id,agent_id) DO UPDATE SET path=excluded.path",
+            params![thread, agent, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn saved_sessions(&self) -> Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT path FROM sessions UNION SELECT path FROM group_sessions")?;
+        query.query_map([], |row| row.get(0))?.collect()
+    }
+
+    pub fn add_cleanup(&self, kind: &str, target: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO cleanups(kind,target) VALUES(?,?)",
+            params![kind, target],
+        )?;
+        Ok(())
+    }
+
+    pub fn cleanups(&self) -> Result<Vec<Cleanup>> {
+        let mut query = self
+            .0
+            .prepare("SELECT kind,target FROM cleanups ORDER BY rowid")?;
+        query
+            .query_map([], |row| {
+                Ok(Cleanup {
+                    kind: row.get(0)?,
+                    target: row.get(1)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn cleaned(&self, kind: &str, target: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM cleanups WHERE kind=? AND target=?",
+            params![kind, target],
+        )?;
+        Ok(())
+    }
+}
