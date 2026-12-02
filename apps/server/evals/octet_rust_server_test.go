@@ -105,7 +105,8 @@ func testRustServerOctetRestart(t *testing.T, mode string) {
 			if err := db.SaveSubmission(t.Context(), id, 73); err != nil {
 				t.Fatal(err)
 			}
-			asked, emit, providerClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			asked, emit := make(chan struct{}), make(chan struct{})
+			lastFlush, providerClosed := make(chan time.Time, 1), make(chan time.Time, 1)
 			steps := []Step{{
 				Expect: checkRecoveredRequest,
 				Response: func(*ChatRequest) Response {
@@ -119,7 +120,8 @@ func testRustServerOctetRestart(t *testing.T, mode string) {
 				steps = nil
 			case "timeout":
 				hold := HoldReply("", emit, func() { close(asked) }, nil)
-				hold.OnCancel = func() { close(providerClosed) }
+				hold.OnFlushed = func() { lastFlush <- time.Now() }
+				hold.OnCancel = func() { providerClosed <- time.Now() }
 				hold.Chunks, hold.ChunkInterval = chunks, silence/2
 				steps[0] = Fixed(checkRecoveredRequest, hold)
 			}
@@ -212,12 +214,23 @@ func testRustServerOctetRestart(t *testing.T, mode string) {
 					quiet < silence-100*time.Millisecond || quiet > silence+time.Second {
 					t.Fatalf("watchdog: deltas=%q stream=%v quiet=%v, limit=%v", stream.deltas, span, quiet, silence)
 				}
-				t.Logf("watchdog: %d deltas over %v, then %v quiet (limit %v)", len(stream.deltas), span, quiet, silence)
+				var closed, flushed time.Time
 				select {
-				case <-providerClosed:
+				case closed = <-providerClosed:
 				case <-time.After(3 * time.Second):
 					t.Fatal("timed-out worker left provider connection open")
 				}
+				select {
+				case flushed = <-lastFlush:
+				default:
+					t.Fatal("provider disconnected before its final chunk went out")
+				}
+				providerQuiet := closed.Sub(flushed)
+				if providerQuiet < silence-100*time.Millisecond || providerQuiet > silence+time.Second {
+					t.Fatalf("provider disconnected after %v quiet, limit=%v", providerQuiet, silence)
+				}
+				t.Logf("watchdog: %d deltas over %v, then SSE failure after %v and provider disconnect after %v (limit %v)",
+					len(stream.deltas), span, quiet, providerQuiet, silence)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()

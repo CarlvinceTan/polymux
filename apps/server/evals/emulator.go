@@ -54,9 +54,10 @@ type Response struct {
 	// RetryAfter is the Retry-After value in seconds. Empty pins a 429 to 0.
 	RetryAfter string
 
-	OnOpen   func()
-	OnClose  func()
-	OnCancel func()
+	OnOpen    func()
+	OnClose   func()
+	OnCancel  func()
+	OnFlushed func() // after the last scripted hold chunk
 	// Release is closed by the test to end a hold; request cancel also ends it.
 	Release <-chan struct{}
 }
@@ -358,6 +359,9 @@ func (e *Emulator) writeReply(w http.ResponseWriter, r *http.Request, stepIndex 
 				}
 			}
 			emit(map[string]any{"content": chunk}, nil)
+		}
+		if len(reply.Chunks) > 0 && reply.OnFlushed != nil {
+			reply.OnFlushed()
 		}
 		select {
 		case <-reply.Release:
