@@ -16,6 +16,7 @@ mod recovery;
 mod repair;
 mod runs;
 mod secrets;
+mod sidebar;
 mod sqlite;
 mod threads;
 mod transcripts;

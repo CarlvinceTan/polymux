@@ -43,7 +43,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var referenceAgents, referenceThreads any
+	var referenceAgents, referenceThreads, referenceSidebar any
 	for i, runtime := range []string{"go", "rust"} {
 		if !t.Run(runtime, func(t *testing.T) {
 			dir, db, def := reactionDB(t)
@@ -75,6 +75,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 				t.Fatal(err)
 			}
 			seedAppThreads(t, db)
+			seedAppSidebar(t, db, other.ID)
 			var base string
 			var stop func()
 			if i == 0 {
@@ -171,9 +172,27 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			} else if !reflect.DeepEqual(referenceThreads, wire) {
 				t.Fatalf("the packaged app received different thread records:\nGo   %v\nRust %v", referenceThreads, wire)
 			}
+			var layout contract.SidebarSnapshot
+			err = json.Unmarshal(sidebar.body, &layout)
+			if sidebar.status != http.StatusOK || sidebar.cacheControl != "no-store" || err != nil ||
+				layout.Cursor != 42 || len(layout.Sections) != 2 || len(layout.Placements) != 2 ||
+				layout.Sections[0].ID != "probe-section" || layout.Sections[0].ChatCount != 1 ||
+				layout.Sections[1].ChatCount != 4 || layout.Placements[0].ThreadID != other.ID ||
+				layout.Placements[0].SectionID == nil || *layout.Placements[0].SectionID != "probe-section" ||
+				layout.Placements[1].ThreadID != agentID {
+				t.Fatalf("packaged app received incompatible GET /sidebar: %d, %q, %s (%v)", sidebar.status, sidebar.cacheControl, sidebar.body, err)
+			}
+			if err := json.Unmarshal(sidebar.body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				referenceSidebar = wire
+			} else if !reflect.DeepEqual(referenceSidebar, wire) {
+				t.Fatalf("the packaged app received different sidebar snapshots:\nGo   %v\nRust %v", referenceSidebar, wire)
+			}
 			select {
 			case dir := <-client:
-				assertCachedThreads(t, ctx, dir, chats)
+				assertAppCache(t, ctx, dir, chats, layout)
 			case <-ctx.Done():
 				t.Fatal("launcher did not report the disposable cache directory")
 			}
@@ -183,7 +202,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 	}
 }
 
-func assertCachedThreads(t *testing.T, parent context.Context, dir string, want []contract.Thread) {
+func assertAppCache(t *testing.T, parent context.Context, dir string, want []contract.Thread, sidebar contract.SidebarSnapshot) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "server-*", "cache.sqlite"))
 	if err != nil || len(files) != 1 {
@@ -200,18 +219,19 @@ func assertCachedThreads(t *testing.T, parent context.Context, dir string, want 
 	defer ticker.Stop()
 	var data []byte
 	var got []contract.Thread
+	var layout contract.SidebarSnapshot
 	for {
 		err := cache.QueryRowContext(ctx, `SELECT json FROM metadata WHERE key='threads'`).Scan(&data)
-		if err == nil {
-			err = json.Unmarshal(data, &got)
-			if err == nil && len(got) == len(want) {
+		if err == nil && json.Unmarshal(data, &got) == nil && len(got) == len(want) {
+			err = cache.QueryRowContext(ctx, `SELECT json FROM metadata WHERE key='sidebar'`).Scan(&data)
+			if err == nil && json.Unmarshal(data, &layout) == nil && reflect.DeepEqual(sidebar, layout) {
 				break
 			}
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			t.Fatalf("packaged app didn't persist the startup threads: %s (%v)", data, err)
+			t.Fatalf("packaged app didn't persist matching startup data: %s (%v)", data, err)
 		}
 	}
 	for i, thread := range got {
@@ -219,7 +239,25 @@ func assertCachedThreads(t *testing.T, parent context.Context, dir string, want 
 			t.Fatalf("packaged app persisted incompatible thread at index %d: %+v", i, thread)
 		}
 	}
-	t.Logf("packaged app cached %d chats", len(got))
+	t.Logf("packaged app cached %d chats and sidebar cursor %d", len(got), layout.Cursor)
+}
+
+func seedAppSidebar(t *testing.T, db *store.Store, chat string) {
+	t.Helper()
+	ctx := t.Context()
+	const stamp = "2020-01-01T00:00:00Z"
+	if _, err := db.DB.ExecContext(ctx, `UPDATE sections SET created_at=?,updated_at=?`, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.ExecContext(ctx, `INSERT INTO sections(id,name,position,created_at,updated_at) VALUES('probe-section','Startup section',-100,?,?)`, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.ExecContext(ctx, `UPDATE threads SET section_id='probe-section',section_order=1.5 WHERE id=?`, chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.ExecContext(ctx, `INSERT INTO sidebar_events(seq,actor_id,at,data) VALUES(42,'',0,'{}')`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedAppThreads(t *testing.T, db *store.Store) {
@@ -249,9 +287,10 @@ func seedAppThreads(t *testing.T, db *store.Store) {
 }
 
 type appRequest struct {
-	path   string
-	status int
-	body   []byte
+	path         string
+	status       int
+	cacheControl string
+	body         []byte
 }
 
 func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan appRequest) {
@@ -272,20 +311,17 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		if path != "/agents" && path != "/threads" && path != "/sidebar" {
 			return nil
 		}
-		row := appRequest{path: path, status: resp.StatusCode}
-		if path != "/sidebar" {
-			const limit = 1 << 20
-			body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-			_ = resp.Body.Close()
-			if err != nil {
-				return err
-			}
-			if len(body) > limit {
-				return errors.New("startup fixture received an oversized list")
-			}
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			row.body = body
+		const limit = 1 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			return err
 		}
+		if len(body) > limit {
+			return errors.New("startup fixture received an oversized response")
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		row := appRequest{path: path, status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control"), body: body}
 		select {
 		case traffic <- row:
 		default:

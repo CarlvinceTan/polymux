@@ -247,7 +247,7 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
 }
 
 fn route(state: State, req: Request<Incoming>) -> Response<Body> {
-    if matches!(req.uri().path(), "/agents" | "/threads") {
+    if matches!(req.uri().path(), "/agents" | "/threads" | "/sidebar") {
         if req.method() != Method::GET && req.method() != Method::HEAD {
             let mut reply = response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -260,19 +260,23 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             );
             return reply;
         }
-        let store = state.lock().unwrap();
-        let json = if req.uri().path() == "/agents" {
-            store
+        let mut store = state.lock().unwrap();
+        let sidebar = req.uri().path() == "/sidebar";
+        let json = match req.uri().path() {
+            "/agents" => store
                 .agents()
                 .ok()
-                .and_then(|rows| polymux_settings::to_json(&rows))
-        } else {
-            store
+                .and_then(|rows| polymux_settings::to_json(&rows)),
+            "/threads" => store
                 .chats()
                 .ok()
-                .and_then(|rows| polymux_settings::to_json(&rows))
+                .and_then(|rows| polymux_settings::to_json(&rows)),
+            _ => store
+                .sidebar()
+                .ok()
+                .and_then(|rows| polymux_settings::to_json(&rows)),
         };
-        return match json {
+        let mut reply = match json {
             Some(json) => response(
                 StatusCode::OK,
                 "application/json",
@@ -284,6 +288,13 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
                 "The server could not complete this request.",
             ),
         };
+        if sidebar {
+            reply.headers_mut().insert(
+                hyper::header::CACHE_CONTROL,
+                hyper::header::HeaderValue::from_static("no-store"),
+            );
+        }
+        return reply;
     }
     let parts: Vec<_> = req.uri().path().split('/').collect();
     let [
