@@ -248,7 +248,13 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
 
 fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     let parts: Vec<_> = req.uri().path().split('/').collect();
-    let ["", "threads", id, action @ ("events" | "stream")] = parts.as_slice() else {
+    let [
+        "",
+        "threads",
+        id,
+        action @ ("events" | "stream" | "tool-runs"),
+    ] = parts.as_slice()
+    else {
         return fail(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -256,11 +262,18 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         );
     };
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        return response(
+        let mut reply = response(
             StatusCode::METHOD_NOT_ALLOWED,
             "text/plain; charset=utf-8",
             full("Method Not Allowed\n"),
         );
+        if *action == "tool-runs" {
+            reply.headers_mut().insert(
+                hyper::header::ALLOW,
+                hyper::header::HeaderValue::from_static("GET, HEAD"),
+            );
+        }
+        return reply;
     }
     let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
         return fail(
@@ -288,17 +301,38 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         }
     }
     let query = req.uri().query().unwrap_or_default().as_bytes();
-    let after = form_urlencoded::parse(query)
-        .find(|(key, _)| key == "after")
-        .map(|(_, val)| val);
-    let mut after = match cursor(after.as_deref()) {
+    let param = |name: &str| {
+        form_urlencoded::parse(query)
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let key = if *action == "tool-runs" {
+        "before"
+    } else {
+        "after"
+    };
+    let mut after = match cursor(param(key).as_deref()) {
         Some(value) => value,
         None => return fail(StatusCode::BAD_REQUEST, "cursor", "Invalid cursor."),
     };
+    if *action == "tool-runs" {
+        let limit = param("limit").map_or(100, |value| page_limit(&value));
+        let runs = state.lock().unwrap().page_runs(&id, after, limit);
+        return match runs.ok().and_then(|runs| polymux_settings::to_json(&runs)) {
+            Some(json) => response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("{json}\n")),
+            ),
+            None => fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server",
+                "The server could not complete this request.",
+            ),
+        };
+    }
     if *action == "events" {
-        let limit = form_urlencoded::parse(query)
-            .find(|(key, _)| key == "limit")
-            .map_or(100, |(_, val)| page_limit(&val));
+        let limit = param("limit").map_or(100, |value| page_limit(&value));
         return match state.lock().unwrap().event_records(&id, after, limit) {
             Ok(records) => response(
                 StatusCode::OK,

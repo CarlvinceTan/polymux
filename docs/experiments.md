@@ -337,7 +337,7 @@ missing issuer in an initialized database. The TLS differentials cover
 invitation retries, expiry, rate limits, a direct chat with 11 matching SSE
 events, and reuse of an issuer pin and enrolled credential after restart
 and between Go and Rust. Go reopens the Rust-created database without
-migrating it. Legacy `/redeem` and Swift client trust are not covered.
+migrating it. Legacy `/redeem` is not covered.
 
 This does not verify general tool dispatch,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -350,6 +350,22 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Reaction|ReactionRecovery|Image|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+```
+
+On macOS, the headless `PolymuxKit` probe uses the real pairing, outbox and
+chat-cache code against both TLS servers. It waits for a live reply,
+restarts the server, catches up a turn missed while disconnected, then
+sends another message live. It also checks `GET /threads/{id}/tool-runs`
+and its `before` cursor. This does not cover app UI, read acknowledgements,
+tunnels or device trust setup outside the probe's private URLSession.
+
+With `POLYMUX_RUST_SERVER` and `POLYMUX_OCTET_HOST` set as above:
+
+```sh
+scratch="$(mktemp -d)"
+swift build --product polymux-wire-probe --scratch-path "$scratch"
+POLYMUX_SWIFT_PROBE="$scratch/debug/polymux-wire-probe" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetSwift$'
 ```
 
 ### Merge folders

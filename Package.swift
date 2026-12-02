@@ -12,7 +12,8 @@ let package = Package(
         .library(name: "SpeechKit", targets: ["SpeechKit"]),
         .library(name: "PolymuxVoice", targets: ["PolymuxVoice"]),
         .library(name: "PolymuxUpdates", targets: ["PolymuxUpdates"]),
-        .executable(name: "media-text", targets: ["MediaText"])
+        .executable(name: "media-text", targets: ["MediaText"]),
+        .executable(name: "polymux-wire-probe", targets: ["PolymuxWireProbe"])
     ],
     dependencies: [
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
@@ -35,6 +36,7 @@ let package = Package(
         .target(name: "PolymuxVoice", dependencies: ["PolymuxKit", "PolymuxCall", "SpeechKit"], path: "packages/PolymuxVoice/Sources/PolymuxVoice"),
         .target(name: "PolymuxUpdates", dependencies: [.product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS]))], path: "packages/PolymuxUpdates/Sources/PolymuxUpdates"),
         .executableTarget(name: "MediaText", path: "packages/MediaText/Sources/MediaText"),
+        .executableTarget(name: "PolymuxWireProbe", dependencies: ["PolymuxKit"], path: "packages/PolymuxKit/Tests/WireProbe"),
         .testTarget(name: "PolymuxKitTests", dependencies: ["PolymuxKit", "PolymuxAvatar", "AvatarKit"], path: "packages/PolymuxKit/Tests/PolymuxKitTests"),
         .testTarget(name: "SpeechKitTests", dependencies: ["SpeechKit"], path: "packages/SpeechKit/Tests/SpeechKitTests"),
         // The dictation gate against its oracle; see docs/speech.md.
