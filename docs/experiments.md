@@ -305,7 +305,13 @@ the marker write but before the tool returns leaves a `started` receipt;
 restart marks it `unknown` and interrupts the run without replaying it.
 This does not establish production tool authorization or exactly-once behavior.
 
-This does not verify general tool dispatch, authenticated routes,
+`--octet-http-auth` requires the fixture's Go-created `devices/pairing.db`.
+The auth differential compares bearer checks on direct message admission,
+SSE, and event replay. It also revokes a device through a second store and
+checks that its open SSE stream closes. The fixture still binds loopback;
+TLS, enrollment, peer routes, and device reports are outside this mode.
+
+This does not verify general tool dispatch,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
 use it with live data or as a replacement for the Go server.
 
@@ -315,7 +321,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

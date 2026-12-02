@@ -192,6 +192,7 @@ impl Store {
         id: &str,
         text: &str,
         attachments: Option<&[String]>,
+        device: Option<&str>,
     ) -> Result<crate::DirectAdmission, JournalError> {
         use crate::DirectAdmission::*;
         let request = journal::encoded(&crate::inbox::DirectRequest {
@@ -268,6 +269,7 @@ impl Store {
             targets: Some(vec![thread.to_owned()]),
             routing: "mentions".to_owned(),
             parent_run_id: parent,
+            device_id: device.unwrap_or_default().to_owned(),
             ..Default::default()
         };
         tx.execute(
@@ -1556,12 +1558,16 @@ mod tests {
         .unwrap();
         let mut store = Store::new(db);
         assert!(matches!(
-            store.admit_text("a", "first", "First", Some(&[])).unwrap(),
+            store
+                .admit_text("a", "first", "First", Some(&[]), None)
+                .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
         assert_eq!(store.job("a").unwrap(), "first");
         assert!(matches!(
-            store.admit_text("a", "next", "Next", Some(&[])).unwrap(),
+            store
+                .admit_text("a", "next", "Next", Some(&[]), None)
+                .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
         assert_eq!(store.job("a").unwrap(), "next");

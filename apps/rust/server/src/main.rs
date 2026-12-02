@@ -1,4 +1,5 @@
 mod admit;
+mod auth;
 mod octet;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -41,13 +42,27 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or("expected fixture thread")?;
-    let (runtime, admit) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-        Some(mode @ ("--octet" | "--octet-http")) => (
+    let mode = args.next();
+    let mode = mode
+        .as_ref()
+        .map(|arg| arg.to_str().ok_or("invalid fixture mode"))
+        .transpose()?;
+    let (runtime, admit, auth) = match mode {
+        Some(mode @ ("--octet" | "--octet-http" | "--octet-http-auth")) => (
             Some(octet::Runtime::new(Path::new(&file), args)?),
-            mode == "--octet-http",
+            mode != "--octet",
+            if mode == "--octet-http-auth" {
+                Some(auth::Auth::open(Path::new(&file))?)
+            } else {
+                None
+            },
         ),
-        None => (None, false),
-        _ => return Err("expected --octet or --octet-http WORKER PROVIDER MODEL".into()),
+        None => (None, false, None),
+        _ => {
+            return Err(
+                "expected --octet, --octet-http, or --octet-http-auth WORKER PROVIDER MODEL".into(),
+            );
+        }
     };
     let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
     if runtime.is_some() {
@@ -109,6 +124,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let (socket, _) = listener.accept().await?;
         let state = Arc::clone(&state);
         let thread = Arc::clone(&thread);
+        let auth = auth.clone();
         tokio::spawn(async move {
             let _ = http1::Builder::new()
                 .serve_connection(
@@ -116,11 +132,23 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     service_fn(move |request| {
                         let state = Arc::clone(&state);
                         let thread = Arc::clone(&thread);
+                        let auth = auth.clone();
                         async move {
+                            let device = match &auth {
+                                Some(auth) => match auth.authenticate(&request) {
+                                    Ok(device) => Some(device),
+                                    Err(refused) => return Ok::<_, Infallible>(refused.reply()),
+                                },
+                                None => None,
+                            };
                             let reply = if admit && admit::matches(&request) {
-                                admit::post(state, &thread, request).await
+                                admit::post(state, &thread, request, device.as_deref()).await
                             } else {
                                 route(state, request)
+                            };
+                            let reply = match (auth, device) {
+                                (Some(auth), Some(device)) => auth.guard_stream(reply, device),
+                                _ => reply,
                             };
                             Ok::<_, Infallible>(reply)
                         }

@@ -278,7 +278,7 @@ func checkSteerEvents(t *testing.T, trace []string, jobs [2]string) {
 	}
 }
 
-func postOctetText(t *testing.T, base string, body contract.SendRequest, status int) string {
+func postOctetText(t *testing.T, base string, body contract.SendRequest, status int, token ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
@@ -291,6 +291,7 @@ func postOctetText(t *testing.T, base string, body contract.SendRequest, status 
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	octetBearer(req, token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -397,11 +398,16 @@ func checkReviewSchedule(t *testing.T, db *store.Store) int64 {
 
 func startRustAdmission(t *testing.T, binary, worker, dir, provider string, profile []byte) (string, func()) {
 	t.Helper()
+	return startRustHTTP(t, binary, worker, dir, provider, profile, "--octet-http")
+}
+
+func startRustHTTP(t *testing.T, binary, worker, dir, provider string, profile []byte, mode string) (string, func()) {
+	t.Helper()
 	config := filepath.Join(dir, "runtime-profile.json")
 	if err := os.WriteFile(config, profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), binary, "--fixture", filepath.Join(dir, "db"), agentID, "--octet-http", worker, provider, evalModel, config)
+	cmd := exec.CommandContext(t.Context(), binary, "--fixture", filepath.Join(dir, "db"), agentID, mode, worker, provider, evalModel, config)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()

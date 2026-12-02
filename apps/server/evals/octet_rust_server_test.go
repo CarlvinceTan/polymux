@@ -682,7 +682,7 @@ type turnTiming struct {
 	first, last, failed time.Time
 }
 
-func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, status string, timing *turnTiming, release func()) []string {
+func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, status string, timing *turnTiming, release func(), token ...string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
@@ -690,6 +690,7 @@ func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, sta
 	if err != nil {
 		t.Fatal(err)
 	}
+	octetBearer(req, token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -747,7 +748,7 @@ func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, sta
 	return nil
 }
 
-func fetchOctetEvents(t *testing.T, base string, cursor int64, start time.Time) []string {
+func fetchOctetEvents(t *testing.T, base string, cursor int64, start time.Time, token ...string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
@@ -755,6 +756,7 @@ func fetchOctetEvents(t *testing.T, base string, cursor int64, start time.Time) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	octetBearer(req, token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -769,6 +771,12 @@ func fetchOctetEvents(t *testing.T, base string, cursor int64, start time.Time) 
 		events[i] = normalizeOctetEvent(t, string(event), start)
 	}
 	return events
+}
+
+func octetBearer(req *http.Request, token []string) {
+	if len(token) > 0 {
+		req.Header.Set("Authorization", "Bearer "+token[0])
+	}
 }
 
 func normalizeOctetEvent(t *testing.T, body string, start time.Time) string {

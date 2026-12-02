@@ -257,10 +257,7 @@ impl Runtime {
                 parts: None,
             });
         }
-        if work.message.reply_to_id.is_some()
-            || !work.device_id.is_empty()
-            || work.parent_run_id.is_some()
-        {
+        if work.message.reply_to_id.is_some() || work.parent_run_id.is_some() {
             return Err("Octet fixture needs an unquoted direct message".into());
         }
         let mut parts =

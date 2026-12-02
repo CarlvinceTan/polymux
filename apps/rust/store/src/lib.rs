@@ -2,6 +2,7 @@
 
 mod attachments;
 mod clock;
+mod devices;
 mod effects;
 mod files;
 mod history;
@@ -18,6 +19,7 @@ mod transcripts;
 mod vector;
 mod wake;
 pub use attachments::{Attachment, AttachmentError};
+pub use devices::{Device, DeviceStore};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::{DirectAdmission, Work};

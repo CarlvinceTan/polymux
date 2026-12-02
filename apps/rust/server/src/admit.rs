@@ -29,7 +29,12 @@ fn thread(req: &Request<Incoming>) -> Option<&str> {
     Some(id)
 }
 
-pub(crate) async fn post(state: State, target: &str, req: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn post(
+    state: State,
+    target: &str,
+    req: Request<Incoming>,
+    device: Option<&str>,
+) -> Response<Body> {
     let id =
         thread(&req).and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
     if id.as_deref() != Some(target) {
@@ -90,6 +95,7 @@ pub(crate) async fn post(state: State, target: &str, req: Request<Incoming>) -> 
         &request.id,
         &request.text,
         request.attachments.as_deref(),
+        device,
     );
     let (status, body) = match result {
         Ok(DirectAdmission::Accepted(body)) => (StatusCode::ACCEPTED, body),
