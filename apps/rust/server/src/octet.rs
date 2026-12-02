@@ -70,6 +70,7 @@ const REACTION_TOOL: &str = "react_to_message";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const SESSION_COMMIT_UNSUPPORTED: &str =
     "foreground Octet worker does not support durable session creation";
+const HOST_EOF_UNSUPPORTED: &str = "foreground Octet worker cannot stop when the host exits";
 const STEER_NOTE: &str = "The user sent this while you were working. Answer it now with send_to_user, in a line or two, then carry on from where you left off and finish the work, unless this message changes or stops it.";
 
 #[derive(Deserialize)]
@@ -480,6 +481,9 @@ impl Runtime {
         }
         let create = turn.create;
         let session_commit = self.foreground && create;
+        if self.foreground && hello.data["features"]["stop_on_host_eof"] != true {
+            return Err(HOST_EOF_UNSUPPORTED.into());
+        }
         if session_commit && hello.data["features"]["session_commit"] != true {
             return Err(SESSION_COMMIT_UNSUPPORTED.into());
         }
@@ -494,6 +498,9 @@ impl Runtime {
         }
         if session_commit {
             request["wait_for_session_commit"] = json!(true);
+        }
+        if self.foreground {
+            request["stop_on_host_eof"] = json!(true);
         }
         {
             let store = state.lock().unwrap();
@@ -865,6 +872,7 @@ fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'stat
         WRONG_WORKER => WRONG_WORKER,
         INTERRUPTED_PROVIDER => INTERRUPTED_PROVIDER,
         SESSION_COMMIT_UNSUPPORTED => SESSION_COMMIT_UNSUPPORTED,
+        HOST_EOF_UNSUPPORTED => HOST_EOF_UNSUPPORTED,
         "empty Octet reply" => {
             return (
                 "empty",

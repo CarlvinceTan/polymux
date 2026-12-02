@@ -426,9 +426,12 @@ The real-binary test compares persisted replies and recovery after a whole-runti
 kill during a tool-free provider request. The same run and reply settle as
 failed on attempt two without another provider call, the duplicate send returns
 200, and a new send completes. This does not establish recovery after a tool
-call, after a provider result has committed, or after killing only the parent.
-Build the worker from this checkout: for the first Octet transcript, it waits
-for the host to commit the session pointer before calling the provider.
+call or after a provider result has committed. `TestRustServeWorkerDiesWithHost`
+kills only the server PID during a held provider request and checks that the
+worker exits and closes the connection before restart, then completes a new turn.
+Build the worker from this checkout: in foreground `serve` it stops when the
+host pipe closes. For the first Octet transcript, it waits for the host to
+commit the session pointer before calling the provider.
 `TestRustServeFirstTranscript`
 kills the runtime after saving the pending pointer but before creating the file,
 then checks restart, a fresh reply, and refusal to replace a missing committed
@@ -446,7 +449,7 @@ POLYMUX_GO_SERVER="$scratch/polymux" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
-    -run '^Test(RustServe(Lifecycle|Turn|FirstTranscript)|OctetSessionCommitEOF)$'
+    -run '^Test(RustServe(Lifecycle|Turn|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
 ```
 
 ### Merge folders

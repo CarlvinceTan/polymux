@@ -18,7 +18,7 @@ use octet_ai::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use url::{Host, Url};
 
 const FRAME_LIMIT: usize = 1 << 20;
@@ -46,6 +46,8 @@ struct Turn {
     create: bool,
     #[serde(default)]
     wait_for_session_commit: bool,
+    #[serde(default)]
+    stop_on_host_eof: bool,
     resume: bool,
     model: String,
     base_url: Url,
@@ -344,10 +346,12 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
         dir == fs::canonicalize(std::env::current_dir()?)? && dir.join(&turn.session_id) != dir,
         "invalid fixture directory"
     );
-    let path = dir.join(format!("{}.jsonl", turn.session_id));
     let (send, receive) = mpsc::unbounded_channel();
-    let (steer, mut steers) = mpsc::unbounded_channel();
+    let (steer, steers) = mpsc::unbounded_channel();
+    let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
+        // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
+        let _host = host;
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { return };
             match serde_json::from_str::<HostFrame>(&line) {
@@ -365,6 +369,25 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
             }
         }
     });
+    let running = run_turn(turn, events, dir, receive, steers);
+    if !turn.stop_on_host_eof {
+        return running.await;
+    }
+    tokio::select! {
+        biased;
+        _ = host_eof => Ok(()),
+        result = running => result,
+    }
+}
+
+async fn run_turn(
+    turn: &Turn,
+    events: &mut Events<'_>,
+    dir: PathBuf,
+    receive: mpsc::UnboundedReceiver<ToolResult>,
+    mut steers: mpsc::UnboundedReceiver<HostFrame>,
+) -> Result<()> {
+    let path = dir.join(format!("{}.jsonl", turn.session_id));
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
@@ -521,7 +544,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
-                "session_commit": true
+                "session_commit": true, "stop_on_host_eof": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
