@@ -465,8 +465,14 @@ drain is rejected on Rust because its failure cleanup can reopen admission.
 The deployer defers replacement if it cannot save and verify a fresh copy of
 the installed executable; it never falls back to a stale copy from an earlier
 deploy.
-The test stages the candidate without the production installer. App-managed
-installation and production listener and provider parity remain unverified.
+The deploy test stages its candidate without the production installer.
+`TestRustServeAppHost` instead launches a disposable Debug app with Rust
+as its bundled helper. The app runs `host install`; launchd executes the
+embedded Rust binary directly. The test checks sealed authenticated
+readiness, the app's cached chat, owner activation, and a completed API
+chat turn. The Rust host commands require an explicit fixture opt-in and
+isolated temp paths. Release app installation and production listener and
+provider parity remain unverified.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -482,6 +488,9 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
 above and use `-run '^TestRustServeLaunchd(Activation|Rollback)?$'`. Run it on a Mac with a GUI
 login domain. The test uses unique labels and unloads the jobs afterwards.
+To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
+`Polymux.app` from `scripts/check.sh macos` and use
+`-run '^TestRustServeAppHost$'`.
 
 ### Merge folders
 

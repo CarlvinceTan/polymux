@@ -2,6 +2,8 @@ mod admit;
 mod approval;
 mod auth;
 mod client;
+#[cfg(target_os = "macos")]
+mod host;
 #[cfg(unix)]
 mod maintenance;
 mod media;
@@ -44,6 +46,8 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(target_os = "macos")]
+        Some("host") => return host::run(args).await,
         #[cfg(unix)]
         Some("serve" | "server") => return serve::run(args).await,
         #[cfg(unix)]
