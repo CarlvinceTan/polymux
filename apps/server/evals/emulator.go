@@ -39,6 +39,8 @@ type Response struct {
 	Text string
 	// Chunks optionally splits text into separate SSE content deltas.
 	Chunks []string
+	// ChunkInterval spaces out a hold's content deltas before it stalls.
+	ChunkInterval time.Duration
 
 	ToolID   string
 	ToolName string
@@ -52,8 +54,9 @@ type Response struct {
 	// RetryAfter is the Retry-After value in seconds. Empty pins a 429 to 0.
 	RetryAfter string
 
-	OnOpen  func()
-	OnClose func()
+	OnOpen   func()
+	OnClose  func()
+	OnCancel func()
 	// Release is closed by the test to end a hold; request cancel also ends it.
 	Release <-chan struct{}
 }
@@ -341,11 +344,29 @@ func (e *Emulator) writeReply(w http.ResponseWriter, r *http.Request, stepIndex 
 		if reply.OnClose != nil {
 			defer reply.OnClose()
 		}
+		for i, chunk := range reply.Chunks {
+			if i > 0 {
+				timer := time.NewTimer(reply.ChunkInterval)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					if reply.OnCancel != nil {
+						reply.OnCancel()
+					}
+					return
+				}
+			}
+			emit(map[string]any{"content": chunk}, nil)
+		}
 		select {
 		case <-reply.Release:
 			emit(map[string]any{}, "stop")
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		case <-r.Context().Done():
+			if reply.OnCancel != nil {
+				reply.OnCancel()
+			}
 		}
 		return
 	case "disconnect":

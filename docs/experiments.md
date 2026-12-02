@@ -266,10 +266,10 @@ copies its database, WAL, and transcript, and compares Go and Rust over
 HTTP/SSE through job completion. It checks the provider transcript and tool
 declarations and that the saved tool effect is not repeated.
 Failure fixtures cover EOF before the worker handshake and a provider that
-sends a partial reply, then stalls. They compare terminal SSE events, the
-stored reply, worker disconnection on timeout, idle presence, and submission
-records. The Go fixture adapter uses a short deadline without changing the
-production actor's silence timer.
+streams past a shortened actor silence limit, then stalls. Both servers must
+wait for a full quiet interval after the last delta. The test compares
+terminal SSE events, the stored partial reply, provider disconnection,
+idle presence, and submission records. Go's default silence limit is unchanged.
 
 This does not verify fresh jobs, tool dispatch in Rust, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not

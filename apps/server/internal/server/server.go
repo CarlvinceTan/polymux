@@ -76,7 +76,9 @@ type Config struct {
 	// Ticket returns this server's tunnel ticket, waiting at most the given time; nil disables it.
 	Ticket    func(time.Duration) string
 	PublicURL string
-	// BackgroundTimeout defaults to the normal turn limit when unset.
+	// TurnSilence defaults to ten minutes when unset.
+	TurnSilence time.Duration
+	// BackgroundTimeout defaults to TurnSilence when unset.
 	BackgroundTimeout time.Duration
 	GroupCaps         *GroupCaps
 	VaultKeys         vaultstore.Keys
@@ -1503,7 +1505,10 @@ func (s *Server) reply(ctx, turn context.Context, a *actor, id string) contract.
 }
 
 func (s *Server) execute(ctx, turn context.Context, a *actor, work store.Work) contract.Message {
-	timeout := 10 * time.Minute
+	timeout := s.config.TurnSilence
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
 	if work.Trigger == contract.RunTriggerReview {
 		var done context.CancelFunc
 		turn, done = context.WithTimeout(turn, 2*time.Minute)
