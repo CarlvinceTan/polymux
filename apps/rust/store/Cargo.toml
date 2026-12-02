@@ -7,8 +7,10 @@ publish = false
 [dependencies]
 polymux-search = { path = "../search" }
 polymux-settings = { path = "../settings" }
+ring = "0.17"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sqlite-vec = "=0.1.6"
 zmij = "1"
+zeroize = "1"

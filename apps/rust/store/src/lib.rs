@@ -7,6 +7,7 @@ mod journal;
 mod merge;
 mod migrate;
 mod repair;
+mod secrets;
 mod transcripts;
 mod vector;
 pub use attachments::{Attachment, AttachmentError};
@@ -17,6 +18,7 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
+pub use secrets::{Credential, CredentialError, CredentialStore, valid_credential_name};
 pub use transcripts::Cleanup;
 
 use rusqlite::{Connection, OpenFlags, params};

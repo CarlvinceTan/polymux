@@ -198,6 +198,22 @@ POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture"
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```
 
+### Sealed credentials
+
+Rust and Go authenticate each other's SQLite credential rows with the same
+32-byte key and owner/name binding. Disposable fixtures check key creation
+and reuse, exact decrypted JSON, expiry, redacted lists, ephemeral replacement,
+and rejection of corrupt data and missing or wrong keys. The port preserves
+Go's current behavior when deleting the old disk row during an ephemeral
+replacement fails: the old row can survive a restart. This is the database
+credential store, not macOS Keychain or live OAuth.
+
+```sh
+cargo build --manifest-path apps/rust/store/Cargo.toml --locked --example credentials_fixture
+POLYMUX_RUST_DB_CREDENTIALS="$PWD/apps/rust/store/target/debug/examples/credentials_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/secrets -run '^TestRustSealedCredentials$'
+```
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its

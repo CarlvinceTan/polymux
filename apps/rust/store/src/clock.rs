@@ -1,8 +1,8 @@
 use rusqlite::Connection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) fn now() -> (i64, String) {
-    let (seconds, nanos) = match SystemTime::now().duration_since(UNIX_EPOCH) {
+fn time_parts() -> (i64, u32) {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(time) => (time.as_secs() as i64, time.subsec_nanos()),
         Err(error) => {
             let time = error.duration();
@@ -13,7 +13,16 @@ pub(crate) fn now() -> (i64, String) {
                 (-(time.as_secs() as i64) - 1, 1_000_000_000 - nanos)
             }
         }
-    };
+    }
+}
+
+pub(crate) fn millis() -> i64 {
+    let (seconds, nanos) = time_parts();
+    seconds * 1_000 + i64::from(nanos / 1_000_000)
+}
+
+pub(crate) fn now() -> (i64, String) {
+    let (seconds, nanos) = time_parts();
     let fraction = if nanos == 0 {
         String::new()
     } else {
