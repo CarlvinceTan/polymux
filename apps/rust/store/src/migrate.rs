@@ -18,9 +18,23 @@ INSERT INTO thread_members(thread_id,agent_id,position) SELECT id,agent_id,0 FRO
 CREATE TABLE group_sessions(thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, agent_id TEXT NOT NULL REFERENCES agents(id), path TEXT NOT NULL, PRIMARY KEY(thread_id,agent_id));
 PRAGMA user_version=3;";
 
-/// Applies the numbered v2 and v3 migrations to an existing server database.
+const EXECUTION: &str = "
+ALTER TABLE threads ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT '';
+UPDATE threads SET lead_agent_id=agent_id;
+CREATE TABLE jobs_next(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', input TEXT);
+INSERT INTO jobs_next(id,thread_id,request,state) SELECT id,thread_id,request,state FROM jobs ORDER BY rowid;
+DROP TABLE jobs;
+ALTER TABLE jobs_next RENAME TO jobs;
+CREATE INDEX jobs_queue ON jobs(thread_id,state);
+CREATE TABLE runs(id TEXT PRIMARY KEY, job_id TEXT NOT NULL, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX runs_scope ON runs(thread_id,agent_id,status);
+CREATE INDEX runs_job ON runs(job_id);
+CREATE TABLE deliveries(id TEXT PRIMARY KEY, source_agent TEXT NOT NULL, target_agent TEXT NOT NULL, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, data TEXT NOT NULL, input TEXT NOT NULL);
+PRAGMA user_version=4;";
+
+/// Applies v2 through v4 and the inbox backfill to an existing server database.
 /// This does not initialize a database or apply later migrations.
-pub fn migrate_groups(file: &Path) -> rusqlite::Result<()> {
+pub fn upgrade_legacy(file: &Path) -> rusqlite::Result<()> {
     let mut db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", true)?;
@@ -28,13 +42,25 @@ pub fn migrate_groups(file: &Path) -> rusqlite::Result<()> {
 }
 
 fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version < 2 {
+    if version(db)? < 2 {
         db.execute_batch(SEQUENCES)?;
     }
-    if version >= 3 {
-        return Ok(());
+    if version(db)? < 3 {
+        migrate_groups(db)?;
     }
+    if version(db)? < 4 {
+        let tx = db.transaction()?;
+        tx.execute_batch(EXECUTION)?;
+        tx.commit()?;
+    }
+    migrate_inbox(db)
+}
+
+fn version(db: &Connection) -> rusqlite::Result<i64> {
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+fn migrate_groups(db: &mut Connection) -> rusqlite::Result<()> {
     db.pragma_update(None, "foreign_keys", false)?;
     let groups = (|| {
         let tx = db.transaction()?;
@@ -42,6 +68,32 @@ fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
         tx.commit()
     })();
     groups.and(db.pragma_update(None, "foreign_keys", true))
+}
+
+fn migrate_inbox(db: &Connection) -> rusqlite::Result<()> {
+    let has_column = |name: &str| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name=?)",
+            [name],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    let delivery = has_column("delivery")?;
+    let sequence = has_column("enqueued_seq")?;
+    if delivery && sequence {
+        return Ok(());
+    }
+    if !delivery {
+        db.execute_batch("ALTER TABLE jobs ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'")?;
+    }
+    if !sequence {
+        db.execute_batch("ALTER TABLE jobs ADD COLUMN enqueued_seq INTEGER")?;
+    }
+    db.execute_batch(
+        "UPDATE jobs SET delivery = CASE WHEN state='steer' THEN 'steer' ELSE 'queue' END;
+         UPDATE jobs SET enqueued_seq = rowid;
+         CREATE UNIQUE INDEX IF NOT EXISTS jobs_inbox_seq ON jobs(thread_id,enqueued_seq);",
+    )
 }
 
 #[cfg(test)]
@@ -58,7 +110,7 @@ mod tests {
              INSERT INTO threads VALUES('kept');",
         )
         .unwrap();
-        assert!(migrate(&mut db).is_err());
+        assert!(migrate_groups(&mut db).is_err());
         let foreign_keys: i64 = db
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .unwrap();

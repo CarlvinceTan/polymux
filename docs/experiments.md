@@ -129,11 +129,12 @@ This covers canonical Go-written rows after Go closes the database; it does
 not cover noncanonical rows, concurrent WAL access, indexing or search APIs,
 general writes, or `durable.db`.
 
-The Rust v2 sequence backfill and v3 group migration also run on populated
-v1 and v2 databases. The test compares the Rust-upgraded rows before and after
-Go reopens them, then compares the result with a Go-only upgrade. A second
-Rust run is a no-op; a failing group migration rolls back and restores foreign
-key enforcement. Later migrations still run in Go in this check.
+Rust also applies the v2 sequence backfill, v3 groups, v4 execution state, and
+inbox order to populated v1–v4 fixtures, including partial inbox upgrades. The
+test checks the Rust stage before Go can finish the upgrade, then compares the
+reopened database with a Go-only upgrade. A second Rust run is a no-op; a
+failing group migration rolls back and restores foreign key enforcement.
+This check uses one opener at a time; later migrations still run in Go.
 
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples

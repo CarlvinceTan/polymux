@@ -1,7 +1,7 @@
 //! Storage compatibility for the server's `polymux.db` format.
 
 mod migrate;
-pub use migrate::migrate_groups;
+pub use migrate::upgrade_legacy;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
