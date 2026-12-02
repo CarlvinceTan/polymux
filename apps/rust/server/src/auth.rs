@@ -2,6 +2,8 @@ use crate::{Body, full, response};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::{Request, Response, StatusCode, body::Incoming, header};
 use polymux_store::{DeviceStore, Redemption};
+#[cfg(unix)]
+use serde::Deserialize;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -19,16 +21,16 @@ pub(crate) struct Auth {
 }
 
 #[derive(Default)]
-struct Pairing {
+struct Pairing<const APP: bool = false> {
     code: Option<String>,
     token: Option<String>,
 }
 
-impl<'de> serde::Deserialize<'de> for Pairing {
+impl<'de, const APP: bool> serde::Deserialize<'de> for Pairing<APP> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> serde::de::Visitor<'de> for Fields {
-            type Value = Pairing;
+        struct Fields<const APP: bool>;
+        impl<'de, const APP: bool> serde::de::Visitor<'de> for Fields<APP> {
+            type Value = Pairing<APP>;
 
             fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 out.write_str("a pairing object")
@@ -37,13 +39,16 @@ impl<'de> serde::Deserialize<'de> for Pairing {
             fn visit_map<M: serde::de::MapAccess<'de>>(
                 self,
                 mut map: M,
-            ) -> Result<Pairing, M::Error> {
-                let mut pair = Pairing::default();
+            ) -> Result<Pairing<APP>, M::Error> {
+                let mut pair = Pairing::<APP>::default();
                 while let Some(key) = map.next_key::<String>()? {
                     let field = if key.eq_ignore_ascii_case("code") {
                         &mut pair.code
-                    } else if key.eq_ignore_ascii_case("token") {
+                    } else if !APP && key.eq_ignore_ascii_case("token") {
                         &mut pair.token
+                    } else if APP {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
                     } else {
                         return Err(serde::de::Error::unknown_field(&key, &["code", "token"]));
                     };
@@ -55,7 +60,7 @@ impl<'de> serde::Deserialize<'de> for Pairing {
                 Ok(pair)
             }
         }
-        d.deserialize_map(Fields)
+        d.deserialize_map(Fields::<APP>)
     }
 }
 
@@ -198,6 +203,62 @@ impl Auth {
         } else {
             reject()
         };
+        reply.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        reply
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn redeem_app(&self, req: Request<Incoming>) -> Response<Body> {
+        let reject = || {
+            let mut reply = response(
+                StatusCode::FORBIDDEN,
+                "application/octet-stream",
+                full(vec![0u8; 64]),
+            );
+            reply.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
+            reply
+        };
+        if !self.allow_pair()
+            || req
+                .headers()
+                .get(header::ORIGIN)
+                .is_some_and(|value| !value.is_empty())
+        {
+            return reject();
+        }
+        let path = percent_encoding::percent_decode_str(req.uri().path()).decode_utf8_lossy();
+        if path != "/redeem" || req.method() != hyper::Method::POST {
+            return crate::serve::not_found();
+        }
+        let Ok(body) = Limited::new(req.into_body(), 4096).collect().await else {
+            return reject();
+        };
+        let body = body.to_bytes();
+        let Ok(value) =
+            Option::<Pairing<true>>::deserialize(&mut serde_json::Deserializer::from_slice(&body))
+        else {
+            return reject();
+        };
+        let input = value.unwrap_or_default();
+        let Ok(Some(enrollment)) = self
+            .store
+            .lock()
+            .unwrap()
+            .enroll_app("route:device", input.code.as_deref().unwrap_or_default())
+        else {
+            return reject();
+        };
+        let mut reply = response(
+            StatusCode::OK,
+            "application/json",
+            full(format!("{}\n", serde_json::json!(enrollment))),
+        );
         reply.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-store"),

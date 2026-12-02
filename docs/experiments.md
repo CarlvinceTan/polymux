@@ -471,8 +471,17 @@ as its bundled helper. The app runs `host install`; launchd executes the
 embedded Rust binary directly. The test checks sealed authenticated
 readiness, the app's cached chat, owner activation, and a completed API
 chat turn. The Rust host commands require an explicit fixture opt-in and
-isolated temp paths. Release app installation and production listener and
-provider parity remain unverified.
+isolated temp paths. Release app installation and production provider parity
+remain unverified.
+
+Opt-in Octet `serve --device-listen 127.0.0.1:PORT` separates the local HTTP API,
+the pinned TLS 1.3 `/redeem` listener, and the loopback HTTP tunnel origin
+(`--public-listen`). The tunnel origin never serves local proof.
+`TestRustServeListeners` exercises these listeners on the real Go and Rust
+binaries with Go-issued disposable tickets. Both handoff directions reuse the
+issuer pin and paired credentials. The test also checks shutdown with open
+public SSE and an unfinished device TLS handshake. LAN binds, Bonjour, and
+live tunnels are outside this slice. Rust does not yet issue pairing tickets.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -482,7 +491,7 @@ POLYMUX_GO_SERVER="$scratch/polymux" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
-    -run '^Test(RustServe(Lifecycle|Turn|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
+    -run '^Test(RustServe(Lifecycle|Listeners|Turn|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
 ```
 
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command

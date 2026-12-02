@@ -23,6 +23,18 @@ pub enum Redemption {
     Expired,
 }
 
+#[derive(serde::Serialize)]
+pub struct Enrollment {
+    id: String,
+    name: &'static str,
+    label: &'static str,
+    agent: String,
+    capabilities: [String; 0],
+    revoked: bool,
+    paired: bool,
+    token: String,
+}
+
 pub type Identity = (Vec<u8>, zeroize::Zeroizing<Vec<u8>>);
 type DeviceError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -69,6 +81,83 @@ fn valid_token(value: &str) -> bool {
 }
 
 impl DeviceStore {
+    pub fn enroll_app(
+        &mut self,
+        caller: &str,
+        code: &str,
+    ) -> Result<Option<Enrollment>, DeviceError> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (fails, until) = tx
+            .query_row(
+                "SELECT fails,until FROM app_lock WHERE caller=?",
+                [caller],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        if until > now {
+            return Ok(None);
+        }
+        let agent: Option<String> = if code.len() == 43 {
+            tx.query_row(
+                r#"DELETE FROM tickets WHERE hash=? AND capabilities='{"kind":"app"}' AND expires>?
+                   RETURNING agent"#,
+                (hash(code.as_bytes()), now),
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let (enrollment, fails, until) = if let Some(agent) = agent {
+            let random = || {
+                let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+                SystemRandom::new()
+                    .fill(bytes.as_mut())
+                    .map_err(|_| std::io::Error::other("enrollment randomness unavailable"))?;
+                Ok::<_, std::io::Error>(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
+            };
+            let id = random()?;
+            let token = random()?;
+            tx.execute(
+                "INSERT INTO devices(id,name,agent,capabilities,token_hash) VALUES(?,'App',?,'[]',?)",
+                (&id, &agent, hash(token.as_bytes())),
+            )?;
+            (
+                Some(Enrollment {
+                    id,
+                    name: "App",
+                    label: "",
+                    agent,
+                    capabilities: [],
+                    revoked: false,
+                    paired: false,
+                    token,
+                }),
+                0,
+                0,
+            )
+        } else {
+            tx.execute("DELETE FROM tickets WHERE expires<=?", [now])?;
+            let fails = if until == 0 { fails + 1 } else { 1 };
+            if fails >= 5 {
+                (None, 0, now + 15 * 60)
+            } else {
+                (None, fails, 0)
+            }
+        };
+        tx.execute(
+            "INSERT INTO app_lock(caller,fails,until) VALUES(?,?,?)
+             ON CONFLICT(caller) DO UPDATE SET fails=excluded.fails,until=excluded.until",
+            (caller, fails, until),
+        )?;
+        tx.commit()?;
+        Ok(enrollment)
+    }
+
     /// Reuse a valid Go owner credential or replace a missing or revoked one.
     /// The caller holds the server data lock.
     #[cfg(unix)]
@@ -360,6 +449,50 @@ mod tests {
         },
         thread,
     };
+
+    #[test]
+    fn app_ticket_is_single_use_and_failed_attempts_lock_only_the_caller() {
+        let mut store = DeviceStore(Connection::open_in_memory().unwrap());
+        store.0.execute_batch(DEVICE_SCHEMA).unwrap();
+        let code = "a".repeat(43);
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 180;
+        store
+            .0
+            .execute(
+                r#"INSERT INTO tickets VALUES(?,'local','{"kind":"app"}',?)"#,
+                (hash(code.as_bytes()), expires),
+            )
+            .unwrap();
+        for expected in 1..=5 {
+            assert!(store.enroll_app("one", "invalid").unwrap().is_none());
+            let (fails, until): (i64, i64) = store
+                .0
+                .query_row(
+                    "SELECT fails,until FROM app_lock WHERE caller='one'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(fails, if expected == 5 { 0 } else { expected });
+            assert_eq!(until != 0, expected == 5);
+        }
+        assert!(store.enroll_app("one", &code).unwrap().is_none());
+        let enrolled = store.enroll_app("two", &code).unwrap().unwrap();
+        assert!(!enrolled.paired);
+        assert_eq!(
+            store
+                .authenticate(enrolled.token.as_bytes())
+                .unwrap()
+                .unwrap()
+                .id,
+            enrolled.id
+        );
+        assert!(store.enroll_app("two", &code).unwrap().is_none());
+    }
 
     #[test]
     fn concurrent_provisioning_issues_one_identity() {

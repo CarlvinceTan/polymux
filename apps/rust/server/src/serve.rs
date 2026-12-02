@@ -35,7 +35,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::TcpListener,
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
     sync::watch,
     task::JoinSet,
@@ -46,19 +47,23 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns --no-tunnel [--listen IP:PORT] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns --no-tunnel [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
     data: PathBuf,
     log: PathBuf,
     listen: SocketAddr,
+    device: Option<SocketAddr>,
+    public: Option<SocketAddr>,
     worker: Option<(OsString, String)>,
 }
 
 impl Config {
     fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
         let mut listen = env::var("POLYMUX_LISTEN").unwrap_or_default();
+        let mut device = String::new();
+        let mut public = env::var("POLYMUX_PUBLIC_LISTEN").unwrap_or_default();
         let mut data = env::var_os("POLYMUX_DATA_DIR").unwrap_or_default();
         let mut log = env::var_os("POLYMUX_LOG_DIR").unwrap_or_default();
         let mut bootstrap = false;
@@ -83,7 +88,8 @@ impl Config {
                     println!("{BUILD}");
                     return Ok(None);
                 }
-                "listen" | "data" | "log-dir" | "octet-worker" | "octet-agent" => {
+                "listen" | "device-listen" | "public-listen" | "data" | "log-dir"
+                | "octet-worker" | "octet-agent" => {
                     let value = if arg.contains('=') {
                         OsString::from(value)
                     } else {
@@ -94,6 +100,12 @@ impl Config {
                             listen = value
                                 .into_string()
                                 .map_err(|_| "invalid listener address")?
+                        }
+                        "device-listen" => {
+                            device = value.into_string().map_err(|_| "invalid device address")?
+                        }
+                        "public-listen" => {
+                            public = value.into_string().map_err(|_| "invalid public address")?
                         }
                         "data" => data = value,
                         "octet-worker" => worker = Some(value),
@@ -131,15 +143,14 @@ impl Config {
             }
             _ => return Err(USAGE.into()),
         };
-        if [
-            "POLYMUX_PUBLIC_URL",
-            "POLYMUX_PUBLIC_LISTEN",
-            "POLYMUX_AGENTS",
-        ]
-        .iter()
-        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
+        if ["POLYMUX_PUBLIC_URL", "POLYMUX_AGENTS"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
         {
-            return Err("bootstrap serve does not configure agents or public listeners".into());
+            return Err(
+                "experimental serve does not configure agent definitions or an external public URL"
+                    .into(),
+            );
         }
         if listen.is_empty() {
             listen = "127.0.0.1:7337".into();
@@ -148,6 +159,28 @@ impl Config {
         if !listen.ip().to_canonical().is_loopback() {
             return Err("the API listener must bind loopback; other devices connect through a tunnel or a transport plugin".into());
         }
+        let device = if device.is_empty() {
+            if !public.is_empty() {
+                return Err("--public-listen requires --device-listen".into());
+            }
+            None
+        } else {
+            if bootstrap {
+                return Err("--device-listen requires opt-in Octet serve".into());
+            }
+            let address = loopback(&device)?;
+            if address.ip() != std::net::Ipv4Addr::LOCALHOST {
+                return Err(
+                    "experimental device TLS requires 127.0.0.1 for the issuer identity".into(),
+                );
+            }
+            Some(address)
+        };
+        let public = if public.is_empty() {
+            None
+        } else {
+            Some(loopback(&public)?)
+        };
         let data = PathBuf::from(data);
         let log = if log.is_empty() {
             data.join("../logs")
@@ -158,9 +191,19 @@ impl Config {
             data,
             log,
             listen,
+            device,
+            public,
             worker,
         }))
     }
+}
+
+fn loopback(address: &str) -> Result<SocketAddr> {
+    let address: SocketAddr = address.parse()?;
+    if !address.ip().to_canonical().is_loopback() {
+        return Err("experimental device and public listeners must bind loopback".into());
+    }
+    Ok(address)
 }
 
 pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -216,6 +259,21 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     drop(move_lock);
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
+    let device = if let Some(address) = config.device {
+        Some(TcpListener::bind(address).await?)
+    } else {
+        None
+    };
+    let public = match (config.device, config.public) {
+        (_, Some(address)) => Some(TcpListener::bind(address).await?),
+        (Some(_), None) => Some(match TcpListener::bind("127.0.0.1:7341").await {
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+                TcpListener::bind("127.0.0.1:0").await?
+            }
+            result => result?,
+        }),
+        _ => None,
+    };
     let mut log = open_log(&config.log)?;
     let db = data.join("polymux.db");
     let mut store = Store::open_locked(&db).map_err(|err| err.to_string())?;
@@ -246,7 +304,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
     // Validate the existing identity even when no TLS listener is running.
     let (cert, key) = pairs.identity()?;
-    tls::open(&cert, &key)?;
+    let tls = tls::open(&cert, &key)?;
     let owner = pairs.local_token(&devices)?;
     let owner_id = pairs
         .authenticate(owner.as_bytes())?
@@ -270,6 +328,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         admission: stop.clone(),
         active: AtomicBool::new(false),
         maintenance,
+        pairing: device.is_some(),
     });
     if let Some((runtime, agent)) = runtime {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -284,6 +343,16 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     );
     eprintln!("{message}");
     writeln!(log, "{message}")?;
+    for (lane, socket) in [("device TLS", &device), ("public HTTP", &public)] {
+        if let Some(socket) = socket {
+            let message = format!(
+                "level=INFO msg=\"Polymux {lane} listener ready\" address={}",
+                socket.local_addr()?
+            );
+            eprintln!("{message}");
+            writeln!(log, "{message}")?;
+        }
+    }
     let result: Result<()> = loop {
         tokio::select! {
             biased;
@@ -293,8 +362,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 break ended.expect("worker was present").map_err(Box::<dyn Error + Send + Sync>::from).and_then(|result| result);
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
-            next = listener.accept() => {
-                let (socket, peer) = match next {
+            next = accept(&listener, &device, &public) => {
+                let (socket, peer, lane) = match next {
                     Ok(next) => next,
                     Err(err) => break Err(err.into()),
                 };
@@ -303,27 +372,27 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 }
                 let mut stop = stop.clone();
                 let http = http.clone();
+                let tls = tls.clone();
                 connections.spawn(async move {
-                    let svc = service_fn(move |req| {
-                        let http = http.clone();
-                        async move { Ok::<_, Infallible>(http.request(req).await) }
-                    });
-                    let conn = http1::Builder::new().timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(10))
-                        .serve_connection(TokioIo::new(socket), svc);
-                    tokio::pin!(conn);
-                    tokio::select! {
-                        _ = &mut conn => {}
-                        _ = stop.changed() => {
-                            conn.as_mut().graceful_shutdown();
-                            let _ = conn.await;
+                    if lane == Lane::Device {
+                        let handshake = tokio::select! {
+                            biased;
+                            _ = stop.changed() => return,
+                            result = tokio::time::timeout(Duration::from_secs(5), tls.accept(socket)) => result,
+                        };
+                        if let Ok(Ok(socket)) = handshake {
+                            connection(socket, http, lane, stop).await;
                         }
+                    } else {
+                        connection(socket, http, lane, stop).await;
                     }
                 });
             }
         }
     };
     drop(listener);
+    drop(device);
+    drop(public);
     let _ = shutdown.send(true);
     match tokio::time::timeout(GRACE, async {
         tokio::join!(
@@ -350,6 +419,63 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     result?;
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Local,
+    Device,
+    Public,
+}
+
+async fn accept(
+    local: &TcpListener,
+    device: &Option<TcpListener>,
+    public: &Option<TcpListener>,
+) -> io::Result<(TcpStream, SocketAddr, Lane)> {
+    async fn optional(socket: &Option<TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+        match socket {
+            Some(socket) => socket.accept().await,
+            None => std::future::pending().await,
+        }
+    }
+    tokio::select! {
+        result = local.accept() => result.map(|(socket, peer)| (socket, peer, Lane::Local)),
+        result = optional(device) => result.map(|(socket, peer)| (socket, peer, Lane::Device)),
+        result = optional(public) => result.map(|(socket, peer)| (socket, peer, Lane::Public)),
+    }
+}
+
+async fn connection<T: AsyncRead + AsyncWrite + Unpin>(
+    socket: T,
+    http: Arc<Http>,
+    lane: Lane,
+    mut stop: watch::Receiver<bool>,
+) {
+    let service = service_fn(move |req| {
+        let http = http.clone();
+        async move { Ok::<_, Infallible>(http.request(req, lane).await) }
+    });
+    let conn = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10))
+        .serve_connection(TokioIo::new(socket), service);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {}
+        _ = stop.changed() => {
+            conn.as_mut().graceful_shutdown();
+            let _ = conn.await;
+        }
+    }
+}
+
+pub(crate) fn not_found() -> Response<Body> {
+    response(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        full("404 page not found\n"),
+    )
 }
 
 async fn work(
@@ -441,17 +567,37 @@ struct Http {
     admission: watch::Receiver<bool>,
     active: AtomicBool,
     maintenance: Option<Maintenance>,
+    pairing: bool,
 }
 
 impl Http {
-    async fn request(&self, request: Request<Incoming>) -> Response<Body> {
-        if request.uri().path() == "/local/proof" {
+    async fn request(&self, request: Request<Incoming>, lane: Lane) -> Response<Body> {
+        if lane == Lane::Device {
+            return self.auth.redeem_app(request).await;
+        }
+        if lane == Lane::Public {
+            let path =
+                percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy();
+            if path == "/local" || path.starts_with("/local/") {
+                return not_found();
+            }
+        }
+        if lane == Lane::Local && request.uri().path() == "/local/proof" {
             return proof(&self.key, self.port, request).await;
+        }
+        if self.pairing
+            && request.method() == Method::POST
+            && request.uri().path() == "/network/pair"
+        {
+            return self.auth.pair(request).await;
         }
         let device = match self.auth.authenticate(&request) {
             Ok(id) => id,
             Err(err) => return err.reply(),
         };
+        if self.pairing && request.uri().path() == "/redeem" {
+            return not_found();
+        }
         let active = || self.active.load(Ordering::Relaxed);
         if let Some(maintenance) = &self.maintenance {
             if request.uri().path() == "/maintenance" {
