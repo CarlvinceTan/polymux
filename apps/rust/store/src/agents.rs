@@ -5,9 +5,9 @@ use serde_json::Value;
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agent {
-    id: String,
-    name: String,
-    role: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) role: String,
     model: String,
     active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

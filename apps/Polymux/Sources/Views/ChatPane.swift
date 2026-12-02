@@ -123,6 +123,9 @@ struct ChatPane: View {
             if CallFixture.enabled { openVoice() }
             #endif
             await store.markRead()
+            #if DEBUG && os(macOS)
+            await sendParityProbe()
+            #endif
         }
         .task(id: scenePhase == .background) {
             let profiles = thread.participantIDs.filter { !$0.hasPrefix("local-") }.map { session.profile($0) }
@@ -146,6 +149,28 @@ struct ChatPane: View {
             if store.isVisible { Task { await store.markRead() } }
         }
     }
+
+    #if DEBUG && os(macOS)
+    @MainActor private static var paritySendStarted = false
+
+    @MainActor private func sendParityProbe() async {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["POLYMUX_PACKAGED_SEND_PROBE"] == "1",
+              Bundle.main.bundleIdentifier?.hasPrefix("com.flarehq.polymux.app.test.") == true,
+              environment["POLYMUX_CLIENT_DIR"] != nil,
+              URL(string: session.address)?.host == "127.0.0.1",
+              thread.id == "assistant", !Self.paritySendStarted else { return }
+        Self.paritySendStarted = true
+        for _ in 0..<100 {
+            guard !Task.isCancelled else { return }
+            if store.isConnected {
+                await store.send(text: "Packaged app parity message")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+    #endif
 
     private var pluginGroups: [[Plugin]] {
         session.plugins.buttons(chat: thread.isTask ? thread.agentID : thread.id)

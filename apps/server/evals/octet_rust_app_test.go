@@ -33,6 +33,18 @@ import (
 )
 
 func TestRustServerOctetPackagedApp(t *testing.T) {
+	runPackagedApp(t, false)
+}
+
+func TestRustServerOctetPackagedSend(t *testing.T) {
+	runPackagedApp(t, true)
+}
+
+const appSendText = "Packaged app parity message"
+const appReplyText = "Packaged app parity reply."
+
+func runPackagedApp(t *testing.T, send bool) {
+	t.Helper()
 	binary, worker := reactionBinaries(t)
 	app := os.Getenv("POLYMUX_PACKAGED_APP")
 	if app == "" {
@@ -44,6 +56,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var referenceAgents, referenceThreads, referenceSidebar, referenceReplay, referenceRead any
+	var referenceInput []string
 	replayPath := "/threads/" + agentID + "/events"
 	readPath := "/threads/" + agentID + "/read"
 	for i, runtime := range []string{"go", "rust"} {
@@ -66,7 +79,15 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
 				t.Fatal(err)
 			}
-			const provider = "http://127.0.0.1:1/v1"
+			provider := "http://127.0.0.1:1/v1"
+			var emulator *Emulator
+			if send {
+				emulator = StartEmulator([]Step{{Response: func(*ChatRequest) Response {
+					return TextReply(appReplyText)
+				}}})
+				defer emulator.Close()
+				provider = emulator.URL
+			}
 			// Compare the same Go-initialized profile, as in a server upgrade.
 			api, err := server.New(t.Context(), db, server.Config{
 				DataDir: dir, Model: evalModel, Definitions: []agentruntime.Definition{def, {Agent: other}},
@@ -98,6 +119,11 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, launcher, "--against", proxy.URL, tokenFile)
 			cmd.Env = append(os.Environ(), "POLYMUX_E2E_PREBUILT=1", "POLYMUX_E2E_APP="+app)
+			probe := "0"
+			if send {
+				probe = "1"
+			}
+			cmd.Env = append(cmd.Env, "POLYMUX_PACKAGED_SEND_PROBE="+probe)
 			cmd.Stderr = os.Stderr
 			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 			cmd.WaitDelay = 20 * time.Second
@@ -126,7 +152,7 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			}()
 			defer func() {
 				cancel()
-				if err := <-exited; err != nil && !errors.Is(err, context.Canceled) {
+				if err := <-exited; err != nil && !errors.Is(err, ctx.Err()) {
 					t.Errorf("packaged app launcher cleanup: %v", err)
 				}
 				if instance != "" {
@@ -135,6 +161,15 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 					}
 				}
 			}()
+			if send {
+				input := checkPackagedSend(t, ctx, client, traffic, exited, dir, emulator)
+				if i == 0 {
+					referenceInput = input
+				} else if !reflect.DeepEqual(referenceInput, input) {
+					t.Fatalf("provider user context differs:\nGo   %q\nRust %q", referenceInput, input)
+				}
+				return
+			}
 			var agents, threads, sidebar, replay, read *appRequest
 			for agents == nil || threads == nil || sidebar == nil || replay == nil || read == nil {
 				select {
@@ -256,6 +291,167 @@ func TestRustServerOctetPackagedApp(t *testing.T) {
 			return
 		}
 	}
+}
+
+func checkPackagedSend(t *testing.T, ctx context.Context, client <-chan string, traffic <-chan appRequest, exited <-chan error, dir string, emulator *Emulator) []string {
+	t.Helper()
+	var sent appRequest
+	for sent.path == "" {
+		select {
+		case row := <-traffic:
+			if row.path == "/threads/"+agentID+"/messages" {
+				sent = row
+			}
+		case err := <-exited:
+			t.Fatalf("packaged app stopped before sending: %v", err)
+		case <-ctx.Done():
+			t.Fatal("packaged app did not send a direct chat")
+		}
+	}
+	if sent.status != http.StatusAccepted || sent.send.ID == "" || sent.send.Text != appSendText {
+		t.Fatalf("packaged app send: HTTP %d, request %+v, response %s", sent.status, sent.send, sent.body)
+	}
+	var accepted contract.Message
+	if err := json.Unmarshal(sent.body, &accepted); err != nil || accepted.ID != sent.send.ID ||
+		accepted.ThreadID != agentID || accepted.Role != "user" || accepted.Status != "done" ||
+		len(accepted.Parts) != 1 || accepted.Parts[0].Text == nil || *accepted.Parts[0].Text != appSendText {
+		t.Fatalf("packaged app send returned an incompatible accepted message: %s (%v)", sent.body, err)
+	}
+	var root string
+	select {
+	case root = <-client:
+	case <-ctx.Done():
+		t.Fatal("launcher did not report the disposable cache directory")
+	}
+	files, err := filepath.Glob(filepath.Join(root, "server-*", "cache.sqlite"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one packaged-app cache: %v (%v)", files, err)
+	}
+	open := func(file string) *sql.DB {
+		db, err := sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro&_busy_timeout=500"}).String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	server, cache := open(filepath.Join(dir, "db")), open(files[0])
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		err := checkSentRows(ctx, server, cache, sent.send.ID)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("packaged send did not persist: %v (provider failures: %v)", err, emulator.Failures())
+		case <-tick.C:
+		}
+	}
+	if err := emulator.Done(); err != nil {
+		t.Fatal(err)
+	}
+	req := emulator.Requests()[0]
+	var seen bool
+	var input []string
+	var reportedDevice bool
+	for _, message := range req.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		var parts []struct{ Type, Text string }
+		if err := json.Unmarshal(message.Content, &parts); err != nil {
+			t.Fatalf("provider did not receive structured user parts: %v", err)
+		}
+		for _, part := range parts {
+			if part.Type != "text" {
+				t.Fatalf("unexpected provider user part type %q", part.Type)
+			}
+			text := part.Text
+			switch {
+			case strings.HasPrefix(text, "Current UTC time: "):
+				text = "Current UTC time: <normalized>"
+			case strings.HasPrefix(text, "The user sent this from "), strings.HasPrefix(text, "No user device started this turn; "):
+				// Client announcements and the resulting device context are not ported.
+				reportedDevice = true
+				continue
+			}
+			input = append(input, text)
+			seen = seen || text == appSendText
+		}
+	}
+	if !seen {
+		t.Fatal("provider did not receive the app's user message")
+	}
+	t.Logf("packaged app POST 202; one provider request, completed reply %q in server and app databases; outbox empty; device context=%v", appReplyText, reportedDevice)
+	return input
+}
+
+func checkSentRows(ctx context.Context, server, cache *sql.DB, user string) error {
+	read := func(db *sql.DB, column, role, text string) (contract.Message, error) {
+		var msg contract.Message
+		rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM messages
+			WHERE thread_id=? AND id!='saved-reply' AND json_extract(%s,'$.role')=?`, column, column), agentID, role)
+		if err != nil {
+			return msg, err
+		}
+		defer rows.Close()
+		if rows.Next() {
+			var data []byte
+			if err := rows.Scan(&data); err != nil {
+				return msg, err
+			}
+			if err := json.Unmarshal(data, &msg); err != nil {
+				return msg, err
+			}
+		}
+		if rows.Next() || msg.ID == "" || msg.Status != contract.MessageStatusDone ||
+			len(msg.Parts) != 1 || msg.Parts[0].Text == nil || *msg.Parts[0].Text != text {
+			return msg, fmt.Errorf("%s message: id=%q, status=%q, expected exactly one done row with text %q", role, msg.ID, msg.Status, text)
+		}
+		return msg, rows.Err()
+	}
+	var reply contract.Message
+	for _, probe := range []struct{ role, text, id string }{
+		{"user", appSendText, user}, {"assistant", appReplyText, ""},
+	} {
+		saved, err := read(server, "data", probe.role, probe.text)
+		if err != nil {
+			return fmt.Errorf("server: %w", err)
+		}
+		cached, err := read(cache, "json", probe.role, probe.text)
+		if err != nil {
+			return fmt.Errorf("app cache: %w", err)
+		}
+		if saved.ID != cached.ID || saved.Seq != cached.Seq || (probe.id != "" && saved.ID != probe.id) {
+			return fmt.Errorf("uncorrelated %s message: server=%s/%d app=%s/%d POST=%s", probe.role, saved.ID, saved.Seq, cached.ID, cached.Seq, probe.id)
+		}
+		reply = saved
+	}
+	var runs, pending int
+	var jobState string
+	if err := server.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE thread_id=? AND status='completed'`, agentID).Scan(&runs); err != nil {
+		return err
+	}
+	if err := cache.QueryRowContext(ctx, `SELECT count(*) FROM outbox`).Scan(&pending); err != nil {
+		return err
+	}
+	if err := server.QueryRowContext(ctx, `SELECT state FROM jobs WHERE thread_id=? AND id=?`, agentID, user).Scan(&jobState); err != nil {
+		return err
+	}
+	if runs != 1 || pending != 0 || jobState != "done" {
+		return fmt.Errorf("completed runs=%d, pending outbox=%d, inbox job=%q", runs, pending, jobState)
+	}
+	var linked int
+	if err := server.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE thread_id=? AND status='completed'
+		AND json_extract(data,'$.sourceMessageID')=? AND json_extract(data,'$.messageID')=?`, agentID, user, reply.ID).Scan(&linked); err != nil {
+		return err
+	}
+	if linked != 1 {
+		return errors.New("completed run is not linked to the sent message and its reply")
+	}
+	return nil
 }
 
 func checkReadRequests(t *testing.T, base, token, db string) {
@@ -426,10 +622,12 @@ type appRequest struct {
 	cacheControl string
 	after        string
 	readSeq      int64
+	send         contract.SendRequest
 	body         []byte
 }
 
 type appReadKey struct{}
+type appSendKey struct{}
 
 func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan appRequest) {
 	t.Helper()
@@ -447,7 +645,7 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		}
 		path := req.URL.Path
 		switch {
-		case req.Method == http.MethodPost && path == "/threads/"+agentID+"/read":
+		case req.Method == http.MethodPost && (path == "/threads/"+agentID+"/read" || path == "/threads/"+agentID+"/messages"):
 		case req.Method == http.MethodGet && (path == "/agents" || path == "/threads" || path == "/sidebar" || path == "/threads/"+agentID+"/events"):
 		default:
 			return nil
@@ -463,7 +661,8 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		readSeq, _ := req.Context().Value(appReadKey{}).(int64)
-		row := appRequest{path: path, status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control"), after: req.URL.Query().Get("after"), readSeq: readSeq, body: body}
+		send, _ := req.Context().Value(appSendKey{}).(contract.SendRequest)
+		row := appRequest{path: path, status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control"), after: req.URL.Query().Get("after"), readSeq: readSeq, send: send, body: body}
 		select {
 		case traffic <- row:
 		default:
@@ -471,16 +670,22 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		return nil
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/threads/"+agentID+"/read" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/threads/"+agentID+"/read" || r.URL.Path == "/threads/"+agentID+"/messages") {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 			_ = r.Body.Close()
 			if err != nil {
-				http.Error(w, "could not record read request", http.StatusBadRequest)
+				http.Error(w, "could not record chat request", http.StatusBadRequest)
 				return
 			}
-			var read contract.ReadRequest
-			_ = json.Unmarshal(body, &read)
-			r = r.WithContext(context.WithValue(r.Context(), appReadKey{}, read.Seq))
+			if strings.HasSuffix(r.URL.Path, "/read") {
+				var read contract.ReadRequest
+				_ = json.Unmarshal(body, &read)
+				r = r.WithContext(context.WithValue(r.Context(), appReadKey{}, read.Seq))
+			} else {
+				var send contract.SendRequest
+				_ = json.Unmarshal(body, &send)
+				r = r.WithContext(context.WithValue(r.Context(), appSendKey{}, send))
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		proxy.ServeHTTP(w, r)

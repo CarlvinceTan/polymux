@@ -381,7 +381,16 @@ snapshots. It caches four chats and a custom placement at sidebar cursor
 `42`, replays a saved chat message and advances the server's read cursor
 from `0` to `1`. The read route comparison also checks invalid requests,
 clamping and repeated acknowledgements. This does not cover fresh server
-provisioning, live sidebar updates, rendered UI or sending from the app.
+provisioning, live sidebar updates or rendering.
+
+The packaged send probe triggers one plain-text send from the Debug chat
+pane; it does not type in the composer. Both backends accept the send, call
+the scripted provider once, and persist a completed run and reply. The
+client caches both messages and drains its outbox. The probe exercises a
+chat with a saved reply but no engine transcript and a second bot on the
+roster. It compares the ordered provider user parts except for the current
+clock and device context. Go includes the announced device and timezone;
+Rust still does not. This is not a session migration or multi-bot execution test.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -389,7 +398,7 @@ scripts/check.sh macos "$scratch/Polymux.app"
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_PACKAGED_APP="$scratch/Polymux.app" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetPackagedApp$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetPackaged(App|Send)$'
 ```
 
 ### Merge folders

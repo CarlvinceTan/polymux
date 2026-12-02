@@ -294,8 +294,7 @@ impl Runtime {
         if work.message.reply_to_id.is_some() || work.parent_run_id.is_some() {
             return Err("Octet fixture needs an unquoted direct message".into());
         }
-        let mut parts =
-            store.direct_text_context(&work.message.thread_id, &work.message.id, saved.is_ok())?;
+        let mut parts = store.direct_text_context(&work.message.thread_id, &work.message.id)?;
         let prefix = parts.len();
         for part in work.message.parts.iter().flatten() {
             let text = part.text.as_ref().filter(|text| !text.is_empty());
