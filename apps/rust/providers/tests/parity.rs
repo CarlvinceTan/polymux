@@ -1,6 +1,4 @@
-//! Replays the Go package's recorded behaviour (`go-golden.json` over
-//! `cases.json`) through this crate, so every rule is checked against the bytes
-//! the Go server actually produced.
+//! Replays recorded Go outcomes for the provider cases in `cases.json`.
 
 use polymux_providers::catalogue::{
     self, CATALOGUE, GENERATES, LOCAL_LEVELS, PREFERRED, RECOMMENDED,
@@ -306,7 +304,10 @@ struct ReplayStore {
 fn chunk_id(id: &str) -> Option<(&str, &str)> {
     let (prefix, index) = id.rsplit_once('.')?;
     let (account, generation) = prefix.split_once("#auth.")?;
-    (!account.is_empty() && generation.len() == 16).then_some((prefix, index))
+    (!account.is_empty()
+        && generation.len() == 16
+        && generation.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some((prefix, index))
 }
 
 impl SecretStore for ReplayStore {

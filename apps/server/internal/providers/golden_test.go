@@ -10,6 +10,7 @@ package providers
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -705,7 +706,8 @@ func goldChunk(id string) (prefix, index string, ok bool) {
 	}
 	prefix, index = id[:at], id[at:]
 	manifest, generation, ok := strings.Cut(prefix, "#auth.")
-	return prefix, index, ok && manifest != "" && len(generation) == 16
+	_, err := hex.DecodeString(generation)
+	return prefix, index, ok && manifest != "" && len(generation) == 16 && err == nil
 }
 
 // Number only generated IDs in write order and retain payload bytes, including
