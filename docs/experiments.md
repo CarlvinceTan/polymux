@@ -185,8 +185,10 @@ tool output on full reads, and failures for malformed rows or missing links.
 The private run probe verifies voice-run storage without public events,
 rollback of job writes on run failure, and submission IDs after reopening.
 The inbox probe checks separate claims for normal and child jobs, legacy job
-payload fallback, and stable run IDs. These probes do not exercise public run
-transitions or recovery.
+payload fallback, and stable run IDs. The resume probe compares the recovery
+eligibility decision against Octet session files and PiG's `durable.db`,
+including records committed in WAL with the writer still open. These probes
+do not apply public run transitions or recover a server.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
@@ -211,6 +213,8 @@ POLYMUX_RUST_DB_PRIVATE_RUN="$PWD/apps/rust/store/target/debug/examples/private_
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustPrivateRunParity$'
 POLYMUX_RUST_DB_INBOX="$PWD/apps/rust/store/target/debug/examples/inbox_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustInboxParity$'
+POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustResumeReadinessParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

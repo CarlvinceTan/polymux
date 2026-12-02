@@ -1,5 +1,5 @@
-use crate::{ChatError, JournalError, Message, Store, clock};
-use rusqlite::{Transaction, params, types::ValueRef};
+use crate::{ChatError, JournalError, Message, Store, clock, sqlite};
+use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -151,16 +151,7 @@ impl Store {
             .query_row(
                 "SELECT submission_id FROM run_submissions WHERE run_id=?",
                 [run_id],
-                |row| {
-                    Ok(match row.get_ref(0)? {
-                        ValueRef::Integer(value) => Some(value),
-                        // The Go driver scans decimal text or bytes into an integer.
-                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => std::str::from_utf8(bytes)
-                            .ok()
-                            .and_then(|text| text.parse().ok()),
-                        _ => None,
-                    })
-                },
+                |row| Ok(sqlite::scan_int(row.get_ref(0)?)),
             )
             .ok()
             .flatten()
