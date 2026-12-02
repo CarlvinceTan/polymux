@@ -45,8 +45,12 @@ func newOctetFactory(dir, endpoint, model string) server.Factory {
 }
 
 func reactionFactory(dir, endpoint string) server.Factory {
+	return scopedOctetFactory(dir, endpoint, "react_to_message")
+}
+
+func scopedOctetFactory(dir, endpoint, tool string) server.Factory {
 	f := newOctetFactory(dir, endpoint, evalModel).(*octetFactory)
-	f.onlyTool = "react_to_message"
+	f.onlyTool = tool
 	return f
 }
 
@@ -393,6 +397,15 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 			return errors.New("missing Polymux authorization hook")
 		}
 		if gate := s.definition.BeforeTool(ctx, call.CallID, call.Name, call.Args); gate.Block || gate.Err != nil {
+			if s.factory.onlyTool == "generate_image" && gate.Block && !gate.Terminate && gate.Err == nil {
+				result.Content, result.IsError = gate.Reason, true
+				if emit != nil {
+					if err := emit(agentruntime.Delta{Kind: "tool.done", Tool: call.Name, ToolID: call.CallID, Failed: true}); err != nil {
+						return err
+					}
+				}
+				return json.NewEncoder(in).Encode(result)
+			}
 			return fmt.Errorf("Polymux declined the tool: %s", gate.Reason)
 		}
 	}

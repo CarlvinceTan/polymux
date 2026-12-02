@@ -1,4 +1,8 @@
-use crate::State;
+use crate::{
+    State,
+    approval::{self, GateClient},
+    media,
+};
 use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -24,6 +28,7 @@ pub(crate) struct Runtime {
     provider: hyper::Uri,
     model: String,
     request: RequestProfile,
+    approval: Option<GateClient>,
     sessions: PathBuf,
     ids: i64,
 }
@@ -43,6 +48,7 @@ struct RequestProfile {
     fixture_steering: bool,
     #[serde(default)]
     fixture_reaction: bool,
+    fixture_image: Option<String>,
 }
 
 struct ReplyBuffer {
@@ -124,17 +130,35 @@ impl Runtime {
         {
             return Err("reaction fixture must declare only react_to_message".into());
         }
+        let approval = request
+            .fixture_image
+            .as_deref()
+            .map(GateClient::new)
+            .transpose()?;
+        if approval.is_some()
+            && (request.fixture_effect
+                || request.fixture_reaction
+                || request.tools.len() != 1
+                || request.tools[0]["name"] != approval::TOOL)
+        {
+            return Err("image fixture must declare only generate_image".into());
+        }
         Ok(Self {
             worker,
             provider,
             model,
             request,
+            approval,
             sessions: fs::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
                 .join("octet"),
             ids: 0,
         })
+    }
+
+    pub(crate) fn approval(&self) -> Option<GateClient> {
+        self.approval.clone()
     }
 
     pub(crate) async fn execute(&mut self, state: State, thread: &str, job: &str) -> Result<()> {
@@ -473,7 +497,14 @@ impl Runtime {
             && run.status == "running"
             && run.trigger == "message"
             && run.agent_id == run.conversation_id;
-        if !(reaction || call.allowed(self.request.fixture_effect))
+        let image = self.approval.as_ref().filter(|_| {
+            call.name == approval::TOOL
+                && call.call_id == "call-0"
+                && run.status == "running"
+                && run.trigger == "message"
+                && run.agent_id == run.conversation_id
+        });
+        if !(reaction || image.is_some() || call.allowed(self.request.fixture_effect))
             || !run.tools.is_empty()
             || !buffer.text.is_empty()
         {
@@ -494,18 +525,49 @@ impl Runtime {
             run.tool_id = Some(tool.id.clone());
             run.tools.push(tool.clone());
             store.run_tool_event(run, "tool.start", &tool)?;
-            buffer.message.parts.get_or_insert_default().push(Part {
-                kind: "tool".to_owned(),
-                name: Some(tool.name.clone()),
-                ..Default::default()
-            });
-            let event = reply_event("message.tool_call", &buffer.message, None);
-            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+            if image.is_none() {
+                buffer.message.parts.get_or_insert_default().push(Part {
+                    kind: "tool".to_owned(),
+                    name: Some(tool.name.clone()),
+                    ..Default::default()
+                });
+                let event = reply_event("message.tool_call", &buffer.message, None);
+                buffer.message =
+                    store.append_message(event, std::mem::take(&mut buffer.message))?;
+            }
             if self.request.fixture_effect_ledger {
                 store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
             }
         }
-        let result = if reaction {
+        let mut reserved = self.request.fixture_effect_ledger;
+        let result = if let Some(client) = image {
+            match media::Input::parse(call.args) {
+                Err(err) => Err(err),
+                Ok(input) => match client.approve(state, run, &tool.id, call.args).await {
+                    Err(err) => Err(err),
+                    Ok(()) => {
+                        state.lock().unwrap().begin_effect(
+                            &run.id,
+                            &tool.id,
+                            &tool.name,
+                            call.args.get().as_bytes(),
+                        )?;
+                        reserved = true;
+                        let root = self.sessions.parent().ok_or("missing fixture directory")?;
+                        media::generate(
+                            client,
+                            root,
+                            state,
+                            run,
+                            &mut buffer.message,
+                            &tool.id,
+                            input,
+                        )
+                        .await
+                    }
+                },
+            }
+        } else if reaction {
             react(state, run, call.args)
         } else {
             let root = self.sessions.parent().ok_or("missing fixture directory")?;
@@ -525,7 +587,7 @@ impl Runtime {
         run.tool_id = None;
         run.tools[0] = tool.clone();
         let mut store = state.lock().unwrap();
-        if self.request.fixture_effect_ledger {
+        if reserved {
             store.end_effect(&run.id, &tool.id, failed)?;
         }
         store.run_tool_event(run, "tool.done", &tool)?;

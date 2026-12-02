@@ -8,9 +8,10 @@ publish = false
 
 [dependencies]
 async-stream = "0.3"
+base64 = "0.22"
 form_urlencoded = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 polymux-chatstyle = { path = "../chatstyle" }

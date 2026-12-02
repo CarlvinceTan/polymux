@@ -8,7 +8,7 @@ use serde::{
 use serde_json::value::RawValue;
 use std::fmt;
 
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
     pub id: String,

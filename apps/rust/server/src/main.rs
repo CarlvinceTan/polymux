@@ -1,5 +1,7 @@
 mod admit;
+mod approval;
 mod auth;
+mod media;
 mod octet;
 mod tls;
 
@@ -73,6 +75,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     } else {
         None
     };
+    let approval = runtime.as_ref().and_then(octet::Runtime::approval);
+    if approval.is_some() && !admit {
+        return Err("image fixture requires HTTP admission".into());
+    }
     let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
     if runtime.is_some() {
         store.reset_presence(&thread)?;
@@ -134,6 +140,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let state = Arc::clone(&state);
         let thread = Arc::clone(&thread);
         let auth = auth.clone();
+        let approval = approval.clone();
         let tls = tls.clone();
         let enroll = tls.is_some();
         tokio::spawn(async move {
@@ -141,6 +148,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 let state = Arc::clone(&state);
                 let thread = Arc::clone(&thread);
                 let auth = auth.clone();
+                let approval = approval.clone();
                 async move {
                     if enroll
                         && request.method() == Method::POST
@@ -160,7 +168,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         },
                         None => None,
                     };
-                    let reply = if admit && admit::matches(&request) {
+                    let reply = if let Some((approval, id)) = approval
+                        .as_ref()
+                        .zip(approval::approval_id(&request, &thread))
+                    {
+                        approval.answer(state, &thread, &id, request).await
+                    } else if admit && admit::matches(&request) {
                         admit::post(state, &thread, request, device.as_deref()).await
                     } else {
                         route(state, request)

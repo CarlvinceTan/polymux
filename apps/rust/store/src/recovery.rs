@@ -313,6 +313,19 @@ impl Store {
         Ok(event.message.take().expect("append returns its message"))
     }
 
+    pub fn saved_message(&self, thread: &str, id: &str) -> Result<Option<Message>, JournalError> {
+        let data = self
+            .0
+            .query_row(
+                "SELECT data FROM messages WHERE thread_id=? AND id=?",
+                params![thread, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        data.map(|data| serde_json::from_str(&data).map_err(JournalError::Decode))
+            .transpose()
+    }
+
     pub fn presence(&mut self, agent: &str, active: bool) -> Result<(), JournalError> {
         let tx = self.recovery_tx()?;
         if tx.execute(

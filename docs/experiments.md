@@ -314,6 +314,16 @@ result. Reactions are reversible database writes and do not use the
 external-effect ledger. General dispatch, plugin approvals and silent
 reaction-only turns are outside this slice.
 
+The opt-in `generate_image` differential uses one OpenAI-style PNG endpoint
+and an approval gate, both on a disposable loopback service. Go's real
+tool and Rust's fixture port compare the approval card, external-effect
+receipt, media intent and attached PNG. A denied call contacts no image
+provider. Killing the server after the service records the submission but
+before it responds leaves the media job uncertain and the receipt unknown;
+neither implementation submits again on restart. This excludes production
+provider settings, credentials, thumbnail creation, downloads and plugin
+lifecycle on Rust.
+
 `--octet-http-auth` requires the fixture's Go-created `devices/pairing.db`.
 The auth differential compares bearer checks on direct message admission,
 SSE, and event replay. It also revokes a device through a second store and
@@ -339,7 +349,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Reaction|ReactionRecovery|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Reaction|ReactionRecovery|Image|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders
