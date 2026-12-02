@@ -6,7 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CarlvinceTan/polymux/apps/server/internal/agentruntime"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 )
 
@@ -31,14 +32,48 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 	if hostCommand(t, previous, "version") == hostCommand(t, goNext, "version") {
 		t.Fatal("Go release control needs two distinct build stamps")
 	}
+	worker := os.Getenv("POLYMUX_OCTET_HOST")
+	if worker == "" {
+		t.Fatal("set POLYMUX_OCTET_HOST to the Polymux Octet worker")
+	}
+	for _, tc := range []struct {
+		name, file, runtime string
+		rollback            bool
+	}{
+		{name: "GoActivate", file: goNext, runtime: "PiG"},
+		{name: "GoRollback", file: goNext, runtime: "PiG", rollback: true},
+		{name: "RustActivate", file: rustNext, runtime: "Octet"},
+		{name: "RustRollback", file: rustNext, runtime: "Octet", rollback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback)
+		})
+	}
+}
+
+func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback bool) {
+	t.Helper()
 	home := absoluteOctetPath(t, t.TempDir())
 	data := filepath.Join(home, "data")
 	seedServeAgent(t, data)
+	historyAgent := agentID
+	if candidate.runtime == "Octet" {
+		// Rust cannot open a Go runtime transcript. Preserve real incumbent history
+		// on a sibling chat while leaving the single Octet worker's chat fresh.
+		historyAgent = "release-history"
+		addReleaseHistoryAgent(t, data, historyAgent)
+	}
 	installed := filepath.Join(home, "polymux")
 	hostCommand(t, "/usr/bin/install", "-m", "0755", previous, installed)
-	const beforeReply = "The incumbent stayed available."
-	const afterReply = "Packaged Go survived rollback."
-	provider := StartEmulator([]Step{Fixed(nil, TextReply(beforeReply)), Fixed(nil, TextReply(afterReply))})
+	const beforeReply = "From the packaged incumbent."
+	const afterReply = "Admission reopened after the update."
+	marker := filepath.Join(data, "maintenance")
+	provider := StartEmulator([]Step{Fixed(nil, TextReply(beforeReply)), Fixed(func(_ *ChatRequest) error {
+		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+			return fmt.Errorf("provider contacted before admission reopened: %v", err)
+		}
+		return nil
+	}, TextReply(afterReply))})
 	t.Cleanup(provider.Close)
 	socket, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -62,101 +97,170 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	send := func(id, text string) serveTurn {
+	send := func(agent, id, text string) serveTurn {
 		t.Helper()
 		body, _ := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}})
-		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, string(body), 202).Body.Close()
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agent+"/messages", owner, string(body), 202).Body.Close()
 		return awaitServeTurn(t, db, id, "completed", "done")
 	}
-	marker := filepath.Join(data, "maintenance")
 	script := absoluteOctetPath(t, "../../../scripts/lib/drain.sh")
 	plist := filepath.Join(home, label+".plist")
+	candidatePlist := plist
+	if candidate.runtime == "Octet" {
+		candidatePlist = filepath.Join(home, "candidate.plist")
+		hostCommand(t, "/bin/cp", plist, candidatePlist)
+		hostCommand(t, "/usr/bin/plutil", "-remove", "EnvironmentVariables.POLYMUX_AGENTS", candidatePlist)
+		for i, arg := range []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID} {
+			key := fmt.Sprintf("ProgramArguments.%d", i+2+len(bin.flags))
+			hostCommand(t, "/usr/bin/plutil", "-insert", key, "-string", arg, candidatePlist)
+		}
+	}
 	env := []string{
 		"HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
 		"POLYMUX_TOKEN_FILE=" + filepath.Join(data, "devices", "local-token"),
 	}
-	run := func(body string, candidate string) ([]byte, error) {
+	run := func(body string) ([]byte, error) {
 		t.Helper()
 		const setup = `. "$1"
 DOMAIN=$2 LABEL=$3 PLIST=$4
 candidate=$5 endpoint=$6 installed=$7 previous=$8 data=$9
+candidate_plist=${10}
 trap cancel_drain EXIT
 `
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-eu", "-c", setup+body, "release-upgrade", script,
-			domain, label, plist, candidate, endpoint, installed, previous, data)
+			domain, label, plist, candidate.file, endpoint, installed, previous, data, candidatePlist)
 		cmd.Env = env
 		return cmd.CombinedOutput()
 	}
 
-	// This is the exact early gate install.sh uses, including its defer status.
+	const incumbentTurn = "before-release-update"
+	first := send(historyAgent, incumbentTurn, "Check persisted history across the update.")
+	if first.text != beforeReply || provider.Count() != 1 {
+		t.Fatalf("incumbent turn failed: %+v, calls=%d", first, provider.Count())
+	}
+	const premature = `"$candidate" drain --url "$endpoint" --status --ready`
+	if out, err := run(premature); err == nil || !strings.Contains(string(out), "candidate admission is not sealed") {
+		t.Fatalf("candidate CLI accepted unsealed admission as ready: %v: %s", err, out)
+	}
+	// Same gate as install.sh; the disposable Rust plist supplies its opt-in worker.
 	const gate = `drain_server "$candidate" "$endpoint" || exit 75
 `
-	var rejected *exec.ExitError
-	if out, err := run(gate, rustNext); !errors.As(err, &rejected) || rejected.ExitCode() != 75 ||
-		!strings.Contains(string(out), "usage: polymux-server-fixture") {
-		t.Fatalf("Rust release candidate did not defer on its own drain command: %v: %s", err, out)
-	}
-	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
-		t.Fatalf("deferred upgrade changed the maintenance marker: %v", err)
-	}
-	if current, _ := awaitServeJob(t, target, log, 0, 1); current != pid || serveOwner(t, data) != owner {
-		t.Fatal("deferred upgrade replaced the incumbent process or its owner")
-	}
-	hostCommand(t, "/usr/bin/cmp", installed, previous)
-	checkServe(t, client, endpoint, owner, bin)
-	const incumbentTurn = "after-deferred-release"
-	first := send(incumbentTurn, "Check admission after the deferred upgrade.")
-	if first.text != beforeReply || provider.Count() != 1 {
-		t.Fatalf("deferred upgrade stopped work on the incumbent: %+v, calls=%d", first, provider.Count())
-	}
-	t.Log("Rust package: installer returned 75 before shutdown; Go PID, executable, owner and open admission were unchanged")
-
-	// Continue the Go control through the production verification and rollback
-	// functions. Leave the candidate sealed to exercise preactivation rollback.
-	const replace = `launchctl bootout "$DOMAIN/$LABEL"
+	const replace = `target="$DOMAIN/$LABEL"
+launchctl bootout "$target"
 DRAIN_STOPPED=1
+attempts=0
+while :; do
+  if ! job=$(launchctl print "$target" 2>&1); then
+    case "$job" in
+      *"Could not find service"*) if ! kill -0 "$DRAIN_PID" 2>/dev/null; then break; fi ;;
+      *) printf '%s\n' "$job" >&2; exit 1 ;;
+    esac
+  fi
+  attempts=$((attempts + 1))
+  [ "$attempts" -lt 50 ] || exit 1
+  sleep 0.2
+done
 install -S -m 0755 "$candidate" "$installed"
-launchctl bootstrap "$DOMAIN" "$PLIST"
+# Like the normal Go host installer, allow launchd time to release its slot.
+attempts=0
+until launchctl bootstrap "$DOMAIN" "$candidate_plist"; do
+  attempts=$((attempts + 1))
+  [ "$attempts" -lt 5 ] || exit 1
+  sleep 1
+done
 verify_server
 `
-	if out, err := run(gate+replace, goNext); err != nil {
-		t.Fatalf("Go release control did not install and verify: %v: %s", err, out)
+	if out, err := run(gate + replace); err != nil {
+		t.Fatalf("%s release candidate did not install and verify: %v: %s", candidate.runtime, err, out)
 	}
-	hostCommand(t, "/usr/bin/cmp", installed, goNext)
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("verified candidate was not sealed: %v", err)
+	hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
+	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", installed)
+	update, err := os.ReadFile(marker)
+	if err != nil || len(update) == 0 || serveOwner(t, data) != owner {
+		t.Fatalf("verified candidate did not retain the seal and owner: %v", err)
 	}
 	awaitJobExit(t, pid, time.Now().Add(3*time.Second))
-	t.Log("Go control: extracted candidate replaced the executable and passed production sealed readiness and PID stability checks")
-
-	const rollback = `rollback_server "$previous" "$installed" "$data" "$endpoint"`
-	if out, err := run(rollback, goNext); err != nil {
-		t.Fatalf("production rollback helper failed for the packaged Go control: %v: %s", err, out)
+	ready := serveRequest(t, client, "GET", endpoint+"/health", owner, "", 200)
+	var info struct {
+		Runtime     string
+		Maintenance activationStatus
 	}
-	hostCommand(t, "/usr/bin/cmp", installed, previous)
+	if err := json.NewDecoder(ready.Body).Decode(&info); err != nil || info.Runtime != candidate.runtime ||
+		info.Maintenance.State != "ready" || info.Maintenance.Active != 0 || info.Maintenance.Blocked != 0 {
+		t.Fatalf("release candidate not sealed: %+v (%v)", info, err)
+	}
+	ready.Body.Close()
+	refused := serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
+		`{"id":"release-sealed-write","text":"Do not admit this.","attachmentIDs":[]}`, 503)
+	refused.Body.Close()
+	if provider.Count() != 1 {
+		t.Fatal("sealed candidate contacted the provider")
+	}
+	const wrongID = `"$candidate" drain --url "$endpoint" --id stale-release-update --cancel`
+	if out, err := run(wrongID); err == nil || !strings.Contains(string(out), "HTTP 409") {
+		t.Fatalf("candidate CLI accepted a foreign update ID: %v: %s", err, out)
+	}
+	t.Logf("%s package: candidate CLI sealed Go; extracted executable passed sealed readiness and PID stability", candidate.runtime)
+
+	const restore = `rollback_server "$previous" "$installed" "$data" "$endpoint"`
+	const activate = `DRAIN_ID=$(cat "$data/maintenance")
+DRAIN_BINARY=$candidate DRAIN_URL=$endpoint DRAIN_STOPPED=1
+resume_drain
+`
+	expected := candidate
+	if rollback {
+		if out, err := run(restore); err != nil {
+			t.Fatalf("production rollback helper failed for the packaged candidate: %v: %s", err, out)
+		}
+		expected = serveBinary{file: previous, runtime: "PiG"}
+	} else if out, err := run(activate); err != nil {
+		t.Fatalf("candidate drain CLI failed to activate the sealed candidate: %v: %s", err, out)
+	}
+	hostCommand(t, "/usr/bin/cmp", installed, expected.file)
 	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", installed)
 	if _, err := os.Lstat(marker); !os.IsNotExist(err) || serveOwner(t, data) != owner {
-		t.Fatalf("Go rollback did not reopen admission with the original owner: %v", err)
+		t.Fatalf("upgrade did not reopen admission with the original owner: %v", err)
 	}
-	checkServe(t, client, endpoint, owner, bin)
+	checkServe(t, client, endpoint, owner, expected)
 	if got := awaitServeTurn(t, db, incumbentTurn, "completed", "done"); got != first {
-		t.Fatalf("rollback changed incumbent history: got %+v, want %+v", got, first)
+		t.Fatalf("upgrade changed incumbent history: got %+v, want %+v", got, first)
 	}
-	got := send("after-release-rollback", "Check the restored executable.")
+	got := send(agentID, "after-release-update", "Check the verified executable.")
 	if got.text != afterReply || provider.Count() != 2 || provider.Done() != nil {
-		t.Fatalf("rollback did not restore working Go: %+v, calls=%d", got, provider.Count())
+		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d", got, provider.Count())
 	}
-	t.Log("Go control: production rollback restored the signed package bytes, cleared the seal and completed a new authenticated turn")
+	if rollback {
+		t.Log("production rollback restored the original signed Go bytes, history and a working authenticated turn")
+	} else {
+		t.Logf("%s CLI activated the same sealed release candidate; original history and a fresh authenticated turn verified", candidate.runtime)
+	}
 	removeServeJob(t, target)
+}
 
-	t.Run("RustRollbackWithGoControl", func(t *testing.T) {
-		t.Setenv("POLYMUX_TEST_LAUNCHD", "1")
-		t.Setenv("POLYMUX_GO_SERVER", previous)
-		t.Setenv("POLYMUX_RUST_SERVER", rustNext)
-		runServeHandoff(t, true)
+func addReleaseHistoryAgent(t *testing.T, data, id string) {
+	t.Helper()
+	file := filepath.Join(data, "agents.json")
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defs []agentruntime.Definition
+	if err := json.Unmarshal(body, &defs); err != nil {
+		t.Fatal(err)
+	}
+	defs = append(defs, agentruntime.Definition{
+		Agent: contract.Agent{ID: id, Name: "Incumbent history", Model: evalModel},
+		Tools: []string{},
 	})
+	body, err = json.Marshal(defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, body, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func releaseCLI(t *testing.T, variable string) string {

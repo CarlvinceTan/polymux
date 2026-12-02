@@ -13,11 +13,13 @@ drain_server() {
   DRAIN_PID=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3 }')
   [ -n "$DRAIN_PID" ] || { echo 'Cannot confirm the existing server process; no update applied.' >&2; return 1; }
   "$DRAIN_BINARY" drain --url "$DRAIN_URL" --status >/dev/null || return 1
-  DRAIN_ID=$(uuidgen) || return 1
-  echo "Update identity: $DRAIN_ID" >&2
-  "$DRAIN_BINARY" drain --url "$DRAIN_URL" --id "$DRAIN_ID" || return 1
+  drain_id=$(uuidgen) || return 1
+  echo "Update identity: $drain_id" >&2
+  # The CLI owns cleanup until the installer can confirm a seal on this PID.
+  "$DRAIN_BINARY" drain --url "$DRAIN_URL" --id "$drain_id" || return 1
   current=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3 }')
   [ "$current" = "$DRAIN_PID" ] || { echo 'Server changed while draining; no update applied.' >&2; return 1; }
+  DRAIN_ID=$drain_id
 }
 
 verify_server() {
@@ -52,6 +54,11 @@ resume_drain() {
 
 cancel_drain() {
   if [ "$DRAIN_STOPPED" = 0 ] && [ -n "$DRAIN_ID" ]; then
+    current=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3 }')
+    if [ -z "$DRAIN_PID" ] || [ "$current" != "$DRAIN_PID" ]; then
+      echo 'Server changed; admission was not resumed automatically.' >&2
+      return
+    fi
     resume_drain || echo "Could not confirm admission resumed. Inspect status; retry with: $DRAIN_BINARY drain --url $DRAIN_URL --id $DRAIN_ID --cancel" >&2
   fi
 }

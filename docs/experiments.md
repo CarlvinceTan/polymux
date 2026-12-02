@@ -475,15 +475,21 @@ isolated temp paths. Release app installation and production provider parity
 remain unverified.
 
 `TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
-layout with ad-hoc-signed binaries under a disposable launchd label. The
-normal installer's drain gate defers Rust before shutdown: its packaged CLI
-cannot run `drain`. The Go control installs and verifies a sealed candidate;
-the production rollback helper restores the original signed Go executable
-byte-for-byte and reopens admission. The same extracted Rust binary can
-still enter a Go-controlled sealed handoff and roll back using the existing
-fixture launchers. That is not a normal Rust upgrade. The public CLI
-installer is fresh-install-only, and this does not verify Developer ID
-signing, notarization, or the release app's `host update`.
+layout with ad-hoc-signed binaries and disposable launchd jobs. The Rust
+candidate's `drain` CLI seals the running Go server over loopback HTTP.
+The shared installer helpers verify the new build and seal, then the same
+Rust CLI activates it. A separate run rolls back the still-sealed candidate
+through the production rollback helper, restoring the original signed Go
+bytes, history and owner. A packaged Go candidate provides both controls.
+Both binaries run directly from the installed path; Rust uses its
+own fixture plist and a fresh Octet chat. Existing PiG transcripts are not
+converted. This does not run the full installer or verify a Rust-to-Rust
+drain, Developer ID signing, notarization, or the release app's `host update`.
+
+On a failed Rust CLI drain, automatic cleanup stays on the original
+connection. The installer also skips cleanup after an unsuccessful drain
+or when its PID check detects a replacement. Explicit activation by update
+ID still works after a verified restart.
 
 Opt-in Octet `serve --device-listen 127.0.0.1:PORT` separates the local HTTP API,
 the pinned TLS 1.3 `/redeem` listener, and the loopback HTTP tunnel origin

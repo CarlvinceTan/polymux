@@ -25,7 +25,7 @@ class DrainTests(unittest.TestCase):
         self.tool("sleep", ":")
         self.tool("launchctl", '''n=$(cat "$HOME/polls" 2>/dev/null || echo 0)
         n=$((n + 1)); echo "$n" > "$HOME/polls"
-        if [ "${PID_CHANGE:-0}" = 1 ] && [ "$n" -gt 1 ]; then echo 'pid = 43'; else echo 'pid = 42'; fi''')
+        if [ "$n" -gt "${PID_CHANGE_AFTER:-99}" ]; then echo 'pid = 43'; else echo 'pid = 42'; fi''')
         self.tool("polymux", '''echo "$*" >> "$CALLS"
         case "$*" in
           version) echo candidate ;;
@@ -66,15 +66,19 @@ class DrainTests(unittest.TestCase):
         self.assertNotIn("--cancel", calls)
         self.assertNotIn("admission resumed", result.stderr)
 
-    def test_failed_drain_never_activates(self):
-        result = self.run_guard('drain_server polymux http://localhost || exit 75; echo activate >> "$CALLS"', DRAIN_ERROR="1")
+    def test_failed_drain_never_activates_or_cancels(self):
+        result = self.run_guard('''trap cancel_drain EXIT
+        drain_server polymux http://localhost || exit 75; echo activate >> "$CALLS"''', DRAIN_ERROR="1")
         self.assertEqual(result.returncode, 75)
         self.assertNotIn("activate", self.calls.read_text())
+        self.assertNotIn("--cancel", self.calls.read_text())
 
-    def test_process_change_never_activates(self):
-        result = self.run_guard('drain_server polymux http://localhost || exit 75; echo activate >> "$CALLS"', PID_CHANGE="1")
+    def test_process_change_never_activates_or_cancels(self):
+        result = self.run_guard('''trap cancel_drain EXIT
+        drain_server polymux http://localhost || exit 75; echo activate >> "$CALLS"''', PID_CHANGE_AFTER="1")
         self.assertEqual(result.returncode, 75)
         self.assertNotIn("activate", self.calls.read_text())
+        self.assertNotIn("--cancel", self.calls.read_text())
 
     def test_failed_health_keeps_admission_paused(self):
         result = self.run_guard('''trap cancel_drain EXIT
@@ -93,6 +97,11 @@ class DrainTests(unittest.TestCase):
         result = self.run_guard('trap cancel_drain EXIT; drain_server polymux http://localhost; exit 75')
         self.assertEqual(result.returncode, 75)
         self.assertIn("--cancel", self.calls.read_text())
+
+    def test_aborted_preparation_does_not_resume_a_replacement(self):
+        result = self.run_guard('trap cancel_drain EXIT; drain_server polymux http://localhost; exit 75', PID_CHANGE_AFTER="2")
+        self.assertEqual(result.returncode, 75)
+        self.assertNotIn("--cancel", self.calls.read_text())
 
 
 if __name__ == "__main__":

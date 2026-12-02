@@ -2,6 +2,8 @@ mod admit;
 mod approval;
 mod auth;
 mod client;
+#[cfg(unix)]
+mod drain;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(unix)]
@@ -54,6 +56,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("host") => return host::run(args).await,
         #[cfg(unix)]
         Some("serve" | "server") => return serve::run(args).await,
+        #[cfg(unix)]
+        Some("drain") => return drain::run(args).await,
         #[cfg(unix)]
         Some("version") => {
             println!("{}", serve::BUILD);
