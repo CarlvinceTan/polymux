@@ -23,6 +23,35 @@ pub enum Redemption {
     Expired,
 }
 
+pub type Identity = (Vec<u8>, zeroize::Zeroizing<Vec<u8>>);
+type DeviceError = Box<dyn std::error::Error + Send + Sync>;
+
+#[cfg(unix)]
+const DEVICE_SCHEMA: &str = "
+CREATE TABLE identity(id INTEGER PRIMARY KEY CHECK(id=1), certificate BLOB NOT NULL, key BLOB NOT NULL);
+CREATE TABLE tickets(hash TEXT PRIMARY KEY, agent TEXT NOT NULL, capabilities TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE devices(
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT NOT NULL, capabilities TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '',
+    paired INTEGER NOT NULL DEFAULT 0, client TEXT NOT NULL DEFAULT '', system TEXT NOT NULL DEFAULT '',
+    fill_since INTEGER NOT NULL DEFAULT 0, fill_locked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE app_lock(caller TEXT PRIMARY KEY, fails INTEGER NOT NULL, until INTEGER NOT NULL);
+CREATE TABLE invitations(
+    hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, claim TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '', client TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE peers(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, ticket TEXT NOT NULL, token TEXT NOT NULL);
+CREATE TABLE merged(id TEXT PRIMARY KEY);
+CREATE TABLE network_name(id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL);
+CREATE TABLE network_icon(id INTEGER PRIMARY KEY CHECK(id=1), icon TEXT NOT NULL);
+CREATE TABLE vault_fills(
+    id INTEGER PRIMARY KEY, device TEXT NOT NULL, at INTEGER NOT NULL, item TEXT NOT NULL,
+    origin TEXT NOT NULL, fields TEXT NOT NULL, outcome TEXT NOT NULL
+);
+CREATE INDEX vault_fills_device ON vault_fills(device, at);
+";
+
 fn hash(value: &[u8]) -> String {
     let mut out = String::with_capacity(64);
     for byte in digest::digest(&digest::SHA256, value).as_ref() {
@@ -40,18 +69,89 @@ fn valid_token(value: &str) -> bool {
 }
 
 impl DeviceStore {
-    /// Opens the Go-created pairing database; a missing store is never created.
+    /// Opens an existing pairing database without creating it.
     pub fn open(file: &Path) -> Result<Self> {
+        let store = Self::connect(file)?;
+        store
+            .0
+            .prepare("SELECT id,capabilities,token_hash,revoked,paired FROM devices")?;
+        Ok(store)
+    }
+
+    fn connect(file: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(
             file,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.prepare("SELECT id,capabilities,token_hash,revoked,paired FROM devices")?;
         Ok(Self(db))
     }
 
-    pub fn identity(&self) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>)> {
+    /// Initialize the schema and its first issuer in one transaction. A nonempty
+    /// database is never given a replacement issuer.
+    #[cfg(unix)]
+    pub fn provision(
+        dir: &Path,
+        issue: impl FnOnce() -> Result<Identity, DeviceError>,
+    ) -> Result<Self, DeviceError> {
+        use std::{
+            fs::{self, DirBuilder, OpenOptions},
+            io::ErrorKind,
+            os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        };
+        match DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        let meta = fs::symlink_metadata(dir)?;
+        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+            return Err("pairing directory must be private and not a symlink".into());
+        }
+        let file = dir.join("pairing.db");
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+        {
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        let meta = fs::symlink_metadata(&file)?;
+        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+            return Err("pairing database must be private and not a symlink".into());
+        }
+        let mut store = Self::connect(&file)?;
+        let tx = store
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let fresh = !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+            row.get::<_, bool>(0)
+        })?;
+        if fresh {
+            let (cert, key) = issue()?;
+            tx.execute_batch(DEVICE_SCHEMA)?;
+            tx.execute(
+                "INSERT INTO identity VALUES(1,?,?)",
+                (&cert, key.as_slice()),
+            )?;
+        }
+        tx.commit()?;
+        let journal: String = store
+            .0
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if journal != "wal" {
+            return Err("pairing database could not enable WAL".into());
+        }
+        store
+            .0
+            .prepare("SELECT id,capabilities,token_hash,revoked,paired FROM devices")?;
+        Ok(store)
+    }
+
+    pub fn identity(&self) -> Result<Identity> {
         self.0.query_row(
             "SELECT certificate,key FROM identity WHERE id=1",
             [],
@@ -89,11 +189,7 @@ impl DeviceStore {
         Ok(Some(Device { id, peer }))
     }
 
-    pub fn redeem(
-        &mut self,
-        code: &str,
-        token: &str,
-    ) -> Result<Redemption, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn redeem(&mut self, code: &str, token: &str) -> Result<Redemption, DeviceError> {
         if code == token || !valid_token(code) || !valid_token(token) {
             return Ok(Redemption::Used);
         }
@@ -177,5 +273,52 @@ impl DeviceStore {
             [id],
             |r| r.get(0),
         )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    #[test]
+    fn concurrent_provisioning_issues_one_identity() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut suffix = [0u8; 16];
+        SystemRandom::new().fill(&mut suffix).unwrap();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("polymux-issuer-{}", URL_SAFE_NO_PAD.encode(suffix))),
+        );
+        fs::create_dir(&root.0).unwrap();
+        let dir = root.0.canonicalize().unwrap().join("devices");
+        let start = Barrier::new(2);
+        let issued = AtomicUsize::new(0);
+        let connect = || {
+            start.wait();
+            let db = DeviceStore::provision(&dir, || {
+                issued.fetch_add(1, Ordering::Relaxed);
+                Ok((vec![1], zeroize::Zeroizing::new(vec![2])))
+            })
+            .unwrap();
+            assert_eq!(db.identity().unwrap().0, vec![1]);
+        };
+        thread::scope(|scope| {
+            scope.spawn(connect);
+            scope.spawn(connect);
+        });
+        assert_eq!(issued.load(Ordering::Relaxed), 1);
     }
 }

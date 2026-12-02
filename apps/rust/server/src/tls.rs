@@ -23,6 +23,44 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+#[cfg(unix)]
+pub(crate) fn issue() -> Result<polymux_store::Identity> {
+    let now = OffsetDateTime::now_utc();
+    let year = now.year() + 5;
+    // Match Go's AddDate: February 29 normalizes to March 1 in a non-leap year.
+    let expiry = now.replace_year(year).or_else(|_| {
+        now.replace_day(28)?
+            .replace_year(year)
+            .map(|date| date + Duration::days(1))
+    })?;
+    let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()])?;
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "Polymux device identity");
+    params.serial_number = Some(serial()?);
+    params.not_before = now - Duration::minutes(1);
+    params.not_after = expiry;
+    params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let key = Zeroizing::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?);
+    let cert = params.self_signed(&*key)?;
+    Ok((
+        cert.pem().into_bytes(),
+        Zeroizing::new(key.serialize_pem().into_bytes()),
+    ))
+}
+
+fn serial() -> Result<rcgen::SerialNumber> {
+    let mut serial = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut serial)
+        .map_err(|_| std::io::Error::other("TLS serial randomness unavailable"))?;
+    Ok(rcgen::SerialNumber::from_slice(&serial))
+}
+
 pub(crate) fn open(mut ca_pem: &[u8], mut key_pem: &[u8]) -> Result<TlsAcceptor> {
     let ca = rustls_pemfile::certs(&mut ca_pem)
         .next()
@@ -109,12 +147,8 @@ impl LeafIssuer {
         {
             return Ok(Arc::clone(cert));
         }
-        let mut serial = [0u8; 16];
-        SystemRandom::new()
-            .fill(&mut serial)
-            .map_err(|_| std::io::Error::other("TLS serial randomness unavailable"))?;
         let mut params = CertificateParams::default();
-        params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
+        params.serial_number = Some(serial()?);
         params
             .distinguished_name
             .push(DnType::CommonName, "Polymux device control");

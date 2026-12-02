@@ -312,13 +312,13 @@ checks that its open SSE stream closes. The fixture still binds loopback;
 TLS, enrollment, peer routes, and device reports are outside this mode.
 
 `--octet-https-auth` adds loopback TLS 1.3 and `POST /network/pair`.
-Rust issues and renews its leaf from the existing issuer in the disposable
-Go pairing database; it does not create or reset the issuer. The TLS
-differential compares invitation retries, expiry, rate limits and a direct
-chat with 11 matching SSE events. It also reuses one Go-enrolled credential
-and issuer pin across Go, Rust and a Rust restart with a new leaf.
-Fresh issuer provisioning, legacy `/redeem`, and Swift client trust are not
-covered.
+On Unix, Rust provisions an empty pairing database with a loopback issuer
+or issues leaves from an existing Go issuer. It refuses to replace a
+missing issuer in an initialized database. The TLS differentials cover
+invitation retries, expiry, rate limits, a direct chat with 11 matching SSE
+events, and reuse of an issuer pin and enrolled credential after restart
+and between Go and Rust. Go reopens the Rust-created database without
+migrating it. Legacy `/redeem` and Swift client trust are not covered.
 
 This does not verify general tool dispatch,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -330,7 +330,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|TLSFreshIssuer|Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

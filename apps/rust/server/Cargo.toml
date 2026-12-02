@@ -15,7 +15,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 polymux-chatstyle = { path = "../chatstyle" }
 polymux-store = { path = "../store" }
-rcgen = { version = "0.14.10", default-features = false, features = ["ring", "x509-parser", "zeroize"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring", "x509-parser", "zeroize"] }
 ring = "0.17"
 rusqlite = "0.43"
 rustls-pemfile = "2"

@@ -72,15 +72,26 @@ impl Refused {
 }
 
 impl Auth {
-    pub(crate) fn open(db: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub(crate) fn open(
+        db: &Path,
+        provision: bool,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let db = db.canonicalize()?;
         let dir = db.parent().ok_or("missing fixture database directory")?;
-        let path = dir.join("devices/pairing.db");
-        if path.canonicalize()? != path {
-            return Err("pairing database must be inside the fixture directory".into());
-        }
+        let devices = dir.join("devices");
+        let store = match provision {
+            #[cfg(unix)]
+            true => DeviceStore::provision(&devices, crate::tls::issue)?,
+            _ => {
+                let path = devices.join("pairing.db");
+                if path.canonicalize()? != path {
+                    return Err("pairing database must be inside the fixture directory".into());
+                }
+                DeviceStore::open(&path)?
+            }
+        };
         Ok(Self {
-            store: Arc::new(Mutex::new(DeviceStore::open(&path)?)),
+            store: Arc::new(Mutex::new(store)),
             budget: Arc::new(Mutex::new(None)),
         })
     }

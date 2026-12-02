@@ -53,7 +53,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             Some(octet::Runtime::new(Path::new(&file), args)?),
             mode != "--octet",
             if matches!(mode, "--octet-http-auth" | "--octet-https-auth") {
-                Some(auth::Auth::open(Path::new(&file))?)
+                Some(auth::Auth::open(
+                    Path::new(&file),
+                    mode == "--octet-https-auth",
+                )?)
             } else {
                 None
             },

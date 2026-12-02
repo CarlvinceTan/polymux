@@ -19,7 +19,7 @@ mod transcripts;
 mod vector;
 mod wake;
 pub use attachments::{Attachment, AttachmentError};
-pub use devices::{Device, DeviceStore, Redemption};
+pub use devices::{Device, DeviceStore, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::{DirectAdmission, Work};
