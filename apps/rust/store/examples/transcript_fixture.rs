@@ -45,9 +45,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}",
         json!({
-            "direct": db.session("a")?,
-            "group": db.group_session("group", "a")?,
-            "paths": db.saved_sessions()?,
+        "direct": db.session("a")?,
+        "group": db.group_session("group", "a")?,
+        "sharedGroup": db.group_session("group", "b")?,
+        "unregistered": db.session("unregistered")?,
+        "paths": db.saved_sessions()?,
             "cleanups": cleanups,
         })
     );

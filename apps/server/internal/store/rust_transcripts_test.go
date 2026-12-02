@@ -16,10 +16,12 @@ import (
 )
 
 type transcriptState struct {
-	Direct   string      `json:"direct"`
-	Group    string      `json:"group"`
-	Paths    []string    `json:"paths"`
-	Cleanups [][2]string `json:"cleanups"`
+	Direct       string      `json:"direct"`
+	Group        string      `json:"group"`
+	SharedGroup  string      `json:"sharedGroup"`
+	Unregistered string      `json:"unregistered"`
+	Paths        []string    `json:"paths"`
+	Cleanups     [][2]string `json:"cleanups"`
 }
 
 func TestRustTranscriptParity(t *testing.T) {
@@ -113,6 +115,14 @@ func readGoTranscripts(t *testing.T, file string) transcriptState {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shared, err := s.GroupSession(ctx, "group", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unregistered, err := s.Session(ctx, "unregistered")
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, one := s.Session(ctx, "missing")
 	_, two := s.GroupSession(ctx, "group", "missing")
 	if !errors.Is(one, sql.ErrNoRows) || !errors.Is(two, sql.ErrNoRows) {
@@ -131,7 +141,10 @@ func readGoTranscripts(t *testing.T, file string) transcriptState {
 	for _, entry := range work {
 		cleanups = append(cleanups, [2]string{entry.Kind, entry.Target})
 	}
-	return transcriptState{Direct: direct, Group: group, Paths: paths, Cleanups: cleanups}
+	return transcriptState{
+		Direct: direct, Group: group, SharedGroup: shared,
+		Unregistered: unregistered, Paths: paths, Cleanups: cleanups,
+	}
 }
 
 func openTranscriptDB(t *testing.T, file string) *Store {
