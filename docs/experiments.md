@@ -98,6 +98,27 @@ file that is not valid UTF-8 (Go replaces the bad bytes, Rust reports a load
 error), and a duplicate key *inside* a capability `choice` value, which Go keeps
 verbatim in the stored raw JSON.
 
+### Providers
+
+[`apps/rust/providers`](../apps/rust/providers/) ports the provider catalogue,
+model and connection rules, registry validation, and credential storage. The
+Go recording checks 128 credential documents, 21 fresh credential encodings,
+29 credential-store scripts, and the remaining provider rules. It compares raw
+chunk payload bytes (including split UTF-8), reopened registry metadata, and
+credential JSON and expiry projections. Only generated chunk IDs are
+normalized. The recommended generation-model tail is sorted by capability
+because Go's map order is unspecified.
+
+```sh
+(cd apps/server && POLYMUX_PROVIDERS_GOLDEN=1 GOWORK=off go test -count=1 -run '^TestGoGoldenForRust$' ./internal/providers)
+(cd apps/rust/providers && cargo test --offline)
+```
+
+This is crate-level parity on the recorded inputs. Nothing consumes the crate
+yet. The catalogue uses recorded PiG metadata; live provider discovery,
+OAuth login and refresh, and macOS Keychain migration are not covered.
+Credential decode error wording is not compared.
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its
