@@ -72,8 +72,16 @@ func TestRustActiveRunRecoveryParity(t *testing.T) {
 				t.Fatalf("resume run=%s job=%s", resumed, job)
 			}
 			if tc.result == "recovered" {
-				if got := rustState[0]; got != `[["legacy","interrupted"],["message","resuming"],["peer","waiting_peer"],["peer-missing","interrupted"],["pending","interrupted"],["queued","queued"],["retry","interrupted"],["routine","failed"]]` {
+				if got := rustState[0]; got != `[["legacy","interrupted"],["message","resuming"],["peer","waiting_peer"],["peer-missing","interrupted"],["pending","interrupted"],["queued","queued"],["retry","interrupted"],["routine","failed"],["routine-marker","failed"]]` {
 					t.Fatalf("unexpected recovered statuses: %s", got)
+				}
+				var marker string
+				if err := rustDB.QueryRow(`SELECT json_array(
+					json_extract(data,'$.error.message'),json_type(data,'$.toolID'),json_type(data,'$.tools'),
+					(SELECT count(*) FROM events WHERE json_extract(events.data,'$.runID')='routine-marker'
+						AND json_extract(events.data,'$.type')='tool.done'))
+					FROM runs WHERE id='routine-marker'`).Scan(&marker); err != nil || marker != `["Original provider error",null,null,0]` {
+					t.Fatalf("marker-only routine recovery = %s: %v", marker, err)
 				}
 			}
 			var events string
@@ -121,6 +129,7 @@ func seedActiveRecovery(t *testing.T, db *sql.DB, trigger string) {
 DROP TRIGGER fail_reply_recovery;
 INSERT INTO jobs(id,thread_id,request,state,input) VALUES ('message','a','{}','running','{}'),('routine','a','{}','running','{}');
 INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES ('routine-failed:routine','a',6,'assistant','done','{}');
+INSERT INTO proactivity(agent_id,data,recent_notices) VALUES ('a','{}','["routine:routine-marker"]');
 UPDATE threads SET last_seq=6 WHERE id='a';`); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +142,8 @@ UPDATE threads SET last_seq=6 WHERE id='a';`); err != nil {
 		{ID: "peer-missing", Trigger: "message", Status: "waiting_peer", MessageID: new("absent")},
 		{ID: "pending", Trigger: "message", Status: "waiting_input"},
 		{ID: "queued", Trigger: "message", Status: "queued"},
+		{ID: "routine-marker", Trigger: "routine", Status: "running", ToolID: new("legacy-routine-tool"),
+			Error: &contract.Error{Code: "provider", Message: "Original provider error"}},
 	} {
 		item.JobID, item.ConversationID, item.AgentID = item.ID, "a", "a"
 		if _, err := db.Exec(`INSERT INTO runs(id,job_id,thread_id,agent_id,status,data) VALUES(?,?,?,?,?,?)
