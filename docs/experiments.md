@@ -497,6 +497,14 @@ tool-call, and attachment history. Historical PiG system entries do not
 override the Rust system prompt. Rolling back after activation is not
 supported.
 
+`TestRustPiGPublicationRestart` SIGKILLs an unsealed importer after its
+worker verifies the first transcript but before pointer publication, then
+again after publication. The first crash preserves the PiG pointer; the
+second preserves the exact Octet pointer and its file. The next provider
+request still contains the original context. The importer syncs `data/`
+before staging and syncs the transcript and `octet/` before publication.
+The test covers process crashes, not storage power loss.
+
 `TestRustReleaseDrain` replaces a packaged Rust incumbent with a different
 packaged Rust build on the same disposable job. Draining pauses new claims
 while accepting queued messages. The seal waits for both the in-flight turn
@@ -578,6 +586,8 @@ to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
 Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG$'` for
 just the migration and preactivation rollback.
+For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
+with the Go server, Rust server, and Octet worker from the base command.
 For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`
 stamps and set `POLYMUX_RUST_RELEASE_PREVIOUS` and `POLYMUX_RUST_SERVER`
 to the two binaries. With the same worker and opt-in, run

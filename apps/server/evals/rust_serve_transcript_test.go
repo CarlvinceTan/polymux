@@ -7,17 +7,171 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 )
+
+func TestRustPiGPublicationRestart(t *testing.T) {
+	goBin := os.Getenv("POLYMUX_GO_SERVER")
+	if goBin == "" {
+		t.Skip("set POLYMUX_GO_SERVER for the disposable PiG incumbent")
+	}
+	rust, worker := reactionBinaries(t)
+	rust, worker = absoluteOctetPath(t, rust), absoluteOctetPath(t, worker)
+	home := absoluteOctetPath(t, t.TempDir())
+	data := filepath.Join(home, "data")
+	seedServeAgent(t, data)
+	const oldText, oldReply = "Remember the orchard.", "The orchard is north."
+	const nextText, nextReply = "Where is the orchard?", "North."
+	provider := StartEmulator([]Step{
+		Fixed(nil, TextReply(oldReply)),
+		Fixed(func(req *ChatRequest) error {
+			var history []string
+			for _, msg := range req.Messages {
+				for _, text := range []string{oldText, oldReply, nextText} {
+					for range strings.Count(contentText(msg.Content), text) {
+						history = append(history, msg.Role+":"+text)
+					}
+				}
+			}
+			if strings.Join(history, "\n") != "user:"+oldText+"\nassistant:"+oldReply+"\nuser:"+nextText {
+				return fmt.Errorf("provider received incorrect post-crash context: %q", history)
+			}
+			return nil
+		}, TextReply(nextReply)),
+	})
+	t.Cleanup(provider.Close)
+	env := []string{"POLYMUX_MODEL_URL=" + provider.URL, "POLYMUX_MODEL=" + evalModel, "POLYMUX_MODEL_KEY=" + evalKey}
+	incumbent := startServe(t, serveBinary{
+		file: absoluteOctetPath(t, goBin), runtime: "PiG",
+		flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"},
+		env:   append(append([]string{}, env...), "POLYMUX_AGENTS="+filepath.Join(data, "agents.json")),
+	}, home, data)
+	owner := serveOwner(t, data)
+	client := &http.Client{Timeout: 8 * time.Second}
+	defer client.CloseIdleConnections()
+	send := func(process serveProcess, id, text string) {
+		t.Helper()
+		body, _ := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}})
+		serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/messages", owner, string(body), 202).Body.Close()
+	}
+	file := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=ro&_busy_timeout=500"}).String()
+	db, err := sql.Open("sqlite3", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pointer := func() string {
+		t.Helper()
+		var path string
+		if err := db.QueryRow("SELECT path FROM sessions WHERE agent_id=?", agentID).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	send(incumbent, "pig-before", oldText)
+	first := awaitServeTurn(t, db, "pig-before", "completed", "done")
+	incumbent.stop(t)
+	original := pointer()
+	dir := filepath.Join(data, "octet")
+	if first.text != oldReply || !strings.HasPrefix(original, "durable:") {
+		t.Fatalf("missing original PiG context: %s %+v", original, first)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("expected first directory creation: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(data, "maintenance")); !os.IsNotExist(err) {
+		t.Fatalf("expected unsealed startup without the maintenance directory sync: %v", err)
+	}
+
+	// Stop after the real worker has created and checked its first transcript,
+	// but before it reports success to the server or the pointer can commit.
+	paused := filepath.Join(home, "paused-import")
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	shim := "#!/bin/sh\nset -eu\n[ \"$1\" = --import-pig ]\n" + quote(worker) +
+		" \"$@\"\n: > import-finished\nexec /bin/sleep 60\n"
+	if err := os.WriteFile(paused, []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := serveBinary{file: rust, runtime: "Octet",
+		flags: []string{"--octet-worker", paused, "--octet-agent", agentID, "--import-pig"}, env: env}
+	cmd := bin.command(t.Context(), home, data)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		default:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+		}
+	})
+	for end := time.Now().Add(6 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "import-finished")); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("real importer did not reach the prepublication boundary")
+		}
+	}
+	staged, err := filepath.Glob(filepath.Join(dir, "pig-*.jsonl"))
+	if err != nil || len(staged) != 1 || pointer() != original {
+		t.Fatalf("unpublished import must leave its Go pointer intact: files=%v (%v)", staged, err)
+	}
+	crashServe(t, serveProcess{pid: cmd.Process, done: done})
+	if pointer() != original || provider.Count() != 1 {
+		t.Fatal("prepublication crash changed the pointer or reached the provider")
+	}
+	t.Log("SIGKILL before publication left the original PiG pointer authoritative")
+
+	bin.flags[1] = worker
+	process := startServe(t, bin, home, data)
+	var saved, journal string
+	for end := time.Now().Add(6 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		saved = pointer()
+		if path, ok := strings.CutPrefix(saved, "octet:"); ok {
+			journal = path
+			break
+		}
+		if saved != original || time.Now().After(end) {
+			t.Fatalf("replacement did not publish a valid pointer: %q", saved)
+		}
+	}
+	checkPublished := func() {
+		t.Helper()
+		info, err := os.Lstat(journal)
+		if journal == staged[0] || err != nil || !info.Mode().IsRegular() || info.Size() == 0 ||
+			pointer() != saved || provider.Count() != 1 {
+			t.Fatalf("published pointer did not retain a new, complete transcript: %q (%v)", saved, err)
+		}
+	}
+	checkPublished()
+	crashServe(t, process)
+	checkPublished()
+	process = startServe(t, bin, home, data)
+	checkPublished()
+	t.Log("SIGKILL after publication retained the exact pointer and its regular transcript through restart")
+	send(process, "pig-after", nextText)
+	reply := awaitServeTurn(t, db, "pig-after", "completed", "done")
+	if reply.text != nextReply || reply.attempt != 1 || pointer() != saved || provider.Count() != 2 || provider.Done() != nil {
+		t.Fatalf("restarted server did not continue the migrated conversation: %+v", reply)
+	}
+	process.stop(t)
+	t.Log("next provider request contained the pre-crash PiG user and assistant context once and in order")
+}
 
 func TestRustServeFirstTranscript(t *testing.T) {
 	binary, worker := reactionBinaries(t)

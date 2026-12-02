@@ -59,6 +59,8 @@ impl Staged {
         if sessions.canonicalize()? != sessions {
             return Err("PiG import refuses a linked transcript directory".into());
         }
+        // A previous process may have created octet/ without syncing its parent.
+        File::open(data)?.sync_all()?;
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
