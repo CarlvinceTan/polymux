@@ -10,7 +10,7 @@ use std::{
     io::Read,
     net::{IpAddr, SocketAddr},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::{
@@ -31,9 +31,9 @@ struct Options {
     url: String,
     token_file: PathBuf,
     id: String,
-    build: String,
+    build: Option<String>,
     status: bool,
-    ready: bool,
+    ready: Option<bool>,
     cancel: bool,
 }
 
@@ -63,7 +63,7 @@ impl Options {
                     match flag {
                         "url" => options.url = text(value)?,
                         "id" => options.id = text(value)?,
-                        "build" => options.build = text(value)?,
+                        "build" => options.build = Some(text(value)?),
                         _ => options.token_file = value.into(),
                     }
                 }
@@ -75,12 +75,15 @@ impl Options {
                     };
                     match flag {
                         "status" => options.status = enabled,
-                        "ready" => options.ready = enabled,
+                        "ready" => options.ready = Some(enabled),
                         _ => options.cancel = enabled,
                     }
                 }
                 _ => return Err(USAGE.into()),
             }
+        }
+        if options.cancel && (options.build.is_some() || options.ready.is_some()) {
+            return Err("--cancel cannot be used with --build or --ready".into());
         }
         if options.status && options.cancel
             || !options.status && !(16..=128).contains(&options.id.len())
@@ -88,6 +91,25 @@ impl Options {
             return Err(USAGE.into());
         }
         Ok(Some(options))
+    }
+
+    fn check(&self, status: &Status) -> Result<()> {
+        if self.cancel && status.state != State::Running {
+            return Err("server did not resume admission".into());
+        }
+        if self
+            .build
+            .as_ref()
+            .is_some_and(|build| !build.is_empty() && *build != status.build)
+        {
+            return Err("server build differs from the candidate".into());
+        }
+        if self.ready == Some(true)
+            && (status.state != State::Ready || status.active != 0 || status.blocked != 0)
+        {
+            return Err("candidate admission is not sealed".into());
+        }
+        Ok(())
     }
 }
 
@@ -121,15 +143,17 @@ struct Connection<'a> {
 }
 
 impl Client {
-    fn open(url: &str, file: PathBuf) -> Result<Self> {
+    fn open(url: &str, file: &Path) -> Result<Self> {
         let address = address(url)?;
+        let fallback;
         let file = if file.as_os_str().is_empty() {
-            match env::var_os("POLYMUX_TOKEN_FILE").filter(|value| !value.is_empty()) {
+            fallback = match env::var_os("POLYMUX_TOKEN_FILE").filter(|value| !value.is_empty()) {
                 Some(file) => PathBuf::from(file),
                 None => env::home_dir()
                     .ok_or("cannot locate owner token; pass --token-file")?
                     .join(".polymux/data/devices/local-token"),
-            }
+            };
+            fallback.as_path()
         } else {
             file
         };
@@ -244,18 +268,11 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let Some(options) = Options::parse(args)? else {
         return Ok(());
     };
-    let client = Client::open(&options.url, options.token_file)?;
+    let client = Client::open(&options.url, &options.token_file)?;
     let status = if options.status || options.cancel {
         let action = if options.cancel { "cancel" } else { "" };
         let status = client.connect().await?.request(action, &options.id).await?;
-        if !options.build.is_empty() && status.build != options.build {
-            return Err("server build differs from the candidate".into());
-        }
-        if options.ready
-            && (status.state != State::Ready || status.active != 0 || status.blocked != 0)
-        {
-            return Err("candidate admission is not sealed".into());
-        }
+        options.check(&status)?;
         status
     } else {
         drain(&client, &options.id).await?
@@ -315,6 +332,50 @@ async fn drain(client: &Client, id: &str) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_cancel_flags_fail_before_opening_the_client() {
+        for option in [
+            &["--build", "wrong-build"][..],
+            &["--ready"],
+            &["--build="],
+            &["--ready=false"],
+        ] {
+            let args = [
+                "--url",
+                "https://not-loopback.invalid",
+                "--id",
+                "disposable-test-update",
+                "--cancel",
+            ]
+            .into_iter()
+            .chain(option.iter().copied())
+            .map(OsString::from);
+            let err = run(args).await.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("--cancel cannot be used with --build or --ready")
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_requires_running_even_with_no_active_work() {
+        let options = Options {
+            cancel: true,
+            ..Default::default()
+        };
+        for state in [State::Running, State::Draining, State::Ready] {
+            let status = Status {
+                build: "test".into(),
+                instance: "test".into(),
+                state,
+                active: 0,
+                blocked: 0,
+            };
+            assert_eq!(options.check(&status).is_ok(), state == State::Running);
+        }
+    }
 
     #[test]
     fn origin_is_literal_loopback_without_a_path() {

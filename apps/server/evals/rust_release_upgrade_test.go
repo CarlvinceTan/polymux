@@ -202,6 +202,20 @@ verify_server
 	if out, err := run(wrongID); err == nil || !strings.Contains(string(out), "HTTP 409") {
 		t.Fatalf("candidate CLI accepted a foreign update ID: %v: %s", err, out)
 	}
+	if candidate.runtime == "Octet" {
+		for _, option := range []string{"--build wrong-build", "--ready", "--build=", "--ready=false"} {
+			out, err := run(`"$candidate" drain --url "$endpoint" --id "$(cat "$data/maintenance")" --cancel ` + option)
+			if got, readErr := os.ReadFile(marker); readErr != nil || string(got) != string(update) {
+				t.Fatalf("rejected --cancel %s changed the seal: %v; CLI: %v: %s", option, readErr, err, out)
+			}
+			if err == nil || !strings.Contains(string(out), "--cancel cannot be used with --build or --ready") {
+				t.Fatalf("invalid --cancel %s: %v: %s", option, err, out)
+			}
+			serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
+				`{"id":"release-still-sealed","text":"Do not admit this.","attachmentIDs":[]}`, 503).Body.Close()
+		}
+		t.Log("invalid Rust cancel flags left the original update marker and HTTP write seal intact")
+	}
 	t.Logf("%s package: candidate CLI sealed Go; extracted executable passed sealed readiness and PID stability", candidate.runtime)
 
 	const restore = `rollback_server "$previous" "$installed" "$data" "$endpoint"`
