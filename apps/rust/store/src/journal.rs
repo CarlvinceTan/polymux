@@ -199,6 +199,7 @@ pub enum JournalError {
     Decode(serde_json::Error),
     Encode,
     Cancelled,
+    InvalidRun,
     Conflict(String),
 }
 
@@ -215,6 +216,7 @@ impl std::fmt::Display for JournalError {
             Self::Decode(error) => error.fmt(f),
             Self::Encode => f.write_str("encode journal record"),
             Self::Cancelled => f.write_str("context canceled"),
+            Self::InvalidRun => f.write_str("message id already used for different content"),
             Self::Conflict(id) => write!(f, "message {id} belongs to another chat"),
         }
     }

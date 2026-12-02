@@ -1,4 +1,5 @@
 use crate::{ChatError, JournalError, Message, Store};
+use rusqlite::{Transaction, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -89,6 +90,52 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>
 }
 
 impl Store {
+    /// Stores a voice run without advancing the conversation journal.
+    pub fn put_private_run(&mut self, run: &Run) -> Result<(), JournalError> {
+        if run.id.is_empty() || run.job_id.is_empty() || run.conversation_id.is_empty() {
+            return Err(JournalError::InvalidRun);
+        }
+        let data = polymux_settings::to_json(run).ok_or(JournalError::Encode)?;
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO jobs(id,thread_id,request,state,input) VALUES(?,?,'{}','done','{}')
+             ON CONFLICT(id) DO UPDATE SET state='done'",
+            params![run.job_id, run.conversation_id],
+        )?;
+        put_run(&tx, run, &data)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_submission(&self, run_id: &str, id: i64) -> rusqlite::Result<()> {
+        self.0.execute(
+            "INSERT INTO run_submissions(run_id,submission_id) VALUES(?,?)
+             ON CONFLICT(run_id) DO UPDATE SET submission_id=excluded.submission_id",
+            params![run_id, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn submission(&self, run_id: &str) -> Option<i64> {
+        self.0
+            .query_row(
+                "SELECT submission_id FROM run_submissions WHERE run_id=?",
+                [run_id],
+                |row| {
+                    Ok(match row.get_ref(0)? {
+                        ValueRef::Integer(value) => Some(value),
+                        // The Go driver scans decimal text or bytes into an integer.
+                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => std::str::from_utf8(bytes)
+                            .ok()
+                            .and_then(|text| text.parse().ok()),
+                        _ => None,
+                    })
+                },
+            )
+            .ok()
+            .flatten()
+    }
+
     pub fn run(&self, id: &str) -> Result<Run, JournalError> {
         let data: String = self
             .0
@@ -146,4 +193,20 @@ impl Store {
         }
         Ok(runs)
     }
+}
+
+fn put_run(tx: &Transaction<'_>, run: &Run, data: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO runs(id,job_id,thread_id,agent_id,status,data) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data",
+        params![
+            run.id,
+            run.job_id,
+            run.conversation_id,
+            run.agent_id,
+            run.status,
+            data
+        ],
+    )?;
+    Ok(())
 }

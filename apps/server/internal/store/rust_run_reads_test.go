@@ -41,6 +41,7 @@ func TestRustRunReadParity(t *testing.T) {
 		{Mode: "page", ID: "a", Limit: 6}, {Mode: "page", ID: "a", Before: 4, Limit: 6},
 		{Mode: "page", ID: "a", Before: -1, Limit: 1}, {Mode: "page", ID: "a", Limit: 0},
 		{Mode: "page", ID: "b", Limit: 4}, {Mode: "page", ID: "b", Before: 7, Limit: 1},
+		{Mode: "page", ID: "a", Before: 5, Limit: 1},
 	}
 	got := compareRunReads(t, s, probe, file, queries)
 	if got[1] != "missing" || got[3] != "[]" || got[4] != "[]" || got[6] != "missing" || got[9] != "[]" {
@@ -51,6 +52,7 @@ func TestRustRunReadParity(t *testing.T) {
 		7:  {"running", "latest"},
 		10: {"other-thread", "running"},
 		11: {"other-thread"},
+		12: {"running"},
 	} {
 		var runs []contract.Run
 		if err := json.Unmarshal([]byte(got[pos]), &runs); err != nil {
