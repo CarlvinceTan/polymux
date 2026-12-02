@@ -462,6 +462,9 @@ lock against a concurrent owner activation.
 Deploy the updated wrapper before relying on it for a Rust candidate: a
 rollback runs the wrapper that was already installed. Go's legacy full
 drain is rejected on Rust because its failure cleanup can reopen admission.
+The deployer defers replacement if it cannot save and verify a fresh copy of
+the installed executable; it never falls back to a stale copy from an earlier
+deploy.
 The test stages the candidate without the production installer. App-managed
 installation and production listener and provider parity remain unverified.
 

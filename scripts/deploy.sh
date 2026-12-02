@@ -61,6 +61,18 @@ ci() {
     --jq '.check_runs[0] | if . == null or .status != "completed" then "pending" else .conclusion end'
 }
 
+save_rollback() (
+  current="$BIN/polymux"
+  previous="$STATE/polymux.prev"
+  [ -f "$current" ] && [ -x "$current" ] || return 1
+  [ ! -L "$previous" ] && { [ ! -e "$previous" ] || [ -f "$previous" ]; } || return 1
+  staged=$(mktemp "$STATE/.polymux.prev.XXXXXX") || return 1
+  trap 'rm -f "$staged"' EXIT
+  trap 'exit 1' HUP INT TERM
+  cp -p "$current" "$staged" && [ ! -L "$staged" ] && [ -f "$staged" ] && [ -x "$staged" ] &&
+    cmp -s "$current" "$staged" && mv -f "$staged" "$previous"
+)
+
 rollback() {
   . "$SRC/scripts/lib/drain.sh"
   LABEL=$SERVER
@@ -100,7 +112,15 @@ deploy() {
     if [ -n "$last" ] && git -C "$SRC" diff --quiet "$last" "$sha" -- apps/server packages/runtime packages/memory packages/search packages/vault scripts go.work go.work.sum; then
       log "No server changes in $sha"
     else
-      cp "$BIN/polymux" "$STATE/polymux.prev" 2>/dev/null || true
+      rollback_saved=0
+      if [ -e "$BIN/polymux" ] || [ -L "$BIN/polymux" ] ||
+         [ -e "$AGENTS/$SERVER.plist" ] || [ -L "$AGENTS/$SERVER.plist" ] || [ -n "$last" ]; then
+        if ! save_rollback; then
+          log "Deferred $sha: could not save and verify the current server for rollback"
+          return 1
+        fi
+        rollback_saved=1
+      fi
       result=0
       "$SRC/scripts/install.sh" server || result=$?
       if [ "$result" = 75 ]; then
@@ -111,7 +131,7 @@ deploy() {
         log "Deployed $sha"
       else
         echo "$sha" >"$STATE/failed-sha"
-        if rollback; then
+        if [ "$rollback_saved" = 1 ] && rollback; then
           log "Failed $sha, rolled back; commit quarantined"
         else
           log "Failed $sha; rollback is unhealthy, manual recovery required"

@@ -20,14 +20,14 @@ class DeployTests(unittest.TestCase):
         (self.state / "sha").write_text("old\n")
         self.bin = self.home / ".local/bin"
         self.bin.mkdir(parents=True)
-        (self.bin / "polymux").write_text("original\n")
+        self.executable(self.bin / "polymux", "echo original")
         self.src = self.home / ".polymux/src/scripts"
         (self.src / "lib").mkdir(parents=True)
         (self.src / "lib/drain.sh").write_text(SCRIPT.with_name("lib").joinpath("drain.sh").read_text())
         self.tools = self.home / "tools"
         self.tools.mkdir()
         self.env = dict(os.environ, HOME=str(self.home), PATH=f"{self.tools}:/usr/bin:/bin",
-                        TEST_LOG=str(self.home / "calls"), RESULT="success")
+                        POLYMUX_BIN_DIR=str(self.bin), TEST_LOG=str(self.home / "calls"), RESULT="success")
         self.tool("git", '''case "$*" in
           *"remote get-url origin"*) echo https://github.com/example/repo.git ;;
           *"rev-parse FETCH_HEAD"*) echo "${SHA:-new-sha}" ;;
@@ -40,9 +40,10 @@ class DeployTests(unittest.TestCase):
           *) echo "$RESULT" ;;
         esac''')
         if not shutil.which("plutil"):
-            # deploy.sh runs on macOS; elsewhere, stand in for plutil -extract KEY raw -o - FILE.
+            # Stand in for the macOS plutil field reads, including JSON on stdin.
             self.tool("plutil", '''exec python3 -c 'import functools, json, sys
-print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open(sys.argv[2]))))' "$2" "$6"''')
+source = sys.stdin if sys.argv[-1] == "-" else open(sys.argv[-1])
+print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(source)))' "$@"''')
         self.tool("shlock", 'touch "$2"')
         # The old server is reachable unless a test sets CURL_EXIT.
         self.tool("curl", 'exit "${CURL_EXIT:-0}"')
@@ -65,10 +66,14 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open
                               capture_output=True, text=True)
 
     def test_success_records_verified_installed_commit(self):
+        original = (self.bin / "polymux").read_bytes()
+        self.executable(self.state / "polymux.prev", "echo stale")
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.state / "sha").read_text().strip(), "new-sha")
         self.assertEqual((self.bin / "polymux").read_text().strip(), "candidate")
+        self.assertEqual((self.state / "polymux.prev").read_bytes(), original)
+        self.assertTrue(os.access(self.state / "polymux.prev", os.X_OK))
         self.assertFalse((self.state / "lock").exists())
 
     def stable(self):
@@ -118,7 +123,7 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open
     def test_unsupported_or_cancelled_drain_defers_without_quarantine(self):
         result = self.deploy(DEFER="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.bin / "polymux").read_text().strip(), "original")
+        self.assertEqual((self.bin / "polymux").read_text(), "#!/bin/sh\nset -eu\necho original\n")
         self.assertEqual((self.state / "sha").read_text().strip(), "old")
         self.assertFalse((self.state / "failed-sha").exists())
         self.assertNotIn("launchctl", (self.home / "calls").read_text())
@@ -127,10 +132,25 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open
         self.executable(self.bin / "polymux", '''echo "previous $*" >> "$TEST_LOG"
         if [ "$1" = version ]; then echo original; fi''')
         data = self.home / ".polymux/data"
-        data.mkdir(parents=True)
+        (data / "devices").mkdir(parents=True)
         (data / "maintenance").write_text("test-update-identity")
+        (data / "devices/local-token").write_text("a" * 43)
+        self.tool("curl", '''case "$*" in
+          */health) exit "${CURL_EXIT:-0}" ;;
+        esac
+        grep -q '^Authorization: Bearer a\\{43\\}$' || exit 1
+        case "$*" in *'"action":"confirm"'*) echo "confirm $*" >> "$TEST_LOG" ;; esac
+        printf '{"instance":"live","state":"ready","active":0,"blocked":0}\\n200' ''')
         self.tool("launchctl", '''echo "launchctl $*" >> "$TEST_LOG"
-        if [ "$1" = print ]; then echo 'pid = 42'; fi''')
+        case "$1" in
+          bootout) touch "$HOME/unloaded" ;;
+          bootstrap) touch "$HOME/restored" ;;
+          print)
+            if [ ! -f "$HOME/restored" ] && { [ "${ABSENT:-0}" = 1 ] || [ -f "$HOME/unloaded" ]; }; then
+              echo 'Could not find service' >&2; exit 1
+            fi
+            echo 'pid = 42' ;;
+        esac''')
         self.tool("sleep", ":")
         self.tool("ifconfig", ":")
 
@@ -141,17 +161,18 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.bin / "polymux").read_text(), previous)
         calls = (self.home / "calls").read_text()
-        self.assertLess(calls.index("--id test-update-identity"), calls.index("launchctl bootout"))
+        self.assertLess(calls.index('confirm '), calls.index("launchctl bootout"))
         self.assertLess(calls.index("--build original --ready"), calls.index("--cancel"))
         self.assertIn("rolled back; commit quarantined", result.stdout)
 
     def test_rollback_restarts_previous_build_when_the_server_already_stopped(self):
         self.rollback_fixture()
-        result = self.deploy(INSTALL_RESULT="1", CURL_EXIT="7")
+        result = self.deploy(INSTALL_RESULT="1", ABSENT="1", CURL_EXIT="7")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         calls = (self.home / "calls").read_text()
-        self.assertIn("launchctl bootout", calls)
-        self.assertNotIn("--id test-update-identity", calls.split("launchctl bootout")[0])
+        self.assertNotIn("launchctl bootout", calls)
+        self.assertNotIn("confirm ", calls)
+        self.assertIn("launchctl bootstrap", calls)
         self.assertIn("rolled back; commit quarantined", result.stdout)
 
     def test_failed_restore_never_starts_or_resumes_candidate(self):
@@ -178,6 +199,49 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(open
         self.assertNotIn("launchctl", calls)
         self.assertEqual(self.deploy().returncode, 0)
         self.assertEqual((self.home / "calls").read_text(), calls)
+
+    def test_failed_or_corrupt_save_never_installs_over_a_stale_backup(self):
+        previous = self.state / "polymux.prev"
+        current = self.bin / "polymux"
+        original = current.read_bytes()
+        for copy in ("exit 1", 'printf "corrupt\\n" > "$3"; chmod +x "$3"', 'cat "$2" > "$3"'):
+            with self.subTest(copy=copy):
+                self.executable(previous, "echo stale")
+                stale = previous.read_bytes()
+                current.write_bytes(original)
+                (self.state / "sha").write_text("old\n")
+                calls = self.home / "calls"
+                calls.write_text("")
+                self.tool("cp", 'echo "save attempted" >> "$TEST_LOG"\n' + copy)
+                result = self.deploy()
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("save attempted", calls.read_text())
+                self.assertNotIn("install\n", calls.read_text())
+                self.assertNotIn("launchctl", calls.read_text())
+                self.assertEqual(current.read_bytes(), original)
+                self.assertEqual(previous.read_bytes(), stale)
+                self.assertEqual((self.state / "sha").read_text(), "old\n")
+                self.assertFalse((self.state / "failed-sha").exists())
+                self.assertEqual(list(self.state.glob(".polymux.prev.*")), [])
+
+    def test_first_install_failure_does_not_use_stale_backup(self):
+        self.rollback_fixture()
+        (self.bin / "polymux").unlink()
+        (self.state / "sha").unlink()
+        self.executable(self.state / "polymux.prev", "echo stale")
+        result = self.deploy(INSTALL_RESULT="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.bin / "polymux").read_text().strip(), "candidate")
+        calls = (self.home / "calls").read_text()
+        self.assertIn("install\n", calls)
+        self.assertNotIn("launchctl", calls)
+
+    def test_missing_binary_for_recorded_deploy_does_not_start_install(self):
+        (self.bin / "polymux").unlink()
+        result = self.deploy()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("install\n", (self.home / "calls").read_text())
+        self.assertEqual((self.state / "sha").read_text(), "old\n")
 
 
 if __name__ == "__main__":
