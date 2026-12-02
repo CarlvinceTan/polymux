@@ -101,28 +101,6 @@ func TestRustActiveRunRecoveryParity(t *testing.T) {
 			t.Logf("matched run, job, message and event rows (%s): %s", tc.result, events)
 		})
 	}
-	t.Run("unported-coordination", func(t *testing.T) {
-		file := seedCrashedReplies(t, saved)
-		db := openRaw(t, file, "rw")
-		defer db.Close()
-		seedActiveRecovery(t, db, "")
-		if _, err := db.Exec(`UPDATE runs SET status='queued' WHERE id!='routine';
-UPDATE runs SET data=json_set(data,'$.parentRunID','routine') WHERE id='queued';
-INSERT INTO deliveries(id,source_agent,target_agent,thread_id,data,input)
- VALUES('peer','a','a','a','{"parentRunID":"queued","status":"queued"}','{}');`); err != nil {
-			t.Fatal(err)
-		}
-		before := activeRecoveryState(t, db)
-		for range 2 {
-			out, err := osexec.CommandContext(t.Context(), probe, file, "recover-active-runs").CombinedOutput()
-			if err != nil || string(out) != "coordination\n" {
-				t.Fatalf("coordination refusal: %v\n%s", err, out)
-			}
-			if !slices.Equal(before, activeRecoveryState(t, db)) {
-				t.Fatal("refusal changed persisted state")
-			}
-		}
-	})
 }
 
 func seedActiveRecovery(t *testing.T, db *sql.DB, trigger string) {

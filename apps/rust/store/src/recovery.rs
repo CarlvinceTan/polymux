@@ -1,9 +1,9 @@
 use crate::{
-    ChatError, JournalError, Message, MessageEvent, Run, Store, ToolActivity, Work, clock, journal,
-    runs, sqlite,
+    ChatError, JournalError, Message, MessageEvent, Part, Run, Store, ToolActivity, Work, clock,
+    journal, runs, sqlite,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
@@ -89,7 +89,6 @@ impl Store {
         status: &str,
         summary: &str,
     ) -> Result<(), JournalError> {
-        check_peer_recovery(&self.0, &run.id)?;
         run.status = status.to_owned();
         run.activity.clear();
         run.summary = summary.to_owned();
@@ -239,20 +238,6 @@ const DESCENDANTS: &str = "WITH RECURSIVE kids(id) AS (
     SELECT child.id FROM runs child JOIN kids ON json_extract(child.data,'$.parentRunID')=kids.id
 )";
 
-fn check_peer_recovery(db: &Connection, parent: &str) -> Result<(), JournalError> {
-    let pending: bool = db.query_row(
-        &format!("{DESCENDANTS}
-        SELECT EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.status')='queued'
-        AND (json_extract(data,'$.parentRunID')=?1 OR json_extract(data,'$.parentRunID') IN
-        (SELECT runs.id FROM runs JOIN kids ON runs.id=kids.id WHERE json_extract(runs.data,'$.trigger') IS NOT 'follow_up')))"),
-        [parent], |row| row.get(0),
-    )?;
-    if pending {
-        return Err(JournalError::RecoveryCoordination);
-    }
-    Ok(())
-}
-
 fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), JournalError> {
     let data: Option<String> = tx
         .query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
@@ -290,6 +275,7 @@ fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), Jou
             run: Some(run),
             tool: None,
             payload: None,
+            delivery: None,
         },
     )?;
     if kind == "run.done"
@@ -299,7 +285,6 @@ fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), Jou
         child_finished(tx, run, parent)?;
     }
     if runs::terminal(&run.status) {
-        check_peer_recovery(tx, &run.id)?;
         if matches!(run.status.as_str(), "failed" | "cancelled" | "interrupted") {
             cancel_descendants(tx, &run.id)?;
         }
@@ -326,12 +311,14 @@ fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalE
         ));
         end_descendant(tx, run)?;
     }
+    close_peers(tx, parent)?;
     for run in kids {
         if run.trigger != "follow_up" {
             tx.execute("UPDATE jobs SET state='done' WHERE id=?1 AND NOT EXISTS(
                 SELECT 1 FROM runs WHERE job_id=?1 AND status IN('queued','running','waiting_peer','waiting_input'))",
                 [&run.job_id],
             )?;
+            close_peers(tx, &run.id)?;
         }
     }
     Ok(())
@@ -373,6 +360,245 @@ fn end_descendant(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalErro
     append_run(tx, run, "run.done")
 }
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Delivery {
+    id: String,
+    #[serde(rename = "sourceAgentID")]
+    source_agent_id: String,
+    #[serde(rename = "targetAgentID")]
+    target_agent_id: String,
+    #[serde(rename = "conversationID")]
+    conversation_id: String,
+    #[serde(rename = "parentRunID")]
+    parent_run_id: String,
+    #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
+    run_id: Option<String>,
+    intent: String,
+    status: String,
+    created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hops: Option<i64>,
+}
+
+fn close_peers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+    let pending = {
+        let mut query = tx.prepare(
+            "SELECT data,input FROM deliveries WHERE json_extract(data,'$.parentRunID')=?
+             AND json_extract(data,'$.status')='queued'",
+        )?;
+        let mut rows = query.query([parent])?;
+        let mut pending = Vec::new();
+        while let Some(row) = rows.next()? {
+            pending.push((
+                decode::<Delivery>(&row.get::<_, String>(0)?)?,
+                decode::<Work>(&row.get::<_, String>(1)?)?,
+            ));
+        }
+        pending
+    };
+    for (delivery, work) in pending {
+        let mut run = runs::new_run(
+            tx,
+            &work.message.id,
+            &work.message.thread_id,
+            &delivery.target_agent_id,
+            &work.trigger,
+        )?;
+        if let Some(id) = &delivery.run_id {
+            run.id.clone_from(id);
+        }
+        if let Some(saved) = run_data(tx, &run.id)? {
+            run = decode(&saved)?;
+        }
+        if !runs::terminal(&run.status) {
+            run.status = "cancelled".to_owned();
+            run.summary = "Peer request cancelled".to_owned();
+            run.error = Some(recovery_error(
+                "stopped",
+                "This peer request was cancelled or a participant was removed.",
+            ));
+            end_descendant(tx, &mut run)?;
+        }
+        if delivery.intent != "handoff" {
+            tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&run.job_id])?;
+        }
+        peer_receipt(tx, &delivery.id, &run)?;
+    }
+    Ok(())
+}
+
+fn decode<T: serde::de::DeserializeOwned + Default>(raw: &str) -> Result<T, JournalError> {
+    serde_json::from_str::<Option<T>>(raw)
+        .map(Option::unwrap_or_default)
+        .map_err(JournalError::Decode)
+}
+
+fn run_data(db: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row("SELECT data FROM runs WHERE id=?", [id], |row| row.get(0))
+        .optional()
+}
+
+fn required_run(db: &Connection, id: &str) -> Result<Run, JournalError> {
+    decode(&run_data(db, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
+}
+
+fn peer_receipt(tx: &Transaction<'_>, id: &str, run: &Run) -> Result<(), JournalError> {
+    let raw: String = tx.query_row("SELECT data FROM deliveries WHERE id=?", [id], |row| {
+        row.get(0)
+    })?;
+    let mut delivery: Delivery = decode(&raw)?;
+    if runs::terminal(&delivery.status) {
+        return Ok(());
+    }
+    let stored = required_run(tx, &run.id)?;
+    if !runs::terminal(&stored.status)
+        || stored.status != run.status
+        || stored.agent_id != delivery.target_agent_id
+        || delivery.run_id.as_deref() != Some(&stored.id)
+    {
+        return Err(JournalError::InvalidRun);
+    }
+    delivery.status.clone_from(&stored.status);
+    delivery.run_id = Some(stored.id);
+    let input: Option<String> = tx
+        .query_row(
+            "SELECT input FROM jobs WHERE id=?",
+            [&stored.job_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(input) = input {
+        let work: Work = decode(&input)?;
+        delivery.hops = Some(delivery.hops.unwrap_or_default().max(work.hops));
+    }
+    let timed_out = stored
+        .error
+        .as_ref()
+        .is_some_and(|error| error.code == "timeout");
+    if delivery.intent != "handoff" && !timed_out {
+        let parent = required_run(tx, &delivery.parent_run_id)?;
+        let text = if stored.status == "completed" {
+            "Peer work completed without a text result.".to_owned()
+        } else {
+            format!("Peer work {}. Review before retrying.", stored.status)
+        };
+        receipt_message(
+            tx,
+            &delivery,
+            &parent,
+            "receipt",
+            &delivery.target_agent_id,
+            text,
+        )?;
+        let mut activity = Activity {
+            kind: "agent.messaged",
+            verb: "Messaged",
+            object_id: id,
+            object_label: String::new(),
+            icon_or_agent_id: &delivery.target_agent_id,
+            at: clock::utc(tx)?,
+            agent_ids: Some([&delivery.source_agent_id, &delivery.target_agent_id]),
+        };
+        append_activity(
+            tx,
+            &delivery.conversation_id,
+            &delivery.target_agent_id,
+            &activity,
+        )?;
+        if delivery.target_agent_id != delivery.conversation_id {
+            activity.icon_or_agent_id = &delivery.source_agent_id;
+            append_activity(
+                tx,
+                &delivery.target_agent_id,
+                &delivery.target_agent_id,
+                &activity,
+            )?;
+        }
+    }
+    tx.execute(
+        "UPDATE deliveries SET data=? WHERE id=?",
+        params![journal::encoded(&delivery)?, id],
+    )?;
+    if delivery.intent != "handoff" {
+        let parent = required_run(tx, &delivery.parent_run_id)?;
+        if timed_out && parent.conversation_id != parent.agent_id {
+            let text = stored
+                .error
+                .as_ref()
+                .map(|error| error.message.as_str())
+                .filter(|text| !text.is_empty())
+                .unwrap_or("The background task timed out and was stopped.");
+            receipt_message(
+                tx,
+                &delivery,
+                &parent,
+                "timeout",
+                &delivery.source_agent_id,
+                text.to_owned(),
+            )?;
+        }
+        if parent.status == "waiting_peer" {
+            return Err(JournalError::RecoveryCoordination);
+        }
+    }
+    let created_at = clock::utc(tx)?;
+    insert_recovery_event(
+        tx,
+        &RecoveryEvent {
+            seq: journal::next_seq(tx, &delivery.conversation_id)?,
+            conversation_id: &delivery.conversation_id,
+            kind: "peer.delivery",
+            agent_id: &delivery.target_agent_id,
+            created_at,
+            run_id: Some(&delivery.parent_run_id),
+            run: None,
+            tool: None,
+            payload: None,
+            delivery: Some(&delivery),
+        },
+    )
+}
+
+fn receipt_message(
+    tx: &Transaction<'_>,
+    delivery: &Delivery,
+    parent: &Run,
+    prefix: &str,
+    agent: &str,
+    mut text: String,
+) -> Result<(), JournalError> {
+    text.truncate(text.floor_char_boundary(8192));
+    let message = Message {
+        id: format!("{prefix}:{}", delivery.id),
+        thread_id: delivery.conversation_id.clone(),
+        role: "assistant".to_owned(),
+        agent_id: Some(agent.to_owned()),
+        created_at: clock::utc(tx)?,
+        status: "done".to_owned(),
+        reply_to_id: parent.source_message_id.clone(),
+        parts: Some(vec![Part {
+            kind: "text".to_owned(),
+            text: Some(text),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    journal::append(
+        tx,
+        MessageEvent {
+            conversation_id: message.thread_id.clone(),
+            kind: "message.start".to_owned(),
+            message_id: Some(message.id.clone()),
+            agent_id: message.agent_id.clone(),
+            ..Default::default()
+        },
+        Some(message),
+    )?;
+    Ok(())
+}
+
 fn append_tool(
     tx: &Transaction<'_>,
     thread: &str,
@@ -394,6 +620,7 @@ fn append_tool(
             run: None,
             tool: Some(tool),
             payload: None,
+            delivery: None,
         },
     )
 }
@@ -407,8 +634,10 @@ struct Activity<'a> {
     object_id: &'a str,
     object_label: String,
     #[serde(rename = "iconOrAgentID")]
-    icon_or_agent_id: &'static str,
+    icon_or_agent_id: &'a str,
     at: String,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "agentIDs")]
+    agent_ids: Option<[&'a str; 2]>,
 }
 
 fn child_finished(tx: &Transaction<'_>, run: &Run, parent: &str) -> Result<(), JournalError> {
@@ -429,33 +658,41 @@ fn child_finished(tx: &Transaction<'_>, run: &Run, parent: &str) -> Result<(), J
         object_label: label,
         icon_or_agent_id: "arrow.triangle.branch",
         at: clock::utc(tx)?,
+        agent_ids: None,
     };
-    let append = |thread: &str| {
-        insert_recovery_event(
-            tx,
-            &RecoveryEvent {
-                seq: journal::next_seq(tx, thread)?,
-                conversation_id: thread,
-                kind: "activity",
-                agent_id: &run.agent_id,
-                created_at: payload.at.clone(),
-                run_id: None,
-                run: None,
-                tool: None,
-                payload: Some(&payload),
-            },
-        )
-    };
-    append(&run.conversation_id)?;
+    append_activity(tx, &run.conversation_id, &run.agent_id, &payload)?;
     let parent_thread: Option<String> = tx
         .query_row("SELECT thread_id FROM runs WHERE id=?", [parent], |row| {
             row.get(0)
         })
         .optional()?;
     if let Some(thread) = parent_thread.filter(|thread| thread != &run.conversation_id) {
-        append(&thread)?;
+        append_activity(tx, &thread, &run.agent_id, &payload)?;
     }
     Ok(())
+}
+
+fn append_activity(
+    tx: &Transaction<'_>,
+    thread: &str,
+    agent: &str,
+    payload: &Activity<'_>,
+) -> Result<(), JournalError> {
+    insert_recovery_event(
+        tx,
+        &RecoveryEvent {
+            seq: journal::next_seq(tx, thread)?,
+            conversation_id: thread,
+            kind: "activity",
+            agent_id: agent,
+            created_at: payload.at.clone(),
+            run_id: None,
+            run: None,
+            tool: None,
+            payload: Some(payload),
+            delivery: None,
+        },
+    )
 }
 
 fn release_steers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
@@ -502,6 +739,8 @@ struct RecoveryEvent<'a> {
     run: Option<&'a Run>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<&'a ToolActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<&'a Delivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     payload: Option<&'a Activity<'a>>,
 }

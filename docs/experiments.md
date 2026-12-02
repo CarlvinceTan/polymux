@@ -200,9 +200,11 @@ releases pending steers in the terminal run's transaction. A failed release
 rolls back the queued jobs and their new runs and events, while an earlier
 tool event stays committed. The descendant probe checks cancelled child runs,
 job closure, streaming child replies, cross-thread activity, and rollback
-when the child event fails. Recovery still refuses queued peer deliveries
-that it would need to close. Leftover job finishing, peer reconciliation,
-and end-to-end startup recovery remain open.
+when the child event fails. The queued-peer probe checks cancelled and
+already-terminal targets, handoffs, timeout messages, receipts, and rollback
+when the receipt write fails. This covers terminal parents with Go-written
+rows, not live waiting-peer transitions, leftover job finishing, peer
+reconciliation, or end-to-end startup recovery.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
@@ -228,7 +230,7 @@ POLYMUX_RUST_DB_PRIVATE_RUN="$PWD/apps/rust/store/target/debug/examples/private_
 POLYMUX_RUST_DB_INBOX="$PWD/apps/rust/store/target/debug/examples/inbox_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustInboxParity$'
 POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery|ActiveRunRecovery|SteerRecovery|DescendantRecovery)Parity$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery|ActiveRunRecovery|SteerRecovery|DescendantRecovery|QueuedPeerRecovery)Parity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```
