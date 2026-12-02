@@ -1,0 +1,287 @@
+use crate::{Attachment, Store, clock};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Message {
+    #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Box<RawValue>>,
+    pub id: String,
+    #[serde(rename = "threadID")]
+    pub thread_id: String,
+    pub role: String,
+    pub parts: Option<Vec<Part>>,
+    pub created_at: String,
+    pub status: String,
+    pub seq: i64,
+    #[serde(rename = "replyToID", skip_serializing_if = "Option::is_none")]
+    pub reply_to_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Box<RawValue>>,
+    #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "empty_list")]
+    pub mentions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "empty_list")]
+    pub reactions: Option<Vec<Box<RawValue>>>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Part {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Attachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(skip_serializing_if = "empty_list")]
+    pub options: Option<Vec<Box<RawValue>>>,
+    #[serde(rename = "answerID", skip_serializing_if = "Option::is_none")]
+    pub answer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_text: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Box<RawValue>>,
+}
+
+fn empty_list<T>(value: &Option<Vec<T>>) -> bool {
+    value.as_ref().is_none_or(Vec::is_empty)
+}
+
+/// Journal envelope for events that do not transition a run.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct MessageEvent {
+    pub seq: i64,
+    #[serde(rename = "conversationID")]
+    pub conversation_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "messageID", skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Attachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Box<RawValue>>,
+    pub created_at: String,
+}
+
+#[derive(Debug)]
+pub enum JournalError {
+    Database(rusqlite::Error),
+    Encode,
+    RunLinked,
+    Conflict(String),
+}
+
+impl From<rusqlite::Error> for JournalError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(error) => error.fmt(f),
+            Self::Encode => f.write_str("encode journal record"),
+            Self::RunLinked => {
+                f.write_str("run-linked journal events are not supported by this port")
+            }
+            Self::Conflict(id) => write!(f, "message {id} belongs to another chat"),
+        }
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+impl Store {
+    /// Atomically publishes an attachment and a run-free conversation event.
+    pub fn publish_attachment(
+        &mut self,
+        attachment: &Attachment,
+        path: &str,
+        event: MessageEvent,
+        message: Option<Message>,
+    ) -> Result<MessageEvent, JournalError> {
+        let data = encoded(attachment)?;
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO attachments(id,data,path) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+            params![attachment.id, data, path],
+        )?;
+        let event = append(&tx, event, message)?;
+        tx.commit()?;
+        Ok(event)
+    }
+}
+
+fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
+    polymux_settings::to_json(value).ok_or(JournalError::Encode)
+}
+
+fn append(
+    tx: &Transaction<'_>,
+    mut event: MessageEvent,
+    message: Option<Message>,
+) -> Result<MessageEvent, JournalError> {
+    if message.as_ref().is_some_and(|m| m.run_id.is_some())
+        || event.message.as_ref().is_some_and(|m| m.run_id.is_some())
+    {
+        return Err(JournalError::RunLinked);
+    }
+    if event.created_at.is_empty() {
+        event.created_at = clock::utc(tx)?;
+    }
+    event.seq = tx.query_row(
+        "UPDATE threads SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq",
+        [&event.conversation_id],
+        |row| row.get(0),
+    )?;
+    let has_message = message.is_some();
+    if let Some(mut message) = message {
+        message.seq = tx
+            .query_row(
+                "SELECT seq FROM messages WHERE id=?",
+                [&message.id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(event.seq);
+        let count = tx.execute(
+            "INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES(?,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data,indexing_state='pending'
+             WHERE messages.thread_id=excluded.thread_id AND messages.role=excluded.role",
+            params![
+                message.id,
+                message.thread_id,
+                message.seq,
+                message.role,
+                message.status,
+                encoded(&message)?,
+            ],
+        )?;
+        if count == 0 {
+            return Err(JournalError::Conflict(message.id));
+        }
+        event.message = Some(message);
+    }
+    tx.execute(
+        "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
+        params![event.conversation_id, event.seq, encoded(&event)?],
+    )?;
+    if let (true, Some(message)) = (has_message, &event.message) {
+        save_notice(tx, &event.kind, message)?;
+    }
+    Ok(event)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Notice<'a> {
+    body: &'static str,
+    outcome: &'static str,
+    seq: i64,
+    #[serde(rename = "conversationID")]
+    conversation_id: &'a str,
+    #[serde(rename = "messageID")]
+    message_id: &'a str,
+    #[serde(rename = "agentID")]
+    agent_id: &'a str,
+    title: String,
+    created_at: String,
+}
+
+fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<(), JournalError> {
+    if message.role != "assistant"
+        || message.status != "done"
+        || !matches!(kind, "message.start" | "message.done")
+        || !has_content(message)
+    {
+        return Ok(());
+    }
+    let mut notice = Notice {
+        body: "New message in Polymux",
+        outcome: "done",
+        seq: 0,
+        conversation_id: &message.thread_id,
+        message_id: &message.id,
+        agent_id: message.agent_id.as_deref().unwrap_or_default(),
+        title: message
+            .agent_id
+            .as_ref()
+            .and_then(|id| {
+                tx.query_row(
+                    "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
+                    [id],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "Polymux".to_owned()),
+        created_at: clock::utc(tx)?,
+    };
+    let count = tx.execute(
+        "INSERT OR IGNORE INTO notices(thread_id,message_id,notice_key,data)VALUES(?,?,?,?)",
+        params![
+            notice.conversation_id,
+            notice.message_id,
+            notice.message_id,
+            encoded(&notice)?
+        ],
+    )?;
+    if count == 0 {
+        return Ok(());
+    }
+    notice.seq = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE notices SET data=? WHERE seq=?",
+        params![encoded(&notice)?, notice.seq],
+    )?;
+    tx.execute(
+        "INSERT INTO push_queue(notice_seq,device_id)
+         SELECT ?,id FROM push_devices d WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM json_each(d.muted) WHERE value=?)",
+        params![notice.seq, notice.agent_id],
+    )?;
+    Ok(())
+}
+
+fn has_content(message: &Message) -> bool {
+    let mut pieces = Vec::new();
+    for part in message.parts.iter().flatten() {
+        pieces.extend(part.text.as_deref());
+        if let Some(attachment) = &part.attachment {
+            if attachment.kind == "html" {
+                return true;
+            }
+            pieces.push(attachment.name.as_str());
+            pieces.extend(attachment.extracted_text.as_deref());
+        }
+    }
+    pieces.len() >= 2 || pieces.first().is_some_and(|text| !text.is_empty())
+}

@@ -1,9 +1,7 @@
 use super::{has_column, migrate};
+use crate::clock;
 use rusqlite::{Connection, OpenFlags};
-use std::{
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{path::Path, time::Duration};
 
 const BASE: &str = "
 CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -104,7 +102,8 @@ pub fn migrate_schema(file: &Path) -> rusqlite::Result<()> {
 
 fn proactivity(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(PROACTIVITY)?;
-    let next = unix_time().as_secs() as i64 + 14_400;
+    let (now, _) = clock::now();
+    let next = now + 14_400;
     db.execute(
         "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
          SELECT t.agent_id,?1,json_object('enabled',json('true'),'intervalSeconds',14400,
@@ -160,34 +159,14 @@ CREATE TABLE IF NOT EXISTS sidebar_sources(source TEXT PRIMARY KEY,data TEXT NOT
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS threads_section ON threads(section_id,section_order)",
     )?;
+    let created = clock::now();
+    let updated = clock::now();
     tx.execute(
         "INSERT OR IGNORE INTO sections(id,name,position,created_at,updated_at)
          VALUES('__unassigned__','Unassigned',(SELECT COALESCE(max(position)+1,0) FROM sections),
          strftime('%Y-%m-%dT%H:%M:%S',?1,'unixepoch') || ?2 || 'Z',
          strftime('%Y-%m-%dT%H:%M:%S',?3,'unixepoch') || ?4 || 'Z')",
-        params_from_times(unix_time(), unix_time()),
+        (created.0, created.1, updated.0, updated.1),
     )?;
     tx.commit()
-}
-
-fn unix_time() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before Unix epoch")
-}
-
-fn fractional(time: Duration) -> String {
-    match time.subsec_nanos() {
-        0 => String::new(),
-        nanos => format!(".{nanos:09}").trim_end_matches('0').to_owned(),
-    }
-}
-
-fn params_from_times(created: Duration, updated: Duration) -> impl rusqlite::Params {
-    (
-        created.as_secs() as i64,
-        fractional(created),
-        updated.as_secs() as i64,
-        fractional(updated),
-    )
 }

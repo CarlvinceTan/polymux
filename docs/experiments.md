@@ -154,7 +154,11 @@ this does not exercise the transcript files or the cleanup worker.
 The attachment metadata probe compares SQLite row bytes and paths after save,
 duplicate save, update, and rejection, then reads the rows in both directions.
 The corpus includes optional fields, escaped names, legacy keys, and dimension
-rounding. Atomic message publication and HTTP attachment serving are separate.
+rounding. A run-free publication probe also compares the event and message
+bytes, sequence and indexing updates, attachment path retention, notice
+deduplication and push filtering. It verifies full rollback on missing
+threads, conflicting messages, and a failure after the notice is inserted.
+Run-linked publication and HTTP attachment serving are separate.
 
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
@@ -166,6 +170,8 @@ POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcri
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustTranscriptParity$'
 POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachment_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustAttachmentParity$'
+POLYMUX_RUST_DB_PUBLICATION="$PWD/apps/rust/store/target/debug/examples/publication_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustPublicationParity$'
 ```
 
 ### Octet runtime
