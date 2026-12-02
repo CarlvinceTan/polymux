@@ -76,6 +76,13 @@ func TestRustRunReadParity(t *testing.T) {
 		t.Fatal("negative before did not include the dangling run")
 	}
 
+	if _, err := s.DB.Exec(`UPDATE runs SET data=json_set(data,'$.attempt',NULL,'$.summary',NULL,
+		'$.tools[0].name',NULL,'$.external.name',NULL) WHERE id='latest'`); err != nil {
+		t.Fatal(err)
+	}
+	compareRunReads(t, s, probe, file, []runReadQuery{
+		{Mode: "run", ID: "latest"}, {Mode: "page", ID: "a", Before: 4, Limit: -1},
+	})
 	if _, err := s.DB.Exec(`UPDATE runs SET data=json_set(data,'$.tools[0].output',42) WHERE id='latest'`); err != nil {
 		t.Fatal(err)
 	}

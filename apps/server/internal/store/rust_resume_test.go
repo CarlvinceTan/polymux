@@ -129,9 +129,15 @@ func TestRustResumeReadinessParity(t *testing.T) {
 		if err != nil || !bytes.Equal(before, after) {
 			t.Fatalf("readiness changed durable database bytes: %v", err)
 		}
-		if _, err := writer.Exec(`INSERT INTO entries(id,conversation_id,commit_seq,record) VALUES(20,99,20,'{"kind":"pi.user"}')`); err != nil {
+		if _, err := writer.Exec(`INSERT INTO entries(id,conversation_id,commit_seq,record) VALUES(20,100,20,'{"kind":"pi.user"}')`); err != nil {
 			t.Fatalf("durable writer could not commit after the readers: %v", err)
 		}
+		t.Run("null-attempt", func(t *testing.T) {
+			if _, err := s.DB.Exec(`UPDATE runs SET data=json_set(data,'$.attempt',NULL) WHERE id='octet-saved'`); err != nil {
+				t.Fatal(err)
+			}
+			checkRustReadiness(t, s, probe, file, runs, wanted)
+		})
 	})
 	t.Run("malformed-running-row", func(t *testing.T) {
 		if _, err := s.DB.Exec(`UPDATE runs SET data='<' WHERE id='tool-result'`); err != nil {

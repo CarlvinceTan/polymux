@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Run {
-    #[serde(rename = "jobID")]
+    #[serde(rename = "jobID", deserialize_with = "null_default")]
     pub job_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
-    #[serde(rename = "conversationID")]
+    #[serde(rename = "conversationID", deserialize_with = "null_default")]
     pub conversation_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub trigger: String,
     #[serde(rename = "taskID", skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -29,22 +31,29 @@ pub struct Run {
         deserialize_with = "null_default"
     )]
     pub tools: Vec<ToolActivity>,
+    #[serde(deserialize_with = "null_default")]
     pub attempt: i64,
+    #[serde(deserialize_with = "null_default")]
     pub seq: i64,
+    #[serde(deserialize_with = "null_default")]
     pub created_at: String,
+    #[serde(deserialize_with = "null_default")]
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub activity: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ChatError>,
-    #[serde(rename = "agentID")]
+    #[serde(rename = "agentID", deserialize_with = "null_default")]
     pub agent_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_text: Option<String>,
@@ -57,10 +66,17 @@ pub struct Run {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ExternalAgent {
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "null_default"
+    )]
     pub agent: String,
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "null_default"
+    )]
     pub command: String,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
@@ -72,10 +88,13 @@ pub struct ExternalAgent {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ToolActivity {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
-    #[serde(rename = "runID")]
+    #[serde(rename = "runID", deserialize_with = "null_default")]
     pub run_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_default")]
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
