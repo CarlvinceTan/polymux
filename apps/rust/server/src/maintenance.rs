@@ -145,7 +145,7 @@ impl Maintenance {
         match action {
             // Confirm an inherited seal without starting a drain. The Go CLI
             // automatically cancels a successful begin if its next call fails.
-            "seal" => return self.report(active()),
+            "seal" | "confirm" => return self.report(active()),
             "begin" => {
                 return fail(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -158,7 +158,7 @@ impl Maintenance {
                 return fail(
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
-                    "Choose begin, seal, or cancel.",
+                    "Choose begin, seal, confirm, or cancel.",
                 );
             }
         }

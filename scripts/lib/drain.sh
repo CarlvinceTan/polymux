@@ -55,3 +55,65 @@ cancel_drain() {
     resume_drain || echo "Could not confirm admission resumed. Inspect status; retry with: $DRAIN_BINARY drain --url $DRAIN_URL --id $DRAIN_ID --cancel" >&2
   fi
 }
+
+# Observe the instance, then confirm its seal without ever cancelling on failure.
+confirm_rollback_seal() (
+  token=$(cat "$1") || exit 1
+  case "$token" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+  [ "${#token}" = 43 ] || exit 1
+  case "$DRAIN_ID" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+  [ "${#DRAIN_ID}" -ge 16 ] && [ "${#DRAIN_ID}" -le 128 ] || exit 1
+  newline='
+'
+  probe() {
+    printf 'Authorization: Bearer %s\n' "$token" |
+      curl -qfsS --noproxy '*' --max-time 5 --header @- --write-out '\n%{http_code}' "$@" "$DRAIN_URL/maintenance"
+  }
+  reply=$(probe) || exit 1
+  [ "${reply##*"$newline"}" = 200 ] || exit 1
+  reply=${reply%"$newline"*}
+  field() { printf '%s' "$reply" | plutil -extract "$1" raw -expect "$2" -o - -; }
+  instance=$(field instance string) || exit 1
+  [ -n "$instance" ] || exit 1
+  reply=$(probe --header 'Content-Type: application/json' \
+    --data "{\"id\":\"$DRAIN_ID\",\"action\":\"confirm\"}") || exit 1
+  [ "${reply##*"$newline"}" = 200 ] || exit 1
+  reply=${reply%"$newline"*}
+  [ "$(field state string)" = ready ] && [ "$(field active integer)" = 0 ] &&
+    [ "$(field blocked integer)" = 0 ] && [ "$(field instance string)" = "$instance" ]
+)
+
+rollback_server() (
+  previous=$1 installed=$2 data=$3 DRAIN_URL=$4
+  [ -f "$previous" ] || return 1
+  DRAIN_ID=$(cat "$data/maintenance" 2>/dev/null) || return 1
+  DRAIN_BINARY=$previous
+  POLYMUX_TOKEN_FILE="$data/devices/local-token"
+  export POLYMUX_TOKEN_FILE
+  target="$DOMAIN/$LABEL"
+  if job=$(launchctl print "$target" 2>&1); then
+    candidate_pid=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
+    [ -n "$candidate_pid" ] || return 1
+    confirm_rollback_seal "$POLYMUX_TOKEN_FILE" || return 1
+    job=$(launchctl print "$target") || return 1
+    current=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
+    [ "$candidate_pid" = "$current" ] || return 1
+    launchctl bootout "$target" || return 1
+    attempts=0
+    while job=$(launchctl print "$target" 2>&1); do
+      attempts=$((attempts + 1))
+      [ "$attempts" -lt 50 ] || return 1
+      sleep 0.2
+    done
+  else
+    # A failed inspection is not proof that the candidate stopped.
+    case "$job" in *"Could not find service"*) ;; *) return 1 ;; esac
+    probe=0
+    curl -qs --noproxy '*' -o /dev/null --max-time 2 "$DRAIN_URL/health" || probe=$?
+    [ "$probe" = 7 ] || return 1 # Connection refused, not a timeout or an HTTP error.
+  fi
+  case "$job" in *"Could not find service"*) ;; *) return 1 ;; esac
+  install -S -m 0755 "$previous" "$installed" || return 1
+  launchctl bootstrap "$DOMAIN" "$PLIST" || return 1
+  verify_server && resume_drain
+)

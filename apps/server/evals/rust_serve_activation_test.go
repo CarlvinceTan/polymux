@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,8 +45,17 @@ func runServeHandoff(t *testing.T, rollback bool) {
 	home := t.TempDir()
 	data := filepath.Join(home, "data")
 	seedServeAgent(t, data)
+	marker := filepath.Join(data, "maintenance")
 	const queuedReply, freshReply = "Queued turn completed.", "New turn completed."
-	steps := []Step{Fixed(nil, TextReply(queuedReply))}
+	steps := []Step{Fixed(func(req *ChatRequest) error {
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			return fmt.Errorf("provider request arrived before the seal was removed: %v", err)
+		}
+		if !strings.Contains(requestText(req), "Queued on Go while draining.") {
+			return fmt.Errorf("provider did not receive the queued text")
+		}
+		return nil
+	}, TextReply(queuedReply))}
 	if !rollback {
 		steps = append(steps, Fixed(nil, TextReply(freshReply)))
 	}
@@ -76,7 +87,6 @@ func runServeHandoff(t *testing.T, rollback bool) {
 	defer db.Close()
 
 	const update = "disposable-launchd-update-001"
-	marker := filepath.Join(data, "maintenance")
 	control := func(endpoint, token, id, action string, status int) *http.Response {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"id": id, "action": action})
@@ -121,6 +131,15 @@ func runServeHandoff(t *testing.T, rollback bool) {
 		t.Fatalf("Go did not start draining: %+v (%v)", beginning, err)
 	}
 	begin.Body.Close()
+	if rollback {
+		confirm := control(endpoint, owner, update, "confirm", 200)
+		var status activationStatus
+		err := json.NewDecoder(confirm.Body).Decode(&status)
+		confirm.Body.Close()
+		if err != nil || status.State != "draining" || status.Instance != beginning.Instance {
+			t.Fatalf("Go confirmation changed a draining instance: %+v (%v)", status, err)
+		}
+	}
 	send(endpoint, "queued-before-seal", "Queued on Go while draining.", 202).Body.Close()
 	drain(endpoint, "--id", update)
 	goSeal := decodeActivationStatus(t, drain(endpoint, "--status", "--ready"))
@@ -130,7 +149,12 @@ func runServeHandoff(t *testing.T, rollback bool) {
 	removeServeJob(t, target)
 	awaitJobExit(t, pid, time.Now().Add(3*time.Second))
 
-	target, log = startServeJob(t, domain, label, rustServer, home, data, filepath.Join(home, "rust-logs"), provider.URL)
+	candidate := rustServer
+	var previous string
+	if rollback {
+		candidate, previous = stageRollback(t, home, data, goServer, rustServer)
+	}
+	target, log = startServeJob(t, domain, label, candidate, home, data, filepath.Join(home, "rust-logs"), provider.URL)
 	pid, endpoint = awaitServeJob(t, target, log, pid, 1)
 	if serveOwner(t, data) != owner {
 		t.Fatal("candidate rotated the owner token")
@@ -177,39 +201,64 @@ func runServeHandoff(t *testing.T, rollback bool) {
 		if out, err := runDrain(endpoint, "--id", update); err == nil || !strings.Contains(string(out), "HTTP 503") {
 			t.Fatalf("legacy drain did not fail closed: %v: %s", err, out)
 		}
-		control(endpoint, paired, update, "seal", 403).Body.Close()
-		control(endpoint, owner, "different-launchd-update-001", "seal", 409).Body.Close()
-		// A single owner-checked seal request has no compensating cancel.
-		confirmed := control(endpoint, owner, update, "seal", 200)
-		var got activationStatus
-		err := json.NewDecoder(confirmed.Body).Decode(&got)
-		confirmed.Body.Close()
-		if err != nil || got.Instance != rustSeal.Instance || got.State != "ready" || got.Active != 0 || got.Blocked != 0 {
-			t.Fatal("candidate changed while confirming its seal")
+		control(endpoint, paired, update, "confirm", 403).Body.Close()
+		control(endpoint, owner, "different-launchd-update-001", "confirm", 409).Body.Close()
+		script := absoluteOctetPath(t, "../../../scripts/lib/drain.sh")
+		plist := filepath.Join(home, label+".plist")
+		runRollback := func(address string) ([]byte, error) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+			defer cancel()
+			const invoke = `. "$1"
+DOMAIN=$2 LABEL=$3 PLIST=$4
+rollback_server "$5" "$6" "$7" "$8"`
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-eu", "-c", invoke, "rollback", script,
+				domain, label, plist, previous, candidate.file, data, address)
+			return cmd.CombinedOutput()
+		}
+		// A stale installer ID and a failed HTTP probe must not unload a live job.
+		if err := os.WriteFile(marker, []byte("different-launchd-update-001"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runRollback(endpoint); err == nil || !strings.Contains(string(out), "409") {
+			t.Fatalf("rollback did not reject the stale marker: %v: %s", err, out)
+		}
+		if value, err := os.ReadFile(marker); err != nil || string(value) != "different-launchd-update-001" {
+			t.Fatalf("failed rollback changed the stale marker: %q (%v)", value, err)
+		}
+		if err := os.WriteFile(marker, []byte(update), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runRollback("http://127.0.0.1:0"); err == nil || !strings.Contains(string(out), "curl:") {
+			t.Fatalf("rollback did not reject the unreachable candidate address: %v: %s", err, out)
 		}
 		assertMarker()
 		queued()
-		removeServeJob(t, target)
+		if current, _ := awaitServeJob(t, target, log, 0, 1); current != pid {
+			t.Fatal("failed confirmation replaced the candidate")
+		}
+		if got := decodeActivationStatus(t, drain(endpoint, "--status", "--ready")); got.Instance != rustSeal.Instance {
+			t.Fatal("failed confirmation changed the candidate instance")
+		}
+		t.Log("rollback rejected stale ID and unreachable HTTP without stopping or unsealing Rust")
+		out, err := runRollback(endpoint)
+		if err != nil {
+			t.Fatalf("deploy rollback: %v: %s", err, out)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) || serveOwner(t, data) != owner {
+			t.Fatalf("rollback did not reactivate the original owner: %v", err)
+		}
+		restored, err := os.ReadFile(candidate.file)
+		want, wantErr := os.ReadFile(previous)
+		if err != nil || wantErr != nil || string(restored) != string(want) {
+			t.Fatalf("rollback did not restore the previous executable: %v, %v", err, wantErr)
+		}
+		job, err := exec.Command("/bin/launchctl", "print", target).Output()
+		if current := launchdPID.FindSubmatch(job); err != nil || len(current) == 0 || string(current[1]) == strconv.Itoa(pid) {
+			t.Fatalf("rollback did not restore a new process under %s: %v", label, err)
+		}
 		awaitJobExit(t, pid, time.Now().Add(3*time.Second))
-		assertMarker()
-		target, log = startServeJob(t, domain, label, goServer, home, data, filepath.Join(home, "rollback-logs"), provider.URL)
-		pid, endpoint = awaitServeJob(t, target, log, pid, 1)
-		restored := decodeActivationStatus(t, drain(endpoint, "--status", "--ready"))
-		if restored.Instance == goSeal.Instance || restored.Instance == rustSeal.Instance || serveOwner(t, data) != owner {
-			t.Fatal("rollback did not restore a new sealed Go process with the original credential")
-		}
-		send(endpoint, "rejected-while-sealed", "Do not persist this turn.", 503).Body.Close()
-		assertMarker()
-		queued()
-		t.Logf("same launchd label %s: Rust confirmed its seal; restored Go held the queue with zero provider calls", label)
-	}
-
-	drain(endpoint, "--id", update, "--cancel")
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("activation did not remove the maintenance marker: %v", err)
-	}
-	old := awaitServeTurn(t, db, "queued-before-seal", "completed", "done")
-	if rollback {
+		old := awaitServeTurn(t, db, "queued-before-seal", "completed", "done")
 		send(endpoint, "queued-before-seal", "Queued on Go while draining.", 200).Body.Close()
 		checkServeEvents(t, client, serveProcess{url: endpoint}, owner, old)
 		checkServe(t, client, endpoint, owner, goServer)
@@ -217,10 +266,14 @@ func runServeHandoff(t *testing.T, rollback bool) {
 			t.Fatalf("rolled-back turn did not complete once: %+v calls=%d", old, provider.Count())
 		}
 		removeServeJob(t, target)
-		awaitJobExit(t, pid, time.Now().Add(3*time.Second))
-		t.Log("Go activation removed the seal; queued job completed once on attempt 1 and its duplicate returned 200")
+		t.Logf("deploy rollback restored and activated Go under %s; queued job completed once on attempt 1 and duplicate returned 200", label)
 		return
 	}
+	drain(endpoint, "--id", update, "--cancel")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("activation did not remove the maintenance marker: %v", err)
+	}
+	old := awaitServeTurn(t, db, "queued-before-seal", "completed", "done")
 	send(endpoint, "rejected-while-sealed", "Do not persist this turn.", 202).Body.Close()
 	fresh := awaitServeTurn(t, db, "rejected-while-sealed", "completed", "done")
 	if old.text != queuedReply || fresh.text != freshReply || provider.Count() != 2 || provider.Done() != nil {
@@ -229,6 +282,35 @@ func runServeHandoff(t *testing.T, rollback bool) {
 	checkServe(t, client, endpoint, owner, rustServer)
 	removeServeJob(t, target)
 	t.Log("owner activation removed the seal; the Go-queued turn and a new Rust send each completed once")
+}
+
+func stageRollback(t *testing.T, home, data string, goServer, rustServer serveBinary) (serveBinary, string) {
+	t.Helper()
+	// The production swap keeps the plist fixed. These test launchers only
+	// supply each real binary's different loopback-only serve flags.
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	launcher := func(file string, bin serveBinary, agents string) {
+		t.Helper()
+		var args string
+		for _, flag := range bin.flags {
+			args += " " + quote(flag)
+		}
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = serve ]; then\n%s exec %s \"$@\"%s\nfi\nexec %s \"$@\"\n",
+			agents, quote(bin.file), args, quote(bin.file))
+		if err := os.WriteFile(file, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed, previous := filepath.Join(home, "polymux"), filepath.Join(home, "polymux.prev")
+	launcher(installed, rustServer, "")
+	launcher(previous, goServer, "POLYMUX_AGENTS="+quote(filepath.Join(data, "agents.json")))
+	socket, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := socket.Addr().String()
+	socket.Close()
+	return serveBinary{file: installed, runtime: rustServer.runtime, env: []string{"POLYMUX_LISTEN=" + listen}}, previous
 }
 
 type activationStatus struct {

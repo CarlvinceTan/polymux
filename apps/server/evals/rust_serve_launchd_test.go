@@ -107,6 +107,10 @@ func startServeJob(t *testing.T, domain, label string, bin serveBinary, home, da
 	if bin.runtime == "PiG" {
 		env["POLYMUX_AGENTS"] = filepath.Join(data, "agents.json")
 	}
+	for _, entry := range bin.env {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
 	unit, err := host.Unit(label, bin.file, log, env)
 	if err != nil {
 		t.Fatal(err)
@@ -203,8 +207,15 @@ func removeServeJob(t *testing.T, target string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput()
-	state, inspect := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
-	if inspect == nil || ctx.Err() != nil || !strings.Contains(string(state), "Could not find service") {
-		t.Errorf("could not confirm removal of launchd job %s: bootout %v (%s), print %v", target, err, out, inspect)
+	for ctx.Err() == nil {
+		state, inspect := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
+		if inspect != nil {
+			if strings.Contains(string(state), "Could not find service") {
+				return
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	t.Errorf("could not confirm removal of launchd job %s: bootout %v (%s)", target, err, out)
 }

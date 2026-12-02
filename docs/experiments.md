@@ -451,14 +451,19 @@ queue or accept writes until the owner activates it with the matching update
 ID (`drain --cancel`). The handoff requires Go to acknowledge the seal first:
 the marker is also present during draining. Rust does not initiate drains or
 automatically expire inherited seals in this slice.
-`TestRustServeLaunchdRollback` reuses the same label, plist path, and data
-directory for Go → sealed Rust → Go. An owner-only `POST /maintenance`
-with the matching ID and `action: "seal"` confirms the inherited seal without
-opening it. Go's legacy full drain is rejected on Rust: accepting `begin`
-would let the CLI cancel the seal if its subsequent check failed. After
-rollback, only Go is activated; the queued turn completes once.
-Rust does not yet implement app-managed installation, production listeners
-and providers, or the production deploy/rollback script workflow.
+`TestRustServeLaunchdRollback` runs the rollback function used by
+`scripts/deploy.sh` against disposable paths and one launchd label and plist.
+An owner-only `POST /maintenance` with the matching ID and `action: "confirm"`
+only observes the seal. A stale ID or an unreachable live candidate prevents
+replacement. The script restores and verifies Go before reopening admission;
+the queued turn completes once. The confirmation is point-in-time, not a
+lock against a concurrent owner activation.
+
+Deploy the updated wrapper before relying on it for a Rust candidate: a
+rollback runs the wrapper that was already installed. Go's legacy full
+drain is rejected on Rust because its failure cleanup can reopen admission.
+The test stages the candidate without the production installer. App-managed
+installation and production listener and provider parity remain unverified.
 
 ```sh
 scratch="$(mktemp -d)"
