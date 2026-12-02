@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     };
     let tls = if mode == Some("--octet-https-auth") {
-        Some(tls::open(Path::new(&file))?)
+        Some(auth.as_ref().expect("TLS fixture requires auth").tls()?)
     } else {
         None
     };

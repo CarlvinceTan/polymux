@@ -312,13 +312,13 @@ checks that its open SSE stream closes. The fixture still binds loopback;
 TLS, enrollment, peer routes, and device reports are outside this mode.
 
 `--octet-https-auth` adds loopback TLS 1.3 and `POST /network/pair`.
-It needs the disposable Go pairing database and a pre-issued leaf chain
-and private key in `devices/fixture-chain.pem` and `devices/fixture-key.pem`.
-The TLS differential trusts only the fixture issuer, redeems a Go-issued
-invitation, checks retries, expiry and the loopback rate limit, and uses the
-enrolled token to send a message and read the same 11 SSE events in both
-servers. Certificate issuance and renewal, legacy `/redeem`, and Swift
-client trust are not covered.
+Rust issues and renews its leaf from the existing issuer in the disposable
+Go pairing database; it does not create or reset the issuer. The TLS
+differential compares invitation retries, expiry, rate limits and a direct
+chat with 11 matching SSE events. It also reuses one Go-enrolled credential
+and issuer pin across Go, Rust and a Rust restart with a new leaf.
+Fresh issuer provisioning, legacy `/redeem`, and Swift client trust are not
+covered.
 
 This does not verify general tool dispatch,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not

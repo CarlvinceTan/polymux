@@ -85,6 +85,13 @@ impl Auth {
         })
     }
 
+    pub(crate) fn tls(
+        &self,
+    ) -> Result<tokio_rustls::TlsAcceptor, Box<dyn std::error::Error + Send + Sync>> {
+        let (ca, key) = self.store.lock().unwrap().identity()?;
+        crate::tls::open(&ca, &key)
+    }
+
     pub(crate) fn authenticate(&self, req: &Request<Incoming>) -> Result<String, Refused> {
         let token = req
             .headers()

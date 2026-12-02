@@ -51,6 +51,14 @@ impl DeviceStore {
         Ok(Self(db))
     }
 
+    pub fn identity(&self) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>)> {
+        self.0.query_row(
+            "SELECT certificate,key FROM identity WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, zeroize::Zeroizing::new(row.get(1)?))),
+        )
+    }
+
     pub fn authenticate(&mut self, token: &[u8]) -> Result<Option<Device>> {
         if token.len() != 43 {
             return Ok(None);
