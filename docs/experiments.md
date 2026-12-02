@@ -481,7 +481,16 @@ the pinned TLS 1.3 `/redeem` listener, and the loopback HTTP tunnel origin
 binaries with Go-issued disposable tickets. Both handoff directions reuse the
 issuer pin and paired credentials. The test also checks shutdown with open
 public SSE and an unfinished device TLS handshake. LAN binds, Bonjour, and
-live tunnels are outside this slice. Rust does not yet issue pairing tickets.
+live tunnels are outside this slice.
+
+Rust issues direct app invitations through authenticated `GET /network/invite`
+on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
+`polymux://connect` link to a disposable Debug app through its native URL
+handler. It uses the app's existing loopback trust rule with no custom
+trust root or replacement endpoint. The app saves its own credential, then
+fetches a new chat after both processes restart without replaying the link.
+This does not implement Rust issuance of legacy TLS enrollment tickets or
+Iroh tunnel tickets.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -499,7 +508,7 @@ above and use `-run '^TestRustServeLaunchd(Activation|Rollback)?$'`. Run it on a
 login domain. The test uses unique labels and unloads the jobs afterwards.
 To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 `Polymux.app` from `scripts/check.sh macos` and use
-`-run '^TestRustServeAppHost$'`.
+`-run '^TestRustServeApp(Host|Pairing)$'`.
 
 ### Merge folders
 

@@ -81,6 +81,32 @@ fn valid_token(value: &str) -> bool {
 }
 
 impl DeviceStore {
+    pub fn issue_invite(&mut self, role: &str) -> Result<zeroize::Zeroizing<String>, DeviceError> {
+        if !matches!(role, "" | "peer") {
+            return Err("invitations cannot carry that role".into());
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM invitations WHERE expires<=?", [now])?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM invitations", [], |row| row.get(0))?;
+        if count >= 128 {
+            return Err("too many active invitations".into());
+        }
+        let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+        SystemRandom::new()
+            .fill(bytes.as_mut())
+            .map_err(|_| std::io::Error::other("invitation randomness unavailable"))?;
+        let code = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
+        tx.execute(
+            "INSERT INTO invitations(hash,expires,role) VALUES(?,?,?)",
+            (hash(code.as_bytes()), now + 180, role),
+        )?;
+        tx.commit()?;
+        Ok(code)
+    }
+
     pub fn enroll_app(
         &mut self,
         caller: &str,
@@ -449,6 +475,42 @@ mod tests {
         },
         thread,
     };
+
+    #[test]
+    fn invitation_issuance_expires_old_rows_and_preserves_go_limits() {
+        let mut store = DeviceStore(Connection::open_in_memory().unwrap());
+        store.0.execute_batch(DEVICE_SCHEMA).unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO invitations(hash,expires) VALUES('expired',0)",
+                [],
+            )
+            .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let code = store.issue_invite("peer").unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(valid_token(&code));
+        let (count, expires, role): (i64, i64, String) = store.0.query_row(
+            "SELECT (SELECT count(*) FROM invitations),expires,role FROM invitations WHERE hash=?",
+            [hash(code.as_bytes())],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(role, "peer");
+        assert!((now + 180..=after + 180).contains(&expires));
+        for _ in 1..128 {
+            store.issue_invite("").unwrap();
+        }
+        assert!(store.issue_invite("").is_err());
+        assert!(store.issue_invite("vault-fill").is_err());
+    }
 
     #[test]
     fn app_ticket_is_single_use_and_failed_attempts_lock_only_the_caller() {

@@ -4,7 +4,9 @@ package evals
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -124,7 +126,8 @@ func TestRustServeAppHost(t *testing.T) {
 		t.Fatalf("app-installed candidate was not sealed and ready: %+v (%v)", info, err)
 	}
 	ready.Body.Close()
-	awaitAppHostChat(t, filepath.Join(home, "client"))
+	awaitCachedChat(t, filepath.Join(appServerDir(filepath.Join(home, "client"), endpoint), "cache.sqlite"), agentID)
+	t.Log("the app authenticated to its installed server and cached the seeded chat")
 	t.Logf("app PID %s installed embedded Rust as launchd PID %d; owner-authenticated health is ready and sealed", appPID, pid)
 	other := absoluteOctetPath(t, t.TempDir())
 	conflict := exec.CommandContext(t.Context(), helper, "host", "remove")
@@ -177,17 +180,18 @@ func TestRustServeAppHost(t *testing.T) {
 	}
 }
 
-func awaitAppHostChat(t *testing.T, client string) {
+func appServerDir(client, address string) string {
+	digest := sha256.Sum256([]byte(address))
+	return filepath.Join(client, "server-"+hex.EncodeToString(digest[:16]))
+}
+
+func awaitCachedChat(t *testing.T, cache, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for ctx.Err() == nil {
-		files, err := filepath.Glob(filepath.Join(client, "server-*", "cache.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(files) == 1 {
-			file := (&url.URL{Scheme: "file", Path: files[0], RawQuery: "mode=ro"}).String()
+		if _, err := os.Stat(cache); err == nil {
+			file := (&url.URL{Scheme: "file", Path: cache, RawQuery: "mode=ro"}).String()
 			db, err := sql.Open("sqlite3", file)
 			if err != nil {
 				t.Fatal(err)
@@ -198,8 +202,7 @@ func awaitAppHostChat(t *testing.T, client string) {
 			var threads []contract.Thread
 			if err == nil && json.Unmarshal(data, &threads) == nil {
 				for _, thread := range threads {
-					if thread.ID == agentID {
-						t.Log("the app authenticated to its installed server and cached the seeded chat")
+					if thread.ID == id {
 						return
 					}
 				}
@@ -207,7 +210,7 @@ func awaitAppHostChat(t *testing.T, client string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatal("app did not cache the seeded chat from the installed server")
+	t.Fatalf("app did not cache chat %q from the server", id)
 }
 
 func hostCommand(t *testing.T, name string, args ...string) string {

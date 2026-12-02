@@ -111,22 +111,33 @@ func TestRustServeListeners(t *testing.T) {
 				t.Fatalf("first API authentication did not mark the enrolled device paired: %v", err)
 			}
 			// Modern pairing uses the API origin, not the TLS enrollment socket.
-			invite, err := pairs.IssueInvite(t.Context())
-			if err != nil {
-				t.Fatal(err)
+			claimInvite := func(query string) string {
+				t.Helper()
+				issued := serveRequest(t, plain, "GET", public+"/network/invite"+query, enrollment.Token, "", 200)
+				var invite struct{ URL, Token, Ticket string }
+				err := json.NewDecoder(issued.Body).Decode(&invite)
+				issued.Body.Close()
+				if err != nil || invite.URL != public || len(invite.Token) != 43 || invite.Ticket != "" ||
+					issued.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("invalid invitation from paired bearer: %v", err)
+				}
+				token := device.NewToken()
+				req, _ := http.NewRequestWithContext(t.Context(), "POST", public+"/network/pair",
+					strings.NewReader(fmt.Sprintf(`{"code":%q,"token":%q}`, invite.Token, token)))
+				req.Header.Set("X-Polymux-Client", "polymux-kit")
+				paired, err := plain.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				paired.Body.Close()
+				if paired.StatusCode != 204 {
+					t.Fatalf("API invitation claim returned HTTP %d", paired.StatusCode)
+				}
+				return token
 			}
-			modern := device.NewToken()
-			req, _ := http.NewRequestWithContext(t.Context(), "POST", public+"/network/pair",
-				strings.NewReader(fmt.Sprintf(`{"code":%q,"token":%q}`, invite, modern)))
-			req.Header.Set("X-Polymux-Client", "polymux-kit")
-			paired, err := plain.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			paired.Body.Close()
-			if paired.StatusCode != 204 {
-				t.Fatalf("API invitation claim returned HTTP %d", paired.StatusCode)
-			}
+			modern := claimInvite("")
+			peer := claimInvite("?role=peer")
+			serveRequest(t, plain, "GET", public+"/network/invite", peer, "", 403).Body.Close()
 			t.Logf("%s: TLS 1.3 pinned redemption issued one credential; wrong pin, browser, replay and crossed routes refused", order[0].runtime)
 			stalled := stallServeTLS(t, deviceAddr)
 			localAddr := strings.TrimPrefix(first.url, "http://")
@@ -151,6 +162,7 @@ func TestRustServeListeners(t *testing.T) {
 				t.Fatal(err)
 			}
 			serveRequest(t, plain, "GET", public+"/health", enrollment.Token, "", 401).Body.Close()
+			serveRequest(t, plain, "GET", public+"/network/invite", enrollment.Token, "", 401).Body.Close()
 			stalled = stallServeTLS(t, deviceAddr)
 			localAddr = strings.TrimPrefix(second.url, "http://")
 			second.url = public

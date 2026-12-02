@@ -80,6 +80,27 @@ impl Refused {
 }
 
 impl Auth {
+    #[cfg(unix)]
+    pub(crate) fn invite(&self, origin: &str, role: &str) -> Response<Body> {
+        let token = self.store.lock().unwrap().issue_invite(role);
+        let (status, body) = match token {
+            Ok(token) => (
+                StatusCode::OK,
+                serde_json::json!({"url": origin, "token": token.as_str()}),
+            ),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"error": "could not issue a pairing credential"}),
+            ),
+        };
+        let mut reply = response(status, "application/json", full(format!("{body}\n")));
+        reply.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        reply
+    }
+
     pub(crate) fn device_name(&self, id: &str) -> Option<String> {
         self.store.lock().unwrap().device_name(id).ok().flatten()
     }

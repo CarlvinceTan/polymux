@@ -329,6 +329,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         active: AtomicBool::new(false),
         maintenance,
         pairing: device.is_some(),
+        local_origin: format!("http://{address}"),
+        public_origin: public
+            .as_ref()
+            .map(|socket| socket.local_addr())
+            .transpose()?
+            .map(|address| format!("http://{address}")),
     });
     if let Some((runtime, agent)) = runtime {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -568,6 +574,8 @@ struct Http {
     active: AtomicBool,
     maintenance: Option<Maintenance>,
     pairing: bool,
+    local_origin: String,
+    public_origin: Option<String>,
 }
 
 impl Http {
@@ -595,6 +603,23 @@ impl Http {
             Ok(id) => id,
             Err(err) => return err.reply(),
         };
+        if self.pairing
+            && matches!(*request.method(), Method::GET | Method::HEAD)
+            && request.uri().path() == "/network/invite"
+        {
+            let role = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+                .find(|(key, _)| key == "role")
+                .filter(|(_, value)| value == "peer")
+                .map_or("", |_| "peer");
+            let origin = if lane == Lane::Public {
+                self.public_origin
+                    .as_deref()
+                    .expect("public lane has an origin")
+            } else {
+                &self.local_origin
+            };
+            return self.auth.invite(origin, role);
+        }
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();
         }
