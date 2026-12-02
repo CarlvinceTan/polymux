@@ -1,0 +1,1283 @@
+[
+{
+"name": "missing",
+"file": null,
+"steps": []
+},
+{
+"name": "defaults-then-update",
+"file": null,
+"steps": [
+{
+"update": {
+"appearance": "dark"
+}
+}
+]
+},
+{
+"name": "defaults-two-updates",
+"file": null,
+"steps": [
+{
+"update": {
+"liveModel": " models/test-live "
+}
+},
+{
+"update": {
+"appearance": "dark",
+"transport": "opentunnel"
+}
+},
+{
+"reopen": true
+}
+]
+},
+{
+"name": "defaults-then-clear",
+"file": null,
+"steps": [
+{
+"update": {
+"switcherBadges": true
+}
+},
+{
+"update": {
+"switcherBadges": false
+}
+},
+{
+"update": {
+"switcherBadges": true
+}
+},
+{
+"getProviders": true
+},
+{
+"getCapabilities": true
+}
+]
+},
+{
+"name": "live-switch-resets",
+"file": null,
+"steps": [
+{
+"update": {
+"liveProvider": "openai"
+}
+},
+{
+"update": {
+"liveProvider": "openai",
+"liveVoice": "cedar"
+}
+},
+{
+"update": {
+"liveProvider": "gemini"
+}
+}
+]
+},
+{
+"name": "live-voice-mismatch",
+"file": null,
+"steps": [
+{
+"update": {
+"liveProvider": "openai",
+"liveVoice": "Aoede"
+}
+}
+]
+},
+{
+"name": "live-voice-unknown-provider",
+"file": null,
+"steps": [
+{
+"update": {
+"liveProvider": "elevenlabs"
+}
+}
+]
+},
+{
+"name": "fallback-custom",
+"file": null,
+"steps": [
+{
+"update": {
+"liveFallback": {
+"mode": "custom",
+"models": [
+{
+"provider": "openai",
+"model": "gpt-realtime",
+"voice": "alloy"
+}
+]
+}
+}
+},
+{
+"update": {
+"liveFallback": {
+"mode": "custom",
+"models": [
+{
+"provider": "openai",
+"model": "x",
+"voice": "Aoede"
+}
+]
+}
+}
+},
+{
+"update": {
+"liveFallback": {
+"mode": "auto",
+"models": [
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+},
+{
+"provider": "gemini",
+"model": "m",
+"voice": "Kore"
+}
+]
+}
+}
+},
+{
+"update": {
+"liveFallback": {
+"mode": "off",
+"models": null
+}
+}
+}
+]
+},
+{
+"name": "order-custom",
+"file": null,
+"steps": [
+{
+"update": {
+"imageOrder": {
+"mode": "custom",
+"models": [
+{
+"provider": " p ",
+"model": "flux"
+}
+]
+}
+}
+},
+{
+"update": {
+"imageOrder": {
+"mode": "custom",
+"models": [
+{
+"provider": "p",
+"model": "bad/model"
+}
+]
+}
+}
+},
+{
+"update": {
+"imageOrder": {
+"mode": "custom",
+"models": [
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+},
+{
+"provider": "p",
+"model": "m"
+}
+]
+}
+}
+},
+{
+"update": {
+"videoOrder": {
+"mode": "hybrid",
+"models": []
+}
+}
+},
+{
+"update": {
+"videoOrder": {
+"mode": "custom",
+"models": null
+}
+}
+}
+]
+},
+{
+"name": "language-empty",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": ""
+}
+}
+]
+},
+{
+"name": "language-es",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "es"
+}
+}
+]
+},
+{
+"name": "language-pt-BR",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "pt-BR"
+}
+}
+]
+},
+{
+"name": "language-eng",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "eng"
+}
+}
+]
+},
+{
+"name": "language-PT",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "PT"
+}
+}
+]
+},
+{
+"name": "language-e",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "e"
+}
+}
+]
+},
+{
+"name": "language-en-US-x",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "en-US-x"
+}
+}
+]
+},
+{
+"name": "language-pt_br",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "pt_br"
+}
+}
+]
+},
+{
+"name": "language-  ",
+"file": null,
+"steps": [
+{
+"update": {
+"voiceLanguage": "  "
+}
+}
+]
+},
+{
+"name": "transport-empty",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": ""
+}
+}
+]
+},
+{
+"name": "transport-opentunnel",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "opentunnel"
+}
+}
+]
+},
+{
+"name": "transport-a",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "a"
+}
+}
+]
+},
+{
+"name": "transport-a-b",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "a-b"
+}
+}
+]
+},
+{
+"name": "transport-Open",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "Open"
+}
+}
+]
+},
+{
+"name": "transport--a",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "-a"
+}
+}
+]
+},
+{
+"name": "transport-a-",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "a-"
+}
+}
+]
+},
+{
+"name": "transport-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+}
+}
+]
+},
+{
+"name": "transport-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+}
+}
+]
+},
+{
+"name": "transport-a.b",
+"file": null,
+"steps": [
+{
+"update": {
+"transport": "a.b"
+}
+}
+]
+},
+{
+"name": "channel-mode",
+"file": null,
+"steps": [
+{
+"update": {
+"updateChannel": "stable",
+"updateMode": "manual"
+}
+},
+{
+"update": {
+"updateChannel": "beta"
+}
+},
+{
+"update": {
+"updateMode": "auto"
+}
+},
+{
+"update": {
+"updateChannel": "",
+"updateMode": ""
+}
+}
+]
+},
+{
+"name": "reasoning-empty",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": ""
+}
+}
+]
+},
+{
+"name": "reasoning-off",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "off"
+}
+}
+]
+},
+{
+"name": "reasoning-minimal",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "minimal"
+}
+}
+]
+},
+{
+"name": "reasoning-low",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "low"
+}
+}
+]
+},
+{
+"name": "reasoning-medium",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "medium"
+}
+}
+]
+},
+{
+"name": "reasoning-high",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "high"
+}
+}
+]
+},
+{
+"name": "reasoning-xhigh",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "xhigh"
+}
+}
+]
+},
+{
+"name": "reasoning-max",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "max"
+}
+}
+]
+},
+{
+"name": "reasoning-ultra",
+"file": null,
+"steps": [
+{
+"update": {
+"defaultReasoning": "ultra"
+}
+}
+]
+},
+{
+"name": "default-available",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}, \"providers\": [{\"id\": \"p1\", \"type\": \"openai\", \"name\": \"P1\", \"baseURL\": \"https://x\", \"enabled\": true, \"order\": 2, \"models\": [{\"id\": \"m1\", \"tags\": [\"text\", \"vision\"], \"enabled\": true}, {\"id\": \"m2\", \"tags\": [], \"enabled\": true}, {\"id\": \"m3\", \"tags\": [\"image-gen\"], \"enabled\": true}, {\"id\": \"m4\", \"tags\": [\"text\"], \"enabled\": false}], \"connections\": []}]}",
+"steps": [
+{
+"update": {
+"defaultProvider": "p1",
+"defaultModel": "m1"
+}
+},
+{
+"update": {
+"defaultProvider": "p1",
+"defaultModel": "m2"
+}
+},
+{
+"update": {
+"defaultProvider": " p1 ",
+"defaultModel": " m1 "
+}
+},
+{
+"getProviders": true
+},
+{
+"update": {
+"defaultProvider": "p1",
+"defaultModel": "m3"
+}
+},
+{
+"update": {
+"defaultProvider": "p1",
+"defaultModel": "m4"
+}
+},
+{
+"update": {
+"defaultProvider": "nope",
+"defaultModel": "m1"
+}
+},
+{
+"update": {
+"defaultProvider": "",
+"defaultModel": ""
+}
+}
+]
+},
+{
+"name": "default-order",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}, \"providers\": [{\"id\": \"b\", \"type\": \"openai\", \"name\": \"P1\", \"baseURL\": \"https://x\", \"enabled\": true, \"order\": 5, \"models\": [{\"id\": \"m1\", \"tags\": [\"text\", \"vision\"], \"enabled\": true}, {\"id\": \"m2\", \"tags\": [], \"enabled\": true}, {\"id\": \"m3\", \"tags\": [\"image-gen\"], \"enabled\": true}, {\"id\": \"m4\", \"tags\": [\"text\"], \"enabled\": false}], \"connections\": []}, {\"id\": \"a\", \"type\": \"openai\", \"name\": \"P1\", \"baseURL\": \"https://x\", \"enabled\": true, \"order\": 1, \"models\": [{\"id\": \"m1\", \"tags\": [\"text\", \"vision\"], \"enabled\": true}, {\"id\": \"m2\", \"tags\": [], \"enabled\": true}, {\"id\": \"m3\", \"tags\": [\"image-gen\"], \"enabled\": true}, {\"id\": \"m4\", \"tags\": [\"text\"], \"enabled\": false}], \"connections\": []}]}",
+"steps": [
+{
+"getProviders": true
+},
+{
+"setProviders": [
+{
+"id": "c",
+"type": "openai",
+"name": "P1",
+"baseURL": "https://x",
+"enabled": true,
+"order": 3,
+"models": [
+{
+"id": "m1",
+"tags": [
+"text",
+"vision"
+],
+"enabled": true
+},
+{
+"id": "m2",
+"tags": [],
+"enabled": true
+},
+{
+"id": "m3",
+"tags": [
+"image-gen"
+],
+"enabled": true
+},
+{
+"id": "m4",
+"tags": [
+"text"
+],
+"enabled": false
+}
+],
+"connections": []
+},
+{
+"id": "d",
+"type": "openai",
+"name": "P1",
+"baseURL": "https://x",
+"enabled": true,
+"order": 3,
+"models": [
+{
+"id": "m1",
+"tags": [
+"text",
+"vision"
+],
+"enabled": true
+},
+{
+"id": "m2",
+"tags": [],
+"enabled": true
+},
+{
+"id": "m3",
+"tags": [
+"image-gen"
+],
+"enabled": true
+},
+{
+"id": "m4",
+"tags": [
+"text"
+],
+"enabled": false
+}
+],
+"connections": []
+}
+]
+},
+{
+"getProviders": true
+}
+]
+},
+{
+"name": "provider-shapes",
+"file": null,
+"steps": [
+{
+"setProviders": [
+{
+"id": "z",
+"type": "t",
+"name": "N & <b>",
+"baseURL": "u",
+"headers": null,
+"sessionHeader": "",
+"enabled": true,
+"order": 0,
+"models": null,
+"connections": null
+},
+{
+"id": "y",
+"type": "t",
+"name": "Y",
+"baseURL": "u",
+"headers": {
+"b": "2",
+"a": "1",
+"A": "3"
+},
+"sessionHeader": "X-Session",
+"enabled": false,
+"order": -4,
+"models": [
+null,
+{
+"id": "m",
+"tags": null,
+"enabled": true,
+"contextWindow": 0,
+"reasoning": null
+},
+{
+"id": "n",
+"tags": [],
+"enabled": true,
+"contextWindow": 200000,
+"reasoning": [
+"low",
+"high"
+]
+}
+],
+"connections": [
+{
+"id": "c",
+"name": "C",
+"enabled": true,
+"status": "",
+"keyHint": ""
+},
+{
+"id": "d",
+"name": "D",
+"enabled": false,
+"status": "ok",
+"keyHint": "sk-…"
+}
+]
+},
+{}
+]
+},
+{
+"getProviders": true
+},
+{
+"reopen": true
+},
+{
+"getProviders": true
+}
+]
+},
+{
+"name": "capabilities-set",
+"file": "{\"capabilities\": null, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": [
+{
+"getCapabilities": true
+},
+{
+"setCapabilities": {
+"text": {
+"choice": {
+"provider": "p",
+"model": "m"
+},
+"fallback": true
+}
+}
+},
+{
+"getCapabilities": true
+},
+{
+"reopen": true
+},
+{
+"getCapabilities": true
+}
+]
+},
+{
+"name": "choice-'\\'auto\\''",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": "\"auto\"",
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'provider'- 'p'+ 'model'",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"provider": "p",
+"model": "m"
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'provider'- 'p'",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"provider": "p"
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-null",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": null,
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-123",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": 123,
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'\\'x\\''",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": "\"x\"",
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'provider'- 'p'+ 'model'#49",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"provider": "p",
+"model": "m",
+"extra": 1
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'provider'- ' '+ 'model'",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"provider": " ",
+"model": "m"
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'provider'- 'a'- 1+ 'mod",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"provider": {
+"a": 1
+},
+"model": "m"
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'Provider'- 'p'+ 'Model'",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": {
+"Provider": "p",
+"Model": "m"
+},
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "choice-'bad json'",
+"file": null,
+"steps": [
+{
+"setCapabilities": {
+"vision": {
+"choice": "{bad json",
+"fallback": false
+}
+}
+}
+]
+},
+{
+"name": "capabilities-unknown",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"bogus\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "capabilities-null-choice-file",
+"file": "{\"capabilities\": {\"text\": null}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "capabilities-sparse-file",
+"file": "{\"capabilities\": {\"stt\": {\"choice\": {\"provider\": \"p\", \"model\": \"m\"}, \"fallback\": true}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": [
+{
+"getCapabilities": true
+},
+{
+"reopen": true
+}
+]
+},
+{
+"name": "empty-file",
+"file": "",
+"steps": []
+},
+{
+"name": "array-file",
+"file": "[]",
+"steps": []
+},
+{
+"name": "null-file",
+"file": "null",
+"steps": []
+},
+{
+"name": "garbage-file",
+"file": "{oops",
+"steps": []
+},
+{
+"name": "settings-null",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": null}",
+"steps": []
+},
+{
+"name": "settings-missing",
+"file": "{\"capabilities\": {}}",
+"steps": []
+},
+{
+"name": "revision-zero",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 0, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "revision-negative",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": -3, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "revision-high",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 41, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": [
+{
+"update": {
+"appearance": "light"
+}
+}
+]
+},
+{
+"name": "appearance-dark-upper",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"Dark\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "prompt-blank",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"   \\n \", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "prompt-long",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "prompt-edge",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": []
+},
+{
+"name": "prompt-html",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"a < b & c \\u2028 d \\u2029 e \\u00e9\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": [
+{
+"update": {
+"appearance": "dark"
+}
+}
+]
+},
+{
+"name": "legacy-key",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}, \"geminiKey\": \"secret-key\"}",
+"steps": [
+{
+"getCapabilities": true
+}
+]
+},
+{
+"name": "legacy-key-null",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 1, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}, \"geminiKey\": null}",
+"steps": []
+},
+{
+"name": "nulls",
+"file": "{\"capabilities\":null,\"settings\":{\"revision\":9,\"appearance\":null,\"liveProvider\":null,\"liveModel\":null,\"liveVoice\":null,\"voicePrompt\":null,\"voiceLanguage\":null,\"liveFallback\":null,\"imageOrder\":null,\"videoOrder\":null,\"speechKeys\":null,\"defaultProvider\":null,\"defaultModel\":null,\"defaultReasoning\":null}}",
+"steps": [
+{
+"getProviders": true
+},
+{
+"getCapabilities": true
+},
+{
+"update": {
+"appearance": "dark"
+}
+}
+]
+},
+{
+"name": "models-null-elements",
+"file": "{\"capabilities\":null,\"settings\":{\"revision\":1,\"appearance\":\"system\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\",\"liveFallback\":{\"mode\":\"auto\",\"models\":[null]},\"imageOrder\":null,\"videoOrder\":null}}",
+"steps": []
+},
+{
+"name": "duplicate-keys",
+"file": "{\"settings\":{\"revision\":1,\"appearance\":\"light\",\"appearance\":\"dark\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\"},\"settings\":{\"revision\":2,\"appearance\":\"light\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\",\"liveFallback\":{\"mode\":\"auto\",\"models\":null},\"imageOrder\":{\"mode\":\"custom\",\"models\":[{\"provider\":\"p\",\"model\":\"m\"}]},\"videoOrder\":{\"mode\":\"auto\",\"models\":null}},\"capabilities\":{},\"providers\":[]}",
+"steps": [
+{
+"update": {
+"appearance": "system"
+}
+},
+{
+"reopen": true
+}
+]
+},
+{
+"name": "choice-whitespace",
+"file": "{ \"capabilities\" : { \"text\" : { \"choice\" : { \"provider\" : \"p\",  \"model\" : \"m\" }, \"fallback\" : false } }, \"settings\" : {\"revision\": 3, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"} }",
+"steps": [
+{
+"update": {
+"appearance": "dark"
+}
+},
+{
+"getCapabilities": true
+}
+]
+},
+{
+"name": "unknown-fields",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 7, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\", \"updateChannel\": \"nightly\"}, \"extra\": {\"a\": 1}}",
+"steps": [
+{
+"update": {
+"appearance": "dark"
+}
+},
+{
+"reopen": true
+}
+]
+},
+{
+"name": "rejected-update",
+"file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 11, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\"}}",
+"steps": [
+{
+"update": {
+"appearance": "sepia"
+}
+},
+{
+"update": {
+"voicePrompt": " "
+}
+},
+{
+"update": {
+"appearance": "light"
+}
+},
+{
+"reopen": true
+}
+]
+}
+]

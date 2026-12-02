@@ -22,7 +22,7 @@ before it can take over. Port behavior first; compare performance separately.
 | Slice | Required comparison |
 | --- | --- |
 | Runtime and providers | Scripted provider requests, stream and usage, durable tools, crash recovery, steering, fallback and compaction. |
-| Server, CLI and shared libraries | Real routes, including events, speech and maintenance; persisted SQLite, settings, keys and attachments; move, merge and rollback over populated data. |
+| Server, CLI and shared libraries | Real routes, including events, speech and maintenance; persisted SQLite, settings, keys and attachments; move, merge and rollback over populated data. The settings port passes a 79-case Go golden over stored bytes, snapshots and rejections. |
 | Plugins | Same packaged executable protocol, authorization, stored formats and install/restart/uninstall behavior. The Canvas port passes its Go/Rust differential suite apart from encoder-specific thumbnail bytes. |
 | macOS and iOS clients | Same screens, interactions, offline state and native integrations. Keep platform APIs behind narrow adapters while porting shared behavior. |
 | Site and distribution | Same pages, installer and update endpoints, signed artifacts and existing upgrade paths. |
@@ -68,6 +68,35 @@ the Go cases, and `tests/parity.rs` checks 79 strings — the Go table plus nest
 fences, stray backticks, case variants and lone punctuation — against the Go
 package's recorded output in `tests/go-golden.json`, which matches on every one.
 Nothing consumes the crate yet.
+
+### Settings
+
+[`apps/rust/settings`](../apps/rust/settings/) ports the settings document: the
+field types and their JSON tags, defaults, the `null`-leaves-the-zero-value and
+nil-list rules, `omitempty`, Go's `<`, `>` and `&` escaping, the atomic
+write-and-rename save, the file's `0600` mode, the legacy plaintext voice key
+that is dropped on open, and every validation rule (live voices, fallbacks,
+media orders, language tag, transport name, model and reasoning levels, the
+default provider lookup, and the revision bump).
+
+Its golden test replays 79 documents and step scripts — 181 records covering 132
+accepted and 49 rejected operations — against the recorded output of
+`apps/server/internal/settings`: error kind, snapshot JSON, exact stored file
+bytes and permissions. It caught four real differences while it was being
+written: serde accepts a JSON array where Go rejects one, serde errors on a
+duplicate key where Go keeps the last, and Go matches struct field names
+case-insensitively. `apps/server/internal/settings/golden_test.go` rewrites the
+golden after a settings change:
+
+```sh
+POLYMUX_SETTINGS_GOLDEN=1 go test -tags sqlite_fts5 -run TestGoGoldenForRust ./apps/server/internal/settings
+cd apps/rust/settings && cargo test
+```
+
+Nothing consumes the crate yet. Two input edge cases still differ from Go: a
+file that is not valid UTF-8 (Go replaces the bad bytes, Rust reports a load
+error), and a duplicate key *inside* a capability `choice` value, which Go keeps
+verbatim in the stored raw JSON.
 
 ### Octet runtime
 
