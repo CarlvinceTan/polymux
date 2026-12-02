@@ -206,7 +206,9 @@ when the receipt write fails. A waiting-peer probe compares parent
 transitions, follow-up jobs, turn notices, and rollback on a failed final
 delivery event. The leftover job probe compares
 per-job commits, task review, requeue, interrupted replies, and unfinished
-handoffs and receipts against Go. Peer reconciliation, live wakeups, and
+handoffs and receipts against Go. Startup peer reconciliation compares
+active targets, terminal targets with saved replies, and missing targets
+whose synthesized runs survive a failed receipt write. Live wakeups and
 end-to-end startup recovery remain open.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
@@ -236,6 +238,8 @@ POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixtur
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery|ActiveRunRecovery|SteerRecovery|DescendantRecovery|QueuedPeerRecovery|JobRecovery)Parity$'
 POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustWaitingPeerParity$'
+POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustPeerReconciliationParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

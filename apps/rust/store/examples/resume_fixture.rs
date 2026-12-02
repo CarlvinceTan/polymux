@@ -14,6 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.recover_active_runs()
         } else if mode == "recover-jobs" {
             store.recover_jobs()
+        } else if mode == "reconcile-peers" {
+            store.reconcile_peers()
         } else if mode == "receipt" {
             let (id, run, message): (String, Run, Message) =
                 serde_json::from_reader(io::stdin().lock())?;
@@ -24,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match result {
             Ok(()) => println!("recovered"),
             Err(JournalError::Decode(_)) => println!("decode"),
+            Err(JournalError::InvalidRun) => println!("conflict"),
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
                 if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {

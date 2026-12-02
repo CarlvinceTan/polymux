@@ -7,6 +7,40 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Repairs queued deliveries whose target can no longer produce a receipt.
+    pub fn reconcile_peers(&mut self) -> Result<(), JournalError> {
+        let pending = pending_peers(
+            &self.0,
+            "SELECT data,input FROM deliveries WHERE json_extract(data,'$.status')='queued'",
+            [],
+        )?;
+        for (delivery, work) in pending {
+            let mut run = runs::new_run(
+                &self.0,
+                &work.message.id,
+                &work.message.thread_id,
+                &delivery.target_agent_id,
+                &work.trigger,
+            )?;
+            if let Some(id) = delivery.run_id {
+                run.id = id;
+            }
+            if let Some(data) = run_data(&self.0, &run.id)? {
+                run = decode(&data)?;
+                if !runs::terminal(&run.status) {
+                    continue;
+                }
+            } else {
+                run.status = "interrupted".to_owned();
+                run.summary = "Handoff interrupted before dispatch".to_owned();
+                self.recovery_event(&mut run, "run.done")?;
+            }
+            let result = run_message(&self.0, &run)?.unwrap_or_default();
+            self.receipt(&delivery.id, &run, &result)?;
+        }
+        Ok(())
+    }
+
     /// Records a peer outcome and advances the waiting parent in one transaction.
     pub fn receipt(&mut self, id: &str, run: &Run, result: &Message) -> Result<(), JournalError> {
         let tx = self.0.transaction()?;
@@ -572,17 +606,21 @@ fn finish_peer(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
     if !runs::terminal(&run.status) {
         return Ok(());
     }
-    let result = if let Some(id) = &run.message_id {
-        let data: Option<String> = tx
+    let result = run_message(tx, &run)?;
+    peer_receipt(tx, &work.delivery_id, &run, result.as_ref())
+}
+
+fn run_message(db: &Connection, run: &Run) -> Result<Option<Message>, JournalError> {
+    if let Some(id) = &run.message_id {
+        let data: Option<String> = db
             .query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
                 row.get(0)
             })
             .optional()?;
-        data.as_deref().map(decode::<Message>).transpose()?
+        data.as_deref().map(decode::<Message>).transpose()
     } else {
-        None
-    };
-    peer_receipt(tx, &work.delivery_id, &run, result.as_ref())
+        Ok(None)
+    }
 }
 
 fn decode<T: serde::de::DeserializeOwned + Default>(raw: &str) -> Result<T, JournalError> {
