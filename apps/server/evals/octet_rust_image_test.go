@@ -8,6 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -36,10 +39,18 @@ const imagePrompt = "A blue kite"
 const imageReceipt = "Attached Generated image.png to the conversation."
 const imageDenied = "The person declined this call."
 const imageReply = "I handled the image request."
-const fixturePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+var fixturePixel = color.NRGBA{R: 30, G: 100, B: 240, A: 255}
 
 func TestRustServerOctetImage(t *testing.T) {
 	binary, worker := reactionBinaries(t)
+	pixel := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	pixel.SetNRGBA(0, 0, fixturePixel)
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, pixel); err != nil {
+		t.Fatal(err)
+	}
+	fixturePNG := encoded.Bytes()
 	for _, scenario := range []string{"deny", "allow", "crash"} {
 		t.Run(scenario, func(t *testing.T) {
 			var profile []byte
@@ -50,7 +61,7 @@ func TestRustServerOctetImage(t *testing.T) {
 					posted, release := make(chan struct{}, 4), make(chan struct{})
 					end := sync.OnceFunc(func() { close(release) })
 					effect := filepath.Join(dir, "image-submissions")
-					service := imageService(t, db, effect, posted, release, scenario == "crash")
+					service := imageService(t, db, effect, posted, release, scenario == "crash", fixturePNG)
 					defer service.Close()
 					defer end()
 					if i == 0 {
@@ -164,7 +175,7 @@ func TestRustServerOctetImage(t *testing.T) {
 							compareImageTrace(t, recovered, trace)
 						}
 						t.Logf("one durable submission; started → unknown; %d recovery SSE events; no provider replay or attachment", len(trace))
-						checkImageOutput(t, db, run, false)
+						checkImageOutput(t, db, run, nil)
 						return
 					}
 					trace := readOctetTurn(t, base, cursor, start, "completed", &turnTiming{}, finish)
@@ -190,7 +201,11 @@ func TestRustServerOctetImage(t *testing.T) {
 						checkImageJob(t, dir, "ready", true)
 						checkImageCount(t, effect, 1)
 					}
-					checkImageOutput(t, db, run, scenario == "allow")
+					var wantPNG []byte
+					if scenario == "allow" {
+						wantPNG = fixturePNG
+					}
+					checkImageOutput(t, db, run, wantPNG)
 					if i == 0 {
 						profile, live = requestProfile(t, provider.Requests()[0]), trace
 					} else {
@@ -205,7 +220,7 @@ func TestRustServerOctetImage(t *testing.T) {
 	}
 }
 
-func imageService(t *testing.T, db *store.Store, effect string, posted chan<- struct{}, release <-chan struct{}, park bool) *httptest.Server {
+func imageService(t *testing.T, db *store.Store, effect string, posted chan<- struct{}, release <-chan struct{}, park bool, fixturePNG []byte) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -285,7 +300,7 @@ func imageService(t *testing.T, db *store.Store, effect string, posted chan<- st
 			if park {
 				<-release
 			}
-			fmt.Fprintf(w, `{"data":[{"b64_json":%q}]}`, fixturePNG)
+			fmt.Fprintf(w, `{"data":[{"b64_json":%q}]}`, base64.StdEncoding.EncodeToString(fixturePNG))
 		default:
 			http.NotFound(w, r)
 		}
@@ -509,7 +524,7 @@ func checkImageJob(t *testing.T, dir, status string, delivered bool) {
 	}
 }
 
-func checkImageOutput(t *testing.T, db *store.Store, run string, allowed bool) {
+func checkImageOutput(t *testing.T, db *store.Store, run string, want []byte) {
 	t.Helper()
 	message, err := db.Message(t.Context(), "reply:"+run)
 	if err != nil {
@@ -521,7 +536,7 @@ func checkImageOutput(t *testing.T, db *store.Store, run string, allowed bool) {
 			attachments = append(attachments, *part.Attachment)
 		}
 	}
-	if !allowed {
+	if want == nil {
 		if len(attachments) != 0 {
 			t.Fatal("unexpected image attachment")
 		}
@@ -535,9 +550,13 @@ func checkImageOutput(t *testing.T, db *store.Store, run string, allowed bool) {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
-	want, _ := base64.StdEncoding.DecodeString(fixturePNG)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatal("attachment bytes differ from the provider result", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(got))
+	if err != nil || decoded.Bounds() != image.Rect(0, 0, 1, 1) ||
+		color.NRGBAModel.Convert(decoded.At(0, 0)) != fixturePixel {
+		t.Fatalf("stored PNG did not decode to the generated pixel: %v", err)
 	}
 }
 

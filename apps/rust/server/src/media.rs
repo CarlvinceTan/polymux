@@ -183,12 +183,26 @@ pub(crate) async fn generate(
 }
 
 fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
+    const MAX_DECODE: usize = 16 << 20;
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits { bytes: MAX_DECODE },
+    );
+    let info = decoder.read_header_info().ok()?;
+    let dimensions = (info.width, info.height);
+    if info.width > 4096 || info.height > 4096 {
         return None;
     }
-    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
-    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
-    (w > 0 && h > 0 && w <= 4096 && h <= 4096).then_some((w, h))
+    let mut reader = decoder.read_info().ok()?;
+    let size = reader
+        .output_buffer_size()
+        .filter(|size| *size <= MAX_DECODE)?;
+    if reader.info().animation_control.is_some() {
+        return None;
+    }
+    reader.next_frame(&mut vec![0; size]).ok()?;
+    reader.finish().ok()?;
+    Some(dimensions)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -254,4 +268,32 @@ fn save(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_pixels_and_checks_png_chunks() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 0, 255]).unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(dimensions(&bytes), Some((1, 1)));
+        assert_eq!(dimensions(&bytes[..24]), None);
+        assert_eq!(dimensions(&bytes[..bytes.len() - 1]), None);
+        let mut corrupt = bytes.clone();
+        let idat = corrupt
+            .windows(4)
+            .position(|chunk| chunk == b"IDAT")
+            .unwrap();
+        let size = u32::from_be_bytes(corrupt[idat - 4..idat].try_into().unwrap()) as usize;
+        corrupt[idat + 4 + size] ^= 1;
+        assert_eq!(dimensions(&corrupt), None);
+    }
 }
