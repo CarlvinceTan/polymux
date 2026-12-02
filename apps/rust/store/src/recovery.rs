@@ -80,13 +80,103 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for job in jobs {
-            let tx = self.recovery_tx()?;
-            tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&job])?;
-            finish_runs(&tx, &job)?;
-            finish_handoffs(&tx, &job)?;
-            finish_peer(&tx, &job)?;
-            tx.commit()?;
+            self.finish_job(&job)?;
         }
+        Ok(())
+    }
+
+    pub fn finish_job(&mut self, job: &str) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        tx.execute("UPDATE jobs SET state='done' WHERE id=?", [job])?;
+        finish_runs(&tx, job)?;
+        finish_handoffs(&tx, job)?;
+        finish_peer(&tx, job)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn timestamp(&self) -> rusqlite::Result<String> {
+        clock::utc(&self.0)
+    }
+
+    pub fn run_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
+        self.recovery_event(run, kind)
+    }
+
+    pub fn append_message(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+    ) -> Result<Message, JournalError> {
+        let tx = self.recovery_tx()?;
+        let mut event = journal::append_waking(&tx, event, Some(message), Some(&tx.wakes.events))?;
+        tx.commit()?;
+        Ok(event.message.take().expect("append returns its message"))
+    }
+
+    pub fn presence(&mut self, agent: &str, active: bool) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        if tx.execute(
+            "UPDATE agents SET data=json_set(data,'$.active',json(?)) WHERE id=?",
+            params![if active { "true" } else { "false" }, agent],
+        )? == 0
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        let threads = {
+            let mut query = tx.prepare("SELECT thread_id FROM thread_members WHERE agent_id=?")?;
+            query
+                .query_map([agent], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for thread in threads {
+            journal::append_waking(
+                &tx,
+                MessageEvent {
+                    conversation_id: thread,
+                    kind: "agent.presence".to_owned(),
+                    agent_id: Some(agent.to_owned()),
+                    active: Some(active),
+                    ..Default::default()
+                },
+                None,
+                Some(&tx.wakes.events),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Finalizes a direct text run without a task checkpoint.
+    pub fn finalize_direct_text(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+        run: &mut Run,
+    ) -> Result<(), JournalError> {
+        if run.task_id.is_some() || run.trigger != "message" || run.conversation_id != run.agent_id
+        {
+            return Err(JournalError::InvalidRun);
+        }
+        let tx = self.recovery_tx()?;
+        let status: String =
+            tx.query_row("SELECT status FROM runs WHERE id=?", [&run.id], |row| {
+                row.get(0)
+            })?;
+        if runs::terminal(&status) {
+            return Ok(());
+        }
+        if message.status != "silent" {
+            tx.execute("UPDATE messages SET seq=(SELECT last_seq+1 FROM threads WHERE id=?1) WHERE id=?2
+                AND EXISTS(SELECT 1 FROM messages later WHERE later.thread_id=?1 AND later.seq>messages.seq
+                AND (json_extract(later.data,'$.runID')=?3 OR later.id IN(SELECT id FROM jobs
+                WHERE thread_id=?1 AND state='done' AND json_extract(input,'$.parentRunID')=?3)))",
+                params![message.thread_id, message.id, run.id],
+            )?;
+        }
+        journal::append_waking(&tx, event, Some(message), Some(&tx.wakes.events))?;
+        append_run(&tx, run, "run.done")?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1232,4 +1322,77 @@ fn recovery_rows_with<T: serde::de::DeserializeOwned + Default>(
         );
     }
     Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_reply_rolls_back_if_terminal_event_fails() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, last_seq INTEGER);
+             INSERT INTO threads VALUES('a',1);
+             CREATE TABLE runs(id TEXT PRIMARY KEY,job_id TEXT,thread_id TEXT,agent_id TEXT,status TEXT,data TEXT);
+             INSERT INTO runs VALUES('r','j','a','a','running','{\"id\":\"r\",\"agentID\":\"a\",\"conversationID\":\"a\",\"status\":\"running\"}');
+             CREATE TABLE messages(id TEXT PRIMARY KEY,thread_id TEXT,seq INTEGER,role TEXT,status TEXT,data TEXT,indexing_state TEXT);
+             INSERT INTO messages VALUES('m','a',1,'assistant','streaming','{}','ready');
+             CREATE TABLE events(thread_id TEXT,seq INTEGER,data TEXT);
+             CREATE TABLE jobs(id TEXT,thread_id TEXT,state TEXT,input TEXT);
+             CREATE TABLE deliveries(data TEXT);
+             CREATE TRIGGER fail_run_done BEFORE INSERT ON events WHEN json_extract(NEW.data,'$.type')='run.done'
+             BEGIN SELECT RAISE(ABORT,'test terminal write'); END;",
+        ).unwrap();
+        let mut store = Store::new(db);
+        let mut run = Run {
+            id: "r".to_owned(),
+            job_id: "j".to_owned(),
+            agent_id: "a".to_owned(),
+            conversation_id: "a".to_owned(),
+            trigger: "message".to_owned(),
+            status: "completed".to_owned(),
+            ..Default::default()
+        };
+        let event = MessageEvent {
+            conversation_id: "a".to_owned(),
+            kind: "message.done".to_owned(),
+            ..Default::default()
+        };
+        let message = Message {
+            id: "m".to_owned(),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "done".to_owned(),
+            ..Default::default()
+        };
+        let result = store.finalize_direct_text(event, message, &mut run);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("test terminal write")),
+            "{result:?}"
+        );
+        let after: (i64, String, String, String, i64) = store
+            .0
+            .query_row(
+                "SELECT last_seq,(SELECT status FROM runs),(SELECT status FROM messages),
+             (SELECT indexing_state FROM messages),(SELECT count(*) FROM events) FROM threads",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            after,
+            (1, "running".into(), "streaming".into(), "ready".into(), 0)
+        );
+    }
 }

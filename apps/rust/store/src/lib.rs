@@ -22,7 +22,7 @@ pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::Work;
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
-    MessageEvent, Part, Reaction, ReplyContext, VaultCard,
+    MessageEvent, Part, Reaction, ReplyContext, Usage, VaultCard,
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};

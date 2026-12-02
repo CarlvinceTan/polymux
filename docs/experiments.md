@@ -260,14 +260,23 @@ both sides from copies of the same killed SQLite database and WAL and
 compares Go's handlers against Rust over HTTP: multi-page SSE replay, a
 caught-up live wake, and reconnect with `Last-Event-ID`.
 
-This does not verify authentication, arbitrary saved event payloads, slow
-clients, shutdown behavior, or real actor execution. Do not use it with
-live data or as a replacement for the Go server.
+The Octet mode also runs one recovered direct text job through the pinned
+worker. On macOS, the differential kills the Go fixture after a tool result,
+copies its database, WAL, and transcript, and compares Go and Rust over
+HTTP/SSE through job completion. It checks the provider transcript and tool
+declarations and that the saved tool effect is not repeated.
+
+This does not verify fresh jobs, tool dispatch in Rust, authenticated routes,
+arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
+use it with live data or as a replacement for the Go server.
 
 ```sh
 cargo build --manifest-path apps/rust/server/Cargo.toml --locked
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
+POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
+POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetRestart$'
 ```
 
 ### Merge folders

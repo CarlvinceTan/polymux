@@ -1,3 +1,5 @@
+mod octet;
+
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -28,7 +30,7 @@ const PAGE: i64 = 500;
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() != Some("--fixture".as_ref()) {
         return Err("usage: polymux-server-fixture --fixture DISPOSABLE_DB THREAD".into());
@@ -38,7 +40,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or("expected fixture thread")?;
-    let mut store = Store::open(Path::new(&file))?;
+    let runtime = if let Some(mode) = args.next() {
+        if mode != "--octet" {
+            return Err("expected --octet WORKER PROVIDER MODEL".into());
+        }
+        Some(octet::Runtime::new(Path::new(&file), args)?)
+    } else {
+        None
+    };
+    let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
     store.recover()?;
     let state = Arc::new(Mutex::new(store));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -51,11 +61,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match claim(actor.clone(), &thread).await {
             Ok(job) => {
                 let _ = ready.send(Ok(job.clone()));
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = dispatch(actor, thread, job) {
-                        eprintln!("fixture dispatch: {error}");
+                if let Some(runtime) = runtime {
+                    if let Err(error) = runtime.execute(actor, &thread, &job).await {
+                        eprintln!("Octet fixture turn failed: {error}");
                     }
-                });
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(error) = dispatch(actor, thread, job) {
+                            eprintln!("fixture dispatch: {error}");
+                        }
+                    });
+                }
             }
             Err(err) => {
                 let _ = ready.send(Err(err));
