@@ -1,4 +1,4 @@
-use crate::{Attachment, Store, clock};
+use crate::{Attachment, Run, Store, clock};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -200,7 +200,6 @@ pub enum JournalError {
     Encode,
     Cancelled,
     InvalidRun,
-    RecoveryCoordination,
     ReopenRun,
     Conflict(String),
 }
@@ -219,9 +218,6 @@ impl std::fmt::Display for JournalError {
             Self::Encode => f.write_str("encode journal record"),
             Self::Cancelled => f.write_str("context canceled"),
             Self::InvalidRun => f.write_str("message id already used for different content"),
-            Self::RecoveryCoordination => {
-                f.write_str("run recovery requires unported coordination")
-            }
             Self::ReopenRun => f.write_str("cannot reopen a terminal run"),
             Self::Conflict(id) => write!(f, "message {id} belongs to another chat"),
         }
@@ -325,7 +321,7 @@ pub(crate) fn next_seq(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<i
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Notice<'a> {
-    body: &'static str,
+    body: &'a str,
     outcome: &'static str,
     seq: i64,
     #[serde(rename = "conversationID")]
@@ -358,36 +354,98 @@ fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<()
             return Ok(());
         }
     }
-    let mut notice = Notice {
+    let notice = Notice {
         body: "New message in Polymux",
         outcome: "done",
         seq: 0,
         conversation_id: &message.thread_id,
         message_id: &message.id,
         agent_id: message.agent_id.as_deref().unwrap_or_default(),
-        title: message
-            .agent_id
-            .as_ref()
-            .and_then(|id| {
-                tx.query_row(
-                    "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
-                    [id],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-            })
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Polymux".to_owned()),
+        title: notice_title(tx, message.agent_id.as_deref()),
         created_at: clock::utc(tx)?,
     };
+    persist_notice(tx, notice, Some(&message.id), &message.id)
+}
+
+fn notice_title(tx: &Transaction<'_>, agent: Option<&str>) -> String {
+    agent
+        .and_then(|id| {
+            tx.query_row(
+                "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "Polymux".to_owned())
+}
+
+pub(crate) fn turn_notice(tx: &Transaction<'_>, run: &Run) -> Result<(), JournalError> {
+    if run.outcome.as_deref() == Some("silent") {
+        return Ok(());
+    }
+    let (outcome, mut body) = match run.status.as_str() {
+        "completed" => ("done", "Finished".to_owned()),
+        "failed" => (
+            "failed",
+            run.error.as_ref().map_or_else(
+                || "Failed".to_owned(),
+                |err| format!("Failed: {}", err.message),
+            ),
+        ),
+        "waiting_input" => ("waiting_input", "Needs your input".to_owned()),
+        _ => return Ok(()),
+    };
+    let data: Option<String> = tx
+        .query_row(
+            "SELECT data FROM messages WHERE thread_id=? AND role='assistant' AND status='done'
+         AND json_extract(data,'$.runID')=? ORDER BY seq DESC LIMIT 1",
+            params![run.conversation_id, run.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut message_id = None;
+    if let Some(data) = data {
+        let message = serde_json::from_str::<Option<Message>>(&data)
+            .map_err(JournalError::Decode)?
+            .unwrap_or_default();
+        let text = message_text(&message);
+        if outcome == "done" && !text.trim().is_empty() {
+            body = text;
+        }
+        message_id = Some(message.id);
+    }
+    let trimmed = body.trim();
+    let first = trimmed.split_once('\n').map_or(trimmed, |(first, _)| first);
+    let body: String = first.trim().chars().take(140).collect();
+    let notice = Notice {
+        body: &body,
+        outcome,
+        seq: 0,
+        conversation_id: &run.conversation_id,
+        message_id: message_id.as_deref().unwrap_or_default(),
+        agent_id: &run.agent_id,
+        title: notice_title(tx, Some(&run.agent_id)),
+        created_at: clock::utc(tx)?,
+    };
+    persist_notice(
+        tx,
+        notice,
+        message_id.as_deref(),
+        &format!("{}:{outcome}", run.id),
+    )
+}
+
+fn persist_notice(
+    tx: &Transaction<'_>,
+    mut notice: Notice<'_>,
+    message_id: Option<&str>,
+    key: &str,
+) -> Result<(), JournalError> {
     let count = tx.execute(
         "INSERT OR IGNORE INTO notices(thread_id,message_id,notice_key,data)VALUES(?,?,?,?)",
-        params![
-            notice.conversation_id,
-            notice.message_id,
-            notice.message_id,
-            encoded(&notice)?
-        ],
+        params![notice.conversation_id, message_id, key, encoded(&notice)?],
     )?;
     if count == 0 {
         return Ok(());

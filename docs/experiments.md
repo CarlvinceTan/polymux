@@ -202,8 +202,9 @@ tool event stays committed. The descendant probe checks cancelled child runs,
 job closure, streaming child replies, cross-thread activity, and rollback
 when the child event fails. The queued-peer probe checks cancelled and
 already-terminal targets, handoffs, timeout messages, receipts, and rollback
-when the receipt write fails. This covers terminal parents with Go-written
-rows, not live waiting-peer transitions. The leftover job probe compares
+when the receipt write fails. A waiting-peer probe compares parent
+transitions, follow-up jobs, turn notices, and rollback on a failed final
+delivery event. The leftover job probe compares
 per-job commits, task review, requeue, interrupted replies, and unfinished
 handoffs and receipts against Go. Peer reconciliation, live wakeups, and
 end-to-end startup recovery remain open.
@@ -233,6 +234,8 @@ POLYMUX_RUST_DB_INBOX="$PWD/apps/rust/store/target/debug/examples/inbox_fixture"
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustInboxParity$'
 POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery|ActiveRunRecovery|SteerRecovery|DescendantRecovery|QueuedPeerRecovery|JobRecovery)Parity$'
+POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustWaitingPeerParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

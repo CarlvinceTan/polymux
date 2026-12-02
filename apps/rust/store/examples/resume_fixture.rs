@@ -1,4 +1,4 @@
-use polymux_store::{JournalError, Run, Store};
+use polymux_store::{JournalError, Message, Run, Store};
 use std::{env, io, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,13 +14,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.recover_active_runs()
         } else if mode == "recover-jobs" {
             store.recover_jobs()
+        } else if mode == "receipt" {
+            let (id, run, message): (String, Run, Message) =
+                serde_json::from_reader(io::stdin().lock())?;
+            store.receipt(&id, &run, &message)
         } else {
             return Err("unknown resume fixture mode".into());
         };
         match result {
             Ok(()) => println!("recovered"),
             Err(JournalError::Decode(_)) => println!("decode"),
-            Err(JournalError::RecoveryCoordination) => println!("coordination"),
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
                 if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {
