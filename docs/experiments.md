@@ -130,18 +130,25 @@ not cover noncanonical rows, concurrent WAL access, indexing or search APIs,
 general writes, or `durable.db`.
 
 Rust also applies the v2 sequence backfill, v3 groups, v4 execution state, and
-inbox order to populated v1–v4 fixtures, including partial inbox upgrades. The
+inbox order to populated v1–v4 fixtures, including either inbox column alone. The
 test checks the Rust stage before Go can finish the upgrade, then compares the
 reopened database with a Go-only upgrade. A second Rust run is a no-op; a
 failing group migration rolls back and restores foreign key enforcement.
-This check uses one opener at a time; later migrations still run in Go.
+This check uses one opener at a time.
+
+The full schema probe compares fresh and legacy databases with Go before Go
+can change the Rust result. It checks notice and push retry migration,
+proactivity and section defaults, schema SQL, and reopen behavior. Corrupt
+legacy notice JSON aborts the rebuild in both implementations without undoing
+earlier committed stages. Startup card repairs and server recovery are
+separate from this schema probe.
 
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
   go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRustDBReadParity$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustLegacyUpgrade$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback)$'
 ```
 
 ### Octet runtime

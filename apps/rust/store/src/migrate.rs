@@ -1,6 +1,10 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
+mod notices;
+mod schema;
+pub use schema::migrate_schema;
+
 const SEQUENCES: &str = "
 UPDATE messages SET seq=COALESCE((SELECT min(e.seq) FROM events e WHERE e.thread_id=messages.thread_id AND json_extract(e.data,'$.messageID')=messages.id),seq);
 UPDATE messages SET data=json_set(data,'$.seq',seq);
@@ -70,16 +74,17 @@ fn migrate_groups(db: &mut Connection) -> rusqlite::Result<()> {
     groups.and(db.pragma_update(None, "foreign_keys", true))
 }
 
+fn has_column(db: &Connection, table: &str, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+        [table, name],
+        |row| row.get(0),
+    )
+}
+
 fn migrate_inbox(db: &Connection) -> rusqlite::Result<()> {
-    let has_column = |name: &str| {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name=?)",
-            [name],
-            |row| row.get::<_, bool>(0),
-        )
-    };
-    let delivery = has_column("delivery")?;
-    let sequence = has_column("enqueued_seq")?;
+    let delivery = has_column(db, "jobs", "delivery")?;
+    let sequence = has_column(db, "jobs", "enqueued_seq")?;
     if delivery && sequence {
         return Ok(());
     }

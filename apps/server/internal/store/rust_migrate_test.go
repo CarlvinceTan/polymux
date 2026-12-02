@@ -140,10 +140,7 @@ UPDATE events SET data=json_set(data,'$.message.seq',CASE seq WHEN 6 THEN 3 END)
 
 func readLegacy(t *testing.T, file string) []string {
 	t.Helper()
-	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(file)+"?mode=ro")
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openRaw(t, file, "ro")
 	defer db.Close()
 	return upgradeState(t, db)
 }
@@ -155,12 +152,17 @@ func openUpgrade(t *testing.T, file string) []string {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	state := upgradeState(t, s.DB)
+	return schemaState(t, s.DB)
+}
+
+func schemaState(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	state := upgradeState(t, db)
 	if state[0] != "6" {
-		t.Fatalf("Go reopen did not finish the upgrade: %v", state)
+		t.Fatalf("schema upgrade did not reach v6: %v", state)
 	}
 	var schema string
-	if err := s.DB.QueryRowContext(t.Context(), `SELECT json_group_array(json_array(type,name,tbl_name,sql))
+	if err := db.QueryRowContext(t.Context(), `SELECT json_group_array(json_array(type,name,tbl_name,sql))
 		FROM (SELECT * FROM sqlite_schema ORDER BY type,name)`).Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
