@@ -2,6 +2,7 @@ import Foundation
 import PolymuxKit
 import Security
 import Darwin
+import Synchronization
 
 private struct Start: Decodable {
     let url: URL
@@ -42,7 +43,23 @@ private actor Endpoint {
 
 private final class FixtureTrust: NSObject, URLSessionTaskDelegate, Sendable {
     private let issuer: Data
+    private let replays = Mutex<[URL]>([])
+
     init(issuer: Data) { self.issuer = issuer }
+
+    func replayCursors(port: Int?) -> [String] {
+        replays.withLock { urls in
+            urls.filter { $0.port == port }.compactMap {
+                URLComponents(url: $0, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "after" })?.value ?? "<missing>"
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let url = task.originalRequest?.url, url.lastPathComponent == "events" else { return }
+        replays.withLock { $0.append(url) }
+    }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
@@ -79,10 +96,9 @@ struct WireProbe {
     @MainActor private static func run() async throws {
         let start: Start = try await command()
         try verifyLoopback(start.url)
-        let session = URLSession(
-            configuration: .ephemeral, delegate: FixtureTrust(issuer: try Data(contentsOf: start.issuer)),
-            delegateQueue: nil
-        )
+        let issuer = try Data(contentsOf: start.issuer)
+        let trust = FixtureTrust(issuer: issuer)
+        let session = URLSession(configuration: .ephemeral, delegate: trust, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let invite = Invite(url: start.url.absoluteString, token: start.invite)
         let pending = start.scratch.appending(path: "claim")
@@ -110,7 +126,9 @@ struct WireProbe {
         try verifyLoopback(restart.url)
         try await wait("stream disconnect after server stop") { !chat.isConnected }
         // Put a turn in the journal while ChatStore still points to the old server.
-        let offline = APIClient(baseURL: restart.url, session: session, token: token)
+        let offlineSession = URLSession(configuration: .ephemeral, delegate: FixtureTrust(issuer: issuer), delegateQueue: nil)
+        defer { offlineSession.invalidateAndCancel() }
+        let offline = APIClient(baseURL: restart.url, session: offlineSession, token: token)
         try await offline.send(threadID: start.thread, request: SendRequest(id: "swift-missed", text: "Missed Swift message"))
         let missed = try await committed(client: offline, thread: start.thread, after: first.cursor)
         guard missed.count == 11, missed.first?.seq == first.cursor + 1,
@@ -122,6 +140,10 @@ struct WireProbe {
         try await wait("automatic catch-up after restart") {
             guard chat.isConnected, chat.messages.contains(where: { $0.text == "Missed Swift reply" }) else { return false }
             return try await actor.call { try $0.cursor(threadID: start.thread) } == caughtUp
+        }
+        try await wait("reconnect request metrics") { !trust.replayCursors(port: restart.url.port).isEmpty }
+        guard trust.replayCursors(port: restart.url.port).first == String(first.cursor) else {
+            throw ProbeFailure("reconnected chat requested replay from \(trust.replayCursors(port: restart.url.port)), expected \(first.cursor)")
         }
         await chat.send(text: "Reconnected Swift message")
         try write(await snapshot(
