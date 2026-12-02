@@ -137,7 +137,8 @@ snippets and tie ordering, including access after membership revocation.
 Hybrid history uses the same sqlite-vec 0.1.6 C source and stored float32
 format as Go. The fixture compares fused rank and snippets, model and cursor
 scope, and lexical fallback when the vector is rejected. The Rust API takes
-an already computed embedding; live embedding and its timeout are separate.
+an already computed embedding and does not reproduce Go's shared deadline
+for embedding generation and the vector scan.
 The Rust search query builder uses Go's Unicode letter and decimal-digit
 ranges. The Go test verifies the generated table; refresh it after changes
 to those categories with `POLYMUX_RUST_WORDS_WRITE=1 go test -count=1
@@ -159,6 +160,8 @@ retired focus cards and expiring interrupted approvals against Go reopen. It
 checks mixed legacy rows, event and notice bytes apart from wall-clock times,
 restart stability, and the different rollback boundaries of focus cards and
 approvals. This does not exercise server crash recovery or live event delivery.
+The combined Rust open path runs both steps on one connection and matches
+fresh Go database creation beneath missing owner-only directories.
 
 The transcript probe writes direct and group session paths and cleanup items.
 Each implementation reopens the other's writes and checks path deduplication,
@@ -179,7 +182,7 @@ cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
   go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRust(DBReadParity|ReadCursorParity|HistoryParity|HybridHistoryParity)$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback|CardRepairParity)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback|CardRepairParity|StoreOpenParity)$'
 POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcript_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustTranscriptParity$'
 POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachment_fixture" \

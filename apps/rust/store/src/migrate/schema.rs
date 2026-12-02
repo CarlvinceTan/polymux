@@ -84,6 +84,10 @@ CREATE INDEX IF NOT EXISTS runs_agent ON runs(agent_id,status);";
 /// Creates or migrates the SQLite schema without running application recovery.
 /// The caller owns the data directory.
 pub fn migrate_schema(file: &Path) -> rusqlite::Result<()> {
+    open_schema(file).map(drop)
+}
+
+pub(crate) fn open_schema(file: &Path) -> rusqlite::Result<Connection> {
     vector::register()?;
     let mut db = Connection::open_with_flags(
         file,
@@ -98,7 +102,8 @@ pub fn migrate_schema(file: &Path) -> rusqlite::Result<()> {
     db.execute_batch(AUTOMATION)?;
     super::notices::migrate_notices(&mut db)?;
     layout(&mut db)?;
-    db.execute_batch(FEATURES)
+    db.execute_batch(FEATURES)?;
+    Ok(db)
 }
 
 fn proactivity(db: &Connection) -> rusqlite::Result<()> {

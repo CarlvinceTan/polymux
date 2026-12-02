@@ -8,11 +8,43 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 )
+
+func TestRustStoreOpenParity(t *testing.T) {
+	probe := os.Getenv("POLYMUX_RUST_DB_UPGRADE")
+	if probe == "" {
+		t.Skip("set POLYMUX_RUST_DB_UPGRADE to the Rust upgrade_fixture executable")
+	}
+	file := func(t *testing.T) string {
+		return filepath.Join(t.TempDir(), "missing #?", "nested", "polymux?.db")
+	}
+	goFile, rustFile := file(t), file(t)
+	want := openUpgrade(t, goFile)
+	openCardsRust(t, probe, rustFile, false)
+	if got := rawSchema(t, rustFile); !reflect.DeepEqual(want, got) {
+		t.Fatal("Rust startup produced a different fresh schema")
+	}
+	if runtime.GOOS != "windows" {
+		for _, database := range []string{goFile, rustFile} {
+			dir := filepath.Dir(database)
+			for _, parent := range []string{dir, filepath.Dir(dir)} {
+				info, err := os.Stat(parent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode := info.Mode().Perm(); mode != 0700 {
+					t.Fatalf("new data directory %s mode %o, want 700", parent, mode)
+				}
+			}
+		}
+	}
+	t.Log("Go and Rust created the same schema under missing owner-only directories and preserved literal path characters")
+}
 
 func TestRustSchemaParity(t *testing.T) {
 	probe := os.Getenv("POLYMUX_RUST_DB_UPGRADE")

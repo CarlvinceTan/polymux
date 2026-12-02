@@ -138,7 +138,7 @@ func openCardsGo(t *testing.T, file string, fails bool) {
 
 func openCardsRust(t *testing.T, probe, file string, fails bool) {
 	t.Helper()
-	out, err := osexec.CommandContext(t.Context(), probe, "--repair-cards", file).CombinedOutput()
+	out, err := osexec.CommandContext(t.Context(), probe, "--open", file).CombinedOutput()
 	if (err != nil) != fails || fails && !strings.Contains(string(out), "fixture repair failure") {
 		t.Fatalf("unexpected Rust repair result: %v\n%s", err, out)
 	}

@@ -26,6 +26,23 @@ use std::time::Duration;
 pub struct Store(Connection);
 
 impl Store {
+    /// Opens the database, applies schema migrations, and repairs startup cards.
+    pub fn open(file: &Path) -> Result<Self, Box<dyn Error>> {
+        if let Some(parent) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            let mut directory = std::fs::DirBuilder::new();
+            directory.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                directory.mode(0o700);
+            }
+            directory.create(parent)?;
+        }
+        let mut store = Self(migrate::open_schema(file)?);
+        store.repair_cards()?;
+        Ok(store)
+    }
+
     pub fn open_existing(file: &Path) -> rusqlite::Result<Self> {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;

@@ -83,7 +83,11 @@ func TestRustHistoryParity(t *testing.T) {
 		if err != nil || member {
 			t.Fatalf("Go member after revocation: %v, %v", member, err)
 		}
-		items, err := db.History(t.Context(), "t-fern", "t-fern", query, 0, 24)
+		limit := 24
+		if query == "" {
+			limit = 1
+		}
+		items, err := db.History(t.Context(), "t-fern", "t-fern", query, 0, limit)
 		if err != nil || len(items) != 0 {
 			t.Fatalf("Go history after revocation: %v, %v", items, err)
 		}
