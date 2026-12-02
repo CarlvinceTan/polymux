@@ -41,7 +41,7 @@ func testRustServerOctetCrash(t *testing.T, ledger bool) {
 	worker = absoluteOctetPath(t, worker)
 	cutWorker := worker
 	if !ledger {
-		cutWorker = octetResultFence(t, worker)
+		cutWorker = octetWireFence(t, worker, "tool_result")
 	}
 	var profile []byte
 	var traces [2][]string
@@ -69,7 +69,7 @@ func testRustServerOctetCrash(t *testing.T, ledger bool) {
 			}
 			initial := StartEmulator([]Step{Fixed(nil, ToolReply(scriptedCall, "side_effect", map[string]any{}))})
 			defer initial.Close()
-			fence := filepath.Join(dir, "result-withheld")
+			fence := filepath.Join(dir, "tool_result-withheld")
 			firstClock := time.Now()
 			var kill func()
 			defer func() {
@@ -440,25 +440,29 @@ func waitFixtureCut(t *testing.T, path string, ready func([]byte) bool) {
 	t.Fatalf("host did not reach crash fence %s", filepath.Base(path))
 }
 
-func octetResultFence(t *testing.T, worker string) string {
+func octetWireFence(t *testing.T, worker, frame string) string {
 	t.Helper()
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	binary := absoluteOctetPath(t, os.Args[0])
-	file := filepath.Join(t.TempDir(), "octet-result-fence")
-	script := "#!/bin/sh\nexec " + quote(binary) + " -test.run='^TestOctetResultFenceChild$' -- octet-result-fence " + quote(worker) + "\n"
+	file := filepath.Join(t.TempDir(), "octet-wire-fence")
+	script := "#!/bin/sh\nexec " + quote(binary) + " -test.run='^TestOctetWireFenceChild$' -- octet-wire-fence " + quote(worker) + " " + quote(frame) + "\n"
 	if err := os.WriteFile(file, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	return file
 }
 
-// TestOctetResultFenceChild forwards the wire up to, but not including, tool_result.
-func TestOctetResultFenceChild(t *testing.T) {
+// TestOctetWireFenceChild withholds one host frame until the test kills or releases it.
+func TestOctetWireFenceChild(t *testing.T) {
 	args := os.Args
-	if len(args) < 3 || args[len(args)-2] != "octet-result-fence" {
+	if len(args) < 4 || args[len(args)-3] != "octet-wire-fence" {
 		t.Skip("subprocess only")
 	}
-	cmd := exec.Command(args[len(args)-1])
+	frame := args[len(args)-1]
+	if frame != "tool_result" && frame != "steer_commit" {
+		t.Fatal("unknown fixture fence")
+	}
+	cmd := exec.Command(args[len(args)-2])
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -476,18 +480,28 @@ func TestOctetResultFenceChild(t *testing.T) {
 		if err := json.Unmarshal(line, &head); err != nil {
 			t.Fatal(err)
 		}
-		if head.Type == "tool_result" {
-			if err := os.WriteFile("../result-withheld", line, 0600); err != nil {
+		if head.Type == frame {
+			if err := os.WriteFile("../"+frame+"-withheld", line, 0600); err != nil {
 				t.Fatal(err)
 			}
-			// Leave stdin open; the parent kills this entire process group.
-			_ = cmd.Wait()
-			t.Fatal("Octet exited while its result was withheld")
+			if frame == "tool_result" {
+				// Leave stdin open; the parent kills this entire process group.
+				_ = cmd.Wait()
+				t.Fatal("Octet exited while its result was withheld")
+			}
+			waitFixtureCut(t, "../steer_commit-release", func(data []byte) bool { return string(data) == "release" })
+			frame = "" // Only intercept once.
 		}
 		if _, err := input.Write(line); err != nil {
 			t.Fatal(err)
 		}
 	}
 	_ = input.Close()
-	t.Fatalf("host closed before tool_result: %v", scanner.Err())
+	if frame != "" || scanner.Err() != nil {
+		t.Fatalf("host closed before fixture completed: %v", scanner.Err())
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0) // Keep the Go test runner's PASS line off the worker wire.
 }

@@ -2,13 +2,13 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use octet_agent::{
     Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy, ExtensionHost,
-    FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session, Tool,
+    FinishReason, InputPart, OutputChannel, ReplaySafety, RunControl, SandboxConfig, Session, Tool,
     ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
 };
 use octet_ai::{
@@ -71,14 +71,21 @@ struct ToolSpec {
 
 #[derive(Deserialize)]
 struct ToolResult {
-    #[serde(rename = "type")]
-    kind: String,
     call_id: String,
     content: String,
     #[serde(default)]
     is_error: bool,
     #[serde(default)]
     terminate: bool,
+    #[serde(default)]
+    steer_parts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HostFrame {
+    ToolResult(ToolResult),
+    SteerCommit { call_id: String },
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
@@ -87,6 +94,13 @@ struct HostTool {
     spec: ToolSpec,
     next: Arc<AtomicU64>,
     results: Results,
+    steering: Arc<Steering>,
+}
+
+#[derive(Default)]
+struct Steering {
+    control: OnceLock<RunControl>,
+    call: OnceLock<String>,
 }
 
 /// A host tool parks on the parent's result for this exact call. It is never
@@ -127,6 +141,31 @@ impl Tool for HostTool {
                 }
             }
         };
+        if !result.steer_parts.is_empty() {
+            if result.is_error
+                || result.terminate
+                || result.steer_parts.iter().any(String::is_empty)
+            {
+                return Err(ToolError::new("invalid fixture steering input"));
+            }
+            self.steering
+                .call
+                .set(call.clone())
+                .map_err(|_| ToolError::new("fixture accepts a single steer"))?;
+            self.steering
+                .control
+                .get()
+                .ok_or_else(|| ToolError::new("no active run control"))?
+                .steer(UserInput::from(
+                    result
+                        .steer_parts
+                        .into_iter()
+                        .map(InputPart::Text)
+                        .collect::<Vec<_>>(),
+                ))
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))?;
+        }
         if result.is_error {
             return Err(ToolError::new(result.content));
         }
@@ -324,24 +363,35 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     let (send, receive) = mpsc::unbounded_channel();
+    let (commit, mut commits) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { return };
-            if let Ok(result) = serde_json::from_str::<ToolResult>(&line) {
-                if result.kind == "tool_result" && send.send(result).is_err() {
-                    return;
+            match serde_json::from_str::<HostFrame>(&line) {
+                Ok(HostFrame::ToolResult(result)) => {
+                    if send.send(result).is_err() {
+                        return;
+                    }
                 }
+                Ok(HostFrame::SteerCommit { call_id }) => {
+                    if commit.send(call_id).is_err() {
+                        return;
+                    }
+                }
+                _ => {}
             }
         }
     });
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
+    let steering = Arc::new(Steering::default());
     let mut extensions = ExtensionHost::new();
     for spec in &turn.tools {
         extensions.tool(HostTool {
             spec: spec.clone(),
             next: next.clone(),
             results: results.clone(),
+            steering: steering.clone(),
         });
     }
     let policy = if turn.tools.is_empty() {
@@ -380,7 +430,12 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     } else {
         agent.prompt(input).await?
     };
+    steering
+        .control
+        .set(active.control())
+        .map_err(|_| anyhow::anyhow!("duplicate run control"))?;
     let mut output = String::new();
+    let mut steer_saved = false;
     while let Some(event) = active.next().await {
         match event {
             AgentEvent::OutputDelta { channel, text } => {
@@ -401,7 +456,25 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                     .collect();
                 events.emit("model_step", json!({"run_usage": usage}))?;
             }
+            AgentEvent::SteeringDelivered { messages } => {
+                let call = steering.call.get().context("unexpected fixture steer")?;
+                ensure!(
+                    !steer_saved && messages.len() == 1,
+                    "unexpected fixture steer batch"
+                );
+                write(&json!({"type": "steer_saved", "call_id": call}))?;
+                let committed = commits
+                    .recv()
+                    .await
+                    .context("host closed before steer commit")?;
+                ensure!(&committed == call, "unexpected steer commit");
+                steer_saved = true;
+            }
             AgentEvent::RunFinished { reason, .. } => {
+                ensure!(
+                    steering.call.get().is_none() || steer_saved,
+                    "fixture steer was not saved"
+                );
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 return events.emit(
                     "final_result",
@@ -427,7 +500,7 @@ async fn main() -> Result<()> {
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
-                "prompt_display_text": true, "polymux_wire": true
+                "prompt_display_text": true, "polymux_wire": true, "fixture_steering": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;

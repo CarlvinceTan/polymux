@@ -39,6 +39,8 @@ struct RequestProfile {
     fixture_effect_ledger: bool,
     #[serde(default)]
     fixture_effect_pause: bool,
+    #[serde(default)]
+    fixture_steering: bool,
 }
 
 struct ReplyBuffer {
@@ -52,6 +54,7 @@ struct ReplyBuffer {
 const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const EFFECT_TOOL: &str = "side_effect";
+const STEER_NOTE: &str = "The user sent this while you were working. Answer it now with send_to_user, in a line or two, then carry on from where you left off and finish the work, unless this message changes or stops it.";
 
 #[derive(Deserialize)]
 struct ToolCall<'a> {
@@ -107,6 +110,9 @@ impl Runtime {
             || request.fixture_effect_pause && !request.fixture_effect_ledger
         {
             return Err("effect pause requires the enabled fixture effect ledger".into());
+        }
+        if request.fixture_steering && !request.fixture_effect {
+            return Err("fixture steering requires the scripted effect tool".into());
         }
         Ok(Self {
             worker,
@@ -355,6 +361,7 @@ impl Runtime {
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
+            || self.request.fixture_steering && hello.data["features"]["fixture_steering"] != true
         {
             return Err(WRONG_WORKER.into());
         }
@@ -385,9 +392,27 @@ impl Runtime {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
             if raw["type"] == "tool_call" {
-                let result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
+                let mut result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
                 deadline = Instant::now() + silence;
+                let steer = if self.request.fixture_steering && result["is_error"] != true {
+                    steer_parts(state, &run.id)?
+                } else {
+                    None
+                };
+                let call = result["call_id"].clone();
+                if let Some((_, parts)) = &steer {
+                    result["steer_parts"] = json!(parts);
+                }
                 timeout_at(deadline, send(&mut input, result)).await??;
+                if let Some((job, _)) = steer {
+                    let ack = wire(timeout_at(deadline, output.next_line()).await??)?;
+                    let ack: Value = serde_json::from_str(&ack)?;
+                    if ack["type"] != "steer_saved" || ack["call_id"] != call {
+                        return Err("missing Octet steer persistence acknowledgement".into());
+                    }
+                    state.lock().unwrap().finish_steer(&run.id, &job)?;
+                    timeout_at(deadline, send(&mut input, json!({"type":"steer_commit","call_id":call}))).await??;
+                }
                 continue;
             }
             let event = frame(raw, "run", seq)?;
@@ -489,6 +514,26 @@ impl Runtime {
             "is_error": failed,
         }))
     }
+}
+
+fn steer_parts(state: &State, run: &str) -> Result<Option<(String, Vec<String>)>> {
+    let mut pending = state.lock().unwrap().pending_steers(run)?;
+    let work = match pending.len() {
+        0 => return Ok(None),
+        1 => pending.pop().expect("one steer"),
+        _ => return Err("fixture supports a single steer per tool result".into()),
+    };
+    let mut parts = vec![STEER_NOTE.to_owned()];
+    for part in work.message.parts.into_iter().flatten() {
+        match part.text {
+            Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
+            _ => return Err("fixture supports text-only steering".into()),
+        }
+    }
+    if parts.len() == 1 {
+        return Err("fixture steer has no user text".into());
+    }
+    Ok(Some((work.message.id, parts)))
 }
 
 fn write_effect(path: &Path) -> std::io::Result<()> {

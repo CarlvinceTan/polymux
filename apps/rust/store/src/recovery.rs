@@ -165,6 +165,22 @@ impl Store {
         Ok(())
     }
 
+    pub fn pending_steers(&self, run: &str) -> Result<Vec<Work>, JournalError> {
+        pending_steers(&self.0, run)
+    }
+
+    /// Marks only an input confirmed durable by the active worker as consumed.
+    pub fn finish_steer(&self, run: &str, job: &str) -> Result<(), JournalError> {
+        let updated = self.0.execute(
+            "UPDATE jobs SET state='done' WHERE id=?1 AND state='steer'
+             AND json_extract(input,'$.parentRunID')=?2",
+            params![job, run],
+        )?;
+        if updated != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
     /// Admits direct text, parking it on a running turn or queueing a new run.
     pub fn admit_text(
         &mut self,
@@ -1419,13 +1435,16 @@ fn append_activity(
     )
 }
 
-fn release_steers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
-    let pending: Vec<Work> = recovery_rows_with(
-        tx,
+fn pending_steers(db: &Connection, parent: &str) -> Result<Vec<Work>, JournalError> {
+    recovery_rows_with(
+        db,
         "SELECT input FROM jobs WHERE state='steer' AND json_extract(input,'$.parentRunID')=? ORDER BY enqueued_seq,rowid",
         [parent],
-    )?;
-    for mut work in pending {
+    )
+}
+
+fn release_steers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
+    for mut work in pending_steers(tx, parent)? {
         work.parent_run_id = None;
         tx.execute(
             "UPDATE jobs SET state='queued',delivery='queue',input=? WHERE id=?",
@@ -1549,6 +1568,30 @@ mod tests {
         let events = store.event_records("a", 0, 10).unwrap();
         assert_eq!(events.len(), 6);
         assert!(events[5].contains("\"type\":\"run.start\""));
+    }
+
+    #[test]
+    fn steer_acknowledgement_consumes_only_the_delivered_job() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE jobs(id TEXT PRIMARY KEY,state TEXT,input TEXT,enqueued_seq INTEGER);
+             INSERT INTO jobs VALUES('delivered','steer','{\"parentRunID\":\"r\"}',1);
+             INSERT INTO jobs VALUES('late','steer','{\"parentRunID\":\"r\"}',2);",
+        )
+        .unwrap();
+        let store = Store::new(db);
+        assert!(store.finish_steer("wrong", "delivered").is_err());
+        store.finish_steer("r", "delivered").unwrap();
+        assert!(store.finish_steer("r", "delivered").is_err());
+        let state: String = store
+            .0
+            .query_row(
+                "SELECT group_concat(state) FROM (SELECT state FROM jobs ORDER BY enqueued_seq)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "done,steer");
     }
 
     #[test]

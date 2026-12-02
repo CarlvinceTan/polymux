@@ -25,6 +25,7 @@ import (
 	"github.com/CarlvinceTan/polymux/apps/server/internal/agentruntime"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/server"
+	core "github.com/CarlvinceTan/polymux/packages/runtime"
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
 )
@@ -209,10 +210,12 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 		Features struct {
 			Streaming bool `json:"streaming"`
 			Wire      bool `json:"polymux_wire"`
+			Steering  bool `json:"fixture_steering"`
 		} `json:"features"`
 	}
 	if err := json.Unmarshal(hello.Data, &capabilities); err != nil || hello.Type != "hello" ||
-		capabilities.Version != "0.10.7" || !capabilities.Features.Streaming || !capabilities.Features.Wire {
+		capabilities.Version != "0.10.7" || !capabilities.Features.Streaming || !capabilities.Features.Wire ||
+		os.Getenv("POLYMUX_OCTET_STEER") == "1" && !capabilities.Features.Steering {
 		return agentruntime.Result{}, errors.New("expected the experimental Octet worker")
 	}
 	model := s.definition.Agent.Model
@@ -262,7 +265,7 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 			return agentruntime.Result{}, err
 		}
 		if head.Type == "tool_call" {
-			if err := s.runTool(ctx, line, in, emit); err != nil {
+			if err := s.runTool(ctx, line, in, stdout, emit); err != nil {
 				return agentruntime.Result{}, err
 			}
 			continue
@@ -325,7 +328,7 @@ func parseOctetFrame(line []byte, request string, seq int) (octetFrame, error) {
 	return frame, nil
 }
 
-func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, emit func(agentruntime.Delta) error) error {
+func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, out *bufio.Scanner, emit func(agentruntime.Delta) error) error {
 	var call struct {
 		Type   string          `json:"type"`
 		CallID string          `json:"call_id"`
@@ -336,11 +339,12 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 		return err
 	}
 	result := struct {
-		Type      string `json:"type"`
-		CallID    string `json:"call_id"`
-		Content   string `json:"content"`
-		IsError   bool   `json:"is_error,omitempty"`
-		Terminate bool   `json:"terminate,omitempty"`
+		Type       string   `json:"type"`
+		CallID     string   `json:"call_id"`
+		Content    string   `json:"content"`
+		IsError    bool     `json:"is_error,omitempty"`
+		Terminate  bool     `json:"terminate,omitempty"`
+		SteerParts []string `json:"steer_parts,omitempty"`
 	}{Type: "tool_result", CallID: call.CallID}
 	if emit != nil {
 		if err := emit(agentruntime.Delta{Tool: call.Name, ToolID: call.CallID}); err != nil {
@@ -385,7 +389,39 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 	if result.Content == "" && !result.IsError {
 		result.Content = "No result."
 	}
-	return json.NewEncoder(in).Encode(result)
+	encoder := json.NewEncoder(in)
+	if os.Getenv("POLYMUX_OCTET_STEER") != "1" || result.IsError || result.Terminate {
+		return encoder.Encode(result)
+	}
+	err := core.DrainSteers(ctx, func(messages []core.Message) error {
+		if len(messages) != 1 {
+			return errors.New("fixture supports a single steer per tool result")
+		}
+		for _, part := range messages[0].Parts {
+			if part.Kind != "text" || part.Text == nil || *part.Text == "" {
+				return errors.New("fixture supports text-only steering")
+			}
+			result.SteerParts = append(result.SteerParts, *part.Text)
+		}
+		if err := encoder.Encode(result); err != nil {
+			return err
+		}
+		var ack struct {
+			Type   string
+			CallID string `json:"call_id"`
+		}
+		if !out.Scan() || json.Unmarshal(out.Bytes(), &ack) != nil || ack.Type != "steer_saved" || ack.CallID != call.CallID {
+			return errors.New("missing Octet steer persistence acknowledgement")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(result.SteerParts) == 0 {
+		return encoder.Encode(result)
+	}
+	return encoder.Encode(map[string]string{"type": "steer_commit", "call_id": call.CallID})
 }
 
 func TestX2Octet(t *testing.T) {

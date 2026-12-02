@@ -29,24 +29,32 @@ const scriptedCall = "scripted-call"
 const toolReply = "The fixture effect ran <&>"
 
 func TestRustServerOctetTool(t *testing.T) {
-	testRustServerOctetTool(t, false)
+	testRustServerOctetTool(t, false, false)
 }
 
 func TestRustServerOctetEffectLedger(t *testing.T) {
-	t.Run("returned", func(t *testing.T) { testRustServerOctetTool(t, true) })
+	t.Run("returned", func(t *testing.T) { testRustServerOctetTool(t, true, false) })
 	t.Run("interrupted", func(t *testing.T) { testRustServerOctetCrash(t, true) })
 }
 
-func testRustServerOctetTool(t *testing.T, ledger bool) {
+func TestRustServerOctetSteer(t *testing.T) {
+	testRustServerOctetTool(t, false, true)
+}
+
+func testRustServerOctetTool(t *testing.T, ledger, steer bool) {
 	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
 	}
+	if steer {
+		worker = octetWireFence(t, absoluteOctetPath(t, worker), "steer_commit")
+	}
 	var profile []byte
 	type evidence struct {
-		trace []string
-		wire  [2]string
+		trace   []string
+		wire    [2]string
+		steered string
 	}
 	var results [2]evidence
 	for i, name := range []string{"go", "rust"} {
@@ -69,7 +77,8 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 				t.Fatal(err)
 			}
 			held, release := make(chan struct{}), make(chan struct{})
-			provider := StartEmulator([]Step{
+			first, sendTool := make(chan struct{}), make(chan struct{})
+			steps := []Step{
 				Fixed(nil, ToolReply(scriptedCall, "side_effect", map[string]any{})),
 				{
 					Expect: func(req *ChatRequest) error {
@@ -84,8 +93,23 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 						return TextReply(toolReply)
 					},
 				},
-			})
+			}
+			if steer {
+				steps[0].Response = func(*ChatRequest) Response {
+					close(first)
+					<-sendTool
+					return ToolReply(scriptedCall, "side_effect", map[string]any{})
+				}
+			}
+			provider := StartEmulator(steps)
 			defer provider.Close()
+			var toolReleased bool
+			allowTool := func() {
+				if !toolReleased {
+					toolReleased = true
+					close(sendTool)
+				}
+			}
 			released := false
 			allow := func() {
 				if !released {
@@ -96,6 +120,7 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 			var base string
 			var stop func()
 			defer func() {
+				allowTool()
 				allow()
 				if stop != nil {
 					stop()
@@ -104,6 +129,10 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 			if i == 0 {
 				if ledger {
 					t.Setenv("POLYMUX_OCTET_EFFECT_LEDGER", "1")
+				}
+				if steer {
+					t.Setenv("POLYMUX_OCTET_STEER", "1")
+					t.Setenv("POLYMUX_OCTET_HOST", worker)
 				}
 				api, err := server.New(t.Context(), db, server.Config{
 					DataDir: dir, Model: evalModel, Definitions: []agentruntime.Definition{def},
@@ -119,6 +148,42 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 			}
 			cursor, start := octetCursor(t, db), time.Now()
 			postOctetText(t, base, contract.SendRequest{ID: firstJob, Text: freshInput, AttachmentIDs: []string{}}, http.StatusAccepted)
+			const steerID, steerText = "during-tool-user", "Keep going, and include this update."
+			var admitted string
+			if steer {
+				select {
+				case <-first:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("first model request did not arrive: %v", provider.Failures())
+				}
+				request := contract.SendRequest{ID: steerID, Text: steerText, AttachmentIDs: []string{}}
+				admitted = postOctetText(t, base, request, http.StatusAccepted)
+				if replay := postOctetText(t, base, request, http.StatusOK); replay != admitted {
+					t.Fatal("steer retry changed the admitted message")
+				}
+				checkParkedSteer(t, db, firstJob, steerID)
+				allowTool()
+				waitFixtureCut(t, filepath.Join(dir, "steer_commit-withheld"), func(data []byte) bool {
+					var ack struct {
+						Type   string
+						CallID string `json:"call_id"`
+					}
+					return json.Unmarshal(data, &ack) == nil && ack.Type == "steer_commit" && ack.CallID == "call-0"
+				})
+				checkConsumedSteer(t, db, steerID)
+				checkToolTranscript(t, dir, steerText)
+				select {
+				case <-held:
+					t.Fatal("next provider request escaped while the commit was withheld")
+				case <-time.After(100 * time.Millisecond):
+				}
+				if provider.Count() != 1 {
+					t.Fatal("next provider request escaped before the steer commit was acknowledged")
+				}
+				if err := os.WriteFile(filepath.Join(dir, "steer_commit-release"), []byte("release"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			select {
 			case <-held:
 			case <-time.After(5 * time.Second):
@@ -127,17 +192,29 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 			checkToolMarker(t, effect)
 			checkToolRun(t, db, "running", ledger)
 			checkToolReply(t, db, "streaming", "")
+			if steer {
+				checkConsumedSteer(t, db, steerID)
+			}
 
 			trace := readOctetTurn(t, base, cursor, start, "completed", &turnTiming{}, allow)
 			if replay := fetchOctetEvents(t, base, cursor, start); !slices.Equal(trace, replay) {
 				t.Fatal("live and replayed tool events differ")
 			}
-			checkToolEvents(t, trace)
-			checkHTTPJob(t, db, firstJob, freshInput, toolReply, 1, 1, true)
+			checkToolEvents(t, trace, steer)
+			jobs := 1
+			if steer {
+				jobs++
+				checkConsumedSteer(t, db, steerID)
+			}
+			checkHTTPJob(t, db, firstJob, freshInput, toolReply, 1, jobs, true)
 			checkToolRun(t, db, "completed", ledger)
 			checkToolReply(t, db, "done", toolReply)
 			checkToolMarker(t, effect)
-			checkToolTranscript(t, dir)
+			if steer {
+				checkToolTranscript(t, dir, steerText)
+			} else {
+				checkToolTranscript(t, dir, "")
+			}
 			if err := provider.Done(); err != nil {
 				t.Fatal(err)
 			}
@@ -147,14 +224,41 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 			}
 			if i == 0 {
 				profile = octetEffectProfile(t, reqs[0], ledger, false)
+				if steer {
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(profile, &fields); err != nil {
+						t.Fatal(err)
+					}
+					fields["fixture_steering"] = json.RawMessage("true")
+					profile, err = json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			clock := normalizeDirectRequest(t, reqs[0], start, "", freshInput)
 			followup := reqs[1]
-			if len(followup.Messages) != 4 || followup.Messages[0].Role != "system" ||
+			wantMessages := 4
+			if steer {
+				wantMessages++
+			}
+			if len(followup.Messages) != wantMessages || followup.Messages[0].Role != "system" ||
 				followup.Messages[1].Role != "user" || followup.Messages[2].Role != "assistant" ||
 				followup.Messages[3].Role != "tool" || followup.Messages[3].ToolCallID != scriptedCall ||
 				contentText(followup.Messages[3].Content) != "effect-ok" {
 				t.Fatalf("unexpected follow-up provider history: %s", followup.raw)
+			}
+			if steer {
+				m := followup.Messages[4]
+				var parts []struct{ Type, Text string }
+				if err := json.Unmarshal(m.Content, &parts); err != nil || m.Role != "user" || len(parts) != 2 ||
+					parts[0].Type != "text" || parts[0].Text != agentruntime.SteerNote ||
+					parts[1].Type != "text" || parts[1].Text != steerText ||
+					bytes.Count(followup.raw, []byte(steerText)) != 1 ||
+					bytes.Contains(reqs[0].raw, []byte(steerText)) {
+					t.Fatalf("next provider request did not contain exactly one new steer: %s (%v)", m.Content, err)
+				}
+				t.Log("next provider request carried the new user input once; its job is done on the original run")
 			}
 			var calls []struct {
 				ID       string
@@ -169,6 +273,9 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 				t.Fatal("tool follow-up changed the original input")
 			}
 			results[i] = evidence{trace: trace, wire: [2]string{string(reqs[0].raw), string(followup.raw)}}
+			if steer {
+				results[i].steered = normalizeOctetEvent(t, admitted, start)
+			}
 			t.Logf("one fixed effect, two provider requests, %d SSE events, completed tool history and job", len(trace))
 		}) {
 			return
@@ -185,7 +292,22 @@ func testRustServerOctetTool(t *testing.T, ledger bool) {
 	if results[0].wire != results[1].wire {
 		t.Fatal("provider request bytes differ after clock normalization")
 	}
+	if results[0].steered != results[1].steered {
+		t.Fatal("admitted steer responses differ")
+	}
 	t.Log("Go and Rust matched both provider requests and the complete tool SSE trace")
+}
+
+func checkConsumedSteer(t *testing.T, db *store.Store, id string) {
+	t.Helper()
+	var state, delivery, parent string
+	var seq, runs int
+	err := db.DB.QueryRow(`SELECT state,delivery,json_extract(input,'$.parentRunID'),enqueued_seq,
+		(SELECT count(*) FROM runs) FROM jobs WHERE id=?`, id).
+		Scan(&state, &delivery, &parent, &seq, &runs)
+	if err != nil || state != "done" || delivery != "steer" || parent != RunID(firstJob, agentID) || seq != 2 || runs != 1 {
+		t.Fatalf("steer not consumed by original run: state=%s delivery=%s parent=%s seq=%d runs=%d (%v)", state, delivery, parent, seq, runs, err)
+	}
 }
 
 func octetEffectProfile(t *testing.T, req *ChatRequest, ledger, pause bool) []byte {
@@ -264,7 +386,7 @@ func checkToolReply(t *testing.T, db *store.Store, status, text string) {
 	}
 }
 
-func checkToolEvents(t *testing.T, trace []string) {
+func checkToolEvents(t *testing.T, trace []string, steer bool) {
 	t.Helper()
 	kinds := make([]string, 0, len(trace))
 	for _, raw := range trace {
@@ -278,14 +400,18 @@ func checkToolEvents(t *testing.T, trace []string) {
 		}
 	}
 	want := []string{"message.start", "message.done", "run.start", "run.update", "agent.presence",
-		"message.start", "run.update", "tool.start", "message.tool_call", "tool.done",
-		"message.delta", "message.done", "run.done", "agent.presence"}
+		"message.start", "run.update"}
+	if steer {
+		want = append(want, "message.start", "message.done")
+	}
+	want = append(want, "tool.start", "message.tool_call", "tool.done",
+		"message.delta", "message.done", "run.done", "agent.presence")
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("tool event order %q, want %q", kinds, want)
 	}
 }
 
-func checkToolTranscript(t *testing.T, dir string) {
+func checkToolTranscript(t *testing.T, dir, steerText string) {
 	t.Helper()
 	file, err := os.Open(filepath.Join(dir, "octet", "sess-1.jsonl"))
 	if err != nil {
@@ -296,6 +422,7 @@ func checkToolTranscript(t *testing.T, dir string) {
 		Content []map[string]json.RawMessage
 	}
 	var parts []map[string]json.RawMessage
+	steers := 0
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		var entry struct {
@@ -308,7 +435,15 @@ func checkToolTranscript(t *testing.T, dir string) {
 			t.Fatal(err)
 		}
 		if entry.Value.Type == "message" && entry.Value.User != nil {
-			parts = append(parts, entry.Value.User.Content...)
+			content := entry.Value.User.Content
+			parts = append(parts, content...)
+			if steerText != "" && len(content) == 2 {
+				var note, text string
+				if json.Unmarshal(content[0]["Text"], &note) == nil && json.Unmarshal(content[1]["Text"], &text) == nil &&
+					note == agentruntime.SteerNote && text == steerText {
+					steers++
+				}
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -333,5 +468,8 @@ func checkToolTranscript(t *testing.T, dir string) {
 	}
 	if count != 1 {
 		t.Fatalf("expected one saved tool result, got %d", count)
+	}
+	if steerText != "" && steers != 1 {
+		t.Fatalf("expected one saved steer, got %d", steers)
 	}
 }

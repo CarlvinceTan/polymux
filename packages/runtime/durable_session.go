@@ -936,6 +936,15 @@ func WithSteers(ctx context.Context, drain func(context.Context, func([]Message)
 	return context.WithValue(ctx, steerKey{}, drain)
 }
 
+// DrainSteers persists and acknowledges pending input through the active turn's host.
+func DrainSteers(ctx context.Context, persist func([]Message) error) error {
+	drain, _ := ctx.Value(steerKey{}).(func(context.Context, func([]Message) error) error)
+	if drain == nil {
+		return nil
+	}
+	return drain(ctx, persist)
+}
+
 func (s *durableSession) steerRequest(ctx context.Context, request harness.GenerationRequest, api harness.HookApi) (*harness.GenerationRequest, error) {
 	restored, ok := s.turnContext(api.ConversationId(), ctx)
 	if !ok {
