@@ -413,9 +413,43 @@ func checkFreshTranscript(t *testing.T, db *store.Store, dir, reply string) {
 	if err != nil || path != "octet:"+want {
 		t.Fatalf("saved session: %q %v", path, err)
 	}
-	data, err := os.ReadFile(want)
-	if err != nil || !strings.Contains(string(data), freshInput) || !strings.Contains(string(data), freshTail) || !strings.Contains(string(data), reply) {
-		t.Fatalf("new transcript missing user or reply: %s %v", data, err)
+	file, err := os.Open(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	type turn struct {
+		Content []map[string]string
+	}
+	type entry struct {
+		Type, ID, Parent string
+		Value            struct {
+			Type            string
+			User, Assistant *turn
+		}
+	}
+	var messages []entry
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var record entry
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			t.Fatalf("invalid Octet transcript record: %v", err)
+		}
+		if record.Type == "entry" && record.Value.Type == "message" {
+			messages = append(messages, record)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || messages[0].Value.User == nil || messages[1].Value.Assistant == nil ||
+		messages[0].ID == "" || messages[1].Parent != messages[0].ID {
+		t.Fatalf("expected one user turn followed by its reply, got %+v", messages)
+	}
+	user, assistant := messages[0].Value.User.Content, messages[1].Value.Assistant.Content
+	if len(user) != 5 || user[3]["Text"] != freshInput || user[4]["Text"] != freshTail ||
+		len(assistant) != 1 || assistant[0]["Text"] != reply {
+		t.Fatalf("unexpected stored turn content: user=%v assistant=%v", user, assistant)
 	}
 }
 
