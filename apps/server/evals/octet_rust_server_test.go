@@ -739,7 +739,7 @@ func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, sta
 		if event.Type == "run.done" {
 			ended = event.Run != nil && event.Run.Status == status
 		}
-		if ended && event.Type == "agent.presence" && event.Active != nil && !*event.Active {
+		if ended && (status == "interrupted" || event.Type == "agent.presence" && event.Active != nil && !*event.Active) {
 			return trace
 		}
 	}

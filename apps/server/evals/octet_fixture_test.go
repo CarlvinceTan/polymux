@@ -347,6 +347,19 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 			return err
 		}
 	}
+	if os.Getenv("POLYMUX_OCTET_EFFECT_LEDGER") == "1" {
+		var args map[string]json.RawMessage
+		if call.Name != "side_effect" || call.CallID != "call-0" ||
+			json.Unmarshal(call.Args, &args) != nil || args == nil || len(args) != 0 {
+			return errors.New("unsupported ledger fixture tool call")
+		}
+		if s.definition.BeforeTool == nil {
+			return errors.New("missing Polymux tool reservation hook")
+		}
+		if gate := s.definition.BeforeTool(ctx, call.CallID, call.Name, call.Args); gate.Block || gate.Err != nil {
+			return fmt.Errorf("Polymux declined the fixture effect: %s", gate.Reason)
+		}
+	}
 	for _, tool := range s.definition.ExtraTools {
 		if tool.Name() != call.Name {
 			continue

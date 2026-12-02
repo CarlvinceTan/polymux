@@ -27,7 +27,10 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 )
 
-type fileEffect struct{ path string }
+type fileEffect struct {
+	path string
+	hold bool
+}
 
 func (*fileEffect) Name() string                           { return "side_effect" }
 func (*fileEffect) Label() string                          { return "Side effect" }
@@ -38,7 +41,7 @@ func (*fileEffect) Schema() ai.ToolSchema {
 		"type": "object", "additionalProperties": false, "properties": map[string]any{},
 	}}
 }
-func (f *fileEffect) Execute(context.Context, string, json.RawMessage, agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
+func (f *fileEffect) Execute(ctx context.Context, _ string, _ json.RawMessage, _ agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
 	file, err := os.OpenFile(f.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return agent.AgentToolResult{}, err
@@ -46,6 +49,10 @@ func (f *fileEffect) Execute(context.Context, string, json.RawMessage, agent.Too
 	defer file.Close()
 	if _, err := file.WriteString("effect\n"); err != nil {
 		return agent.AgentToolResult{}, err
+	}
+	if f.hold {
+		<-ctx.Done()
+		return agent.AgentToolResult{}, ctx.Err()
 	}
 	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "effect-ok"}}}, nil
 }
@@ -67,7 +74,7 @@ func TestX2KillChild(t *testing.T) {
 		Definitions: []agentruntime.Definition{{
 			Agent:      contract.Agent{ID: agentID, Name: "Polly", Model: evalModel},
 			Tools:      []string{},
-			ExtraTools: []agent.AgentTool{&fileEffect{path: filepath.Join(dir, "effects")}},
+			ExtraTools: []agent.AgentTool{&fileEffect{path: filepath.Join(dir, "effects"), hold: mode == "effect-ledger"}},
 		}},
 		Factory: newOctetFactory(dir, os.Getenv("X2_MODEL"), evalModel),
 		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -78,7 +85,7 @@ func TestX2KillChild(t *testing.T) {
 	defer api.Close()
 	http := httptest.NewServer(api)
 	defer http.Close()
-	if mode == "start" {
+	if mode == "start" || mode == "effect-ledger" {
 		body, _ := json.Marshal(contract.SendRequest{ID: "x2k-user", Text: "effect then crash", AttachmentIDs: []string{}})
 		resp, err := http.Client().Post(http.URL+"/threads/"+agentID+"/messages", "application/json", bytes.NewReader(body))
 		if err != nil {

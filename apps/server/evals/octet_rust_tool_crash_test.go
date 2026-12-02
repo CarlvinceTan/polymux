@@ -27,6 +27,11 @@ import (
 )
 
 func TestRustServerOctetUnsavedToolResult(t *testing.T) {
+	testRustServerOctetCrash(t, false)
+}
+
+func testRustServerOctetCrash(t *testing.T, ledger bool) {
+	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
@@ -34,7 +39,10 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 	const job, text = "x2k-user", "effect then crash" // Same admission as the Go X2 child.
 	id := RunID(job, agentID)
 	worker = absoluteOctetPath(t, worker)
-	proxy := octetResultFence(t, worker)
+	cutWorker := worker
+	if !ledger {
+		cutWorker = octetResultFence(t, worker)
+	}
 	var profile []byte
 	var traces [2][]string
 	var requests [2]string
@@ -70,8 +78,13 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 				}
 			}()
 			if n == 0 {
-				t.Setenv("POLYMUX_OCTET_HOST", proxy)
-				child := startOctetChild(t, dir, initial.URL, "start", "")
+				t.Setenv("POLYMUX_OCTET_HOST", cutWorker)
+				mode := "start"
+				if ledger {
+					mode = "effect-ledger"
+					t.Setenv("POLYMUX_OCTET_EFFECT_LEDGER", "1")
+				}
+				child := startOctetChild(t, dir, initial.URL, mode, "")
 				kill = func() {
 					killGroup(t, child.Process.Pid)
 					if raw, err := os.ReadFile(filepath.Join(dir, "worker.pid")); err == nil {
@@ -85,10 +98,14 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 				}
 			} else {
 				var base string
-				base, kill = startRustAdmission(t, binary, proxy, dir, initial.URL, profile)
+				base, kill = startRustAdmission(t, binary, cutWorker, dir, initial.URL, profile)
 				postOctetText(t, base, contract.SendRequest{ID: job, Text: text, AttachmentIDs: []string{}}, http.StatusAccepted)
 			}
-			waitOctetResultFence(t, fence)
+			if ledger {
+				waitFixtureCut(t, marker, func(data []byte) bool { return string(data) == "effect\n" })
+			} else {
+				waitOctetResultFence(t, fence)
+			}
 			kill()
 			kill = nil
 
@@ -97,23 +114,33 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			if n == 0 {
-				profile = octetEffectProfile(t, initial.Requests()[0])
+				profile = octetEffectProfile(t, initial.Requests()[0], ledger, ledger)
 			}
 			db, err = store.Open(t.Context(), dbPath)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			cut := checkUnsavedToolState(t, db, id, job, "running", 1, 2, true)
+			var cut contract.Run
+			if ledger {
+				cut = checkLedgerCut(t, db, id, job, false)
+			} else {
+				cut = checkUnsavedToolState(t, db, id, job, "running", 1, 2, true)
+			}
 			cursor := octetCursor(t, db)
 			path, err := db.Session(t.Context(), agentID)
 			if err != nil || path != "octet:"+filepath.Join(dir, "octet", "sess-1.jsonl") {
 				t.Fatalf("crash transcript path %q (%v)", path, err)
 			}
 			before, _ := readToolCut(t, strings.TrimPrefix(path, "octet:"), false)
-			t.Log("killed after marker and tool.done, with a tool call but no result in Octet's saved transcript")
-
-			restarted := StartEmulator([]Step{Fixed(nil, TextReply(recovered))})
+			var steps []Step
+			if ledger {
+				t.Log("killed with ledger started, marker written, tool still running, and no saved tool result")
+			} else {
+				t.Log("killed after marker and tool.done, with a tool call but no result in Octet's saved transcript")
+				steps = []Step{Fixed(nil, TextReply(recovered))}
+			}
+			restarted := StartEmulator(steps)
 			defer restarted.Close()
 			var base string
 			var stop func()
@@ -132,6 +159,28 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 				base, stop = startRustAdmission(t, binary, worker, dir, restarted.URL, profile)
 			}
 			defer stop()
+			if ledger {
+				trace := readOctetTurn(t, base, cursor, firstClock, "interrupted", &turnTiming{}, func() {})
+				if replay := fetchOctetEvents(t, base, cursor, firstClock); !slices.Equal(trace, replay) {
+					t.Fatal("interrupted ledger SSE and HTTP replay differ")
+				}
+				checkLedgerRestartEvents(t, trace)
+				traces[n] = trace
+				got := checkLedgerCut(t, db, id, job, true)
+				if got.CreatedAt != cut.CreatedAt {
+					t.Fatal("restart replaced original run")
+				}
+				checkToolMarker(t, marker)
+				after, _ := readToolCut(t, strings.TrimPrefix(path, "octet:"), false)
+				if !bytes.Equal(after, before) || restarted.Count() != 0 {
+					t.Fatal("interrupted tool changed the transcript or reached the provider")
+				}
+				if err := restarted.Done(); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("ledger unknown, job done, run/tool interrupted, %d SSE events, zero provider requests", len(trace))
+				return
+			}
 			trace := readOctetTurn(t, base, cursor, firstClock, "completed", &turnTiming{}, func() {})
 			if replay := fetchOctetEvents(t, base, cursor, firstClock); !slices.Equal(trace, replay) {
 				t.Fatal("crash recovery SSE and HTTP replay differ")
@@ -185,6 +234,53 @@ func TestRustServerOctetUnsavedToolResult(t *testing.T) {
 		t.Fatal("restart SSE lengths differ")
 	}
 	t.Log("Go and Rust matched restart SSE and left the single effect marker untouched")
+}
+
+func checkLedgerCut(t *testing.T, db *store.Store, id, job string, restarted bool) contract.Run {
+	t.Helper()
+	state, runStatus, toolStatus, replyStatus, effectStatus := "running", "running", "running", "streaming", "started"
+	if restarted {
+		state, runStatus, toolStatus, replyStatus, effectStatus = "done", "interrupted", "interrupted", "error", "unknown"
+	}
+	checkEffectLedger(t, db, id, effectStatus)
+	var got string
+	if err := db.DB.QueryRow("SELECT state FROM jobs WHERE id=?", job).Scan(&got); err != nil || got != state {
+		t.Fatalf("job state %q want %q (%v)", got, state, err)
+	}
+	run, err := db.Run(t.Context(), id)
+	if err != nil || run.Status != runStatus || run.Attempt != 1 || len(run.Tools) != 1 ||
+		run.Tools[0].ID != "call-0" || run.Tools[0].Status != toolStatus ||
+		!restarted && (run.ToolID == nil || *run.ToolID != "call-0") ||
+		restarted && (run.ToolID != nil || run.Error == nil || run.Error.Code != "interrupted") {
+		t.Fatalf("unexpected run at ledger %s: %+v (%v)", effectStatus, run, err)
+	}
+	reply, err := db.Message(t.Context(), "reply:"+id)
+	if err != nil || reply.Status != replyStatus || len(reply.Parts) != 1 || reply.Parts[0].Kind != "tool" {
+		t.Fatalf("unexpected reply: %+v (%v)", reply, err)
+	}
+	if got, ok := db.Submission(t.Context(), id); !ok || got != 2 {
+		t.Fatalf("submission %d %v, want unchanged 2", got, ok)
+	}
+	var active bool
+	if err := db.DB.QueryRow("SELECT json_extract(data,'$.active') FROM agents WHERE id=?", agentID).Scan(&active); err != nil || active == restarted {
+		t.Fatalf("active=%v restarted=%v (%v)", active, restarted, err)
+	}
+	return run
+}
+
+func checkLedgerRestartEvents(t *testing.T, trace []string) {
+	t.Helper()
+	var kinds []string
+	for _, data := range trace {
+		var event contract.Event
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, event.Type)
+	}
+	if !slices.Equal(kinds, []string{"message.error", "tool.done", "run.done"}) {
+		t.Fatalf("unexpected ledger restart events: %v", kinds)
+	}
 }
 
 func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string, attempt, submission int64, active bool) contract.Run {
@@ -322,20 +418,26 @@ func absoluteOctetPath(t *testing.T, path string) string {
 
 func waitOctetResultFence(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(path)
+	waitFixtureCut(t, path, func(data []byte) bool {
 		var m struct {
 			CallID  string `json:"call_id"`
 			Content string
 			IsError bool `json:"is_error"`
 		}
-		if err == nil && json.Unmarshal(data, &m) == nil && m.CallID == "call-0" && m.Content == "effect-ok" && !m.IsError {
+		return json.Unmarshal(data, &m) == nil && m.CallID == "call-0" && m.Content == "effect-ok" && !m.IsError
+	})
+}
+
+func waitFixtureCut(t *testing.T, path string, ready func([]byte) bool) {
+	t.Helper()
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(path); err == nil && ready(data) {
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatal("host did not produce the result at the crash fence")
+	t.Fatalf("host did not reach crash fence %s", filepath.Base(path))
 }
 
 func octetResultFence(t *testing.T, worker string) string {

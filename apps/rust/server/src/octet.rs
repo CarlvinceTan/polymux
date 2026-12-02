@@ -1,7 +1,7 @@
 use crate::State;
 use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, Usage};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     error::Error,
     ffi::OsString,
@@ -35,6 +35,10 @@ struct RequestProfile {
     timeout_ms: Option<u64>,
     #[serde(default)]
     fixture_effect: bool,
+    #[serde(default)]
+    fixture_effect_ledger: bool,
+    #[serde(default)]
+    fixture_effect_pause: bool,
 }
 
 struct ReplyBuffer {
@@ -50,18 +54,20 @@ const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const EFFECT_TOOL: &str = "side_effect";
 
 #[derive(Deserialize)]
-struct ToolCall {
+struct ToolCall<'a> {
     call_id: String,
     name: String,
-    args: Value,
+    #[serde(borrow)]
+    args: &'a RawValue,
 }
 
-impl ToolCall {
+impl ToolCall<'_> {
     fn allowed(&self, enabled: bool) -> bool {
         enabled
             && self.name == EFFECT_TOOL
             && self.call_id == "call-0"
-            && self.args.as_object().is_some_and(serde_json::Map::is_empty)
+            && serde_json::from_str::<serde_json::Map<String, Value>>(self.args.get())
+                .is_ok_and(|args| args.is_empty())
     }
 }
 
@@ -97,6 +103,11 @@ impl Runtime {
             .map(|file| -> Result<RequestProfile> { Ok(serde_json::from_slice(&fs::read(file)?)?) })
             .transpose()?
             .unwrap_or_default();
+        if request.fixture_effect_ledger && !request.fixture_effect
+            || request.fixture_effect_pause && !request.fixture_effect_ledger
+        {
+            return Err("effect pause requires the enabled fixture effect ledger".into());
+        }
         Ok(Self {
             worker,
             provider,
@@ -339,7 +350,7 @@ impl Runtime {
             json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
         )).await??;
         let line = timeout_at(deadline, output.next_line()).await??;
-        let hello = frame(wire(Some(line.ok_or(HELLO_EOF)?))?, "hello", 1)?;
+        let hello = frame(serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?, "hello", 1)?;
         if hello.kind != "hello"
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
@@ -371,9 +382,10 @@ impl Runtime {
         let mut seq = 1;
         let mut usage = Usage::default();
         let answer = loop {
-            let raw = wire(timeout_at(deadline, output.next_line()).await??)?;
+            let line = wire(timeout_at(deadline, output.next_line()).await??)?;
+            let raw: Value = serde_json::from_str(&line)?;
             if raw["type"] == "tool_call" {
-                let result = self.fixture_tool(state, run, buffer, serde_json::from_value(raw)?)?;
+                let result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
                 continue;
@@ -415,12 +427,12 @@ impl Runtime {
         result
     }
 
-    fn fixture_tool(
+    async fn fixture_tool(
         &self,
         state: &State,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
-        call: ToolCall,
+        call: ToolCall<'_>,
     ) -> Result<Value> {
         if !call.allowed(self.request.fixture_effect)
             || !run.tools.is_empty()
@@ -450,20 +462,27 @@ impl Runtime {
             });
             let event = reply_event("message.tool_call", &buffer.message, None);
             buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+            if self.request.fixture_effect_ledger {
+                store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
+            }
         }
         let root = self.sessions.parent().ok_or("missing fixture directory")?;
         let effect = write_effect(&root.join("effects"));
         let failed = effect.is_err();
+        if !failed && self.request.fixture_effect_pause {
+            std::future::pending::<()>().await;
+        }
         tool.status = if failed { "failed" } else { "completed" }.to_owned();
         tool.output = Some(String::new());
         run.activity = "generating".to_owned();
         run.summary = "Composing reply".to_owned();
         run.tool_id = None;
         run.tools[0] = tool.clone();
-        state
-            .lock()
-            .unwrap()
-            .run_tool_event(run, "tool.done", &tool)?;
+        let mut store = state.lock().unwrap();
+        if self.request.fixture_effect_ledger {
+            store.end_effect(&run.id, &tool.id, failed)?;
+        }
+        store.run_tool_event(run, "tool.done", &tool)?;
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
             "content": if failed { "fixture effect could not be written" } else { "effect-ok" },
@@ -634,12 +653,12 @@ struct Frame {
     data: Value,
 }
 
-fn wire(line: Option<String>) -> Result<Value> {
+fn wire(line: Option<String>) -> Result<String> {
     let line = line.ok_or("Octet worker closed before settlement")?;
     if line.len() > 1 << 20 {
         return Err("oversized Octet frame".into());
     }
-    Ok(serde_json::from_str(&line)?)
+    Ok(line)
 }
 
 fn frame(raw: Value, id: &str, seq: u64) -> Result<Frame> {
@@ -673,7 +692,7 @@ mod tests {
             let call = ToolCall {
                 name: name.to_owned(),
                 call_id: call_id.to_owned(),
-                args,
+                args: &serde_json::value::to_raw_value(&args).unwrap(),
             };
             assert_eq!(call.allowed(enabled), allowed);
         }

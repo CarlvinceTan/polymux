@@ -5,6 +5,7 @@ package evals
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,6 +29,16 @@ const scriptedCall = "scripted-call"
 const toolReply = "The fixture effect ran <&>"
 
 func TestRustServerOctetTool(t *testing.T) {
+	testRustServerOctetTool(t, false)
+}
+
+func TestRustServerOctetEffectLedger(t *testing.T) {
+	t.Run("returned", func(t *testing.T) { testRustServerOctetTool(t, true) })
+	t.Run("interrupted", func(t *testing.T) { testRustServerOctetCrash(t, true) })
+}
+
+func testRustServerOctetTool(t *testing.T, ledger bool) {
+	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
@@ -91,6 +102,9 @@ func TestRustServerOctetTool(t *testing.T) {
 				}
 			}()
 			if i == 0 {
+				if ledger {
+					t.Setenv("POLYMUX_OCTET_EFFECT_LEDGER", "1")
+				}
 				api, err := server.New(t.Context(), db, server.Config{
 					DataDir: dir, Model: evalModel, Definitions: []agentruntime.Definition{def},
 					Factory: newOctetFactory(dir, provider.URL, evalModel), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -111,7 +125,7 @@ func TestRustServerOctetTool(t *testing.T) {
 				t.Fatalf("tool follow-up did not reach provider: %v", provider.Failures())
 			}
 			checkToolMarker(t, effect)
-			checkToolRun(t, db, "running")
+			checkToolRun(t, db, "running", ledger)
 			checkToolReply(t, db, "streaming", "")
 
 			trace := readOctetTurn(t, base, cursor, start, "completed", &turnTiming{}, allow)
@@ -120,7 +134,7 @@ func TestRustServerOctetTool(t *testing.T) {
 			}
 			checkToolEvents(t, trace)
 			checkHTTPJob(t, db, firstJob, freshInput, toolReply, 1, 1, true)
-			checkToolRun(t, db, "completed")
+			checkToolRun(t, db, "completed", ledger)
 			checkToolReply(t, db, "done", toolReply)
 			checkToolMarker(t, effect)
 			checkToolTranscript(t, dir)
@@ -132,7 +146,7 @@ func TestRustServerOctetTool(t *testing.T) {
 				t.Fatalf("expected two model requests, got %d", len(reqs))
 			}
 			if i == 0 {
-				profile = octetEffectProfile(t, reqs[0])
+				profile = octetEffectProfile(t, reqs[0], ledger, false)
 			}
 			clock := normalizeDirectRequest(t, reqs[0], start, "", freshInput)
 			followup := reqs[1]
@@ -174,13 +188,19 @@ func TestRustServerOctetTool(t *testing.T) {
 	t.Log("Go and Rust matched both provider requests and the complete tool SSE trace")
 }
 
-func octetEffectProfile(t *testing.T, req *ChatRequest) []byte {
+func octetEffectProfile(t *testing.T, req *ChatRequest, ledger, pause bool) []byte {
 	t.Helper()
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(requestProfile(t, req), &fields); err != nil {
 		t.Fatal(err)
 	}
 	fields["fixture_effect"] = json.RawMessage("true")
+	if ledger {
+		fields["fixture_effect_ledger"] = json.RawMessage("true")
+	}
+	if pause {
+		fields["fixture_effect_pause"] = json.RawMessage("true")
+	}
 	data, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +216,7 @@ func checkToolMarker(t *testing.T, file string) {
 	}
 }
 
-func checkToolRun(t *testing.T, db *store.Store, status string) {
+func checkToolRun(t *testing.T, db *store.Store, status string, ledger bool) {
 	t.Helper()
 	id := RunID(firstJob, agentID)
 	run, err := db.Run(t.Context(), id)
@@ -209,9 +229,25 @@ func checkToolRun(t *testing.T, db *store.Store, status string) {
 		tool.Summary == nil || *tool.Summary != "" || tool.Output == nil || *tool.Output != "" {
 		t.Fatalf("unexpected tool history: %+v", tool)
 	}
-	var effects int
-	if err := db.DB.QueryRow("SELECT count(*) FROM effects WHERE run_id=?", id).Scan(&effects); err != nil || effects != 0 {
-		t.Fatalf("fixture unexpectedly reserved effects: %d (%v)", effects, err)
+	if ledger {
+		checkEffectLedger(t, db, id, "returned")
+	} else {
+		var effects int
+		if err := db.DB.QueryRow("SELECT count(*) FROM effects WHERE run_id=?", id).Scan(&effects); err != nil || effects != 0 {
+			t.Fatalf("fixture unexpectedly reserved effects: %d (%v)", effects, err)
+		}
+	}
+}
+
+func checkEffectLedger(t *testing.T, db *store.Store, id, status string) {
+	t.Helper()
+	var count int
+	var call, name, digest, got string
+	err := db.DB.QueryRow(`SELECT (SELECT count(*) FROM effects),call_id,name,digest,status FROM effects WHERE run_id=?`, id).
+		Scan(&count, &call, &name, &digest, &got)
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte("{}")))
+	if err != nil || count != 1 || call != "call-0" || name != "side_effect" || digest != want || got != status {
+		t.Fatalf("ledger: count=%d call=%q name=%q hash=%q status=%q; want one %s (%v)", count, call, name, digest, got, status, err)
 	}
 }
 

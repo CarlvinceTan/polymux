@@ -324,6 +324,15 @@ impl Store {
         Ok(())
     }
 
+    /// Go's startup registration clears saved presence without publishing an event.
+    pub fn reset_presence(&self, agent: &str) -> rusqlite::Result<()> {
+        self.0.execute(
+            "UPDATE agents SET data=json_set(data,'$.active',json('false')) WHERE id=?",
+            [agent],
+        )?;
+        Ok(())
+    }
+
     /// Finalizes a direct text run without a task checkpoint.
     pub fn finalize_direct_text(
         &mut self,

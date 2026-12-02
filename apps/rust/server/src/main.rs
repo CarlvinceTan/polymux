@@ -50,6 +50,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         _ => return Err("expected --octet or --octet-http WORKER PROVIDER MODEL".into()),
     };
     let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
+    if runtime.is_some() {
+        store.reset_presence(&thread)?;
+    }
     store.recover()?;
     let state = Arc::new(Mutex::new(store));
     let listener = TcpListener::bind("127.0.0.1:0").await?;

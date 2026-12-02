@@ -2,6 +2,7 @@
 
 mod attachments;
 mod clock;
+mod effects;
 mod files;
 mod history;
 mod inbox;

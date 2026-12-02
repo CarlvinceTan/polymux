@@ -287,12 +287,16 @@ the Go Octet fixture, which does not inject pending input into an active turn.
 The tool differential opts in to one `side_effect` call with empty arguments.
 Its only action is to create a fixed marker in the disposable fixture directory.
 It compares the tool chip and history, both provider requests, streamed reply,
-and saved transcript result. The Go adapter bypasses effect reservations, so
-this does not establish production effect-ledger or tool authorization parity.
+and saved transcript result.
 The unsaved-result crash differential withholds `tool_result` at the worker
 pipe after the host has written the marker and committed `tool.done`. After
 SIGKILL and restart, Octet records an indeterminate result, asks the provider
 once without re-running the tool, and both hosts finish the resumed job.
+The separate effect-ledger differential enables Go's reservation hook for
+that same fixed tool. A normal return records `returned`. A SIGKILL after
+the marker write but before the tool returns leaves a `started` receipt;
+restart marks it `unknown` and interrupts the run without replaying it.
+This does not establish production tool authorization or exactly-once behavior.
 
 This does not verify general tool dispatch, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -304,7 +308,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders
