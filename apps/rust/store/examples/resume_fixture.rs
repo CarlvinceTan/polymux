@@ -10,12 +10,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.recover_replies()
         } else if mode == "recover-tasks" {
             store.recover_tasks().map_err(JournalError::from)
+        } else if mode == "recover-active-runs" {
+            store.recover_active_runs()
         } else {
             return Err("unknown resume fixture mode".into());
         };
         match result {
             Ok(()) => println!("recovered"),
             Err(JournalError::Decode(_)) => println!("decode"),
+            Err(JournalError::RecoveryCoordination) => println!("coordination"),
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
                 if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {

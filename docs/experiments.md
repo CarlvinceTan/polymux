@@ -193,7 +193,12 @@ fixture, including a resumable reply, a failed event write, and a retry.
 The task recovery probe checks that running tasks lose their deadline and
 move to `needs_review`, and that started effects become `unknown`. It checks
 both write-failure boundaries, retry, and unchanged job, run, and event rows.
-Neither probe applies run recovery or recovers a server end to end.
+The active-run probe compares resume and requeue, interrupted tool and run
+events, marked routine failures, and waiting-peer runs with a finished reply.
+It checks which writes survive a failed requeue or terminal event. Rust
+refuses terminal recovery that would require child, peer, or steer
+coordination. Leftover job finishing, peer reconciliation, and end-to-end
+startup recovery are not ported by this probe.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
@@ -219,7 +224,7 @@ POLYMUX_RUST_DB_PRIVATE_RUN="$PWD/apps/rust/store/target/debug/examples/private_
 POLYMUX_RUST_DB_INBOX="$PWD/apps/rust/store/target/debug/examples/inbox_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustInboxParity$'
 POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery)Parity$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(ResumeReadiness|ReplyRecovery|TaskRecovery|ActiveRunRecovery)Parity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

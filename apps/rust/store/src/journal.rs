@@ -200,6 +200,8 @@ pub enum JournalError {
     Encode,
     Cancelled,
     InvalidRun,
+    RecoveryCoordination,
+    ReopenRun,
     Conflict(String),
 }
 
@@ -217,6 +219,10 @@ impl std::fmt::Display for JournalError {
             Self::Encode => f.write_str("encode journal record"),
             Self::Cancelled => f.write_str("context canceled"),
             Self::InvalidRun => f.write_str("message id already used for different content"),
+            Self::RecoveryCoordination => {
+                f.write_str("run recovery requires unported coordination")
+            }
+            Self::ReopenRun => f.write_str("cannot reopen a terminal run"),
             Self::Conflict(id) => write!(f, "message {id} belongs to another chat"),
         }
     }
@@ -245,7 +251,7 @@ impl Store {
     }
 }
 
-fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
+pub(crate) fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
     polymux_settings::to_json(value).ok_or(JournalError::Encode)
 }
 
@@ -262,21 +268,14 @@ pub(crate) fn append(
                 row.get::<_, String>(0)
             })
             .optional()?;
-        if matches!(
-            status.as_deref(),
-            Some("completed" | "failed" | "cancelled" | "interrupted")
-        ) {
+        if status.as_deref().is_some_and(crate::runs::terminal) {
             return Err(JournalError::Cancelled);
         }
     }
     if event.created_at.is_empty() {
         event.created_at = clock::utc(tx)?;
     }
-    event.seq = tx.query_row(
-        "UPDATE threads SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq",
-        [&event.conversation_id],
-        |row| row.get(0),
-    )?;
+    event.seq = next_seq(tx, &event.conversation_id)?;
     let has_message = message.is_some();
     if let Some(mut message) = message {
         message.seq = tx
@@ -313,6 +312,14 @@ pub(crate) fn append(
         save_notice(tx, &event.kind, message)?;
     }
     Ok(event)
+}
+
+pub(crate) fn next_seq(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "UPDATE threads SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq",
+        [thread],
+        |row| row.get(0),
+    )
 }
 
 #[derive(Serialize)]

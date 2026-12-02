@@ -1,8 +1,171 @@
-use crate::{ChatError, JournalError, Message, MessageEvent, Run, Store, journal, sqlite};
+use crate::{
+    ChatError, JournalError, Message, MessageEvent, Run, Store, ToolActivity, clock, journal, runs,
+    sqlite,
+};
 use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Recovers active run rows. Finishing leftover jobs and peer reconciliation are separate.
+    pub fn recover_active_runs(&mut self) -> Result<(), JournalError> {
+        let active: Vec<Run> = recovery_rows(
+            &self.0,
+            "SELECT data FROM runs WHERE status IN('running','resuming','waiting_input','waiting_peer')",
+        )?;
+        for mut run in active {
+            let status: String =
+                self.0
+                    .query_row("SELECT status FROM runs WHERE id=?", [&run.id], |row| {
+                        row.get(0)
+                    })?;
+            if runs::terminal(&status) {
+                continue;
+            }
+            let routine_failed: bool = run.trigger == "routine" && self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)
+                 OR EXISTS(SELECT 1 FROM proactivity,json_each(recent_notices) WHERE agent_id=?2 AND value=?3)",
+                [&format!("routine-failed:{}", run.id), &run.agent_id, &format!("routine:{}", run.id)],
+                |row| row.get(0),
+            )?;
+            if !routine_failed {
+                if run.status == "waiting_peer"
+                    && let Some(message_id) = &run.message_id
+                {
+                    let done: bool = self.0.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND status='done')",
+                        [message_id],
+                        |row| row.get(0),
+                    )?;
+                    if done {
+                        continue;
+                    }
+                }
+                if run.status == "running" && self.resume_ready(&run) {
+                    run.status = "resuming".to_owned();
+                    run.activity.clear();
+                    run.summary = "Resuming from the saved tool result".to_owned();
+                    run.attempt = run.attempt.wrapping_add(1);
+                    run.error = None;
+                    run.finished_at = None;
+                    self.recovery_event(&mut run, "run.update")?;
+                    self.0
+                        .execute("UPDATE jobs SET state='queued' WHERE id=?", [&run.job_id])?;
+                    continue;
+                }
+            }
+            if routine_failed {
+                run.error.get_or_insert_with(|| {
+                    recovery_error("provider", "The agent could not complete this reply.")
+                });
+                self.end_recovered_run(&mut run, "failed", "Routine failed")?;
+            } else {
+                let message = if run.attempt > 1 {
+                    "The server restarted again during resume. Review before retrying."
+                } else {
+                    "The server restarted. Tool effects may be incomplete; review before retrying."
+                };
+                run.error = Some(recovery_error("interrupted", message));
+                if run.tools.is_empty()
+                    && let Some(id) = &run.tool_id
+                {
+                    run.tools.push(ToolActivity {
+                        id: id.clone(),
+                        run_id: run.id.clone(),
+                        name: "tool".to_owned(),
+                        status: "running".to_owned(),
+                        ..Default::default()
+                    });
+                }
+                self.end_recovered_run(&mut run, "interrupted", "Execution interrupted")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn end_recovered_run(
+        &mut self,
+        run: &mut Run,
+        status: &str,
+        summary: &str,
+    ) -> Result<(), JournalError> {
+        check_coordination(&self.0, run)?;
+        run.status = status.to_owned();
+        run.activity.clear();
+        run.summary = summary.to_owned();
+        run.finished_at = Some(clock::utc(&self.0)?);
+        for tool in &mut run.tools {
+            if tool.status == "running" {
+                tool.status = status.to_owned();
+                let tx = self.0.transaction()?;
+                let created_at = clock::utc(&tx)?;
+                let seq = journal::next_seq(&tx, &run.conversation_id)?;
+                insert_recovery_event(
+                    &tx,
+                    &RecoveryEvent {
+                        seq,
+                        conversation_id: &run.conversation_id,
+                        kind: "tool.done",
+                        agent_id: &run.agent_id,
+                        created_at,
+                        run_id: &run.id,
+                        run: None,
+                        tool: Some(tool),
+                    },
+                )?;
+                tx.commit()?;
+            }
+        }
+        run.tool_id = None;
+        self.recovery_event(run, "run.done")
+    }
+
+    fn recovery_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
+        let tx = self.0.transaction()?;
+        let data: String = tx.query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
+            row.get(0)
+        })?;
+        let previous: Run = serde_json::from_str::<Option<Run>>(&data)
+            .map_err(JournalError::Decode)?
+            .unwrap_or_default();
+        if previous.agent_id != run.agent_id || previous.conversation_id != run.conversation_id {
+            return Err(JournalError::InvalidRun);
+        }
+        if runs::terminal(&previous.status) {
+            return if previous.status == run.status {
+                Ok(())
+            } else {
+                Err(JournalError::ReopenRun)
+            };
+        }
+        let created_at = clock::utc(&tx)?;
+        let event = RecoveryEvent {
+            seq: journal::next_seq(&tx, &run.conversation_id)?,
+            conversation_id: &run.conversation_id,
+            kind,
+            agent_id: &run.agent_id,
+            created_at,
+            run_id: &run.id,
+            run: None,
+            tool: None,
+        };
+        run.seq = event.seq;
+        run.updated_at.clone_from(&event.created_at);
+        runs::put_run(&tx, run, &journal::encoded(run)?)?;
+        insert_recovery_event(
+            &tx,
+            &RecoveryEvent {
+                run: Some(run),
+                ..event
+            },
+        )?;
+        if runs::terminal(&run.status) {
+            check_coordination(&tx, run)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Parks interrupted tasks for review and records uncertain tool outcomes.
     pub fn recover_tasks(&self) -> rusqlite::Result<()> {
         // Go commits the task update before attempting the effects update.
@@ -120,6 +283,57 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(live == 0)
+    }
+}
+
+fn check_coordination(db: &Connection, run: &Run) -> Result<(), JournalError> {
+    let coordinated: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM runs WHERE json_extract(data,'$.parentRunID')=?1)
+         OR EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.parentRunID')=?1 AND json_extract(data,'$.status')='queued')
+         OR EXISTS(SELECT 1 FROM jobs WHERE state='steer' AND json_extract(input,'$.parentRunID')=?1)",
+        [&run.id], |row| row.get(0),
+    )?;
+    if coordinated || (run.trigger == "child" && run.parent_run_id.is_some()) {
+        return Err(JournalError::RecoveryCoordination);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryEvent<'a> {
+    seq: i64,
+    #[serde(rename = "conversationID")]
+    conversation_id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(rename = "agentID")]
+    agent_id: &'a str,
+    created_at: String,
+    #[serde(rename = "runID")]
+    run_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<&'a Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'a ToolActivity>,
+}
+
+fn insert_recovery_event(
+    tx: &rusqlite::Transaction<'_>,
+    event: &RecoveryEvent<'_>,
+) -> Result<(), JournalError> {
+    tx.execute(
+        "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
+        rusqlite::params![event.conversation_id, event.seq, journal::encoded(event)?],
+    )?;
+    Ok(())
+}
+
+fn recovery_error(code: &str, message: &str) -> ChatError {
+    ChatError {
+        code: code.to_owned(),
+        message: message.to_owned(),
+        ..Default::default()
     }
 }
 

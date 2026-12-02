@@ -368,6 +368,36 @@ func (s *Store) Withdraw(ctx context.Context, thread string) error {
 }
 
 func (s *Store) recoverRuns(ctx context.Context) error {
+	if err := s.recoverActiveRuns(ctx); err != nil {
+		return err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM jobs WHERE state='running'`)
+	if err != nil {
+		return err
+	}
+	var jobs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if err := s.Finish(ctx, job); err != nil {
+			return err
+		}
+	}
+	return s.reconcilePeers(ctx)
+}
+
+func (s *Store) recoverActiveRuns(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT data FROM runs WHERE status IN('running','resuming','waiting_input','waiting_peer')`)
 	if err != nil {
 		return err
@@ -451,30 +481,7 @@ func (s *Store) recoverRuns(ctx context.Context) error {
 			return err
 		}
 	}
-	rows, err = s.DB.QueryContext(ctx, `SELECT id FROM jobs WHERE state='running'`)
-	if err != nil {
-		return err
-	}
-	var jobs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		jobs = append(jobs, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, job := range jobs {
-		if err := s.Finish(ctx, job); err != nil {
-			return err
-		}
-	}
-	return s.reconcilePeers(ctx)
+	return nil
 }
 
 func (s *Store) Deliver(ctx context.Context, delivery contract.PeerDelivery, work Work, wake bool) (contract.PeerDelivery, error) {
