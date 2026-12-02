@@ -7,6 +7,8 @@ mod host;
 #[cfg(unix)]
 mod maintenance;
 mod media;
+#[cfg(unix)]
+mod model;
 mod octet;
 mod read;
 #[cfg(unix)]

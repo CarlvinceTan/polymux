@@ -304,13 +304,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
-        let runtime = Runtime::for_serve(
-            &db,
-            worker,
-            env::var_os("POLYMUX_MODEL_URL").ok_or("expected POLYMUX_MODEL_URL")?,
-            env::var_os("POLYMUX_MODEL").ok_or("expected POLYMUX_MODEL")?,
-            env::var("POLYMUX_MODEL_KEY")?,
-        )?;
+        let runtime = Runtime::for_serve(&db, worker, crate::model::Model::load(&data)?)?;
         runtime.check_session(&store, &agent)?;
         store.reset_presence(&agent)?;
         store.recover()?;

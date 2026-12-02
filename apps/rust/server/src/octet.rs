@@ -9,6 +9,7 @@ use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, U
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
+    collections::HashMap,
     error::Error,
     ffi::OsString,
     fs,
@@ -30,6 +31,9 @@ pub(crate) struct Runtime {
     provider: hyper::Uri,
     model: String,
     api_key: zeroize::Zeroizing<String>,
+    headers: HashMap<String, String>,
+    session_header: String,
+    context_window: u64,
     request: RequestProfile,
     approval: Option<GateClient>,
     sessions: PathBuf,
@@ -156,6 +160,9 @@ impl Runtime {
             provider,
             model,
             api_key: zeroize::Zeroizing::new("test-key".into()),
+            headers: HashMap::new(),
+            session_header: String::new(),
+            context_window: 131072,
             request,
             approval,
             sessions: fs::canonicalize(db)?
@@ -167,18 +174,23 @@ impl Runtime {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn for_serve(
         db: &Path,
         worker: OsString,
-        provider: OsString,
-        model: OsString,
-        key: String,
+        config: crate::model::Model,
     ) -> Result<Self> {
-        if model.is_empty() || key.is_empty() {
-            return Err("serve Octet requires POLYMUX_MODEL and POLYMUX_MODEL_KEY".into());
+        let key = config.key()?;
+        let mut runtime = Self::new(
+            db,
+            [worker, config.url.into(), config.model.into()].into_iter(),
+        )?;
+        runtime.api_key = key;
+        runtime.headers = config.headers;
+        runtime.session_header = config.session_header;
+        if config.context_window > 0 {
+            runtime.context_window = config.context_window;
         }
-        let mut runtime = Self::new(db, [worker, provider, model].into_iter())?;
-        runtime.api_key = zeroize::Zeroizing::new(key);
         runtime.foreground = true;
         Ok(runtime)
     }
@@ -487,12 +499,25 @@ impl Runtime {
         if session_commit && hello.data["features"]["session_commit"] != true {
             return Err(SESSION_COMMIT_UNSUPPORTED.into());
         }
+        let mut headers = self.headers.clone();
+        if !self.session_header.is_empty() {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case(&self.session_header));
+            let hash = ring::digest::digest(&ring::digest::SHA256, session.as_bytes());
+            let hex: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            headers.insert(self.session_header.clone(), format!("polymux-{hex}"));
+        }
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
-            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":self.api_key.as_str(),
+            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":self.context_window,"api_key":self.api_key.as_str(),
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
         });
+        if !headers.is_empty() {
+            if hello.data["features"]["provider_headers"] != true {
+                return Err("Octet worker does not support provider headers".into());
+            }
+            request["headers"] = json!(headers);
+        }
         if self.request.fixture_steering {
             request["steer_before_request"] = json!(true);
         }

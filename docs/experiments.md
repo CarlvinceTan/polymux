@@ -501,6 +501,18 @@ original credential and ticket. Rust keeps the sidecar identity in the
 Go-compatible `tunnel/secret`. The test does not distinguish relayed from
 direct Iroh QUIC transport or verify release installation.
 
+`TestRustServeProviderConfig` runs both real binaries with identical
+`model.json` files and a controlled loopback OpenAI-compatible provider.
+The provider verifies the model, private key-file bearer, custom header, and
+stable per-conversation header. The owner sees 23 input and 7 output tokens
+on completion, and replay preserves the same events. Rust sends text while
+the provider holds completion; the current Go/PiG build did not send a text
+delta in the two-second hold window. Both fail an HTTP 400 once without
+retrying and show the same public error message. Go includes the provider's
+diagnostic in the error detail; Rust reports `Octet worker failed`.
+This does not verify live HTTPS, registry-backed accounts or model selection,
+context compaction, or usage across multiple provider steps.
+
 ```sh
 scratch="$(mktemp -d)"
 go build -tags sqlite_fts5 -o "$scratch/polymux" ./apps/server/cmd/polymux
@@ -509,7 +521,7 @@ POLYMUX_GO_SERVER="$scratch/polymux" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
-    -run '^Test(RustServe(Lifecycle|Listeners|Turn|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
+    -run '^Test(RustServe(Lifecycle|Listeners|Turn|ProviderConfig|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
 ```
 
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command

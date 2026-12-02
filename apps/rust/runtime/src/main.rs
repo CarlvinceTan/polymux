@@ -64,6 +64,8 @@ struct Turn {
     steer_before_request: bool,
     #[serde(default = "fixture_key")]
     api_key: String,
+    #[serde(default)]
+    headers: std::collections::HashMap<String, String>,
 }
 
 fn fixture_key() -> String {
@@ -272,7 +274,7 @@ impl Turn {
             } else {
                 &self.api_key
             }),
-            default_headers: Default::default(),
+            default_headers: (&self.headers).try_into()?,
             transport: EndpointTransport::Http,
             runtime: RequestRuntime {
                 openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
@@ -461,7 +463,10 @@ async fn run_turn(
                         _ => None,
                     })
                     .collect();
-                events.emit("model_step", json!({"run_usage": usage}))?;
+                events.emit(
+                    "model_step",
+                    json!({"run_usage": {"input": usage.input_tokens, "output": usage.output_tokens}}),
+                )?;
             }
             AgentEvent::ToolFinished { id, result, .. }
                 if turn.steer_before_request
@@ -544,6 +549,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
+                "provider_headers": true,
                 "session_commit": true, "stop_on_host_eof": true
             }}
         }))?;
