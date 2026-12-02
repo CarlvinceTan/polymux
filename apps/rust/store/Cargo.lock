@@ -154,6 +154,7 @@ dependencies = [
 name = "polymux-store"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "polymux-search",
  "polymux-settings",
  "ring",
@@ -161,6 +162,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite-vec",
+ "windows-sys",
  "zeroize",
  "zmij",
 ]

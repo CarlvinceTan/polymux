@@ -6,12 +6,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = args.next().ok_or("expected database")?;
     let keys = args.next().ok_or("expected credential directory")?;
     let mode = args.next().ok_or("expected mode")?;
-    let store = Store::open_existing(Path::new(&file))?;
+    let mut store = Store::open(Path::new(&file))?;
     let mut vault = CredentialStore::open(&store, Path::new(&keys))?;
     if mode == "write" {
-        vault.save("a", rust_credential())?;
+        vault.save(&store, "a", rust_credential())?;
     } else if mode == "swap" {
-        let go = vault.get("a", "go-key")?;
+        let go = vault.get(&store, "a", "go-key")?;
         check(go.value == "go-fixture-value<&>", "Go value")?;
         check(
             go.allows("https://git.example") && !go.allows("https://other.example"),
@@ -23,47 +23,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("a", "tampered"),
         ] {
             check(
-                matches!(vault.get(owner, name), Err(CredentialError::Decrypt)),
+                matches!(
+                    vault.get(&store, owner, name),
+                    Err(CredentialError::Decrypt)
+                ),
                 "authentication failure",
             )?;
         }
         check(
             matches!(
-                vault.get("a", "truncated"),
+                vault.get(&store, "a", "truncated"),
                 Err(CredentialError::InvalidSealed)
             ),
             "invalid ciphertext",
         )?;
         check(
             matches!(
-                vault.get("a", "bad-json"),
+                vault.get(&store, "a", "bad-json"),
                 Err(CredentialError::InvalidSealed)
             ),
             "authenticated invalid JSON",
         )?;
         check(
             matches!(
-                vault.get("a", "wrong-identity"),
+                vault.get(&store, "a", "wrong-identity"),
                 Err(CredentialError::Identity)
             ),
             "wrong identity",
         )?;
         check(
-            matches!(vault.get("other", "go-key"), Err(CredentialError::Missing)),
+            matches!(
+                vault.get(&store, "other", "go-key"),
+                Err(CredentialError::Missing)
+            ),
             "isolated owner",
         )?;
         check(
             vault
-                .list("a")
+                .list(&store, "a")
                 .iter()
                 .all(|item| item.value.is_empty() && item.name != "expired"),
             "redacted list omits expired values",
         )?;
         check(
-            matches!(vault.get("a", "expired"), Err(CredentialError::Missing)),
+            matches!(
+                vault.get(&store, "a", "expired"),
+                Err(CredentialError::Missing)
+            ),
             "expired read",
         )?;
         vault.save(
+            &store,
             "a",
             Credential {
                 name: "toggle".to_owned(),
@@ -73,15 +83,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )?;
         check(
-            vault.get("a", "toggle")?.value == "memory-fixture",
+            vault.get(&store, "a", "toggle")?.value == "memory-fixture",
             "ephemeral replacement",
         )?;
         let mut reopened = CredentialStore::open(&store, Path::new(&keys))?;
         check(
-            matches!(reopened.get("a", "toggle"), Err(CredentialError::Missing)),
+            matches!(
+                reopened.get(&store, "a", "toggle"),
+                Err(CredentialError::Missing)
+            ),
             "removed old persistent row",
         )?;
         vault.save(
+            &store,
             "a",
             Credential {
                 name: "toggle".to_owned(),
@@ -90,10 +104,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )?;
         check(
-            vault.get("a", "toggle")?.value == "persisted-fixture",
+            vault.get(&store, "a", "toggle")?.value == "persisted-fixture",
             "persistent replacement",
         )?;
         vault.save(
+            &store,
             "a",
             Credential {
                 name: "volatile".to_owned(),
@@ -102,7 +117,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Default::default()
             },
         )?;
+        store.repair_cards()?;
+        check(
+            vault.get(&store, "a", "volatile")?.value == "memory-fixture",
+            "ephemeral state survives an unrelated store transaction",
+        )?;
         vault.save(
+            &store,
             "drop-owner",
             Credential {
                 name: "memory".to_owned(),
@@ -111,25 +132,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Default::default()
             },
         )?;
-        vault.delete("drop-owner", "")?;
-        check(vault.all("drop-owner").is_empty(), "owner delete")?;
-        vault.save("a", rust_credential())?;
-        let ssh = vault.values("a", "ssh");
+        vault.delete(&store, "drop-owner", "")?;
+        check(vault.all(&store, "drop-owner").is_empty(), "owner delete")?;
+        vault.save(&store, "a", rust_credential())?;
+        let ssh = vault.values(&store, "a", "ssh");
         check(
             ssh.len() == 1 && ssh[0].is_ssh() && ssh[0].value == "rust-fixture-value",
             "SSH selection",
         )?;
     } else if mode == "read-go" {
         check(
-            vault.get("a", "go-key")?.value == "go-fixture-value<&>",
+            vault.get(&store, "a", "go-key")?.value == "go-fixture-value<&>",
             "read Go writer",
         )?;
     } else if mode == "wrong-key" {
         check(
-            matches!(vault.get("a", "go-key"), Err(CredentialError::Decrypt)),
+            matches!(
+                vault.get(&store, "a", "go-key"),
+                Err(CredentialError::Decrypt)
+            ),
             "wrong key authenticated a row",
         )?;
-        check(vault.list("a").is_empty(), "wrong key listed a credential")?;
+        check(
+            vault.list(&store, "a").is_empty(),
+            "wrong key listed a credential",
+        )?;
     } else if mode != "open" {
         return Err("unknown fixture mode".into());
     }

@@ -121,15 +121,14 @@ impl std::fmt::Display for CredentialError {
 
 impl std::error::Error for CredentialError {}
 
-/// A sealed credential namespace over the server's SQLite connection.
-pub struct CredentialStore<'db> {
-    db: &'db rusqlite::Connection,
+/// The server's sealing key and ephemeral credentials, independent of a connection borrow.
+pub struct CredentialStore {
     key: aead::LessSafeKey,
     memory: HashMap<String, HashMap<String, Credential>>,
 }
 
-impl<'db> CredentialStore<'db> {
-    pub fn open(store: &'db Store, dir: &Path) -> Result<Self, CredentialError> {
+impl CredentialStore {
+    pub fn open(store: &Store, dir: &Path) -> Result<Self, CredentialError> {
         let db = &store.0;
         db.execute(
             "CREATE TABLE IF NOT EXISTS credentials (owner TEXT NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(owner,name))",
@@ -163,7 +162,10 @@ impl<'db> CredentialStore<'db> {
                     use std::os::unix::fs::OpenOptionsExt;
                     options.mode(0o600);
                 }
-                options.open(&key_path)?.write_all(&key)?;
+                let mut file = options.open(&key_path)?;
+                let write = file.write_all(&key);
+                let close = close_key(file);
+                write.and(close)?;
                 key
             }
             Err(error) => return Err(error.into()),
@@ -176,7 +178,6 @@ impl<'db> CredentialStore<'db> {
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map_err(|_| CredentialError::InvalidKey)?;
         Ok(Self {
-            db,
             key: aead::LessSafeKey::new(key),
             memory: HashMap::new(),
         })
@@ -233,7 +234,12 @@ impl<'db> CredentialStore<'db> {
         Ok(credential)
     }
 
-    pub fn save(&mut self, owner: &str, credential: Credential) -> Result<(), CredentialError> {
+    pub fn save(
+        &mut self,
+        store: &Store,
+        owner: &str,
+        credential: Credential,
+    ) -> Result<(), CredentialError> {
         if credential.ephemeral {
             if !credential.valid(owner) {
                 return Err(CredentialError::Invalid);
@@ -244,14 +250,14 @@ impl<'db> CredentialStore<'db> {
                 .or_default()
                 .insert(name.clone(), credential);
             // Match Go's memory replacement even when removing its disk row fails.
-            let _ = self.db.execute(
+            let _ = store.0.execute(
                 "DELETE FROM credentials WHERE owner=? AND name=?",
                 params![owner, name],
             );
             return Ok(());
         }
         let data = self.seal(owner, &credential)?;
-        self.db.execute(
+        store.0.execute(
             "INSERT INTO credentials(owner,name,data) VALUES(?,?,?) ON CONFLICT(owner,name) DO UPDATE SET data=excluded.data",
             params![owner, credential.name, data],
         )?;
@@ -261,7 +267,12 @@ impl<'db> CredentialStore<'db> {
         Ok(())
     }
 
-    pub fn get(&mut self, owner: &str, name: &str) -> Result<Credential, CredentialError> {
+    pub fn get(
+        &mut self,
+        store: &Store,
+        owner: &str,
+        name: &str,
+    ) -> Result<Credential, CredentialError> {
         if let Some(items) = self.memory.get_mut(owner)
             && let Some(credential) = items.get(name)
         {
@@ -270,8 +281,8 @@ impl<'db> CredentialStore<'db> {
             }
             items.remove(name);
         }
-        let data: Vec<u8> = self
-            .db
+        let data: Vec<u8> = store
+            .0
             .query_row(
                 "SELECT data FROM credentials WHERE owner=? AND name=?",
                 params![owner, name],
@@ -281,22 +292,28 @@ impl<'db> CredentialStore<'db> {
             .ok_or(CredentialError::Missing)?;
         let credential = self.open_row(owner, name, &data)?;
         if credential.expired(clock::millis()) {
-            let _ = self.delete(owner, name);
+            let _ = self.delete(store, owner, name);
             return Err(CredentialError::Missing);
         }
         Ok(credential)
     }
 
-    pub fn delete(&mut self, owner: &str, name: &str) -> Result<(), CredentialError> {
+    pub fn delete(
+        &mut self,
+        store: &Store,
+        owner: &str,
+        name: &str,
+    ) -> Result<(), CredentialError> {
         if name.is_empty() {
             self.memory.remove(owner);
-            self.db
+            store
+                .0
                 .execute("DELETE FROM credentials WHERE owner=?", [owner])?;
         } else {
             if let Some(items) = self.memory.get_mut(owner) {
                 items.remove(name);
             }
-            self.db.execute(
+            store.0.execute(
                 "DELETE FROM credentials WHERE owner=? AND name=?",
                 params![owner, name],
             )?;
@@ -304,26 +321,26 @@ impl<'db> CredentialStore<'db> {
         Ok(())
     }
 
-    pub fn list(&self, owner: &str) -> Vec<Credential> {
-        self.list_values(owner, false)
+    pub fn list(&self, store: &Store, owner: &str) -> Vec<Credential> {
+        self.list_values(store, owner, false)
     }
 
-    pub fn all(&self, owner: &str) -> Vec<Credential> {
-        self.list_values(owner, true)
+    pub fn all(&self, store: &Store, owner: &str) -> Vec<Credential> {
+        self.list_values(store, owner, true)
     }
 
-    pub fn values(&self, owner: &str, kind: &str) -> Vec<Credential> {
-        self.all(owner)
+    pub fn values(&self, store: &Store, owner: &str, kind: &str) -> Vec<Credential> {
+        self.all(store, owner)
             .into_iter()
             .filter(|credential| credential.kind == kind)
             .collect()
     }
 
-    fn list_values(&self, owner: &str, values: bool) -> Vec<Credential> {
+    fn list_values(&self, store: &Store, owner: &str, values: bool) -> Vec<Credential> {
         let now = clock::millis();
         let mut items = Vec::new();
-        if let Ok(mut query) = self
-            .db
+        if let Ok(mut query) = store
+            .0
             .prepare("SELECT name,data FROM credentials WHERE owner=? ORDER BY name")
             && let Ok(rows) = query.query_map([owner], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
@@ -352,6 +369,34 @@ impl<'db> CredentialStore<'db> {
         }
         items
     }
+}
+
+#[cfg(unix)]
+fn close_key(file: fs::File) -> std::io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    // Transfer ownership so Rust does not close the descriptor a second time.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn close_key(file: fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    // The transferred handle is owned by this call, not by File's destructor.
+    if unsafe { CloseHandle(file.into_raw_handle() as _) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn close_key(file: fs::File) -> std::io::Result<()> {
+    file.sync_all()
 }
 
 fn aad(owner: &str, name: &str) -> Vec<u8> {

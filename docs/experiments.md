@@ -203,7 +203,9 @@ POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture"
 Rust and Go authenticate each other's SQLite credential rows with the same
 32-byte key and owner/name binding. Disposable fixtures check key creation
 and reuse, exact decrypted JSON, expiry, redacted lists, ephemeral replacement,
-and rejection of corrupt data and missing or wrong keys. The port preserves
+and rejection of corrupt data and missing or wrong keys. The credential state
+survives unrelated SQLite transactions without reserving a connection borrow.
+The port preserves
 Go's current behavior when deleting the old disk row during an ephemeral
 replacement fails: the old row can survive a restart. This is the database
 credential store, not macOS Keychain or live OAuth.
