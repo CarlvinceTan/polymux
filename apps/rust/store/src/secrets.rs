@@ -8,28 +8,39 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
+    sync::Arc,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Credential {
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "null_default"
+    )]
     pub kind: String,
+    #[serde(deserialize_with = "null_default")]
     pub origin: String,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "null_default"
     )]
     pub origins: Vec<String>,
+    #[serde(deserialize_with = "null_default")]
     pub header: String,
+    #[serde(deserialize_with = "null_default")]
     pub scheme: String,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "null_default")]
     pub expires_at: i64,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "null_default")]
     pub ephemeral: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "null_default"
+    )]
     pub value: String,
 }
 
@@ -86,6 +97,8 @@ pub enum CredentialError {
     Identity,
     Crypto,
     Decrypt,
+    WrongStore,
+    Import(Vec<CredentialError>),
     Io(std::io::Error),
     Database(rusqlite::Error),
 }
@@ -113,6 +126,16 @@ impl std::fmt::Display for CredentialError {
             Self::Identity => f.write_str("credential identity mismatch"),
             Self::Crypto => f.write_str("cannot seal credential"),
             Self::Decrypt => f.write_str("cannot decrypt credential"),
+            Self::WrongStore => f.write_str("credential store belongs to another database"),
+            Self::Import(errors) => {
+                for (i, error) in errors.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(f)?;
+                    }
+                    error.fmt(f)?;
+                }
+                Ok(())
+            }
             Self::Io(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
         }
@@ -123,9 +146,13 @@ impl std::error::Error for CredentialError {}
 
 /// The server's sealing key and ephemeral credentials, independent of a connection borrow.
 pub struct CredentialStore {
+    database: Arc<()>,
     key: aead::LessSafeKey,
     memory: HashMap<String, HashMap<String, Credential>>,
 }
+
+/// Decrypted durable credentials awaiting re-sealing in a destination store.
+pub struct CredentialImports(Vec<(String, Credential)>);
 
 impl CredentialStore {
     pub fn open(store: &Store, dir: &Path) -> Result<Self, CredentialError> {
@@ -178,9 +205,60 @@ impl CredentialStore {
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map_err(|_| CredentialError::InvalidKey)?;
         Ok(Self {
+            database: Arc::clone(&store.1),
             key: aead::LessSafeKey::new(key),
             memory: HashMap::new(),
         })
+    }
+
+    pub fn read_imports(store: &Store, dir: &Path) -> Result<CredentialImports, CredentialError> {
+        let source = Self::open(store, dir)?;
+        let owners = {
+            let mut query = store.0.prepare("SELECT DISTINCT owner FROM credentials")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut rows = Vec::new();
+        for owner in owners {
+            rows.extend(
+                source
+                    .all(store, &owner)
+                    .into_iter()
+                    .map(|record| (owner.clone(), record)),
+            );
+        }
+        Ok(CredentialImports(rows))
+    }
+
+    pub fn apply_imports(
+        &mut self,
+        store: &Store,
+        imports: CredentialImports,
+    ) -> Result<(), CredentialError> {
+        self.check(store)?;
+        let mut errors = Vec::new();
+        for (owner, credential) in imports.0 {
+            if self.get(store, &owner, &credential.name).is_ok() {
+                continue;
+            }
+            if let Err(error) = self.save(store, &owner, credential) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(CredentialError::Import(errors))
+        }
+    }
+
+    fn check(&self, store: &Store) -> Result<(), CredentialError> {
+        if Arc::ptr_eq(&self.database, &store.1) {
+            Ok(())
+        } else {
+            Err(CredentialError::WrongStore)
+        }
     }
 
     pub fn seal(&self, owner: &str, credential: &Credential) -> Result<Vec<u8>, CredentialError> {
@@ -240,6 +318,7 @@ impl CredentialStore {
         owner: &str,
         credential: Credential,
     ) -> Result<(), CredentialError> {
+        self.check(store)?;
         if credential.ephemeral {
             if !credential.valid(owner) {
                 return Err(CredentialError::Invalid);
@@ -273,6 +352,7 @@ impl CredentialStore {
         owner: &str,
         name: &str,
     ) -> Result<Credential, CredentialError> {
+        self.check(store)?;
         if let Some(items) = self.memory.get_mut(owner)
             && let Some(credential) = items.get(name)
         {
@@ -304,6 +384,7 @@ impl CredentialStore {
         owner: &str,
         name: &str,
     ) -> Result<(), CredentialError> {
+        self.check(store)?;
         if name.is_empty() {
             self.memory.remove(owner);
             store
@@ -337,6 +418,9 @@ impl CredentialStore {
     }
 
     fn list_values(&self, store: &Store, owner: &str, values: bool) -> Vec<Credential> {
+        if self.check(store).is_err() {
+            return Vec::new();
+        }
         let now = clock::millis();
         let mut items = Vec::new();
         if let Ok(mut query) = store

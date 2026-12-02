@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn history_materialization_rechecks_membership_after_ranking() {
-        let store = Store(rusqlite::Connection::open_in_memory().unwrap());
+        let store = Store::new(rusqlite::Connection::open_in_memory().unwrap());
         store
             .0
             .execute_batch(

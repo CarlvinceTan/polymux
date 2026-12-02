@@ -234,6 +234,8 @@ func mergeState(t *testing.T, file string, start, end time.Time) []string {
 		`SELECT json_group_array(json_array(name,thread_id)) FROM (SELECT * FROM plugin_chats ORDER BY name,thread_id)`,
 		`SELECT json_array((SELECT count(*) FROM plugins),(SELECT count(*) FROM notices),(SELECT count(*) FROM sessions),(SELECT count(*) FROM cleanups))`,
 		`SELECT count(*) FROM pragma_foreign_key_check`,
+		`SELECT json_group_array(json_array(message_id,thread_id,body))
+		 FROM (SELECT message_id,thread_id,body FROM messages_fts ORDER BY message_id,thread_id,body)`,
 	} {
 		var value string
 		if err := db.QueryRowContext(t.Context(), query).Scan(&value); err != nil {
@@ -242,7 +244,7 @@ func mergeState(t *testing.T, file string, start, end time.Time) []string {
 		result = append(result, value)
 	}
 	if result[3] != `[["Recovered",4.0,0],["Studio",3.0,0]]` || result[5] != `[["f1","/result/attachments/f1","{}"],["local","/result/attachments/local","{}"],["utf","/rés/attachments/utf","{}"]]` ||
-		result[13] != "[1,0,0,0]" || result[14] != "0" {
+		result[13] != "[1,0,0,0]" || result[14] != "0" || result[15] != `[["m1","b1","needle"]]` {
 		t.Fatalf("merge did not exercise expected state: %q", result)
 	}
 	return result

@@ -205,15 +205,22 @@ Rust and Go authenticate each other's SQLite credential rows with the same
 and reuse, exact decrypted JSON, expiry, redacted lists, ephemeral replacement,
 and rejection of corrupt data and missing or wrong keys. The credential state
 survives unrelated SQLite transactions without reserving a connection borrow.
-The port preserves
-Go's current behavior when deleting the old disk row during an ephemeral
-replacement fails: the old row can survive a restart. This is the database
-credential store, not macOS Keychain or live OAuth.
+If deleting the old disk row during an ephemeral replacement fails, the old
+row can survive a restart, as in Go. This is the database credential store,
+not macOS Keychain or live OAuth.
+
+The credential-import probe invokes Go's server preflight and apply on
+disposable stores and compares the corresponding Rust operations. Both
+re-seal source credentials with the destination key, preserve a live
+destination value, continue after an isolated write failure, and stop before
+writing when the source key is missing.
 
 ```sh
-cargo build --manifest-path apps/rust/store/Cargo.toml --locked --example credentials_fixture
+cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_CREDENTIALS="$PWD/apps/rust/store/target/debug/examples/credentials_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/secrets -run '^TestRustSealedCredentials$'
+POLYMUX_RUST_DB_CREDENTIAL_IMPORT="$PWD/apps/rust/store/target/debug/examples/import_credentials_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustCredentialImportParity$'
 ```
 
 ### Octet runtime

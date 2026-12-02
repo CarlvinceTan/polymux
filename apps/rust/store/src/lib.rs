@@ -18,18 +18,25 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
-pub use secrets::{Credential, CredentialError, CredentialStore, valid_credential_name};
+pub use secrets::{
+    Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
+};
 pub use transcripts::Cleanup;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-pub struct Store(Connection);
+pub struct Store(Connection, Arc<()>);
 
 impl Store {
+    fn new(connection: Connection) -> Self {
+        Self(connection, Arc::new(()))
+    }
+
     /// Opens the database, applies schema migrations, and repairs startup cards.
     pub fn open(file: &Path) -> Result<Self, Box<dyn Error>> {
         if let Some(parent) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -42,7 +49,7 @@ impl Store {
             }
             directory.create(parent)?;
         }
-        let mut store = Self(migrate::open_schema(file)?);
+        let mut store = Self::new(migrate::open_schema(file)?);
         store.repair_cards()?;
         Ok(store)
     }
@@ -52,14 +59,14 @@ impl Store {
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        Ok(Self(db))
+        Ok(Self::new(db))
     }
 
     pub fn open_read_only(file: &Path) -> rusqlite::Result<Self> {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self(db))
+        Ok(Self::new(db))
     }
 
     pub fn version(&self) -> rusqlite::Result<i64> {
