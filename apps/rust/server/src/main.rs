@@ -12,6 +12,8 @@ mod media;
 #[cfg(unix)]
 mod model;
 mod octet;
+#[cfg(unix)]
+mod pig;
 mod read;
 #[cfg(unix)]
 mod serve;

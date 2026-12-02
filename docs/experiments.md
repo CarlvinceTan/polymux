@@ -482,9 +482,20 @@ Rust CLI activates it. A separate run rolls back the still-sealed candidate
 through the production rollback helper, restoring the original signed Go
 bytes, history and owner. A packaged Go candidate provides both controls.
 Both binaries run directly from the installed path; Rust uses its
-own fixture plist and a fresh Octet chat. Existing PiG transcripts are not
-converted. This does not run the full installer or verify Developer ID
+own fixture plist. This does not run the full installer or verify Developer ID
 signing, notarization, or the release app's `host update`.
+
+With `serve --import-pig`, Rust stages one completed, linear PiG
+OpenAI-compatible direct text conversation from `durable.db`, opened
+read-only under the server lock.
+Octet reopens and checks the native transcript before Rust reports readiness.
+Rust leaves the Go pointer unchanged while sealed and swaps it before
+claiming work after activation. The packaged migration and preactivation
+rollback probes check the next provider request for both prior roles and
+text, once and in order. Imports reject incomplete, branched, compacted,
+tool-call, and attachment history. Historical PiG system entries do not
+override the Rust system prompt. Rolling back after activation is not
+supported.
 
 `TestRustReleaseDrain` replaces a packaged Rust incumbent with a different
 packaged Rust build on the same disposable job. Draining pauses new claims
@@ -565,6 +576,8 @@ at the release binary, and build two Go CLIs with different
 `-ldflags '-X main.buildSHA=...'` stamps. Set `POLYMUX_GO_RELEASE_PREVIOUS`
 to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
+Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG$'` for
+just the migration and preactivation rollback.
 For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`
 stamps and set `POLYMUX_RUST_RELEASE_PREVIOUS` and `POLYMUX_RUST_SERVER`
 to the two binaries. With the same worker and opt-in, run

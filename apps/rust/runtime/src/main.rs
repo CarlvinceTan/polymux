@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::{ensure, Context, Result};
 use octet_agent::{
     Agent, AgentConfig, AgentError, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy,
-    ExtensionHost, FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session,
-    Tool, ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
+    EntryValue, ExtensionHost, FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig,
+    Session, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
 };
 use octet_ai::{
     Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
@@ -343,6 +343,76 @@ fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
     Ok(Session::open_with_file(path, file)?)
 }
 
+fn import_pig(path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Message {
+        role: String,
+        parts: Vec<String>,
+        model: Option<String>,
+    }
+    ensure!(
+        path.parent() == Some(Path::new(""))
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+            && path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(valid_id),
+        "invalid PiG import filename"
+    );
+    let mut input = Vec::new();
+    io::stdin().take((512 << 10) + 1).read_to_end(&mut input)?;
+    ensure!(input.len() <= 512 << 10, "PiG import exceeds budget");
+    let entries: Vec<Message> = serde_json::from_slice(&input)?;
+    ensure!(
+        !entries.is_empty() && entries.len() % 2 == 0,
+        "incomplete PiG history"
+    );
+    let mut messages = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        ensure!(
+            !entry.parts.is_empty() && entry.parts.iter().all(|part| !part.is_empty()),
+            "empty PiG text"
+        );
+        let message = match (i % 2, entry.role.as_str(), entry.model) {
+            (0, "user", None) => octet_ai::Message::User(octet_ai::UserMessage {
+                content: entry
+                    .parts
+                    .into_iter()
+                    .map(octet_ai::UserPart::Text)
+                    .collect(),
+            }),
+            (1, "assistant", Some(model)) if !model.is_empty() => {
+                octet_ai::Message::Assistant(octet_ai::AssistantMessage {
+                    content: entry
+                        .parts
+                        .into_iter()
+                        .map(octet_ai::AssistantPart::Text)
+                        .collect(),
+                    model: ModelId(model),
+                    protocol: Protocol::OpenAiChat,
+                })
+            }
+            _ => anyhow::bail!("unsupported PiG message"),
+        };
+        messages.push(message);
+    }
+    let path = std::env::current_dir()?.canonicalize()?.join(path);
+    let mut session = Session::create(&path)?;
+    for message in &messages {
+        session.append(EntryValue::Message(message.clone()))?;
+    }
+    drop(session);
+    let file = octet_agent::secure_fs::open_regular_file_for_append(&path)?;
+    file.sync_all()?;
+    let reopened = Session::open_with_file(path, file)?;
+    ensure!(
+        serde_json::to_value(reopened.context()?)? == serde_json::to_value(messages)?,
+        "Octet context did not match the PiG import"
+    );
+    Ok(())
+}
+
 async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     turn.validate()?;
     let dir = fs::canonicalize(&turn.dir)?;
@@ -560,6 +630,12 @@ fn validate_steers(messages: &[Vec<String>]) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--import-pig")) {
+        let path = args.next().context("missing PiG destination filename")?;
+        ensure!(args.next().is_none(), "unexpected PiG import argument");
+        return import_pig(Path::new(&path));
+    }
     let (hello, turn) = {
         let mut input = io::stdin().lock();
         let hello: Hello = read(&mut input).context("handshake")?;

@@ -27,6 +27,8 @@ use tokio::{
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) struct Runtime {
+    #[cfg(unix)]
+    migration: Option<crate::pig::Staged>,
     worker: PathBuf,
     provider: hyper::Uri,
     model: String,
@@ -157,6 +159,8 @@ impl Runtime {
             return Err("image fixture must declare only generate_image".into());
         }
         Ok(Self {
+            #[cfg(unix)]
+            migration: None,
             worker,
             provider,
             model,
@@ -198,7 +202,13 @@ impl Runtime {
         Ok(runtime)
     }
 
-    pub(crate) fn check_session(&self, store: &polymux_store::Store, thread: &str) -> Result<()> {
+    #[cfg(unix)]
+    pub(crate) async fn check_session(
+        &mut self,
+        store: &polymux_store::Store,
+        thread: &str,
+        import_pig: bool,
+    ) -> Result<()> {
         match store.session(thread) {
             Ok(saved) => {
                 if let Some(path) = saved.strip_prefix("octet-pending:") {
@@ -207,12 +217,32 @@ impl Runtime {
                     store.forget_pending_octet(thread, path)?;
                     return Ok(());
                 }
+                if import_pig && saved.starts_with("durable:") {
+                    if !store.check_maintenance_seal()? {
+                        return Err("cannot import a PiG transcript with unfinished work".into());
+                    }
+                    self.migration =
+                        Some(crate::pig::Staged::open(&self.worker, &self.sessions, saved).await?);
+                    return Ok(());
+                }
                 self.saved_path(&saved)?;
                 Ok(())
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()),
             Err(err) => Err(err.into()),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn publish_migration(
+        &mut self,
+        store: &polymux_store::Store,
+        thread: &str,
+    ) -> rusqlite::Result<()> {
+        if let Some(mut staged) = self.migration.take() {
+            staged.commit(store, thread)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn approval(&self) -> Option<GateClient> {

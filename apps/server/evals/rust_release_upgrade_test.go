@@ -4,6 +4,7 @@ package evals
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -38,28 +39,29 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, file, runtime string
-		rollback            bool
+		rollback, migrate   bool
 	}{
 		{name: "GoActivate", file: goNext, runtime: "PiG"},
 		{name: "GoRollback", file: goNext, runtime: "PiG", rollback: true},
 		{name: "RustActivate", file: rustNext, runtime: "Octet"},
 		{name: "RustRollback", file: rustNext, runtime: "Octet", rollback: true},
+		{name: "RustContinuePiG", file: rustNext, runtime: "Octet", migrate: true},
+		{name: "RustRollbackPiG", file: rustNext, runtime: "Octet", rollback: true, migrate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback)
+			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback, tc.migrate)
 		})
 	}
 }
 
-func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback bool) {
+func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback, migrate bool) {
 	t.Helper()
 	home := absoluteOctetPath(t, t.TempDir())
 	data := filepath.Join(home, "data")
 	seedServeAgent(t, data)
 	historyAgent := agentID
-	if candidate.runtime == "Octet" {
-		// Rust cannot open a Go runtime transcript. Preserve real incumbent history
-		// on a sibling chat while leaving the single Octet worker's chat fresh.
+	if candidate.runtime == "Octet" && !migrate {
+		// On the non-migration cases, leave the Octet worker's chat fresh.
 		historyAgent = "release-history"
 		addReleaseHistoryAgent(t, data, historyAgent)
 	}
@@ -67,10 +69,27 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	hostCommand(t, "/usr/bin/install", "-m", "0755", previous, installed)
 	const beforeReply = "From the packaged incumbent."
 	const afterReply = "Admission reopened after the update."
+	const beforeText = "Check persisted history across the update."
+	const afterText = "Check the verified executable."
 	marker := filepath.Join(data, "maintenance")
-	provider := StartEmulator([]Step{Fixed(nil, TextReply(beforeReply)), Fixed(func(_ *ChatRequest) error {
+	provider := StartEmulator([]Step{Fixed(nil, TextReply(beforeReply)), Fixed(func(req *ChatRequest) error {
 		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 			return fmt.Errorf("provider contacted before admission reopened: %v", err)
+		}
+		if migrate {
+			var history []string
+			for _, message := range req.Messages {
+				text := contentText(message.Content)
+				for _, part := range []string{beforeText, beforeReply, afterText} {
+					for range strings.Count(text, part) {
+						history = append(history, message.Role+":"+part)
+					}
+				}
+			}
+			want := "user:" + beforeText + "\nassistant:" + beforeReply + "\nuser:" + afterText
+			if strings.Join(history, "\n") != want {
+				return fmt.Errorf("provider did not see the original PiG user and assistant context once and in order: %q", history)
+			}
 		}
 		return nil
 	}, TextReply(afterReply))})
@@ -97,6 +116,14 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		t.Fatal(err)
 	}
 	defer db.Close()
+	session := func() string {
+		t.Helper()
+		var path string
+		if err := db.QueryRow("SELECT path FROM sessions WHERE agent_id=?", agentID).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	send := func(agent, id, text string) serveTurn {
 		t.Helper()
 		body, _ := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}})
@@ -110,7 +137,11 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		candidatePlist = filepath.Join(home, "candidate.plist")
 		hostCommand(t, "/bin/cp", plist, candidatePlist)
 		hostCommand(t, "/usr/bin/plutil", "-remove", "EnvironmentVariables.POLYMUX_AGENTS", candidatePlist)
-		for i, arg := range []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID} {
+		flags := []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID}
+		if migrate {
+			flags = append(flags, "--import-pig")
+		}
+		for i, arg := range flags {
 			key := fmt.Sprintf("ProgramArguments.%d", i+2+len(bin.flags))
 			hostCommand(t, "/usr/bin/plutil", "-insert", key, "-string", arg, candidatePlist)
 		}
@@ -136,9 +167,16 @@ trap cancel_drain EXIT
 	}
 
 	const incumbentTurn = "before-release-update"
-	first := send(historyAgent, incumbentTurn, "Check persisted history across the update.")
+	first := send(historyAgent, incumbentTurn, beforeText)
 	if first.text != beforeReply || provider.Count() != 1 {
 		t.Fatalf("incumbent turn failed: %+v, calls=%d", first, provider.Count())
+	}
+	var pigPath string
+	if migrate {
+		pigPath = session()
+		if !strings.HasPrefix(pigPath, "durable:") {
+			t.Fatalf("incumbent did not create a PiG transcript: %s", pigPath)
+		}
 	}
 	const premature = `"$candidate" drain --url "$endpoint" --status --ready`
 	if out, err := run(premature); err == nil || !strings.Contains(string(out), "candidate admission is not sealed") {
@@ -148,7 +186,8 @@ trap cancel_drain EXIT
 	const gate = `drain_server "$candidate" "$endpoint" || exit 75
 `
 	if out, err := run(gate + replaceRelease); err != nil {
-		t.Fatalf("%s release candidate did not install and verify: %v: %s", candidate.runtime, err, out)
+		logged, _ := os.ReadFile(log)
+		t.Fatalf("%s release candidate did not install and verify: %v: %s\n%s", candidate.runtime, err, out, logged)
 	}
 	hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
 	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", installed)
@@ -172,6 +211,21 @@ trap cancel_drain EXIT
 	refused.Body.Close()
 	if provider.Count() != 1 {
 		t.Fatal("sealed candidate contacted the provider")
+	}
+	if migrate && session() != pigPath {
+		t.Fatal("sealed Rust replaced the Go pointer before activation")
+	}
+	sourceDigest := func() [32]byte {
+		t.Helper()
+		original, err := os.ReadFile(filepath.Join(data, "durable.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha256.Sum256(original)
+	}
+	var beforeDigest [32]byte
+	if migrate && !rollback {
+		beforeDigest = sourceDigest()
 	}
 	const wrongID = `"$candidate" drain --url "$endpoint" --id stale-release-update --cancel`
 	if out, err := run(wrongID); err == nil || !strings.Contains(string(out), "HTTP 409") {
@@ -216,9 +270,19 @@ resume_drain
 	if got := awaitServeTurn(t, db, incumbentTurn, "completed", "done"); got != first {
 		t.Fatalf("upgrade changed incumbent history: got %+v, want %+v", got, first)
 	}
-	got := send(agentID, "after-release-update", "Check the verified executable.")
+	got := send(agentID, "after-release-update", afterText)
 	if got.text != afterReply || provider.Count() != 2 || provider.Done() != nil {
 		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d", got, provider.Count())
+	}
+	if migrate {
+		path := session()
+		if rollback && path != pigPath || !rollback && !strings.HasPrefix(path, "octet:") {
+			t.Fatalf("unexpected session after cutover: %q", path)
+		}
+		if !rollback && sourceDigest() != beforeDigest {
+			t.Fatal("Rust modified the original PiG database")
+		}
+		t.Logf("%s provider follow-up saw the prior PiG user and assistant context exactly once, in order", expected.runtime)
 	}
 	if rollback {
 		t.Log("production rollback restored the original signed Go bytes, history and a working authenticated turn")

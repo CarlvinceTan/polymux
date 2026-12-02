@@ -44,7 +44,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID [--import-pig]) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -55,6 +55,7 @@ struct Config {
     public: Option<SocketAddr>,
     tunnel: Option<PathBuf>,
     worker: Option<(OsString, String)>,
+    import_pig: bool,
 }
 
 impl Config {
@@ -65,6 +66,7 @@ impl Config {
         let mut data = env::var_os("POLYMUX_DATA_DIR").unwrap_or_default();
         let mut log = env::var_os("POLYMUX_LOG_DIR").unwrap_or_default();
         let mut bootstrap = false;
+        let mut import_pig = false;
         let mut worker = None;
         let mut agent = None;
         let mut tunnel = None;
@@ -115,7 +117,7 @@ impl Config {
                         _ => log = value,
                     }
                 }
-                "bootstrap-only" | "no-mdns" | "no-tunnel" => {
+                "bootstrap-only" | "no-mdns" | "no-tunnel" | "import-pig" => {
                     let enabled = match value {
                         "" if !arg.contains('=') => true,
                         "true" | "1" => true,
@@ -125,13 +127,14 @@ impl Config {
                     match flag {
                         "bootstrap-only" => bootstrap = enabled,
                         "no-mdns" => no_mdns = enabled,
+                        "import-pig" => import_pig = enabled,
                         _ => no_tunnel = enabled,
                     }
                 }
                 _ => return Err(format!("unsupported serve option {arg:?}\n{USAGE}").into()),
             }
         }
-        if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() {
+        if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
         let worker = match (bootstrap, worker, agent) {
@@ -198,6 +201,7 @@ impl Config {
             public,
             tunnel,
             worker,
+            import_pig,
         }))
     }
 }
@@ -300,8 +304,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
-        let runtime = Runtime::for_serve(&db, worker, crate::model::Model::load(&data)?)?;
-        runtime.check_session(&store, &agent)?;
+        let mut runtime = Runtime::for_serve(&db, worker, crate::model::Model::load(&data)?)?;
+        runtime
+            .check_session(&store, &agent, config.import_pig)
+            .await?;
         store.reset_presence(&agent)?;
         store.recover()?;
         Some((runtime, Arc::<str>::from(agent)))
@@ -515,11 +521,14 @@ async fn work(
             return Ok(());
         }
         let wake = http.state.lock().unwrap().job_queued(&agent);
-        let Some((job, _permit)) =
-            maintenance.claim(|| match http.state.lock().unwrap().job(&agent) {
+        let Some((job, _permit)) = maintenance.claim(|| {
+            let store = http.state.lock().unwrap();
+            runtime.publish_migration(&store, &agent)?;
+            match store.job(&agent) {
                 Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                 result => result.map(Some),
-            })?
+            }
+        })?
         else {
             tokio::select! {
                 biased;

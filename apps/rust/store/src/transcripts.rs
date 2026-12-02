@@ -39,6 +39,17 @@ impl Store {
         Ok(())
     }
 
+    pub fn migrate_pig_session(&self, agent: &str, source: &str, destination: &str) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE sessions SET path=?1 WHERE agent_id=?2 AND path=?3",
+            params![destination, agent, source],
+        )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
     pub fn forget_pending_octet(&self, agent: &str, path: &str) -> Result<()> {
         self.0.execute(
             "DELETE FROM sessions WHERE agent_id=?1 AND path=?2",
