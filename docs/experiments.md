@@ -127,12 +127,20 @@ cursor and limit behavior, silent-message filtering, and a lookup in the
 prebuilt FTS index. It also checks that the main database file is unchanged.
 This covers canonical Go-written rows after Go closes the database; it does
 not cover noncanonical rows, concurrent WAL access, indexing or search APIs,
-schema migrations, writes, or `durable.db`.
+general writes, or `durable.db`.
+
+The Rust v2 sequence backfill and v3 group migration also run on populated
+v1 and v2 databases. The test compares the Rust-upgraded rows before and after
+Go reopens them, then compares the result with a Go-only upgrade. A second
+Rust run is a no-op; a failing group migration rolls back and restores foreign
+key enforcement. Later migrations still run in Go in this check.
 
 ```sh
-cargo build --manifest-path apps/rust/store/Cargo.toml --locked --example read_fixture
+cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
   go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRustDBReadParity$'
+POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustLegacyUpgrade$'
 ```
 
 ### Octet runtime

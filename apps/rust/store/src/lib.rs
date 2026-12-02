@@ -1,4 +1,7 @@
-//! Read paths for the server's `polymux.db` format.
+//! Storage compatibility for the server's `polymux.db` format.
+
+mod migrate;
+pub use migrate::migrate_groups;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
