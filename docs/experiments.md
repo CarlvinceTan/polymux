@@ -492,28 +492,28 @@ Octet reopens and checks the native transcript before Rust reports readiness.
 Rust leaves the Go pointer unchanged while sealed and swaps it before
 claiming work after activation. The packaged migration and preactivation
 rollback probes check the next provider request for both prior roles and
-text, once and in order. A turn can also contain one batch of up to 16
-function calls with successful single-text results before its final answer.
-PiG replays those results in call order even when they were stored in another
-order. The packaged probes compare Go's next provider request with Rust's for
-one call and a two-call batch: call IDs and names, raw argument strings,
-and exact result text match in order, with no additional tool starts recorded.
-The comparison excludes host-generated prompt text.
-`RustContinuePiGImage` uploads a PNG to Go and
-checks the next provider request in both packages for the same original
-image bytes, `image/png`, and ordered user text, image, attachment label,
-assistant reply and follow-up.
+text, once and in order. A turn can contain successive batches of up to 16
+function calls each, with successful single-text results and a final answer.
+PiG replays each batch's results in call order even when they were stored
+in another order. Packaged probes compare Go's next provider request with
+Rust's for one call, one two-call batch, and two successive two-call batches.
+Call IDs and names, raw argument strings, and exact result text match in order,
+with no additional tool starts recorded. The comparison excludes
+host-generated prompt text.
+
+`RustContinuePiGImage` uploads a PNG to Go and checks the next provider
+request in both packages for the same original image bytes, `image/png`,
+and ordered user text, image, attachment label, assistant reply and follow-up.
 
 Image import accepts one inline static PNG up to 128 KiB and 4000 pixels on
 each axis within the existing 256 KiB history budget. The Rust model profile
 must set `imageInput: true` for the configured URL and model; switching
 either via an environment override disables that flag. A migrated image
 session refuses to replay on a route without it when the server and worker
-are built from the same revision. New image sends in
-Rust, other attachment formats, incomplete, branched, compacted, and
-multiple tool batches in one turn are outside this slice. Historical PiG
-system entries do not override the Rust system prompt. Rolling back after
-activation is not supported.
+are built from the same revision. New image sends in Rust, other attachment
+formats, failed or incomplete tools, and branched or compacted histories
+are outside this slice. Historical PiG system entries do not override the
+Rust system prompt. Rolling back after activation is not supported.
 
 `TestRustPiGPublicationRestart` SIGKILLs an unsealed importer after its
 worker verifies the first transcript but before pointer publication, then
@@ -602,7 +602,7 @@ at the release binary, and build two Go CLIs with different
 `-ldflags '-X main.buildSHA=...'` stamps. Set `POLYMUX_GO_RELEASE_PREVIOUS`
 to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
-Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG(Tool|MultiCall|Image)?$'`
+Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG(Tool|MultiCall|SuccessiveBatches|Image)?$'`
 for the text, tool-batch and PNG migrations and text preactivation rollback.
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.

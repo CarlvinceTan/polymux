@@ -50,7 +50,7 @@ enum UserPart {
 
 enum Next {
     User,
-    Assistant { after_tool: bool },
+    Assistant,
     Results(Vec<PendingResult>),
 }
 
@@ -227,9 +227,9 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                         .map(|part| user_part(part, image_input, &mut seen_image))
                         .collect::<Result<_>>()?,
                 )),
-                Next::Assistant { after_tool: false },
+                Next::Assistant,
             ),
-            (Next::Assistant { after_tool }, Some("pi.assistant"), Some("assistant"))
+            (Next::Assistant, Some("pi.assistant"), Some("assistant"))
                 if message["api"] == "openai-completions" =>
             {
                 let model = nonempty(&message["model"])?;
@@ -244,7 +244,7 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                         }),
                         Next::User,
                     ),
-                    Some("toolUse") if !after_tool => {
+                    Some("toolUse") => {
                         let calls = tool_calls(&raw, parts, &mut call_ids)?;
                         let pending = calls
                             .iter()
@@ -289,10 +289,7 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                             })
                         })
                         .collect::<Result<_>>()?;
-                    (
-                        Some(Message::Results(results)),
-                        Next::Assistant { after_tool: true },
-                    )
+                    (Some(Message::Results(results)), Next::Assistant)
                 } else {
                     (None, Next::Results(pending))
                 }
@@ -511,11 +508,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn import_requires_a_matched_tool_result_and_final_answer() {
-        let fixture = || {
-            let db = Connection::open_in_memory().unwrap();
-            db.execute_batch(
+    fn tool_fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
                 r#"
                 CREATE TABLE conversations(id, owner_conversation_id, owner_task_id, record);
                 CREATE TABLE tasks(conversation_id, status);
@@ -529,10 +524,13 @@ mod tests {
                 (11,2,NULL,'{"kind":"pi.tool-result","model":[{"role":"toolResult","toolCallId":"call-A","toolName":"lookup","isError":false,"content":[{"type":"text","text":"first result"}]}]}'),
                 (12,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"stop","content":[{"type":"text","text":"old answer"}]}]}');
                 "#,
-            ).unwrap();
-            db
-        };
-        let messages = read_history(&fixture(), 2, false).unwrap();
+        ).unwrap();
+        db
+    }
+
+    #[test]
+    fn import_requires_a_matched_tool_result_and_final_answer() {
+        let messages = read_history(&tool_fixture(), 2, false).unwrap();
         let [
             _,
             Message::Calls { calls, .. },
@@ -574,6 +572,67 @@ mod tests {
             "UPDATE entries SET record=json_set(record,'$.model[0].content[0].type','image') WHERE id=10",
             "UPDATE entries SET record=replace(record,'call-A','invalid.id')",
             "INSERT INTO entries SELECT id+10, conversation_id, head, record FROM entries",
+        ] {
+            let db = tool_fixture();
+            db.execute_batch(statement).unwrap();
+            assert!(read_history(&db, 2, false).is_err(), "{statement}");
+        }
+    }
+
+    #[test]
+    fn import_keeps_successive_tool_batches_separate() {
+        let fixture = || {
+            let db = tool_fixture();
+            db.execute_batch(
+                "UPDATE entries SET id=20 WHERE id=12;
+                 INSERT INTO entries
+                 SELECT id+4, conversation_id, head,
+                    replace(replace(replace(replace(record,'call-A','call-C'),'call-B','call-D'),
+                        'first result','third result'),'second result','fourth result')
+                 FROM entries WHERE id BETWEEN 9 AND 11;",
+            )
+            .unwrap();
+            db
+        };
+        let messages = read_history(&fixture(), 2, false).unwrap();
+        let [
+            Message::User(_),
+            Message::Calls { calls: first, .. },
+            Message::Results(first_results),
+            Message::Calls { calls: second, .. },
+            Message::Results(second_results),
+            Message::Assistant { .. },
+        ] = messages.as_slice()
+        else {
+            panic!("expected two consecutive complete batches before the final answer");
+        };
+        for (calls, results, expected) in [
+            (
+                first,
+                first_results,
+                [("call-A", "first result"), ("call-B", "second result")],
+            ),
+            (
+                second,
+                second_results,
+                [("call-C", "third result"), ("call-D", "fourth result")],
+            ),
+        ] {
+            assert_eq!(calls.len(), expected.len());
+            assert_eq!(results.len(), expected.len());
+            for ((call, result), (id, text)) in calls.iter().zip(results).zip(expected) {
+                assert_eq!(
+                    (call.id.as_str(), result.id.as_str(), result.text.as_str()),
+                    (id, id, text)
+                );
+            }
+        }
+        for statement in [
+            "UPDATE entries SET id=16 WHERE id=11", // Second batch starts before the first settles.
+            "DELETE FROM entries WHERE id=15",
+            "DELETE FROM entries WHERE id=20",
+            "UPDATE entries SET record=replace(record,'call-D','call-B') WHERE id=14",
+            "UPDATE entries SET record=replace(record,'call-C','call-A') WHERE id=13",
         ] {
             let db = fixture();
             db.execute_batch(statement).unwrap();
