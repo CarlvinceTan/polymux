@@ -326,8 +326,12 @@ func checkBatchRequests(t *testing.T, requests []*ChatRequest, texts [2]string) 
 	if len(requests) != 2 {
 		t.Fatalf("expected exactly two provider requests, got %d", len(requests))
 	}
+	first, second := requestText(requests[0]), requestText(requests[1])
+	if strings.Contains(first, agentruntime.SteerNote) || strings.Count(second, agentruntime.SteerNote) != len(texts) {
+		t.Fatal("expected no steering notes in request one and exactly one per steer in request two")
+	}
 	for _, text := range texts {
-		if strings.Contains(requestText(requests[0]), text) {
+		if strings.Contains(first, text) {
 			t.Fatalf("first provider request contains steer %q", text)
 		}
 	}
@@ -371,7 +375,7 @@ func checkBatchRequests(t *testing.T, requests []*ChatRequest, texts [2]string) 
 		t.Fatalf("provider order %q want %q: %v", ordered, want, last.Messages)
 	}
 	for _, text := range texts {
-		if strings.Count(requestText(last), text) != 1 {
+		if strings.Count(second, text) != 1 {
 			t.Fatalf("provider did not receive %q exactly once", text)
 		}
 	}
