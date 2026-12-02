@@ -1,7 +1,9 @@
 //! Storage compatibility for the server's `polymux.db` format.
 
+mod attachments;
 mod migrate;
 mod transcripts;
+pub use attachments::{Attachment, AttachmentError};
 pub use migrate::{migrate_schema, upgrade_legacy};
 pub use transcripts::Cleanup;
 

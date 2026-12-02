@@ -5,5 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+polymux-settings = { path = "../settings" }
 rusqlite = { version = "0.43", features = ["bundled"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+zmij = "1"
