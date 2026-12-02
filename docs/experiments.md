@@ -129,6 +129,9 @@ This covers canonical Go-written rows after Go closes the database; it does
 not cover noncanonical rows, concurrent WAL access, indexing or search APIs,
 general writes, or `durable.db`.
 
+A separate read-acknowledgement test checks stale, repeated, oversized, and
+missing-thread cursors against Go and compares all thread counters on reopen.
+
 Rust also applies the v2 sequence backfill, v3 groups, v4 execution state, and
 inbox order to populated v1–v4 fixtures, including either inbox column alone. The
 test checks the Rust stage before Go can finish the upgrade, then compares the
@@ -156,7 +159,7 @@ rounding. Atomic message publication and HTTP attachment serving are separate.
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
-  go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRustDBReadParity$'
+  go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRust(DBReadParity|ReadCursorParity)$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback)$'
 POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcript_fixture" \

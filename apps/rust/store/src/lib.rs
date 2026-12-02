@@ -34,6 +34,30 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))
     }
 
+    pub fn has_thread(&self, id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn read_cursor(&self, id: &str) -> rusqlite::Result<i64> {
+        self.0.query_row(
+            "SELECT last_read_seq FROM threads WHERE id=?",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn read_through(&self, id: &str, seq: i64) -> rusqlite::Result<()> {
+        self.0.execute(
+            "UPDATE threads SET last_read_seq=max(last_read_seq,min(last_seq,?)) WHERE id=?",
+            params![seq, id],
+        )?;
+        Ok(())
+    }
+
     pub fn messages(
         &self,
         thread: &str,
