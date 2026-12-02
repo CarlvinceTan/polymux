@@ -134,6 +134,10 @@ missing-thread cursors against Go and compares all thread counters on reopen.
 The history probe checks browsing and lexical search through the same
 membership, cursor, status and role filters as Go. It compares marked FTS
 snippets and tie ordering, including access after membership revocation.
+Hybrid history uses the same sqlite-vec 0.1.6 C source and stored float32
+format as Go. The fixture compares fused rank and snippets, model and cursor
+scope, and lexical fallback when the vector is rejected. The Rust API takes
+an already computed embedding; live embedding and its timeout are separate.
 The Rust search query builder uses Go's Unicode letter and decimal-digit
 ranges. The Go test verifies the generated table; refresh it after changes
 to those categories with `POLYMUX_RUST_WORDS_WRITE=1 go test -count=1
@@ -173,7 +177,7 @@ Run-linked publication and HTTP attachment serving are separate.
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
-  go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRust(DBReadParity|ReadCursorParity|HistoryParity)$'
+  go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRust(DBReadParity|ReadCursorParity|HistoryParity|HybridHistoryParity)$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback|CardRepairParity)$'
 POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcript_fixture" \

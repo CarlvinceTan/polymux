@@ -1,5 +1,5 @@
 use super::{has_column, migrate};
-use crate::clock;
+use crate::{clock, vector};
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
@@ -84,6 +84,7 @@ CREATE INDEX IF NOT EXISTS runs_agent ON runs(agent_id,status);";
 /// Creates or migrates the SQLite schema without running application recovery.
 /// The caller owns the data directory.
 pub fn migrate_schema(file: &Path) -> rusqlite::Result<()> {
+    vector::register()?;
     let mut db = Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,

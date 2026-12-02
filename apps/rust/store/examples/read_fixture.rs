@@ -1,4 +1,5 @@
-use polymux_store::Store;
+use polymux_store::{HistoryScope, Store};
+use serde::Deserialize;
 use serde_json::json;
 use std::{env, error::Error, io, path::Path};
 
@@ -15,7 +16,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         if mode == "history" {
             return history(file);
         }
-        return Err("expected acknowledge or history".into());
+        if mode == "hybrid" {
+            return hybrid(file);
+        }
+        return Err("expected acknowledge, history, or hybrid".into());
     }
     let store = Store::open_read_only(file)?;
     println!(
@@ -29,6 +33,44 @@ fn main() -> Result<(), Box<dyn Error>> {
             "indexed": store.indexed_ids("lighthouse")?,
         })
     );
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Hybrid {
+    agent: String,
+    thread: String,
+    query: String,
+    before: i64,
+    limit: i64,
+    vector: Option<Vec<f32>>,
+    model: String,
+}
+
+fn hybrid(file: &Path) -> Result<(), Box<dyn Error>> {
+    let store = Store::open_read_only(file)?;
+    let steps = serde_json::from_reader::<_, Vec<Hybrid>>(io::stdin().lock())?;
+    let mut results = Vec::with_capacity(steps.len());
+    for step in steps {
+        let scope = HistoryScope {
+            agent: &step.agent,
+            thread: &step.thread,
+            before: step.before,
+            limit: step.limit,
+        };
+        let embedding = step
+            .vector
+            .as_deref()
+            .map(|vector| (vector, step.model.as_str()));
+        match store.search_indexed_history(scope, &step.query, embedding) {
+            Ok(items) => results.push(json!(items)),
+            Err(polymux_store::JournalError::Database(rusqlite::Error::SqliteFailure(_, _))) => {
+                results.push(json!("sqlite_error"));
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    println!("{}", serde_json::to_string(&results)?);
     Ok(())
 }
 

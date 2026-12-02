@@ -87,30 +87,34 @@ impl Engine<'_> {
                 Err(_) => (Vec::new(), false),
             },
         };
-        let mut by_id: HashMap<String, Hit> = HashMap::new();
-        for rows in [lexical, vector] {
-            for (rank, candidate) in rows.into_iter().enumerate() {
-                let hit = by_id.entry(candidate.id.clone()).or_insert_with(|| Hit {
-                    id: candidate.id.clone(),
-                    snippet: String::new(),
-                    score: 0.0,
-                });
-                hit.score += 1.0 / (60 + rank + 1) as f64;
-                if !candidate.snippet.is_empty() {
-                    hit.snippet = candidate.snippet;
-                }
+        Ok((fuse(lexical, vector), semantic))
+    }
+}
+
+pub fn fuse(lexical: Vec<Match>, vector: Vec<Match>) -> Vec<Hit> {
+    let mut by_id: HashMap<String, Hit> = HashMap::new();
+    for rows in [lexical, vector] {
+        for (rank, candidate) in rows.into_iter().enumerate() {
+            let hit = by_id.entry(candidate.id.clone()).or_insert_with(|| Hit {
+                id: candidate.id.clone(),
+                snippet: String::new(),
+                score: 0.0,
+            });
+            hit.score += 1.0 / (60 + rank + 1) as f64;
+            if !candidate.snippet.is_empty() {
+                hit.snippet = candidate.snippet;
             }
         }
-        let mut hits = by_id.into_values().collect::<Vec<_>>();
-        hits.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        hits.truncate(40);
-        Ok((hits, semantic))
     }
+    let mut hits = by_id.into_values().collect::<Vec<_>>();
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    hits.truncate(40);
+    hits
 }
 
 #[cfg(test)]

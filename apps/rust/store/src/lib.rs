@@ -7,8 +7,9 @@ mod journal;
 mod migrate;
 mod repair;
 mod transcripts;
+mod vector;
 pub use attachments::{Attachment, AttachmentError};
-pub use history::HistoryMessage;
+pub use history::{HistoryMessage, HistoryScope};
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, VaultCard,
@@ -26,6 +27,7 @@ pub struct Store(Connection);
 
 impl Store {
     pub fn open_existing(file: &Path) -> rusqlite::Result<Self> {
+        vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
@@ -33,6 +35,7 @@ impl Store {
     }
 
     pub fn open_read_only(file: &Path) -> rusqlite::Result<Self> {
+        vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
         Ok(Self(db))

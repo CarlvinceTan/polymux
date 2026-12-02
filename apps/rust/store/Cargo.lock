@@ -115,6 +115,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "polymux-search"
+version = "0.1.0"
+
+[[package]]
 name = "polymux-settings"
 version = "0.1.0"
 dependencies = [
@@ -127,10 +131,12 @@ dependencies = [
 name = "polymux-store"
 version = "0.1.0"
 dependencies = [
+ "polymux-search",
  "polymux-settings",
  "rusqlite",
  "serde",
  "serde_json",
+ "sqlite-vec",
  "zmij",
 ]
 
@@ -261,6 +267,15 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "sqlite-vec"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec77b84fb8dd5f0f8def127226db83b5d1152c5bf367f09af03998b76ba554a"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "sqlite-wasm-rs"
