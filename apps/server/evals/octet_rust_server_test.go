@@ -30,6 +30,17 @@ import (
 )
 
 func TestRustServerOctetRestart(t *testing.T) {
+	testRustServerOctetRestart(t, "")
+}
+
+func TestRustServerOctetFailures(t *testing.T) {
+	for _, mode := range []string{"handshake", "timeout"} {
+		t.Run(mode, func(t *testing.T) { testRustServerOctetRestart(t, mode) })
+	}
+}
+
+func testRustServerOctetRestart(t *testing.T, mode string) {
+	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
@@ -65,21 +76,50 @@ func TestRustServerOctetRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := requestProfile(t, seed.Requests()[1])
+	const deadline = 1200 * time.Millisecond
+	wantRun, wantReply, wantText, wantCode, wantSubmission := "completed", "done", "Recovered reply <&>", "", int64(1)
+	switch mode {
+	case "handshake":
+		worker = filepath.Join(t.TempDir(), "no-hello")
+		if err := os.WriteFile(worker, []byte("#!/bin/sh\nread -r hello\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		wantRun, wantReply, wantText, wantCode, wantSubmission = "failed", "error", "", "provider", 73
+	case "timeout":
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(profile, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["timeout_ms"] = json.RawMessage(fmt.Sprint(deadline.Milliseconds()))
+		profile, _ = json.Marshal(fields)
+		wantRun, wantReply, wantText, wantCode = "failed", "error", "Partial before timeout", "timeout"
+	}
 	var traces [2][]string
 	var requests [2]*ChatRequest
 	for n, name := range []string{"go", "rust"} {
 		t.Run(name, func(t *testing.T) {
 			dir, db, cursor := cloneOctetCrash(t, crashed)
 			defer db.Close()
-			asked, emit := make(chan struct{}), make(chan struct{})
-			provider := StartEmulator([]Step{{
+			id := RunID("x2k-user", agentID)
+			if err := db.SaveSubmission(t.Context(), id, 73); err != nil {
+				t.Fatal(err)
+			}
+			asked, emit, providerClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			steps := []Step{{
 				Expect: checkRecoveredRequest,
 				Response: func(*ChatRequest) Response {
 					close(asked)
 					<-emit
 					return TextReply("Recovered reply <&>")
 				},
-			}})
+			}}
+			switch mode {
+			case "handshake":
+				steps = nil
+			case "timeout":
+				steps[0] = Fixed(checkRecoveredRequest, HoldReply(wantText, emit, func() { close(asked) }, func() { close(providerClosed) }))
+			}
+			provider := StartEmulator(steps)
 			defer provider.Close()
 			released := false
 			releaseProvider := func() {
@@ -92,13 +132,18 @@ func TestRustServerOctetRestart(t *testing.T) {
 			start := time.Now()
 			var base string
 			if name == "go" {
+				t.Setenv("POLYMUX_OCTET_HOST", worker)
+				factory := newOctetFactory(dir, provider.URL, evalModel)
+				if mode == "timeout" {
+					factory = timedResumeFactory{Factory: factory, limit: deadline}
+				}
 				api, err := server.New(t.Context(), db, server.Config{
 					DataDir: dir, Model: evalModel,
 					Definitions: []agentruntime.Definition{{
 						Agent: contract.Agent{ID: agentID, Name: "Polly", Model: evalModel},
 						Tools: []string{}, ExtraTools: []agent.AgentTool{&fileEffect{path: filepath.Join(dir, "effects")}},
 					}},
-					Factory: newOctetFactory(dir, provider.URL, evalModel), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+					Factory: factory, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -143,15 +188,27 @@ func TestRustServerOctetRestart(t *testing.T) {
 				}
 				base = "http://" + startup.Address
 			}
-			select {
-			case <-asked:
-			case <-time.After(6 * time.Second):
-				t.Fatalf("%s did not issue the resumed provider request: %v", name, provider.Failures())
+			if mode != "handshake" {
+				select {
+				case <-asked:
+				case <-time.After(6 * time.Second):
+					t.Fatalf("%s did not issue the resumed provider request: %v", name, provider.Failures())
+				}
 			}
-			traces[n] = readOctetTurn(t, base, cursor, start, releaseProvider)
+			traces[n] = readOctetTurn(t, base, cursor, start, wantRun, func() {
+				if mode == "" {
+					releaseProvider()
+				}
+			})
+			if mode == "timeout" {
+				select {
+				case <-providerClosed:
+				case <-time.After(3 * time.Second):
+					t.Fatal("timed-out worker left provider connection open")
+				}
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
-			id := RunID("x2k-user", agentID)
 			for {
 				var state string
 				if err := db.DB.QueryRowContext(ctx, `SELECT state FROM jobs WHERE id='x2k-user'`).Scan(&state); err != nil {
@@ -167,15 +224,20 @@ func TestRustServerOctetRestart(t *testing.T) {
 				}
 			}
 			run, err := db.Run(ctx, id)
-			if err != nil || run.Status != "completed" || run.Attempt != 2 || run.Outcome == nil || *run.Outcome != "reply" ||
+			if err != nil || run.Status != wantRun || run.Attempt != 2 ||
 				len(run.Tools) == 0 || run.Tools[0].Status != "completed" {
 				t.Fatalf("recovered run state: %+v %v", run, err)
 			}
+			if mode == "" && (run.Outcome == nil || *run.Outcome != "reply") ||
+				mode != "" && (run.Error == nil || run.Error.Code != wantCode) {
+				t.Fatalf("unexpected run outcome: %+v", run)
+			}
 			msg, err := db.Message(ctx, "reply:"+id)
-			if err != nil || msg.Status != "done" || store.Text(msg) != "Recovered reply <&>" {
+			if err != nil || msg.Status != wantReply || store.Text(msg) != wantText ||
+				mode != "" && (msg.Error == nil || msg.Error.Code != wantCode || msg.Error.Detail != "") {
 				t.Fatalf("recovered reply: %+v %v", msg, err)
 			}
-			if got, ok := db.Submission(ctx, id); !ok || got != 1 {
+			if got, ok := db.Submission(ctx, id); !ok || got != wantSubmission {
 				t.Fatalf("recovered submission = %d %v", got, ok)
 			}
 			var active bool
@@ -192,8 +254,11 @@ func TestRustServerOctetRestart(t *testing.T) {
 			if replay := fetchOctetEvents(t, base, cursor, start); !slices.Equal(replay, traces[n]) {
 				t.Fatalf("live SSE differs from HTTP event replay: %v", replay)
 			}
-			requests[n] = provider.Requests()[0]
-			t.Logf("%s: completed recovered job with %d SSE events, one provider request, and no tool replay", name, len(traces[n]))
+			if mode != "handshake" {
+				requests[n] = provider.Requests()[0]
+			}
+			t.Logf("%s: job done, run=%s, reply=%s, agent idle, submission=%d, %d SSE events, %d provider requests",
+				name, run.Status, msg.Status, wantSubmission, len(traces[n]), len(provider.Requests()))
 		})
 	}
 	if t.Failed() {
@@ -206,6 +271,10 @@ func TestRustServerOctetRestart(t *testing.T) {
 			}
 		}
 		t.Fatalf("SSE lengths Go=%d Rust=%d", len(traces[0]), len(traces[1]))
+	}
+	if mode == "handshake" {
+		t.Log("Go and Rust matched every SSE payload and preserved the pre-handshake submission")
+		return
 	}
 	left, _ := json.Marshal(requests[0].Messages)
 	right, _ := json.Marshal(requests[1].Messages)
@@ -233,6 +302,33 @@ func checkRecoveredRequest(req *ChatRequest) error {
 		return fmt.Errorf("expected one original user turn and its saved tool result")
 	}
 	return nil
+}
+
+// The direct production actor's silence limit is ten minutes. Bound the
+// fixture adapter's Resume with an actual deadline, without changing that
+// production limit or injecting a synthetic failure into the actor.
+type timedResumeFactory struct {
+	server.Factory
+	limit time.Duration
+}
+
+func (f timedResumeFactory) Open(ctx context.Context, def agentruntime.Definition, path string) (agentruntime.Session, error) {
+	session, err := f.Factory.Open(ctx, def, path)
+	if err != nil {
+		return nil, err
+	}
+	return timedResume{Session: session, limit: f.limit}, nil
+}
+
+type timedResume struct {
+	agentruntime.Session
+	limit time.Duration
+}
+
+func (s timedResume) Resume(ctx context.Context, id int64, emit func(agentruntime.Delta) error) (agentruntime.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.limit)
+	defer cancel()
+	return s.Session.(*octetSession).Resume(ctx, id, emit)
 }
 
 func requestProfile(t *testing.T, req *ChatRequest) []byte {
@@ -297,7 +393,7 @@ func cloneOctetCrash(t *testing.T, source string) (string, *store.Store, int64) 
 
 var resumeClock = regexp.MustCompile(`"(?:createdAt|updatedAt|finishedAt|startedAt)":"([^"]+)"`)
 
-func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, release func()) []string {
+func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, status string, release func()) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
@@ -339,13 +435,13 @@ func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, rel
 		cursor = event.Seq
 		trace = append(trace, normalizeOctetEvent(t, body, start))
 		if event.Type == "run.done" {
-			ended = event.Run != nil && event.Run.Status == "completed"
+			ended = event.Run != nil && event.Run.Status == status
 		}
 		if ended && event.Type == "agent.presence" && event.Active != nil && !*event.Active {
 			return trace
 		}
 	}
-	t.Fatalf("SSE ended before completed run and idle presence: %v, events %v", scanner.Err(), trace)
+	t.Fatalf("SSE ended before %s run and idle presence: %v, events %v", status, scanner.Err(), trace)
 	return nil
 }
 

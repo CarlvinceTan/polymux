@@ -265,6 +265,11 @@ worker. On macOS, the differential kills the Go fixture after a tool result,
 copies its database, WAL, and transcript, and compares Go and Rust over
 HTTP/SSE through job completion. It checks the provider transcript and tool
 declarations and that the saved tool effect is not repeated.
+Failure fixtures cover EOF before the worker handshake and a provider that
+sends a partial reply, then stalls. They compare terminal SSE events, the
+stored reply, worker disconnection on timeout, idle presence, and submission
+records. The Go fixture adapter uses a short deadline without changing the
+production actor's silence timer.
 
 This does not verify fresh jobs, tool dispatch in Rust, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -276,7 +281,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetRestart$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Restart|Failures)$'
 ```
 
 ### Merge folders

@@ -1,5 +1,5 @@
 use crate::State;
-use polymux_store::{Message, MessageEvent, Part, Usage};
+use polymux_store::{ChatError, Message, MessageEvent, Part, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -8,11 +8,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
+    time::{Instant, error::Elapsed, timeout_at},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -29,7 +30,19 @@ pub(crate) struct Runtime {
 struct RequestProfile {
     system_prompt: String,
     tools: Vec<Value>,
+    timeout_ms: Option<u64>,
 }
+
+struct ReplyBuffer {
+    message: Message,
+    text: String,
+    pending: String,
+    visible: bool,
+    last_flush: Option<Instant>,
+}
+
+const HELLO_EOF: &str = "Octet host ended before its handshake";
+const WRONG_WORKER: &str = "expected the experimental Octet worker";
 
 impl Runtime {
     pub(crate) fn new(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
@@ -70,11 +83,7 @@ impl Runtime {
     }
 
     pub(crate) async fn execute(&self, state: State, thread: &str, job: &str) -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(30), self.turn(state, thread, job)).await?
-    }
-
-    async fn turn(&self, state: State, thread: &str, job: &str) -> Result<()> {
-        let (mut run, path, mut reply) = {
+        let (mut run, path, reply) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
@@ -126,10 +135,73 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            store.save_submission(&run.id, 1)?;
             (run, path, reply)
         };
 
+        let mut buffer = ReplyBuffer {
+            message: reply,
+            text: String::new(),
+            pending: String::new(),
+            visible: false,
+            last_flush: None,
+        };
+        let result = self.worker_turn(&state, &path, &run.id, &mut buffer).await;
+        buffer.flush(&state)?;
+        let mut reply = buffer.message;
+        let event =
+            match result.and_then(|(answer, usage)| completed_text(answer, buffer.text, usage)) {
+                Ok((silent, parts, usage)) => {
+                    reply.parts = Some(parts);
+                    reply.status = if silent { "silent" } else { "done" }.to_owned();
+                    run.status = "completed".to_owned();
+                    run.summary = "Reply complete".to_owned();
+                    run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
+                    reply_event("message.done", &reply, Some(usage))
+                }
+                Err(error) => {
+                    let (code, description, detail) = failure(error.as_ref());
+                    reply.status = "error".to_owned();
+                    reply.error = Some(ChatError {
+                        code: code.to_owned(),
+                        message: description.to_owned(),
+                        ..Default::default()
+                    });
+                    run.status = "failed".to_owned();
+                    run.summary = if code == "empty" {
+                        "Empty reply"
+                    } else {
+                        "Reply failed"
+                    }
+                    .to_owned();
+                    run.error = Some(ChatError {
+                        code: code.to_owned(),
+                        message: description.to_owned(),
+                        detail: detail.to_owned(),
+                    });
+                    MessageEvent {
+                        error: run.error.clone(),
+                        ..reply_event("message.error", &reply, None)
+                    }
+                }
+            };
+        let mut store = state.lock().unwrap();
+        run.activity.clear();
+        run.finished_at = Some(store.timestamp()?);
+        run.tool_id = None;
+        let terminal = store.finalize_direct_text(event, reply, &mut run);
+        let idle = store.presence(thread, false);
+        let finished = store.finish_job(job);
+        terminal.and(idle).and(finished)?;
+        Ok(())
+    }
+
+    async fn worker_turn(
+        &self,
+        state: &State,
+        path: &Path,
+        run_id: &str,
+        buffer: &mut ReplyBuffer,
+    ) -> Result<(String, Usage)> {
         let dir = path.parent().ok_or("missing Octet transcript directory")?;
         let session = path
             .file_stem()
@@ -149,56 +221,43 @@ impl Runtime {
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         let mut worker = command.spawn()?;
+        let result = async {
+        let silence = Duration::from_millis(self.request.timeout_ms.unwrap_or(600_000));
+        let mut deadline = Instant::now() + silence;
         let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
         let mut output =
             BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
-        send(
+        timeout_at(deadline, send(
             &mut input,
             json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
-        )
-        .await?;
-        let hello = frame(output.next_line().await?, "hello", 1)?;
+        )).await??;
+        let line = timeout_at(deadline, output.next_line()).await??;
+        let hello = frame(Some(line.ok_or(HELLO_EOF)?), "hello", 1)?;
         if hello.kind != "hello"
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
         {
-            return Err("expected the pinned Polymux Octet worker".into());
+            return Err(WRONG_WORKER.into());
         }
-        send(&mut input, json!({
+        state.lock().unwrap().save_submission(run_id, 1)?;
+        deadline = Instant::now() + silence;
+        timeout_at(deadline, send(&mut input, json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":false,"resume":true,"resume_without_input":true,
             "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":"test-key",
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
-        })).await?;
+        }))).await??;
         let mut seq = 1;
-        let mut text = String::new();
-        let mut pending = String::new();
-        let mut visible = false;
-        let mut flush: Option<Instant> = None;
         let mut usage = Usage::default();
         let answer = loop {
-            let event = frame(output.next_line().await?, "run", seq)?;
+            let event = frame(timeout_at(deadline, output.next_line()).await??, "run", seq)?;
             seq += 1;
             match event.kind.as_str() {
                 "model_delta" if event.data["channel"] == "text" => {
                     let delta = event.data["text"].as_str().ok_or("missing text delta")?;
-                    text.push_str(delta);
-                    if text.len() > 64 << 10 {
-                        return Err("Octet reply exceeded text budget".into());
-                    }
-                    if !visible && "NO_RESPONSE".starts_with(text.trim()) {
-                        continue;
-                    }
-                    pending.push_str(if visible { delta } else { &text });
-                    visible = true;
-                    reply.parts = Some(vec![text_part(text.clone())]);
-                    if pending.len() >= 2048
-                        || flush.is_none_or(|last| last.elapsed() >= Duration::from_millis(40))
-                    {
-                        reply = append_delta(&state, reply, std::mem::take(&mut pending))?;
-                        flush = Some(Instant::now());
-                    }
+                    deadline = Instant::now() + silence;
+                    buffer.push(state, delta)?;
                 }
                 "model_step" => {
                     let stats = &event.data["run_usage"];
@@ -218,50 +277,104 @@ impl Runtime {
             }
         };
         drop(input);
-        if !worker.wait().await?.success() {
+        if !timeout_at(deadline, worker.wait()).await??.success() {
             return Err("Octet worker exited unsuccessfully".into());
         }
-        if !pending.is_empty() {
-            reply = append_delta(&state, reply, pending)?;
+        Ok((answer, usage))
+        }.await;
+        if result.is_err() {
+            let _ = worker.kill().await;
         }
-        let final_text = if answer.is_empty() { text } else { answer };
-        if final_text.len() > 64 << 10 {
-            return Err("Octet reply exceeded text budget".into());
+        result
+    }
+}
+
+impl ReplyBuffer {
+    fn push(&mut self, state: &State, delta: &str) -> Result<()> {
+        self.text.push_str(delta);
+        if self.text.len() > 64 << 10 {
+            return Err("reply output budget exhausted".into());
         }
-        let silent = final_text.trim() == "NO_RESPONSE";
-        let parts = if silent {
-            Vec::new()
-        } else if final_text.contains("```") {
-            vec![text_part(polymux_chatstyle::tidy(&final_text))]
-        } else {
-            final_text
-                .split("\n\n")
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .map(|part| text_part(polymux_chatstyle::tidy(part)))
-                .collect()
-        };
-        if !silent && parts.is_empty() {
-            return Err("empty Octet reply".into());
+        if !self.visible && "NO_RESPONSE".starts_with(self.text.trim()) {
+            return Ok(());
         }
-        reply.parts = Some(parts);
-        reply.status = if silent { "silent" } else { "done" }.to_owned();
-        let mut store = state.lock().unwrap();
-        run.status = "completed".to_owned();
-        run.activity.clear();
-        run.summary = "Reply complete".to_owned();
-        run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
-        run.finished_at = Some(store.timestamp()?);
-        run.tool_id = None;
-        store.finalize_direct_text(
-            reply_event("message.done", &reply, Some(usage)),
-            reply,
-            &mut run,
-        )?;
-        store.presence(thread, false)?;
-        store.finish_job(job)?;
+        self.pending
+            .push_str(if self.visible { delta } else { &self.text });
+        self.visible = true;
+        self.message.parts = Some(vec![text_part(self.text.clone())]);
+        if self.pending.len() >= 2048
+            || self
+                .last_flush
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(40))
+        {
+            self.flush(state)?;
+        }
         Ok(())
     }
+
+    fn flush(&mut self, state: &State) -> Result<()> {
+        if !self.pending.is_empty() {
+            self.message = append_delta(
+                state,
+                std::mem::take(&mut self.message),
+                std::mem::take(&mut self.pending),
+            )?;
+            self.last_flush = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
+fn completed_text(answer: String, text: String, usage: Usage) -> Result<(bool, Vec<Part>, Usage)> {
+    let final_text = if answer.is_empty() { text } else { answer };
+    if final_text.len() > 64 << 10 {
+        return Err("reply output budget exhausted".into());
+    }
+    let silent = final_text.trim() == "NO_RESPONSE";
+    let parts = if silent {
+        Vec::new()
+    } else if final_text.contains("```") {
+        vec![text_part(polymux_chatstyle::tidy(&final_text))]
+    } else {
+        final_text
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(|part| text_part(polymux_chatstyle::tidy(part)))
+            .collect()
+    };
+    if !silent && parts.is_empty() {
+        return Err("empty Octet reply".into());
+    }
+    Ok((silent, parts, usage))
+}
+
+fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'static str) {
+    if error.is::<Elapsed>() {
+        return (
+            "timeout",
+            "The model took too long to reply.",
+            "context deadline exceeded",
+        );
+    }
+    let detail = match error.to_string().as_str() {
+        HELLO_EOF => HELLO_EOF,
+        WRONG_WORKER => WRONG_WORKER,
+        "empty Octet reply" => {
+            return (
+                "empty",
+                "The agent returned an empty reply.",
+                "the agent returned an empty reply",
+            );
+        }
+        "reply output budget exhausted" => "reply output budget exhausted",
+        _ => "Octet worker failed",
+    };
+    (
+        "provider",
+        "The agent could not complete this reply.",
+        detail,
+    )
 }
 
 fn text_part(text: String) -> Part {
