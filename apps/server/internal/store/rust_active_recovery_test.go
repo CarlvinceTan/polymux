@@ -107,7 +107,9 @@ func TestRustActiveRunRecoveryParity(t *testing.T) {
 		defer db.Close()
 		seedActiveRecovery(t, db, "")
 		if _, err := db.Exec(`UPDATE runs SET status='queued' WHERE id!='routine';
-UPDATE runs SET data=json_set(data,'$.parentRunID','routine') WHERE id='queued';`); err != nil {
+UPDATE runs SET data=json_set(data,'$.parentRunID','routine') WHERE id='queued';
+INSERT INTO deliveries(id,source_agent,target_agent,thread_id,data,input)
+ VALUES('peer','a','a','a','{"parentRunID":"queued","status":"queued"}','{}');`); err != nil {
 			t.Fatal(err)
 		}
 		before := activeRecoveryState(t, db)
@@ -178,13 +180,16 @@ func activeRecoveryState(t *testing.T, db *sql.DB) []string {
 	return state
 }
 
-var generatedRecoveryClock = regexp.MustCompile(`"(?:createdAt|updatedAt|finishedAt)":"([^"]+)"`)
+var generatedRecoveryClock = regexp.MustCompile(`"(?:createdAt|updatedAt|finishedAt|at)":"([^"]+)"`)
 
 func normalizeRecoveryClocks(t *testing.T, raw string, start, end time.Time) string {
 	t.Helper()
 	return generatedRecoveryClock.ReplaceAllStringFunc(raw, func(field string) string {
 		match := generatedRecoveryClock.FindStringSubmatchIndex(field)
 		stamp := field[match[2]:match[3]]
+		if stamp == publicationTime {
+			return field
+		}
 		parsed, err := time.Parse(time.RFC3339Nano, stamp)
 		fixedRunStart := field[:match[2]] == `"createdAt":"` && parsed.UTC().Format("2006-01-02T15:04:05.000000000Z") == stamp
 		if err != nil || parsed.Before(start) || parsed.After(end) || parsed.UTC().Format(time.RFC3339Nano) != stamp && !fixedRunStart {

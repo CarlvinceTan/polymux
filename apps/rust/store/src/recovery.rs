@@ -89,7 +89,7 @@ impl Store {
         status: &str,
         summary: &str,
     ) -> Result<(), JournalError> {
-        check_coordination(&self.0, run)?;
+        check_peer_recovery(&self.0, &run.id)?;
         run.status = status.to_owned();
         run.activity.clear();
         run.summary = summary.to_owned();
@@ -98,21 +98,7 @@ impl Store {
             if tool.status == "running" {
                 tool.status = status.to_owned();
                 let tx = self.0.transaction()?;
-                let created_at = clock::utc(&tx)?;
-                let seq = journal::next_seq(&tx, &run.conversation_id)?;
-                insert_recovery_event(
-                    &tx,
-                    &RecoveryEvent {
-                        seq,
-                        conversation_id: &run.conversation_id,
-                        kind: "tool.done",
-                        agent_id: &run.agent_id,
-                        created_at,
-                        run_id: &run.id,
-                        run: None,
-                        tool: Some(tool),
-                    },
-                )?;
+                append_tool(&tx, &run.conversation_id, &run.agent_id, &run.id, tool)?;
                 tx.commit()?;
             }
         }
@@ -247,13 +233,21 @@ impl Store {
     }
 }
 
-fn check_coordination(db: &Connection, run: &Run) -> Result<(), JournalError> {
-    let coordinated: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM runs WHERE json_extract(data,'$.parentRunID')=?1)
-         OR EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.parentRunID')=?1 AND json_extract(data,'$.status')='queued')",
-        [&run.id], |row| row.get(0),
+const DESCENDANTS: &str = "WITH RECURSIVE kids(id) AS (
+    SELECT id FROM runs WHERE json_extract(data,'$.parentRunID')=?1
+    UNION
+    SELECT child.id FROM runs child JOIN kids ON json_extract(child.data,'$.parentRunID')=kids.id
+)";
+
+fn check_peer_recovery(db: &Connection, parent: &str) -> Result<(), JournalError> {
+    let pending: bool = db.query_row(
+        &format!("{DESCENDANTS}
+        SELECT EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.status')='queued'
+        AND (json_extract(data,'$.parentRunID')=?1 OR json_extract(data,'$.parentRunID') IN
+        (SELECT runs.id FROM runs JOIN kids ON runs.id=kids.id WHERE json_extract(runs.data,'$.trigger') IS NOT 'follow_up')))"),
+        [parent], |row| row.get(0),
     )?;
-    if coordinated || (run.trigger == "child" && run.parent_run_id.is_some()) {
+    if pending {
         return Err(JournalError::RecoveryCoordination);
     }
     Ok(())
@@ -292,14 +286,174 @@ fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), Jou
             kind,
             agent_id: &run.agent_id,
             created_at,
-            run_id: &run.id,
+            run_id: Some(&run.id),
             run: Some(run),
             tool: None,
+            payload: None,
         },
     )?;
+    if kind == "run.done"
+        && run.trigger == "child"
+        && let Some(parent) = &run.parent_run_id
+    {
+        child_finished(tx, run, parent)?;
+    }
     if runs::terminal(&run.status) {
-        check_coordination(tx, run)?;
+        check_peer_recovery(tx, &run.id)?;
+        if matches!(run.status.as_str(), "failed" | "cancelled" | "interrupted") {
+            cancel_descendants(tx, &run.id)?;
+        }
         release_steers(tx, &run.id)?;
+    }
+    Ok(())
+}
+
+fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+    let mut kids: Vec<Run> = recovery_rows_with(
+        tx,
+        &format!("{DESCENDANTS} SELECT data FROM runs WHERE id IN(SELECT id FROM kids)"),
+        [parent],
+    )?;
+    for run in &mut kids {
+        if runs::terminal(&run.status) || run.trigger == "follow_up" {
+            continue;
+        }
+        run.status = "cancelled".to_owned();
+        run.summary = "Parent run ended".to_owned();
+        run.error = Some(recovery_error(
+            "stopped",
+            "The parent run ended before this work finished.",
+        ));
+        end_descendant(tx, run)?;
+    }
+    for run in kids {
+        if run.trigger != "follow_up" {
+            tx.execute("UPDATE jobs SET state='done' WHERE id=?1 AND NOT EXISTS(
+                SELECT 1 FROM runs WHERE job_id=?1 AND status IN('queued','running','waiting_peer','waiting_input'))",
+                [&run.job_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn end_descendant(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
+    for tool in &mut run.tools {
+        if tool.status == "running" {
+            tool.status.clone_from(&run.status);
+            append_tool(tx, &run.conversation_id, &run.agent_id, &run.id, tool)?;
+        }
+    }
+    run.tool_id = None;
+    run.activity.clear();
+    run.finished_at = Some(clock::utc(tx)?);
+    if let Some(id) = &run.message_id {
+        let messages: Vec<Message> = recovery_rows_with(
+            tx,
+            "SELECT data FROM messages WHERE id=? AND status='streaming'",
+            [id],
+        )?;
+        if let Some(mut message) = messages.into_iter().next() {
+            message.status = "error".to_owned();
+            journal::append(
+                tx,
+                MessageEvent {
+                    conversation_id: run.conversation_id.clone(),
+                    kind: "message.error".to_owned(),
+                    message_id: Some(id.clone()),
+                    agent_id: Some(run.agent_id.clone()),
+                    error: run.error.clone(),
+                    run_id: Some(run.id.clone()),
+                    ..Default::default()
+                },
+                Some(message),
+            )?;
+        }
+    }
+    append_run(tx, run, "run.done")
+}
+
+fn append_tool(
+    tx: &Transaction<'_>,
+    thread: &str,
+    agent: &str,
+    run: &str,
+    tool: &ToolActivity,
+) -> Result<(), JournalError> {
+    let created_at = clock::utc(tx)?;
+    let seq = journal::next_seq(tx, thread)?;
+    insert_recovery_event(
+        tx,
+        &RecoveryEvent {
+            seq,
+            conversation_id: thread,
+            kind: "tool.done",
+            agent_id: agent,
+            created_at,
+            run_id: Some(run),
+            run: None,
+            tool: Some(tool),
+            payload: None,
+        },
+    )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Activity<'a> {
+    kind: &'static str,
+    verb: &'static str,
+    #[serde(rename = "objectID")]
+    object_id: &'a str,
+    object_label: String,
+    #[serde(rename = "iconOrAgentID")]
+    icon_or_agent_id: &'static str,
+    at: String,
+}
+
+fn child_finished(tx: &Transaction<'_>, run: &Run, parent: &str) -> Result<(), JournalError> {
+    let name = tx
+        .query_row(
+            "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
+            [&run.agent_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| run.agent_id.clone());
+    let mut label = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    label.truncate(label.floor_char_boundary(160));
+    let payload = Activity {
+        kind: "subagent.finished",
+        verb: "Finished",
+        object_id: &run.id,
+        object_label: label,
+        icon_or_agent_id: "arrow.triangle.branch",
+        at: clock::utc(tx)?,
+    };
+    let append = |thread: &str| {
+        insert_recovery_event(
+            tx,
+            &RecoveryEvent {
+                seq: journal::next_seq(tx, thread)?,
+                conversation_id: thread,
+                kind: "activity",
+                agent_id: &run.agent_id,
+                created_at: payload.at.clone(),
+                run_id: None,
+                run: None,
+                tool: None,
+                payload: Some(&payload),
+            },
+        )
+    };
+    append(&run.conversation_id)?;
+    let parent_thread: Option<String> = tx
+        .query_row("SELECT thread_id FROM runs WHERE id=?", [parent], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(thread) = parent_thread.filter(|thread| thread != &run.conversation_id) {
+        append(&thread)?;
     }
     Ok(())
 }
@@ -342,12 +496,14 @@ struct RecoveryEvent<'a> {
     #[serde(rename = "agentID")]
     agent_id: &'a str,
     created_at: String,
-    #[serde(rename = "runID")]
-    run_id: &'a str,
+    #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
+    run_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     run: Option<&'a Run>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<&'a ToolActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload: Option<&'a Activity<'a>>,
 }
 
 fn insert_recovery_event(

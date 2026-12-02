@@ -80,7 +80,7 @@ pub struct ApprovalOption {
     pub outcome: String,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ChatError {
     #[serde(skip_serializing_if = "String::is_empty")]
