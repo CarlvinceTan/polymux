@@ -437,14 +437,22 @@ kills the runtime after saving the pending pointer but before creating the file,
 then checks restart, a fresh reply, and refusal to replace a missing committed
 transcript. `TestOctetSessionCommitEOF` checks that the worker exits without a
 provider call if the host closes stdin before committing.
-Startup refuses pending maintenance, move state, and database symlinks.
+Startup refuses pending move state and database symlinks. `--bootstrap-only`
+also refuses a maintenance marker.
 
 On macOS, `TestRustServeLaunchd` runs both binaries under the Go app's
 LaunchAgent template with disposable data, loopback listeners, and test-only
 arguments. It checks authenticated readiness and local proof, SIGTERM with
 open SSE, a zero exit status, KeepAlive restart, and bootout with open SSE.
+`TestRustServeLaunchdActivation` uses Go's `drain` CLI to seal a queued text
+turn before replacing the disposable Go job with opt-in Rust. Rust verifies
+there is no unfinished execution, preserves the seal, and does not claim the
+queue or accept writes until the owner activates it with the matching update
+ID (`drain --cancel`). The handoff requires Go to acknowledge the seal first:
+the marker is also present during draining. Rust does not initiate drains or
+automatically expire inherited seals in this slice.
 Rust does not yet implement app-managed installation, production listeners
-and providers, upgrade, or rollback.
+and providers, or the complete upgrade and rollback workflow.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -458,7 +466,7 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
 ```
 
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
-above and use `-run '^TestRustServeLaunchd$'`. Run it on a Mac with a GUI
+above and use `-run '^TestRustServeLaunchd(Activation)?$'`. Run it on a Mac with a GUI
 login domain. The test uses unique labels and unloads the jobs afterwards.
 
 ### Merge folders

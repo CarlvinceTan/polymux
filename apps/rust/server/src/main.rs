@@ -2,6 +2,8 @@ mod admit;
 mod approval;
 mod auth;
 mod client;
+#[cfg(unix)]
+mod maintenance;
 mod media;
 mod octet;
 mod read;

@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    pub fn check_maintenance_seal(&self) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
+             AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN ('running','resuming','waiting_input'))",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     /// The foreground text worker cannot safely recover other actors, tools, or effects.
     pub fn check_text_worker(&self, thread: &str) -> Result<(), JournalError> {
         let supported: bool = self.0.query_row(
@@ -1671,6 +1680,35 @@ mod tests {
                 .execute("DELETE FROM messages WHERE id=?", [id])
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn maintenance_requires_no_unfinished_execution() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a');",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        store
+            .admit_text("a", "first", "First", Some(&[]), None, false)
+            .unwrap();
+        let run = store.new_run("first", "a", "a", "message").unwrap();
+        assert!(store.check_maintenance_seal().unwrap());
+        for status in ["running", "resuming", "waiting_input"] {
+            store
+                .0
+                .execute("UPDATE runs SET status=? WHERE id=?", (status, &run.id))
+                .unwrap();
+            assert!(!store.check_maintenance_seal().unwrap(), "{status}");
+        }
+        store
+            .0
+            .execute("UPDATE runs SET status='queued' WHERE id=?", [&run.id])
+            .unwrap();
+        assert_eq!(store.job("a").unwrap(), "first");
+        assert!(!store.check_maintenance_seal().unwrap());
     }
 
     #[test]

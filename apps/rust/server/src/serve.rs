@@ -1,6 +1,12 @@
 use crate::{
-    Body, State, admit, auth::Auth, claim, client::Clients, fail, full, octet::Runtime, response,
-    route, tls,
+    Body, State, admit,
+    auth::Auth,
+    claim,
+    client::Clients,
+    fail, full,
+    maintenance::{Maintenance, updating},
+    octet::Runtime,
+    response, route, tls,
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::{
@@ -176,13 +182,20 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     // Do not open or migrate state that needs an activation protocol we cannot run.
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
+    let maintenance_marker = data.join("maintenance");
+    let unsupported = config
+        .worker
+        .is_none()
+        .then_some(maintenance_marker.clone());
     for marker in [
-        data.join("maintenance"),
         data.join(".move-unknown"),
         data.join(".ready"),
         data.join(".relocated"),
         PathBuf::from(incoming),
-    ] {
+    ]
+    .into_iter()
+    .chain(unsupported)
+    {
         match fs::symlink_metadata(&marker) {
             Ok(_) => {
                 return Err(format!(
@@ -195,12 +208,22 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Err(err) => return Err(err.into()),
         }
     }
+    let maintenance = if config.worker.is_some() {
+        Some(Maintenance::open(maintenance_marker)?)
+    } else {
+        None
+    };
     drop(move_lock);
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let mut log = open_log(&config.log)?;
     let db = data.join("polymux.db");
     let mut store = Store::open_locked(&db).map_err(|err| err.to_string())?;
+    if maintenance.as_ref().is_some_and(Maintenance::sealed) && !store.check_maintenance_seal()? {
+        return Err(
+            "maintenance marker has unfinished running work; refusing sealed startup".into(),
+        );
+    }
     let runtime = if let Some((worker, agent)) = config.worker {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
@@ -225,6 +248,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let (cert, key) = pairs.identity()?;
     tls::open(&cert, &key)?;
     let owner = pairs.local_token(&devices)?;
+    let owner_id = pairs
+        .authenticate(owner.as_bytes())?
+        .ok_or("missing active owner credential")?
+        .id;
     let auth = Auth::with_store(pairs);
     let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
     let state = Arc::new(Mutex::new(store));
@@ -235,12 +262,14 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let http = Arc::new(Http {
         state,
         auth,
+        owner_id,
         key: proof_key,
         port: address.port(),
         agent,
         clients: Clients::default(),
         admission: stop.clone(),
         active: AtomicBool::new(false),
+        maintenance,
     });
     if let Some((runtime, agent)) = runtime {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -329,6 +358,13 @@ async fn work(
     agent: Arc<str>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
+    if let Some(maintenance) = &http.maintenance {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(()),
+            _ = maintenance.wait() => {}
+        }
+    }
     loop {
         let job = tokio::select! {
             biased;
@@ -397,12 +433,14 @@ fn open_log(dir: &Path) -> Result<File> {
 struct Http {
     state: State,
     auth: Auth,
+    owner_id: String,
     key: hmac::Key,
     port: u16,
     agent: Option<Arc<str>>,
     clients: Clients,
     admission: watch::Receiver<bool>,
     active: AtomicBool,
+    maintenance: Option<Maintenance>,
 }
 
 impl Http {
@@ -414,6 +452,17 @@ impl Http {
             Ok(id) => id,
             Err(err) => return err.reply(),
         };
+        let active = || self.active.load(Ordering::Relaxed);
+        if let Some(maintenance) = &self.maintenance {
+            if request.uri().path() == "/maintenance" {
+                return maintenance
+                    .request(request, device == self.owner_id, active)
+                    .await;
+            }
+            if maintenance.sealed() && !matches!(*request.method(), Method::GET | Method::HEAD) {
+                return updating();
+            }
+        }
         if let Some(agent) = self.agent.as_deref() {
             if admit::matches(&request) {
                 return admit::post(
@@ -443,7 +492,10 @@ impl Http {
         if request.uri().path() == "/health" {
             let data = json!({
                 "status": "ok", "runtime": if self.agent.is_some() { "Octet" } else { "bootstrap" }, "buildSHA": BUILD, "semanticSearch": false,
-                "maintenance": {"state": "running", "active": u8::from(self.active.load(Ordering::Relaxed)), "blocked": 0},
+                "maintenance": self.maintenance.as_ref().map_or_else(
+                    || json!({"state": "running", "active": 0, "blocked": 0}),
+                    |maintenance| maintenance.status(active()),
+                ),
             });
             return response(
                 StatusCode::OK,

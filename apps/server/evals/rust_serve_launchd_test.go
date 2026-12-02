@@ -43,38 +43,9 @@ func TestRustServeLaunchd(t *testing.T) {
 			data, logs := filepath.Join(home, "data"), filepath.Join(home, "logs")
 			seedServeAgent(t, data)
 			seedServeStream(t, data)
-			if err := os.Mkdir(logs, 0700); err != nil {
-				t.Fatal(err)
-			}
 			provider := StartEmulator(nil)
 			t.Cleanup(provider.Close)
-			label := fmt.Sprintf("com.flarehq.polymux.server.test.launchd.%d.%s.%d", os.Getpid(), bin.runtime, time.Now().UnixNano())
-			target, log := domain+"/"+label, filepath.Join(logs, "launchd.log")
-			env := map[string]string{
-				"HOME": home, "POLYMUX_DATA_DIR": data, "POLYMUX_LOG_DIR": logs,
-				"POLYMUX_HOST_DIR": home, "POLYMUX_HOST_LABEL": label, "POLYMUX_DEV": "1",
-				"POLYMUX_LISTEN": "127.0.0.1:0", "POLYMUX_NO_MDNS": "1", "POLYMUX_TUNNEL": "0",
-				"POLYMUX_MODEL_URL": provider.URL, "POLYMUX_MODEL": evalModel, "POLYMUX_MODEL_KEY": evalKey,
-			}
-			if bin.runtime == "PiG" {
-				env["POLYMUX_AGENTS"] = filepath.Join(data, "agents.json")
-			}
-			unit, err := host.Unit(label, bin.file, log, env)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plist := filepath.Join(home, label+".plist")
-			if err := os.WriteFile(plist, unit, 0600); err != nil {
-				t.Fatal(err)
-			}
-			for i, arg := range bin.flags {
-				cmd := exec.Command("/usr/bin/plutil", "-insert", fmt.Sprintf("ProgramArguments.%d", i+2), "-string", arg, plist)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("add disposable serve arguments: %v: %s", err, out)
-				}
-			}
-			t.Cleanup(func() { removeServeJob(t, target) })
-			launchctl(t, "bootstrap", domain, plist)
+			target, log := startServeJob(t, domain, bin, home, data, logs, provider.URL)
 
 			client := &http.Client{Timeout: 20 * time.Second}
 			defer client.CloseIdleConnections()
@@ -115,6 +86,41 @@ func TestRustServeLaunchd(t *testing.T) {
 			t.Logf("bootout closed SSE, stopped the job and released its listener in %.2fs", time.Since(start).Seconds())
 		})
 	}
+}
+
+func startServeJob(t *testing.T, domain string, bin serveBinary, home, data, logs, provider string) (string, string) {
+	t.Helper()
+	if err := os.Mkdir(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf("com.flarehq.polymux.server.test.launchd.%d.%s.%d", os.Getpid(), bin.runtime, time.Now().UnixNano())
+	target, log := domain+"/"+label, filepath.Join(logs, "launchd.log")
+	env := map[string]string{
+		"HOME": home, "POLYMUX_DATA_DIR": data, "POLYMUX_LOG_DIR": logs,
+		"POLYMUX_HOST_DIR": home, "POLYMUX_HOST_LABEL": label, "POLYMUX_DEV": "1",
+		"POLYMUX_LISTEN": "127.0.0.1:0", "POLYMUX_NO_MDNS": "1", "POLYMUX_TUNNEL": "0",
+		"POLYMUX_MODEL_URL": provider, "POLYMUX_MODEL": evalModel, "POLYMUX_MODEL_KEY": evalKey,
+	}
+	if bin.runtime == "PiG" {
+		env["POLYMUX_AGENTS"] = filepath.Join(data, "agents.json")
+	}
+	unit, err := host.Unit(label, bin.file, log, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plist := filepath.Join(home, label+".plist")
+	if err := os.WriteFile(plist, unit, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i, arg := range bin.flags {
+		cmd := exec.Command("/usr/bin/plutil", "-insert", fmt.Sprintf("ProgramArguments.%d", i+2), "-string", arg, plist)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("add disposable serve arguments: %v: %s", err, out)
+		}
+	}
+	t.Cleanup(func() { removeServeJob(t, target) })
+	launchctl(t, "bootstrap", domain, plist)
+	return target, log
 }
 
 func openJobStream(t *testing.T, client *http.Client, endpoint, owner string) *bufio.Reader {
@@ -193,11 +199,9 @@ func removeServeJob(t *testing.T, target string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() != nil {
-		return
-	}
 	out, err := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput()
-	if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil || ctx.Err() != nil {
-		t.Errorf("launchd job remains loaded: %s (%v): %s", target, err, out)
+	state, inspect := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
+	if inspect == nil || ctx.Err() != nil || !strings.Contains(string(state), "Could not find service") {
+		t.Errorf("could not confirm removal of launchd job %s: bootout %v (%s), print %v", target, err, out, inspect)
 	}
 }
