@@ -210,7 +210,10 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
                     (Some("stop"), _) => (
                         Message::Assistant {
                             model,
-                            parts: texts()?,
+                            parts: parts
+                                .iter()
+                                .map(replay_text)
+                                .collect::<std::result::Result<_, _>>()?,
                         },
                         Next::User,
                     ),
@@ -251,12 +254,12 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
                 let [part] = parts.as_slice() else {
                     return Err(UNSUPPORTED.into());
                 };
-                let text = text_part(part)?;
-                if text.trim().is_empty() {
-                    return Err(UNSUPPORTED.into());
-                }
                 (
-                    Message::Result { id, name, text },
+                    Message::Result {
+                        id,
+                        name,
+                        text: replay_text(part)?,
+                    },
                     Next::Assistant { after_tool: true },
                 )
             }
@@ -305,6 +308,18 @@ fn text_part(part: &Value) -> std::result::Result<String, &'static str> {
         return Err(UNSUPPORTED);
     }
     nonempty(&part["text"])
+}
+
+fn replay_text(part: &Value) -> std::result::Result<String, &'static str> {
+    let text = text_part(part)?;
+    // PiG drops blank assistant parts and substitutes blank tool output using JS trim.
+    if text.chars().all(|c| {
+        matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    }) {
+        return Err(UNSUPPORTED);
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -384,6 +399,8 @@ mod tests {
             "UPDATE entries SET record=json_set(record,'$.model[0].toolName','different') WHERE id=10",
             "UPDATE entries SET record=json_set(record,'$.model[0].isError',json('true')) WHERE id=10",
             "UPDATE entries SET record=json_set(record,'$.model[0].content[0].text',' ') WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].content[0].text',char(65279)) WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].content[0].text',' ') WHERE id=12",
             "UPDATE entries SET record=json_set(record,'$.model[0].content[0].type','image') WHERE id=10",
             "UPDATE entries SET record=replace(record,'call-A','invalid.id')",
             "INSERT INTO entries SELECT id+10, conversation_id, head, record FROM entries",

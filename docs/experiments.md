@@ -497,9 +497,10 @@ paired with a successful single-text result before its final answer.
 The packaged tool probe compares Go's next provider request with Rust's:
 the ordered roles, call ID and name, raw argument string, and exact result
 text match, with no additional tool start recorded. The comparison excludes
-host-generated prompt text. Imports still reject incomplete, branched, compacted, multi-call,
-and attachment history. Historical PiG system entries do not override the
-Rust system prompt. Rolling back after activation is not supported.
+host-generated prompt text. Imports still reject incomplete, branched,
+compacted, multi-call, and media history. Attachment parity is unverified.
+Historical PiG system entries do not override the Rust system prompt.
+Rolling back after activation is not supported.
 
 `TestRustPiGPublicationRestart` SIGKILLs an unsealed importer after its
 worker verifies the first transcript but before pointer publication, then
