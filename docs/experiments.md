@@ -143,8 +143,11 @@ The full schema probe compares fresh and legacy databases with Go before Go
 can change the Rust result. It checks notice and push retry migration,
 proactivity and section defaults, schema SQL, and reopen behavior. Corrupt
 legacy notice JSON aborts the rebuild in both implementations without undoing
-earlier committed stages. Startup card repairs and server recovery are
-separate from this schema probe.
+earlier committed stages. A separate startup-card probe compares dismissing
+retired focus cards and expiring interrupted approvals against Go reopen. It
+checks mixed legacy rows, event and notice bytes apart from wall-clock times,
+restart stability, and the different rollback boundaries of focus cards and
+approvals. This does not exercise server crash recovery or live event delivery.
 
 The transcript probe writes direct and group session paths and cleanup items.
 Each implementation reopens the other's writes and checks path deduplication,
@@ -165,7 +168,7 @@ cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
   go test -count=1 -v -tags 'sqlite_fts5 verifyfixture' ./apps/server/internal/fixture -run '^TestRust(DBReadParity|ReadCursorParity)$'
 POLYMUX_RUST_DB_UPGRADE="$PWD/apps/rust/store/target/debug/examples/upgrade_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(LegacyUpgrade|SchemaParity|SchemaNoticeRollback|CardRepairParity)$'
 POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcript_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustTranscriptParity$'
 POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachment_fixture" \

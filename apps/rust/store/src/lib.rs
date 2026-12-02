@@ -4,9 +4,13 @@ mod attachments;
 mod clock;
 mod journal;
 mod migrate;
+mod repair;
 mod transcripts;
 pub use attachments::{Attachment, AttachmentError};
-pub use journal::{JournalError, Message, MessageEvent, Part};
+pub use journal::{
+    Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
+    MessageEvent, Part, Reaction, ReplyContext, VaultCard,
+};
 pub use migrate::{migrate_schema, upgrade_legacy};
 pub use transcripts::Cleanup;
 

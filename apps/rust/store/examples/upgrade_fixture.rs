@@ -1,4 +1,4 @@
-use polymux_store::{migrate_schema, upgrade_legacy};
+use polymux_store::{Store, migrate_schema, upgrade_legacy};
 use std::{env, error::Error, path::Path};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -6,7 +6,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let first = args
         .next()
         .ok_or("usage: upgrade_fixture [--schema] DATABASE")?;
-    if first == "--schema" {
+    if first == "--repair-cards" {
+        let file = args
+            .next()
+            .ok_or("expected a database after --repair-cards")?;
+        Store::open_existing(Path::new(&file))?.repair_cards()?;
+    } else if first == "--schema" {
         let file = args.next().ok_or("expected a database after --schema")?;
         migrate_schema(Path::new(&file))?;
     } else {

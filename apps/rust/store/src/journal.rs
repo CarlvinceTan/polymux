@@ -1,7 +1,6 @@
 use crate::{Attachment, Store, clock};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -9,7 +8,7 @@ pub struct Message {
     #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<Box<RawValue>>,
+    pub error: Option<ChatError>,
     pub id: String,
     #[serde(rename = "threadID")]
     pub thread_id: String,
@@ -21,13 +20,13 @@ pub struct Message {
     #[serde(rename = "replyToID", skip_serializing_if = "Option::is_none")]
     pub reply_to_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply: Option<Box<RawValue>>,
+    pub reply: Option<ReplyContext>,
     #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "empty_list")]
     pub mentions: Option<Vec<String>>,
     #[serde(skip_serializing_if = "empty_list")]
-    pub reactions: Option<Vec<Box<RawValue>>>,
+    pub reactions: Option<Vec<Reaction>>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -45,7 +44,7 @@ pub struct Part {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
     #[serde(skip_serializing_if = "empty_list")]
-    pub options: Option<Vec<Box<RawValue>>>,
+    pub options: Option<Vec<ChoiceOption>>,
     #[serde(rename = "answerID", skip_serializing_if = "Option::is_none")]
     pub answer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,11 +52,105 @@ pub struct Part {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_text: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential: Option<Box<RawValue>>,
+    pub credential: Option<CredentialRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub vault: Option<Box<RawValue>>,
+    pub vault: Option<VaultCard>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Box<RawValue>>,
+    pub approval: Option<Approval>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Approval {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub status: String,
+    #[serde(rename = "answerID", skip_serializing_if = "Option::is_none")]
+    pub answer_id: Option<String>,
+    #[serde(skip_serializing_if = "empty_list")]
+    pub options: Option<Vec<ApprovalOption>>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ApprovalOption {
+    pub id: String,
+    pub label: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ChatError {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReplyContext {
+    #[serde(rename = "messageID")]
+    pub message_id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Attachment>,
+    #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_index: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Reaction {
+    pub emoji: String,
+    #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ChoiceOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CredentialRequest {
+    pub name: String,
+    pub label: String,
+    pub kind: String,
+    pub origin: String,
+    #[serde(skip_serializing_if = "empty_list")]
+    pub origins: Option<Vec<String>>,
+    pub header: String,
+    pub scheme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
+    pub status: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VaultCard {
+    pub action: String,
+    #[serde(rename = "itemID")]
+    pub item_id: String,
+    pub title: String,
+    pub kind: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<String>,
+    pub status: String,
 }
 
 fn empty_list<T>(value: &Option<Vec<T>>) -> bool {
@@ -86,13 +179,14 @@ pub struct MessageEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<Box<RawValue>>,
+    pub error: Option<ChatError>,
     pub created_at: String,
 }
 
 #[derive(Debug)]
 pub enum JournalError {
     Database(rusqlite::Error),
+    Decode(serde_json::Error),
     Encode,
     RunLinked,
     Conflict(String),
@@ -108,6 +202,7 @@ impl std::fmt::Display for JournalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Database(error) => error.fmt(f),
+            Self::Decode(error) => error.fmt(f),
             Self::Encode => f.write_str("encode journal record"),
             Self::RunLinked => {
                 f.write_str("run-linked journal events are not supported by this port")
@@ -128,6 +223,11 @@ impl Store {
         event: MessageEvent,
         message: Option<Message>,
     ) -> Result<MessageEvent, JournalError> {
+        if message.as_ref().is_some_and(|m| m.run_id.is_some())
+            || event.message.as_ref().is_some_and(|m| m.run_id.is_some())
+        {
+            return Err(JournalError::RunLinked);
+        }
         let data = encoded(attachment)?;
         let tx = self.0.transaction()?;
         tx.execute(
@@ -144,16 +244,11 @@ fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
     polymux_settings::to_json(value).ok_or(JournalError::Encode)
 }
 
-fn append(
+pub(crate) fn append(
     tx: &Transaction<'_>,
     mut event: MessageEvent,
     message: Option<Message>,
 ) -> Result<MessageEvent, JournalError> {
-    if message.as_ref().is_some_and(|m| m.run_id.is_some())
-        || event.message.as_ref().is_some_and(|m| m.run_id.is_some())
-    {
-        return Err(JournalError::RunLinked);
-    }
     if event.created_at.is_empty() {
         event.created_at = clock::utc(tx)?;
     }
@@ -223,6 +318,18 @@ fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<()
         || !has_content(message)
     {
         return Ok(());
+    }
+    if let Some(run) = &message.run_id {
+        let trigger = tx
+            .query_row(
+                "SELECT json_extract(data,'$.trigger') FROM runs WHERE id=?",
+                [run],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if matches!(trigger.as_deref(), Some("created" | "peer" | "message")) {
+            return Ok(());
+        }
     }
     let mut notice = Notice {
         body: "New message in Polymux",
