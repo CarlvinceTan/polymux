@@ -80,10 +80,19 @@ impl Store {
 
     /// Opens the database, applies schema migrations, and repairs startup cards.
     pub fn open(file: &Path) -> Result<Self, Box<dyn Error>> {
+        Self::open_with(file, OpenFlags::empty())
+    }
+
+    /// Open the database under a canonical, locked directory without following a database symlink.
+    pub fn open_locked(file: &Path) -> Result<Self, Box<dyn Error>> {
+        Self::open_with(file, OpenFlags::SQLITE_OPEN_NOFOLLOW)
+    }
+
+    fn open_with(file: &Path, extra: OpenFlags) -> Result<Self, Box<dyn Error>> {
         if let Some(parent) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             files::private_dir(parent)?;
         }
-        let mut store = Self::new(migrate::open_schema(file)?);
+        let mut store = Self::new(migrate::open_schema_with(file, extra)?);
         store.repair_cards()?;
         Ok(store)
     }

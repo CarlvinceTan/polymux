@@ -172,7 +172,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let mut log = open_log(&config.log)?;
-    let store = Store::open(&data.join("polymux.db")).map_err(|err| err.to_string())?;
+    let store = Store::open_locked(&data.join("polymux.db")).map_err(|err| err.to_string())?;
     let devices = data.join("devices");
     let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
     // Validate the existing identity even when no TLS listener is running.

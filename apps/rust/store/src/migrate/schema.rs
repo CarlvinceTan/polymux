@@ -88,10 +88,14 @@ pub fn migrate_schema(file: &Path) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn open_schema(file: &Path) -> rusqlite::Result<Connection> {
+    open_schema_with(file, OpenFlags::empty())
+}
+
+pub(crate) fn open_schema_with(file: &Path, extra: OpenFlags) -> rusqlite::Result<Connection> {
     vector::register()?;
     let mut db = Connection::open_with_flags(
         file,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | extra,
     )?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "journal_mode", "WAL")?;

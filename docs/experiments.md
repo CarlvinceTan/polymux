@@ -411,13 +411,15 @@ fixture arguments. This is an opt-in loopback startup slice: it takes the
 same data lock as Go, opens the chat and pairing stores, and serves owner
 proof, authenticated health and supported reads. It retains a valid owner
 token and replaces a revoked one. SIGTERM stops accepting connections
-and gives existing requests five seconds before closing survivors.
+and gives them a five-second HTTP drain window. The probe verifies that
+idle SSE closes within that window plus teardown; synchronous SQLite waits
+under contention can extend process exit beyond it.
 
 Use an explicit disposable data directory and disable Bonjour and tunnels.
 Health identifies this mode as `bootstrap`, not a running Octet engine.
-It does not admit jobs or write requests and refuses to start over pending
-maintenance or move state. It does not implement launchd installation,
-TLS listeners, production providers or upgrade and rollback.
+It does not admit jobs or write requests. Startup refuses pending maintenance,
+move state, and database symlinks. Launchd installation, TLS listeners,
+production providers, upgrade and rollback are not implemented here.
 
 ```sh
 scratch="$(mktemp -d)"

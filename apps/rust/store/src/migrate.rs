@@ -4,7 +4,9 @@ use std::{path::Path, time::Duration};
 mod notices;
 mod schema;
 pub use schema::migrate_schema;
+#[cfg(test)]
 pub(crate) use schema::open_schema;
+pub(crate) use schema::open_schema_with;
 
 const SEQUENCES: &str = "
 UPDATE messages SET seq=COALESCE((SELECT min(e.seq) FROM events e WHERE e.thread_id=messages.thread_id AND json_extract(e.data,'$.messageID')=messages.id),seq);

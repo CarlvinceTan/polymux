@@ -119,6 +119,37 @@ func TestRustServeLifecycle(t *testing.T) {
 			}
 		}
 	})
+	t.Run("refuses_database_symlink", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, "outside.db")
+		// SQLite recognizes an empty file as an uninitialized database.
+		if err := os.WriteFile(target, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		data := filepath.Join(home, "data")
+		if err := os.Mkdir(data, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(data, "polymux.db")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		out, err := rustServer.command(ctx, home, data).CombinedOutput()
+		if err == nil || ctx.Err() != nil || strings.Contains(string(out), "Polymux is listening") {
+			t.Fatalf("Rust did not reject the linked database at startup: %v\n%s", err, out)
+		}
+		info, err := os.Stat(target)
+		if err != nil || info.Size() != 0 {
+			t.Fatalf("linked database changed: %v (%v)", info, err)
+		}
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(target + suffix); !os.IsNotExist(err) {
+				t.Fatalf("linked database acquired %s: %v", suffix, err)
+			}
+		}
+		t.Log("Rust refused a linked database before creating schema or journal files")
+	})
 }
 
 type serveBinary struct {
