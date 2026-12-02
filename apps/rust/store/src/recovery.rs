@@ -125,10 +125,11 @@ impl Store {
         let peer = self.0.query_row(
             "SELECT id, coalesce(json_extract(data,'$.name'),''), coalesce(json_extract(data,'$.role'),'')
              FROM agents WHERE id=?1 AND (SELECT count(*) FROM agents)=1
-             AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND id<>?2
+             AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1
+                 AND seq < (SELECT seq FROM messages WHERE id=?2)
                  AND (NOT ?3 OR status<>'done' OR id LIKE 'receipt:%'))
              AND NOT EXISTS(SELECT 1 FROM runs WHERE thread_id=?1 AND job_id<>?2
-                 AND (status<>'completed' OR json_extract(data,'$.trigger')<>'message'))
+                 AND (status NOT IN ('queued','completed') OR json_extract(data,'$.trigger')<>'message'))
              AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
              AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1)",
             params![agent, message, saved],
@@ -152,7 +153,7 @@ impl Store {
         self.recovery_event(run, kind)
     }
 
-    /// Admits an idle direct-text fixture turn and its queued run together.
+    /// Admits direct text, parking it on a running turn or queueing a new run.
     pub fn admit_text(
         &mut self,
         thread: &str,
@@ -185,11 +186,14 @@ impl Store {
         )? {
             return Ok(Collision);
         }
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE thread_id=? AND state IN ('queued','running','steer'))",
-            [thread], |r| r.get::<_, bool>(0),
-        )? {
-            return Ok(Busy);
+        let queued: i64 = tx.query_row(
+            "SELECT (SELECT count(*) FROM jobs WHERE thread_id=?1 AND state='queued')
+                   +(SELECT count(*) FROM runs WHERE thread_id=?1 AND status='waiting_peer')",
+            [thread],
+            |r| r.get(0),
+        )?;
+        if queued >= 64 {
+            return Ok(QueueFull);
         }
         let mut message = Message {
             id: id.to_owned(),
@@ -216,18 +220,36 @@ impl Store {
                 .ok_or(JournalError::Encode)?;
         }
         let payload = journal::encoded(&message)?;
+        let parent = tx.query_row(
+            "SELECT id FROM runs WHERE thread_id=?1 AND agent_id=?1 AND status='running'
+             AND json_extract(data,'$.trigger') NOT IN('created','child') ORDER BY rowid DESC LIMIT 1",
+            [thread], |row| row.get::<_, String>(0),
+        ).optional()?;
+        let (state, delivery) = if parent.is_some() {
+            ("steer", "steer")
+        } else {
+            ("queued", "queue")
+        };
         let work = Work {
             trigger: "message".to_owned(),
             message,
             targets: Some(vec![thread.to_owned()]),
             routing: "mentions".to_owned(),
+            parent_run_id: parent,
             ..Default::default()
         };
         tx.execute(
             "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq)
-             VALUES(?1,?2,?3,?4,'queued','queue',
+             VALUES(?1,?2,?3,?4,?5,?6,
                (SELECT coalesce(max(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?2))",
-            params![id, thread, request, journal::encoded(&work)?],
+            params![
+                id,
+                thread,
+                request,
+                journal::encoded(&work)?,
+                state,
+                delivery
+            ],
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
@@ -236,9 +258,11 @@ impl Store {
                  'nextAt',strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 hours')))",
             [thread],
         )?;
-        let mut run = runs::new_run(&tx, id, thread, thread, "message")?;
-        run.source_message_id = Some(id.to_owned());
-        append_run(&tx, &mut run, "run.start")?;
+        if work.parent_run_id.is_none() {
+            let mut run = runs::new_run(&tx, id, thread, thread, "message")?;
+            run.source_message_id = Some(id.to_owned());
+            append_run(&tx, &mut run, "run.start")?;
+        }
         tx.commit()?;
         self.2.jobs.notify(thread);
         Ok(Accepted(payload))
@@ -1468,6 +1492,34 @@ fn recovery_rows_with<T: serde::de::DeserializeOwned + Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_but_not_running_turn_queues_the_next_message() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}');
+                          INSERT INTO threads(id,agent_id) VALUES('a','a');",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        assert!(matches!(
+            store.admit_text("a", "first", "First", Some(&[])).unwrap(),
+            crate::DirectAdmission::Accepted(_)
+        ));
+        assert_eq!(store.job("a").unwrap(), "first");
+        assert!(matches!(
+            store.admit_text("a", "next", "Next", Some(&[])).unwrap(),
+            crate::DirectAdmission::Accepted(_)
+        ));
+        assert_eq!(store.job("a").unwrap(), "next");
+        let id = store.new_run("next", "a", "a", "message").unwrap().id;
+        assert_eq!(store.run(&id).unwrap().status, "queued");
+        assert_eq!(store.work("next").unwrap().parent_run_id, None);
+        assert!(store.direct_text_context("a", "first", false).is_ok());
+        let events = store.event_records("a", 0, 10).unwrap();
+        assert_eq!(events.len(), 6);
+        assert!(events[5].contains("\"type\":\"run.start\""));
+    }
 
     #[test]
     fn final_reply_rolls_back_if_terminal_event_fails() {

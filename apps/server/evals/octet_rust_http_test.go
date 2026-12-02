@@ -28,6 +28,15 @@ import (
 )
 
 func TestRustServerOctetHTTP(t *testing.T) {
+	testRustServerOctetHTTP(t, false)
+}
+
+func TestRustServerOctetOverlap(t *testing.T) {
+	testRustServerOctetHTTP(t, true)
+}
+
+func testRustServerOctetHTTP(t *testing.T, overlap bool) {
+	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
@@ -104,39 +113,72 @@ func TestRustServerOctetHTTP(t *testing.T) {
 			var clock string
 			var firstUser json.RawMessage
 			var review int64
-			for i, id := range jobs {
-				cursor, start := octetCursor(t, db), time.Now()
-				request := contract.SendRequest{ID: id, Text: inputs[i], AttachmentIDs: []string{}}
-				accepted := postOctetText(t, base, request, http.StatusAccepted)
-				select {
-				case <-opened[i]:
-				case <-time.After(5 * time.Second):
-					t.Fatalf("turn %d did not reach provider: %v", i+1, provider.Failures())
-				}
+			var nextCursor int64
+			var nextStart time.Time
+			record := func(i int, request contract.SendRequest, accepted string, start time.Time) {
 				replay := postOctetText(t, base, request, http.StatusOK)
 				if accepted != replay {
 					t.Fatalf("retry changed the admitted message: %s vs %s", accepted, replay)
 				}
 				request.Text += " changed"
 				conflict := postOctetText(t, base, request, http.StatusConflict)
-				if n == 1 && i == 0 {
-					request.ID = "overlap-not-admitted"
-					if body := postOctetText(t, base, request, http.StatusConflict); !strings.Contains(body, `"code":"fixture_busy"`) {
-						t.Fatalf("wrong overlap rejection: %s", body)
+				results[n][i].responses = [3]string{normalizeOctetEvent(t, accepted, start), normalizeOctetEvent(t, replay, start), conflict}
+			}
+			for i, id := range jobs {
+				cursor, start := octetCursor(t, db), time.Now()
+				request := contract.SendRequest{ID: id, Text: inputs[i], AttachmentIDs: []string{}}
+				var accepted string
+				if overlap && i == 1 {
+					cursor, start = nextCursor, nextStart
+				} else {
+					accepted = postOctetText(t, base, request, http.StatusAccepted)
+				}
+				select {
+				case <-opened[i]:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("turn %d did not reach provider: %v", i+1, provider.Failures())
+				}
+				if accepted != "" {
+					record(i, request, accepted, start)
+				}
+				if overlap && i == 0 {
+					nextStart = time.Now()
+					second := contract.SendRequest{ID: jobs[1], Text: inputs[1], AttachmentIDs: []string{}}
+					secondAccepted := postOctetText(t, base, second, http.StatusAccepted)
+					record(1, second, secondAccepted, nextStart)
+					checkParkedSteer(t, db, jobs[0], jobs[1])
+					if len(provider.Requests()) != 1 {
+						t.Fatal("overlapping message reached the provider before first turn finished")
+					}
+					prior, err = os.ReadFile(filepath.Join(dir, "octet", "sess-1.jsonl"))
+					if err != nil || len(prior) == 0 {
+						t.Fatalf("first turn has no saved input: %v", err)
 					}
 				}
 				ev := &results[n][i]
-				ev.responses = [3]string{normalizeOctetEvent(t, accepted, start), normalizeOctetEvent(t, replay, start), conflict}
 				var timing turnTiming
 				ev.trace = readOctetTurn(t, base, cursor, start, "completed", &timing, func() { allow(i) })
-				const eventCount = 11 // three admission events and eight execution events
+				eventCount, jobCount := 11, i+1 // three admission events and eight execution events
+				if overlap {
+					jobCount = 2
+					if i == 0 {
+						eventCount = 14 // also the second user events and promoted run.start
+						nextCursor = cursor + int64(eventCount)
+						checkSteerEvents(t, ev.trace, jobs)
+					} else {
+						eventCount = 8 // second run.start was emitted before first idle
+					}
+				}
 				if len(ev.trace) != eventCount || !slices.Equal(timing.deltas, []string{replies[i]}) {
 					t.Fatalf("turn %d: events=%d deltas=%q", i+1, len(ev.trace), timing.deltas)
 				}
-				if !slices.Equal(ev.trace, fetchOctetEvents(t, base, cursor, start)) {
+				replay := fetchOctetEvents(t, base, cursor, start)
+				duringHandoff := overlap && i == 0
+				if len(replay) < len(ev.trace) || !duringHandoff && len(replay) != len(ev.trace) ||
+					!slices.Equal(ev.trace, replay[:len(ev.trace)]) {
 					t.Fatalf("turn %d live stream and replay differ", i+1)
 				}
-				ev.job = checkHTTPJob(t, db, id, inputs[i], replies[i], i+1, i+1)
+				ev.job = checkHTTPJob(t, db, id, inputs[i], replies[i], i+1, jobCount, !duringHandoff)
 				next := checkReviewSchedule(t, db)
 				if i == 0 {
 					review = next
@@ -145,14 +187,14 @@ func TestRustServerOctetHTTP(t *testing.T) {
 						t.Fatalf("review clock did not start at first admission: %v", admitted)
 					}
 					// Cross the admission second so replacing the review schedule is observable.
-					if wait := time.Until(admitted.Add(time.Second)); wait > 0 {
+					if wait := time.Until(admitted.Add(time.Second)); !overlap && wait > 0 {
 						time.Sleep(wait)
 					}
 				} else if next != review {
 					t.Fatalf("second admission rescheduled review: %d to %d", review, next)
 				}
 				received := provider.Requests()
-				if len(received) != i+1 {
+				if len(received) < i+1 || !overlap && len(received) != i+1 {
 					t.Fatalf("turn %d: got %d provider requests", i+1, len(received))
 				}
 				req := received[i]
@@ -166,17 +208,19 @@ func TestRustServerOctetHTTP(t *testing.T) {
 					t.Fatal("second request changed the first user message")
 				}
 				ev.provider = string(req.raw)
-				transcript := checkOctetTranscript(t, db, dir, i+1, freshInput)
-				if !bytes.HasPrefix(transcript, prior) {
-					t.Fatal("second turn replaced saved transcript bytes")
+				if !duringHandoff {
+					transcript := checkOctetTranscript(t, db, dir, i+1, freshInput)
+					if !bytes.HasPrefix(transcript, prior) {
+						t.Fatal("second turn replaced saved transcript bytes")
+					}
+					prior = transcript
 				}
-				prior = transcript
 				t.Logf("turn %d: POST 202, retry 200, conflict 409; %d SSE events; job done; submission %d", i+1, len(ev.trace), i+2)
 			}
 			if err := provider.Done(); err != nil {
 				t.Fatal(err)
 			}
-			if checkHTTPJob(t, db, jobs[0], inputs[0], replies[0], 1, len(jobs)) != results[n][0].job {
+			if checkHTTPJob(t, db, jobs[0], inputs[0], replies[0], 1, len(jobs), true) != results[n][0].job {
 				t.Fatal("second turn changed first job")
 			}
 		}) {
@@ -197,6 +241,41 @@ func TestRustServerOctetHTTP(t *testing.T) {
 		}
 	}
 	t.Log("matched both HTTP responses, provider requests, SSE replay, and persisted jobs without restarting")
+}
+
+func checkParkedSteer(t *testing.T, db *store.Store, parent, child string) {
+	t.Helper()
+	var state, delivery, parentID string
+	var seq, runs int
+	err := db.DB.QueryRow(`SELECT state,delivery,json_extract(input,'$.parentRunID'),enqueued_seq,
+		(SELECT count(*) FROM runs WHERE job_id=jobs.id) FROM jobs WHERE id=?`, child).
+		Scan(&state, &delivery, &parentID, &seq, &runs)
+	if err != nil || state != "steer" || delivery != "steer" || parentID != RunID(parent, agentID) || seq != 2 || runs != 0 {
+		t.Fatalf("overlap not parked: state=%q delivery=%q parent=%q seq=%d runs=%d (%v)", state, delivery, parentID, seq, runs, err)
+	}
+	t.Log("overlapping POST is parked as a steer with no run while the provider is blocked")
+}
+
+func checkSteerEvents(t *testing.T, trace []string, jobs [2]string) {
+	t.Helper()
+	var kinds []string
+	for _, data := range trace {
+		var event contract.Event
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		kind := event.Type
+		if event.Type == "run.start" && event.Run != nil {
+			kind += ":" + event.Run.JobID
+		}
+		kinds = append(kinds, kind)
+	}
+	want := []string{"message.start", "message.done", "run.start:" + jobs[0], "run.update", "agent.presence",
+		"message.start", "run.update", "message.start", "message.done", "message.delta",
+		"message.done", "run.done", "run.start:" + jobs[1], "agent.presence"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("overlap SSE ordering: %v, want %v", kinds, want)
+	}
 }
 
 func postOctetText(t *testing.T, base string, body contract.SendRequest, status int) string {
@@ -255,7 +334,7 @@ func checkAdmissionRollback(t *testing.T, db *store.Store, base string) {
 	}
 }
 
-func checkHTTPJob(t *testing.T, db *store.Store, id, text, reply string, turn, jobs int) string {
+func checkHTTPJob(t *testing.T, db *store.Store, id, text, reply string, turn, jobs int, idle bool) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -276,7 +355,7 @@ func checkHTTPJob(t *testing.T, db *store.Store, id, text, reply string, turn, j
 		}
 	}
 	work, err := db.Work(ctx, id)
-	if err != nil || work.Trigger != "message" || work.Routing != "mentions" || !reflect.DeepEqual(work.Targets, []string{agentID}) ||
+	if err != nil || work.Trigger != "message" || work.Routing != "mentions" || work.ParentRunID != nil || !reflect.DeepEqual(work.Targets, []string{agentID}) ||
 		store.Text(work.Message) != text || seq != turn || delivery != "queue" {
 		t.Fatalf("unexpected admitted work: %+v delivery=%q seq=%d (%v)", work, delivery, seq, err)
 	}
@@ -294,7 +373,7 @@ func checkHTTPJob(t *testing.T, db *store.Store, id, text, reply string, turn, j
 	}
 	var count, active int
 	if err := db.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM jobs), json_extract(data,'$.active') FROM agents WHERE id=?`, agentID).
-		Scan(&count, &active); err != nil || count != jobs || active != 0 {
+		Scan(&count, &active); err != nil || count != jobs || idle && active != 0 {
 		t.Fatalf("jobs=%d active=%d (%v)", count, active, err)
 	}
 	return request

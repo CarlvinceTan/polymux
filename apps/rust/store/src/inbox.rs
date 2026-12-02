@@ -14,7 +14,7 @@ pub enum DirectAdmission {
     Replayed(String),
     Conflict,
     Collision,
-    Busy,
+    QueueFull,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

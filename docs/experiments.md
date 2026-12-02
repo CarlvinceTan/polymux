@@ -280,9 +280,10 @@ sessions, admits a distinct queued message before startup, and compares the
 provider history and appended transcript alongside HTTP/SSE and job state.
 The `--octet-http` mode also accepts plain text on `POST /threads/{id}/messages`.
 The HTTP differential sends two turns without restarting and compares admission,
-retry and conflict responses, provider history, SSE, and persisted state. This
-mode is limited to one idle direct chat; it rejects overlapping new messages
-rather than queueing or steering them.
+retry and conflict responses, provider history, SSE, and persisted state. A
+second POST while the provider is blocked is parked as a steer. When the
+first run finishes, the pending message gets its own queued run. This matches
+the Go Octet fixture, which does not inject pending input into an active turn.
 
 This does not verify tool dispatch in Rust, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -294,7 +295,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(HTTP|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

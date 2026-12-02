@@ -108,11 +108,11 @@ pub(crate) async fn post(state: State, target: &str, req: Request<Incoming>) -> 
                 "message id already used for different content",
             );
         }
-        Ok(DirectAdmission::Busy) => {
+        Ok(DirectAdmission::QueueFull) => {
             return fail(
-                StatusCode::CONFLICT,
-                "fixture_busy",
-                "Wait for the current fixture turn to finish.",
+                StatusCode::TOO_MANY_REQUESTS,
+                "queue_full",
+                "This conversation has too many queued messages.",
             );
         }
         Err(error) => {
