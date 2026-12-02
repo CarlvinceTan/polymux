@@ -1,4 +1,7 @@
-use crate::{Body, State, auth::Auth, fail, full, response, route, tls};
+use crate::{
+    Body, State, admit, auth::Auth, claim, client::Clients, fail, full, octet::Runtime, response,
+    route, tls,
+};
 use http_body_util::{BodyExt, Limited};
 use hyper::{
     Method, Request, Response, StatusCode, body::Incoming, header, server::conn::http1,
@@ -19,7 +22,10 @@ use std::{
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -34,13 +40,14 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve --bootstrap-only --data DIR --no-mdns --no-tunnel [--listen IP:PORT] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns --no-tunnel [--listen IP:PORT] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
     data: PathBuf,
     log: PathBuf,
     listen: SocketAddr,
+    worker: Option<(OsString, String)>,
 }
 
 impl Config {
@@ -49,6 +56,8 @@ impl Config {
         let mut data = env::var_os("POLYMUX_DATA_DIR").unwrap_or_default();
         let mut log = env::var_os("POLYMUX_LOG_DIR").unwrap_or_default();
         let mut bootstrap = false;
+        let mut worker = None;
+        let mut agent = None;
         let mut no_mdns = env::var("POLYMUX_NO_MDNS").as_deref() == Ok("1");
         let mut no_tunnel = env::var("POLYMUX_TUNNEL").as_deref() == Ok("0");
         let mut args = args;
@@ -68,7 +77,7 @@ impl Config {
                     println!("{BUILD}");
                     return Ok(None);
                 }
-                "listen" | "data" | "log-dir" => {
+                "listen" | "data" | "log-dir" | "octet-worker" | "octet-agent" => {
                     let value = if arg.contains('=') {
                         OsString::from(value)
                     } else {
@@ -81,6 +90,10 @@ impl Config {
                                 .map_err(|_| "invalid listener address")?
                         }
                         "data" => data = value,
+                        "octet-worker" => worker = Some(value),
+                        "octet-agent" => {
+                            agent = Some(value.into_string().map_err(|_| "invalid Octet agent")?)
+                        }
                         _ => log = value,
                     }
                 }
@@ -100,9 +113,18 @@ impl Config {
                 _ => return Err(format!("unsupported serve option {arg:?}\n{USAGE}").into()),
             }
         }
-        if !bootstrap || !no_mdns || !no_tunnel || data.is_empty() {
+        if !no_mdns || !no_tunnel || data.is_empty() {
             return Err(USAGE.into());
         }
+        let worker = match (bootstrap, worker, agent) {
+            (true, None, None) => None,
+            (false, Some(worker), Some(agent))
+                if !agent.is_empty() && !agent.contains(['/', '\\', '.']) =>
+            {
+                Some((worker, agent))
+            }
+            _ => return Err(USAGE.into()),
+        };
         if [
             "POLYMUX_PUBLIC_URL",
             "POLYMUX_PUBLIC_LISTEN",
@@ -126,7 +148,12 @@ impl Config {
         } else {
             PathBuf::from(log)
         };
-        Ok(Some(Self { data, log, listen }))
+        Ok(Some(Self {
+            data,
+            log,
+            listen,
+            worker,
+        }))
     }
 }
 
@@ -172,7 +199,26 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let mut log = open_log(&config.log)?;
-    let store = Store::open_locked(&data.join("polymux.db")).map_err(|err| err.to_string())?;
+    let db = data.join("polymux.db");
+    let mut store = Store::open_locked(&db).map_err(|err| err.to_string())?;
+    let runtime = if let Some((worker, agent)) = config.worker {
+        store.check_text_worker(&agent).map_err(
+            |_| "serve Octet requires a registered direct agent and supported pending work",
+        )?;
+        let runtime = Runtime::for_serve(
+            &db,
+            worker,
+            env::var_os("POLYMUX_MODEL_URL").ok_or("expected POLYMUX_MODEL_URL")?,
+            env::var_os("POLYMUX_MODEL").ok_or("expected POLYMUX_MODEL")?,
+            env::var("POLYMUX_MODEL_KEY")?,
+        )?;
+        runtime.check_session(&store, &agent)?;
+        store.reset_presence(&agent)?;
+        store.recover()?;
+        Some((runtime, Arc::<str>::from(agent)))
+    } else {
+        None
+    };
     let devices = data.join("devices");
     let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
     // Validate the existing identity even when no TLS listener is running.
@@ -180,39 +226,58 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     tls::open(&cert, &key)?;
     let owner = pairs.local_token(&devices)?;
     let auth = Auth::with_store(pairs);
-    let proof_key = Arc::new(hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes()));
+    let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
     let state = Arc::new(Mutex::new(store));
     let (shutdown, stop) = watch::channel(false);
     let mut connections = JoinSet::new();
+    let mut workers = JoinSet::new();
+    let agent = runtime.as_ref().map(|(_, agent)| agent.clone());
+    let http = Arc::new(Http {
+        state,
+        auth,
+        key: proof_key,
+        port: address.port(),
+        agent,
+        clients: Clients::default(),
+        admission: stop.clone(),
+        active: AtomicBool::new(false),
+    });
+    if let Some((runtime, agent)) = runtime {
+        workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
+    }
+    let mode = if http.agent.is_some() {
+        "octet"
+    } else {
+        "bootstrap"
+    };
     let message = format!(
-        "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode=bootstrap"
+        "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
     );
     eprintln!("{message}");
     writeln!(log, "{message}")?;
-    let result = loop {
+    let result: Result<()> = loop {
         tokio::select! {
             biased;
             _ = terminate.recv() => break Ok(()),
             _ = interrupt.recv() => break Ok(()),
+            ended = workers.join_next(), if !workers.is_empty() => {
+                break ended.expect("worker was present").map_err(Box::<dyn Error + Send + Sync>::from).and_then(|result| result);
+            }
             _ = connections.join_next(), if !connections.is_empty() => {}
             next = listener.accept() => {
                 let (socket, peer) = match next {
                     Ok(next) => next,
-                    Err(err) => break Err(err),
+                    Err(err) => break Err(err.into()),
                 };
                 if !peer.ip().to_canonical().is_loopback() {
                     continue;
                 }
                 let mut stop = stop.clone();
-                let state = Arc::clone(&state);
-                let key = Arc::clone(&proof_key);
-                let auth = auth.clone();
+                let http = http.clone();
                 connections.spawn(async move {
                     let svc = service_fn(move |req| {
-                        let state = Arc::clone(&state);
-                        let key = Arc::clone(&key);
-                        let auth = auth.clone();
-                        async move { Ok::<_, Infallible>(request(state, auth, &key, address.port(), req).await) }
+                        let http = http.clone();
+                        async move { Ok::<_, Infallible>(http.request(req).await) }
                     });
                     let conn = http1::Builder::new().timer(TokioTimer::new())
                         .header_read_timeout(Duration::from_secs(10))
@@ -231,20 +296,58 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     drop(listener);
     let _ = shutdown.send(true);
-    if tokio::time::timeout(GRACE, async {
-        while connections.join_next().await.is_some() {}
+    match tokio::time::timeout(GRACE, async {
+        tokio::join!(
+            async { while connections.join_next().await.is_some() {} },
+            async {
+                while let Some(worker) = workers.join_next().await {
+                    worker??;
+                }
+                Ok::<(), Box<dyn Error + Send + Sync>>(())
+            },
+        )
+        .1
     })
     .await
-    .is_err()
     {
-        connections.shutdown().await;
-        writeln!(
-            log,
-            "level=WARN msg=\"closing connections still open at shutdown\""
-        )?;
+        Ok(result) => result?,
+        Err(_) => {
+            tokio::join!(connections.shutdown(), workers.shutdown());
+            writeln!(
+                log,
+                "level=WARN msg=\"closing connections or jobs still open at shutdown\""
+            )?;
+        }
     }
     result?;
     Ok(())
+}
+
+async fn work(
+    mut runtime: Runtime,
+    http: Arc<Http>,
+    agent: Arc<str>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
+    loop {
+        let job = tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(()),
+            job = claim(http.state.clone(), &agent) => job?,
+        };
+        http.active.store(true, Ordering::Relaxed);
+        let result = runtime
+            .execute(
+                http.state.clone(),
+                &agent,
+                &job,
+                &http.clients,
+                Some(&http.auth),
+            )
+            .await;
+        http.active.store(false, Ordering::Relaxed);
+        result?;
+    }
 }
 
 fn lock(path: &Path, busy: &'static str) -> Result<File> {
@@ -291,39 +394,67 @@ fn open_log(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-async fn request(
+struct Http {
     state: State,
     auth: Auth,
-    key: &hmac::Key,
+    key: hmac::Key,
     port: u16,
-    request: Request<Incoming>,
-) -> Response<Body> {
-    if request.uri().path() == "/local/proof" {
-        return proof(key, port, request).await;
+    agent: Option<Arc<str>>,
+    clients: Clients,
+    admission: watch::Receiver<bool>,
+    active: AtomicBool,
+}
+
+impl Http {
+    async fn request(&self, request: Request<Incoming>) -> Response<Body> {
+        if request.uri().path() == "/local/proof" {
+            return proof(&self.key, self.port, request).await;
+        }
+        let device = match self.auth.authenticate(&request) {
+            Ok(id) => id,
+            Err(err) => return err.reply(),
+        };
+        if let Some(agent) = self.agent.as_deref() {
+            if admit::matches(&request) {
+                return admit::post(
+                    self.state.clone(),
+                    agent,
+                    request,
+                    Some(&device),
+                    &self.clients,
+                    Some(&self.admission),
+                )
+                .await;
+            }
+            if request.uri().path() == "/client" && request.method() == Method::PUT {
+                return self.clients.report(&device, request).await;
+            }
+            if request.method() == Method::POST && request.uri().path().ends_with("/read") {
+                return route(self.state.clone(), request).await;
+            }
+        }
+        if request.method() != Method::GET && request.method() != Method::HEAD {
+            return fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "bootstrap_only",
+                "Rust bootstrap serve does not admit writes.",
+            );
+        }
+        if request.uri().path() == "/health" {
+            let data = json!({
+                "status": "ok", "runtime": if self.agent.is_some() { "Octet" } else { "bootstrap" }, "buildSHA": BUILD, "semanticSearch": false,
+                "maintenance": {"state": "running", "active": u8::from(self.active.load(Ordering::Relaxed)), "blocked": 0},
+            });
+            return response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("{data}\n")),
+            );
+        }
+        self.auth
+            .clone()
+            .guard_stream(route(self.state.clone(), request).await, device)
     }
-    let device = match auth.authenticate(&request) {
-        Ok(id) => id,
-        Err(err) => return err.reply(),
-    };
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return fail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "bootstrap_only",
-            "Rust bootstrap serve does not admit writes.",
-        );
-    }
-    if request.uri().path() == "/health" {
-        let data = json!({
-            "status": "ok", "runtime": "bootstrap", "buildSHA": BUILD, "semanticSearch": false,
-            "maintenance": {"state": "running", "active": 0, "blocked": 0},
-        });
-        return response(
-            StatusCode::OK,
-            "application/json",
-            full(format!("{data}\n")),
-        );
-    }
-    auth.guard_stream(route(state, request).await, device)
 }
 
 async fn proof(key: &hmac::Key, port: u16, request: Request<Incoming>) -> Response<Body> {

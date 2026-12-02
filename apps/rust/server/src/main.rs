@@ -218,7 +218,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     {
                         approval.answer(state, &thread, &id, request).await
                     } else if admit && admit::matches(&request) {
-                        admit::post(state, &thread, request, device.as_deref(), &clients).await
+                        admit::post(state, &thread, request, device.as_deref(), &clients, None)
+                            .await
                     } else {
                         route(state, request).await
                     };

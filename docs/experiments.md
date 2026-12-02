@@ -416,10 +416,20 @@ idle SSE closes within that window plus teardown; synchronous SQLite waits
 under contention can extend process exit beyond it.
 
 Use an explicit disposable data directory and disable Bonjour and tunnels.
-Health identifies this mode as `bootstrap`, not a running Octet engine.
-It does not admit jobs or write requests. Startup refuses pending maintenance,
-move state, and database symlinks. Launchd installation, TLS listeners,
-production providers, upgrade and rollback are not implemented here.
+`--bootstrap-only` still serves reads without job admission. To admit plain
+direct text for one pre-registered agent, use `--octet-worker PATH --octet-agent ID`
+instead, with `POLYMUX_MODEL_URL` set to a literal loopback HTTP provider and
+`POLYMUX_MODEL` and `POLYMUX_MODEL_KEY` set. Overlapping sends queue rather than
+steer. Health identifies the running engine as `Octet`.
+
+The real-binary test compares persisted replies and recovery after a whole-runtime
+kill during a tool-free provider request. The same run and reply settle as
+failed on attempt two without another provider call, the duplicate send returns
+200, and a new send completes. This does not establish recovery after a tool
+call, after a provider result has committed, or after killing only the parent.
+Startup refuses pending maintenance, move state, and database symlinks.
+Launchd installation, production listeners and providers, upgrade and rollback
+are not implemented here.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -427,7 +437,8 @@ go build -tags sqlite_fts5 -o "$scratch/polymux" ./apps/server/cmd/polymux
 cargo build --manifest-path apps/rust/server/Cargo.toml --locked
 POLYMUX_GO_SERVER="$scratch/polymux" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeLifecycle$'
+POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServe(Lifecycle|Turn)$'
 ```
 
 ### Merge folders

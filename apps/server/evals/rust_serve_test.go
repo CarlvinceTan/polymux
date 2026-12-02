@@ -35,8 +35,8 @@ func TestRustServeLifecycle(t *testing.T) {
 		t.Skip("set POLYMUX_GO_SERVER and POLYMUX_RUST_SERVER to locally built binaries")
 	}
 	goBin, rustBin = absoluteOctetPath(t, goBin), absoluteOctetPath(t, rustBin)
-	goServer := serveBinary{goBin, "PiG", []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}}
-	rustServer := serveBinary{rustBin, "bootstrap", []string{"--bootstrap-only"}}
+	goServer := serveBinary{file: goBin, runtime: "PiG", flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}}
+	rustServer := serveBinary{file: rustBin, runtime: "bootstrap", flags: []string{"--bootstrap-only"}}
 	for _, order := range [][2]serveBinary{{goServer, rustServer}, {rustServer, goServer}} {
 		t.Run(order[0].runtime+"_then_"+order[1].runtime, func(t *testing.T) {
 			home := t.TempDir()
@@ -155,17 +155,20 @@ func TestRustServeLifecycle(t *testing.T) {
 type serveBinary struct {
 	file, runtime string
 	flags         []string
+	env           []string
 }
 
 func (b serveBinary) command(ctx context.Context, home, data string) *exec.Cmd {
 	args := []string{"serve", "--listen", "127.0.0.1:0", "--no-mdns", "--no-tunnel"}
 	cmd := exec.CommandContext(ctx, b.file, append(args, b.flags...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "POLYMUX_") && !strings.HasPrefix(entry, "HOME=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
 	cmd.Env = append(cmd.Env, "HOME="+home, "POLYMUX_DATA_DIR="+data, "POLYMUX_LOG_DIR="+filepath.Join(home, "logs"))
+	cmd.Env = append(cmd.Env, b.env...)
 	return cmd
 }
 
@@ -214,7 +217,7 @@ func startServe(t *testing.T, bin serveBinary, home, data string) serveProcess {
 		select {
 		case <-done:
 		default:
-			_ = cmd.Process.Kill()
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
 	})

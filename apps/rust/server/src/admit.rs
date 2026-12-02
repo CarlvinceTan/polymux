@@ -35,6 +35,7 @@ pub(crate) async fn post(
     req: Request<Incoming>,
     device: Option<&str>,
     clients: &crate::client::Clients,
+    shutdown: Option<&tokio::sync::watch::Receiver<bool>>,
 ) -> Response<Body> {
     let id =
         thread(&req).and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
@@ -92,12 +93,20 @@ pub(crate) async fn post(
         );
     }
     let mut store = state.lock().unwrap();
+    if shutdown.is_some_and(|stop| *stop.borrow()) {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "closing",
+            "The server is restarting. Try again shortly.",
+        );
+    }
     let result = store.admit_text(
         target,
         &request.id,
         &request.text,
         request.attachments.as_deref(),
         device,
+        shutdown.is_some(),
     );
     if matches!(&result, Ok(DirectAdmission::Accepted(_)))
         && let Some(device) = device

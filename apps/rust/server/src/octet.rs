@@ -29,10 +29,12 @@ pub(crate) struct Runtime {
     worker: PathBuf,
     provider: hyper::Uri,
     model: String,
+    api_key: zeroize::Zeroizing<String>,
     request: RequestProfile,
     approval: Option<GateClient>,
     sessions: PathBuf,
     ids: i64,
+    foreground: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -65,6 +67,7 @@ const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
+const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const STEER_NOTE: &str = "The user sent this while you were working. Answer it now with send_to_user, in a line or two, then carry on from where you left off and finish the work, unless this message changes or stops it.";
 
 #[derive(Deserialize)]
@@ -149,6 +152,7 @@ impl Runtime {
             worker,
             provider,
             model,
+            api_key: zeroize::Zeroizing::new("test-key".into()),
             request,
             approval,
             sessions: fs::canonicalize(db)?
@@ -156,7 +160,35 @@ impl Runtime {
                 .ok_or("expected fixture database directory")?
                 .join("octet"),
             ids: 0,
+            foreground: false,
         })
+    }
+
+    pub(crate) fn for_serve(
+        db: &Path,
+        worker: OsString,
+        provider: OsString,
+        model: OsString,
+        key: String,
+    ) -> Result<Self> {
+        if model.is_empty() || key.is_empty() {
+            return Err("serve Octet requires POLYMUX_MODEL and POLYMUX_MODEL_KEY".into());
+        }
+        let mut runtime = Self::new(db, [worker, provider, model].into_iter())?;
+        runtime.api_key = zeroize::Zeroizing::new(key);
+        runtime.foreground = true;
+        Ok(runtime)
+    }
+
+    pub(crate) fn check_session(&self, store: &polymux_store::Store, thread: &str) -> Result<()> {
+        match store.session(thread) {
+            Ok(saved) => {
+                self.saved_path(&saved)?;
+                Ok(())
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub(crate) fn approval(&self) -> Option<GateClient> {
@@ -234,9 +266,14 @@ impl Runtime {
         if input.create {
             self.ids += 1;
         }
-        let result = self
-            .worker_turn(&state, &input, &mut run, &mut buffer)
-            .await;
+        let result = if self.foreground && input.parts.is_none() {
+            // Foreground serve supports only text. Go's durable provider records the
+            // interrupted attempt and does not reissue an in-flight model request.
+            Err(INTERRUPTED_PROVIDER.into())
+        } else {
+            self.worker_turn(&state, &input, &mut run, &mut buffer)
+                .await
+        };
         buffer.flush(&state)?;
         let mut reply = buffer.message;
         let event = match result
@@ -279,10 +316,9 @@ impl Runtime {
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
         run.tool_id = None;
-        let terminal = store.finalize_direct_text(event, reply, &mut run);
-        let idle = store.presence(thread, false);
-        let finished = store.finish_job(job);
-        terminal.and(idle).and(finished)?;
+        store.finalize_direct_text(event, reply, &mut run)?;
+        store.presence(thread, false)?;
+        store.finish_job(job)?;
         Ok(())
     }
 
@@ -413,7 +449,7 @@ impl Runtime {
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
-            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":"test-key",
+            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":self.api_key.as_str(),
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
         });
         if self.request.fixture_steering {
@@ -776,6 +812,7 @@ fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'stat
     let detail = match error.to_string().as_str() {
         HELLO_EOF => HELLO_EOF,
         WRONG_WORKER => WRONG_WORKER,
+        INTERRUPTED_PROVIDER => INTERRUPTED_PROVIDER,
         "empty Octet reply" => {
             return (
                 "empty",

@@ -7,6 +7,54 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// The foreground text worker cannot safely recover other actors, tools, or effects.
+    pub fn check_text_worker(&self, thread: &str) -> Result<(), JournalError> {
+        let supported: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND agent_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM jobs WHERE state!='done' AND
+                (thread_id<>?1 OR state NOT IN ('queued','running') OR
+                 COALESCE(json_extract(input,'$.trigger'),'message')<>'message' OR
+                 json_extract(input,'$.parentRunID') IS NOT NULL OR
+                 json_extract(input,'$.external') IS NOT NULL))
+            AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN('queued','running','resuming','waiting_input','waiting_peer') AND
+                (thread_id<>?1 OR agent_id<>?1 OR status IN('waiting_input','waiting_peer') OR
+                 json_extract(data,'$.trigger') IS NOT 'message' OR
+                 json_extract(data,'$.toolID') IS NOT NULL OR
+                 EXISTS(SELECT 1 FROM json_each(data,'$.tools'))))
+            AND NOT EXISTS(SELECT 1 FROM messages WHERE status='streaming' AND thread_id<>?1)
+            AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1 OR status='running')
+            AND NOT EXISTS(SELECT 1 FROM effects WHERE status='started')
+            AND NOT EXISTS(SELECT 1 FROM push_queue WHERE state='sending')
+            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.status')='queued')",
+            [thread], |row| row.get(0),
+        )?;
+        if !supported {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        let mut jobs = self.0.prepare("SELECT id FROM jobs WHERE state!='done'")?;
+        for row in jobs.query_map([], |row| row.get::<_, String>(0))? {
+            let id = row?;
+            let work = self.work(&id)?;
+            if work.message.id != id
+                || work.message.thread_id != thread
+                || work.message.reply_to_id.is_some()
+                || !work.task_id.is_empty()
+                || !work.delivery_id.is_empty()
+                || !work.message.parts.as_ref().is_some_and(|parts| {
+                    !parts.is_empty()
+                        && parts.iter().all(|part| {
+                            part.kind == "text"
+                                && part.text.as_ref().is_some_and(|text| !text.is_empty())
+                        })
+                })
+            {
+                return Err(rusqlite::Error::InvalidQuery.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the startup recovery phases after opening and registering the store.
     pub fn recover(&mut self) -> Result<(), JournalError> {
         self.0.execute(
@@ -125,9 +173,9 @@ impl Store {
             "SELECT 1 FROM agents WHERE id=?1
              AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1
                  AND seq < (SELECT seq FROM messages WHERE id=?2)
-                 AND (status<>'done' OR id LIKE 'receipt:%'))
+                 AND (status NOT IN ('done','silent','error') OR id LIKE 'receipt:%'))
              AND NOT EXISTS(SELECT 1 FROM runs WHERE thread_id=?1 AND job_id<>?2
-                 AND (status NOT IN ('queued','completed') OR json_extract(data,'$.trigger')<>'message'))
+                 AND (status NOT IN ('queued','completed','failed','cancelled','interrupted') OR json_extract(data,'$.trigger')<>'message'))
              AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
              AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1)",
             params![agent, message],
@@ -202,6 +250,7 @@ impl Store {
         text: &str,
         attachments: Option<&[String]>,
         device: Option<&str>,
+        queue_only: bool,
     ) -> Result<crate::DirectAdmission, JournalError> {
         use crate::DirectAdmission::*;
         let request = journal::encoded(&crate::inbox::DirectRequest {
@@ -262,11 +311,15 @@ impl Store {
                 .ok_or(JournalError::Encode)?;
         }
         let payload = journal::encoded(&message)?;
-        let parent = tx.query_row(
+        let parent = if queue_only {
+            None
+        } else {
+            tx.query_row(
             "SELECT id FROM runs WHERE thread_id=?1 AND agent_id=?1 AND status='running'
              AND json_extract(data,'$.trigger') NOT IN('created','child') ORDER BY rowid DESC LIMIT 1",
             [thread], |row| row.get::<_, String>(0),
-        ).optional()?;
+        ).optional()?
+        };
         let (state, delivery) = if parent.is_some() {
             ("steer", "steer")
         } else {
@@ -1631,14 +1684,14 @@ mod tests {
         let mut store = Store::new(db);
         assert!(matches!(
             store
-                .admit_text("a", "first", "First", Some(&[]), None)
+                .admit_text("a", "first", "First", Some(&[]), None, false)
                 .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
         assert_eq!(store.job("a").unwrap(), "first");
         assert!(matches!(
             store
-                .admit_text("a", "next", "Next", Some(&[]), None)
+                .admit_text("a", "next", "Next", Some(&[]), None, false)
                 .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
@@ -1647,6 +1700,15 @@ mod tests {
         assert_eq!(store.run(&id).unwrap().status, "queued");
         assert_eq!(store.work("next").unwrap().parent_run_id, None);
         assert!(store.direct_text_context("a", "first").is_ok());
+        assert!(store.check_text_worker("a").is_ok());
+        store
+            .0
+            .execute(
+                "UPDATE jobs SET input=json_set(input,'$.taskID','unsupported') WHERE id='next'",
+                [],
+            )
+            .unwrap();
+        assert!(store.check_text_worker("a").is_err());
         let events = store.event_records("a", 0, 10).unwrap();
         assert_eq!(events.len(), 6);
         assert!(events[5].contains("\"type\":\"run.start\""));
