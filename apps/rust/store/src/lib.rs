@@ -2,11 +2,13 @@
 
 mod attachments;
 mod clock;
+mod history;
 mod journal;
 mod migrate;
 mod repair;
 mod transcripts;
 pub use attachments::{Attachment, AttachmentError};
+pub use history::HistoryMessage;
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, VaultCard,

@@ -9,10 +9,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("usage: read_fixture DATABASE [acknowledge]")?;
     let file = Path::new(&file);
     if let Some(mode) = args.next() {
-        if mode != "acknowledge" {
-            return Err("expected acknowledge".into());
+        if mode == "acknowledge" {
+            return acknowledge(file);
         }
-        return acknowledge(file);
+        if mode == "history" {
+            return history(file);
+        }
+        return Err("expected acknowledge or history".into());
     }
     let store = Store::open_read_only(file)?;
     println!(
@@ -26,6 +29,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             "indexed": store.indexed_ids("lighthouse")?,
         })
     );
+    Ok(())
+}
+
+fn history(file: &Path) -> Result<(), Box<dyn Error>> {
+    let store = Store::open_read_only(file)?;
+    let steps =
+        serde_json::from_reader::<_, Vec<(String, String, String, i64, i64)>>(io::stdin().lock())?;
+    let mut results = Vec::with_capacity(steps.len());
+    for (agent, thread, query, before, limit) in steps {
+        let member = store.member(&agent, &thread)?;
+        match store.history(&agent, &thread, &query, before, limit) {
+            Ok(items) => results.push(json!((member, items))),
+            Err(polymux_store::JournalError::Database(rusqlite::Error::SqliteFailure(_, _))) => {
+                results.push(json!((member, "sqlite_error")));
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    println!("{}", serde_json::to_string(&results)?);
     Ok(())
 }
 
