@@ -1,0 +1,274 @@
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Frame, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use polymux_store::{Attachment, MessageEvent, Store};
+use serde::Deserialize;
+use std::{
+    convert::Infallible,
+    env,
+    error::Error,
+    io::{self, BufRead},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    time::{Instant, interval_at},
+};
+
+type Body = UnsyncBoxBody<Bytes, Infallible>;
+type State = Arc<Mutex<Store>>;
+const PAGE: i64 = 500;
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some("--fixture".as_ref()) {
+        return Err("usage: polymux-server-fixture --fixture DISPOSABLE_DB THREAD".into());
+    }
+    let file = args.next().ok_or("expected disposable database")?;
+    let thread = args
+        .next()
+        .and_then(|arg| arg.into_string().ok())
+        .ok_or("expected fixture thread")?;
+    let mut store = Store::open(Path::new(&file))?;
+    store.recover()?;
+    let state = Arc::new(Mutex::new(store));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+
+    // The injected dispatcher reports a claim, then waits for the test to
+    // release its result so the same HTTP client can observe an open stream.
+    let actor = Arc::clone(&state);
+    let (ready, claimed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        match claim(actor.clone(), &thread).await {
+            Ok(job) => {
+                let _ = ready.send(Ok(job.clone()));
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = dispatch(actor, thread, job) {
+                        eprintln!("fixture dispatch: {error}");
+                    }
+                });
+            }
+            Err(err) => {
+                let _ = ready.send(Err(err));
+            }
+        }
+    });
+    let job = claimed.await??;
+    println!(
+        "{}",
+        serde_json::json!({"address": listener.local_addr()?.to_string(), "job": job})
+    );
+    loop {
+        let (socket, _) = listener.accept().await?;
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let _ = http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(socket),
+                    service_fn(move |request| {
+                        let state = Arc::clone(&state);
+                        async { Ok::<_, Infallible>(route(state, request)) }
+                    }),
+                )
+                .await;
+        });
+    }
+}
+
+async fn claim(state: State, thread: &str) -> rusqlite::Result<String> {
+    loop {
+        let wake = {
+            let store = state.lock().unwrap();
+            let wake = store.job_queued(thread);
+            match store.job(thread) {
+                Err(rusqlite::Error::QueryReturnedNoRows) => wake,
+                result => return result,
+            }
+        };
+        wake.notified().await;
+    }
+}
+
+fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Error + Send + Sync>> {
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let suffix = match line.as_str() {
+            "live" => "live",
+            "offline" => "offline",
+            _ => return Err("expected fixture command live or offline".into()),
+        };
+        let item = Attachment {
+            id: format!("fixture:{job}:{suffix}"),
+            kind: "file".to_owned(),
+            name: "Fixture <&>".to_owned(),
+            ..Default::default()
+        };
+        let event = MessageEvent {
+            conversation_id: thread.clone(),
+            kind: "message.attachment".to_owned(),
+            ..Default::default()
+        };
+        let committed =
+            state
+                .lock()
+                .unwrap()
+                .publish_attachment(&item, "fixture-only", event, None)?;
+        println!("{}", committed.seq);
+    }
+    Ok(())
+}
+
+fn route(state: State, req: Request<Incoming>) -> Response<Body> {
+    let parts: Vec<_> = req.uri().path().split('/').collect();
+    let ["", "threads", id, action @ ("events" | "stream")] = parts.as_slice() else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Conversation not found.",
+        );
+    };
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "text/plain; charset=utf-8",
+            full("Method Not Allowed\n"),
+        );
+    }
+    let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Conversation not found.",
+        );
+    };
+    let id = id.into_owned();
+    match state.lock().unwrap().has_thread(&id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Conversation not found.",
+            );
+        }
+        Err(_) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server",
+                "The server could not complete this request.",
+            );
+        }
+    }
+    let query = req.uri().query().unwrap_or_default().as_bytes();
+    let after = form_urlencoded::parse(query)
+        .find(|(key, _)| key == "after")
+        .map(|(_, val)| val);
+    let mut after = match cursor(after.as_deref()) {
+        Some(value) => value,
+        None => return fail(StatusCode::BAD_REQUEST, "cursor", "Invalid cursor."),
+    };
+    if *action == "events" {
+        let limit = form_urlencoded::parse(query)
+            .find(|(key, _)| key == "limit")
+            .and_then(|(_, val)| val.parse::<i64>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(100)
+            .min(1000);
+        return match state.lock().unwrap().event_records(&id, after, limit) {
+            Ok(records) => response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("[{}]\n", records.join(","))),
+            ),
+            Err(_) => fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server",
+                "The server could not complete this request.",
+            ),
+        };
+    }
+    if let Some(value) = req.headers().get("last-event-id") {
+        let Some(last) = value.to_str().ok().and_then(|s| cursor(Some(s))) else {
+            return fail(StatusCode::BAD_REQUEST, "cursor", "Invalid Last-Event-ID.");
+        };
+        after = after.max(last);
+    }
+    let body = StreamBody::new(async_stream::stream! {
+        let mut heartbeat = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+        loop {
+            let (wake, page, exists) = {
+                let store = state.lock().unwrap();
+                let wake = store.thread_changed(&id);
+                let Ok(page) = store.event_records(&id, after, PAGE) else { break };
+                let exists = !page.is_empty() || store.has_thread(&id).unwrap_or(true);
+                (wake, page, exists)
+            };
+            if !exists { break; }
+            let full = page.len() == PAGE as usize;
+            for raw in page {
+                let Ok(event) = serde_json::from_str::<FrameHead>(&raw) else { return };
+                after = event.seq;
+                yield Ok(Frame::data(Bytes::from(format!("id: {}\nevent: {}\ndata: {raw}\n\n", event.seq, event.kind))));
+            }
+            if full { continue; }
+            tokio::select! {
+                _ = wake.notified() => {}
+                _ = heartbeat.tick() => { yield Ok(Frame::data(Bytes::from_static(b": keepalive\n\n"))); }
+            }
+        }
+    }).boxed_unsync();
+    let mut reply = response(StatusCode::OK, "text/event-stream", body);
+    reply
+        .headers_mut()
+        .insert("cache-control", "no-cache".parse().unwrap());
+    reply
+        .headers_mut()
+        .insert("x-accel-buffering", "no".parse().unwrap());
+    reply
+}
+
+#[derive(Deserialize)]
+struct FrameHead {
+    seq: i64,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn cursor(value: Option<&str>) -> Option<i64> {
+    let value = value.unwrap_or_default();
+    if value.is_empty() {
+        Some(0)
+    } else {
+        value.parse().ok().filter(|n| *n >= 0)
+    }
+}
+
+fn fail(status: StatusCode, code: &str, message: &str) -> Response<Body> {
+    response(
+        status,
+        "application/json",
+        full(format!("{{\"code\":{code:?},\"message\":{message:?}}}\n")),
+    )
+}
+
+fn response(status: StatusCode, content: &'static str, body: Body) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header("content-type", content)
+        .header("x-content-type-options", "nosniff")
+        .body(body)
+        .unwrap()
+}
+
+fn full(bytes: impl Into<Bytes>) -> Body {
+    Full::new(bytes.into()).boxed_unsync()
+}

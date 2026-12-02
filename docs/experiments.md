@@ -212,7 +212,8 @@ whose synthesized runs survive a failed receipt write. The integrated store
 startup probe kills two fixture writers with committed WAL data, then
 compares Go and Rust recovery, thread wakeups, event replay, and job claims.
 A separate receipt failure checks that a wake can precede rollback, as in Go.
-These are store-level checks; Rust does not yet serve HTTP/SSE or start actors.
+These are store-level checks. The separate HTTP restart probe below uses a
+fixture dispatcher, not production actors.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
@@ -247,6 +248,26 @@ POLYMUX_RUST_DB_RESUME="$PWD/apps/rust/store/target/debug/examples/resume_fixtur
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustStartupCrashRestartParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
+```
+
+### HTTP restart fixture
+
+`apps/rust/server` is an opt-in loopback server for disposable databases.
+It opens and recovers the store, claims the first recovered job, and serves
+`/threads/{id}/events` and `/threads/{id}/stream`. The injected dispatcher
+publishes a test event when the test releases it. The differential launches
+both sides from copies of the same killed SQLite database and WAL and
+compares Go's handlers against Rust over HTTP: multi-page SSE replay, a
+caught-up live wake, and reconnect with `Last-Event-ID`.
+
+This does not verify authentication, arbitrary saved event payloads, slow
+clients, shutdown behavior, or real actor execution. Do not use it with
+live data or as a replacement for the Go server.
+
+```sh
+cargo build --manifest-path apps/rust/server/Cargo.toml --locked
+POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 ```
 
 ### Merge folders

@@ -1,6 +1,10 @@
+use event_listener::{Event, Listener};
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -9,8 +13,8 @@ pub(crate) struct WakeHub(Mutex<HashMap<String, Arc<WakeState>>>);
 
 #[derive(Default)]
 struct WakeState {
-    changed: Mutex<bool>,
-    ready: Condvar,
+    changed: AtomicBool,
+    ready: Event,
 }
 
 /// A one-shot notification. Subscribe before reading or claiming work.
@@ -18,13 +22,15 @@ pub struct Wake(Arc<WakeState>);
 
 impl Wake {
     pub fn wait(&self, timeout: Duration) -> bool {
-        let changed = self.0.changed.lock().unwrap();
-        *self
-            .0
-            .ready
-            .wait_timeout_while(changed, timeout, |changed| !*changed)
-            .unwrap()
-            .0
+        let listener = self.0.ready.listen();
+        self.0.changed.load(Ordering::Acquire) || listener.wait_timeout(timeout).is_some()
+    }
+
+    pub async fn notified(&self) {
+        let listener = self.0.ready.listen();
+        if !self.0.changed.load(Ordering::Acquire) {
+            listener.await;
+        }
     }
 }
 
@@ -37,8 +43,8 @@ impl WakeHub {
 
     pub(crate) fn notify(&self, thread: &str) {
         if let Some(state) = self.0.lock().unwrap().remove(thread) {
-            *state.changed.lock().unwrap() = true;
-            state.ready.notify_all();
+            state.changed.store(true, Ordering::Release);
+            state.ready.notify(usize::MAX);
         }
     }
 }
