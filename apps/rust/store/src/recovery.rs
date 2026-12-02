@@ -153,6 +153,18 @@ impl Store {
         self.recovery_event(run, kind)
     }
 
+    pub fn run_tool_event(
+        &mut self,
+        run: &mut Run,
+        kind: &str,
+        tool: &ToolActivity,
+    ) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        append_run_tool(&tx, run, kind, Some(tool))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Admits direct text, parking it on a running turn or queueing a new run.
     pub fn admit_text(
         &mut self,
@@ -606,6 +618,15 @@ const DESCENDANTS: &str = "WITH RECURSIVE kids(id) AS (
 )";
 
 fn append_run(tx: &RecoveryTx<'_>, run: &mut Run, kind: &str) -> Result<(), JournalError> {
+    append_run_tool(tx, run, kind, None)
+}
+
+fn append_run_tool(
+    tx: &RecoveryTx<'_>,
+    run: &mut Run,
+    kind: &str,
+    tool: Option<&ToolActivity>,
+) -> Result<(), JournalError> {
     let data: Option<String> = tx
         .query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
             row.get(0)
@@ -647,7 +668,7 @@ fn append_run(tx: &RecoveryTx<'_>, run: &mut Run, kind: &str) -> Result<(), Jour
             created_at,
             run_id: Some(&run.id),
             run: Some(run),
-            tool: None,
+            tool,
             payload: None,
             delivery: None,
         },

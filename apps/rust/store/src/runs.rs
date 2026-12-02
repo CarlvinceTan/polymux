@@ -90,7 +90,7 @@ fn decode_args<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>
     Ok(args.into_iter().map(Option::unwrap_or_default).collect())
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ToolActivity {
     #[serde(deserialize_with = "null_default")]

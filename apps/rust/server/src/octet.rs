@@ -1,11 +1,12 @@
 use crate::State;
-use polymux_store::{ChatError, Message, MessageEvent, Part, Usage};
+use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     error::Error,
     ffi::OsString,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -32,6 +33,8 @@ struct RequestProfile {
     system_prompt: String,
     tools: Vec<Value>,
     timeout_ms: Option<u64>,
+    #[serde(default)]
+    fixture_effect: bool,
 }
 
 struct ReplyBuffer {
@@ -44,6 +47,23 @@ struct ReplyBuffer {
 
 const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
+const EFFECT_TOOL: &str = "side_effect";
+
+#[derive(Deserialize)]
+struct ToolCall {
+    call_id: String,
+    name: String,
+    args: Value,
+}
+
+impl ToolCall {
+    fn allowed(&self, enabled: bool) -> bool {
+        enabled
+            && self.name == EFFECT_TOOL
+            && self.call_id == "call-0"
+            && self.args.as_object().is_some_and(serde_json::Map::is_empty)
+    }
+}
 
 struct TurnInput {
     path: PathBuf,
@@ -154,45 +174,47 @@ impl Runtime {
         if input.create {
             self.ids += 1;
         }
-        let result = self.worker_turn(&state, &input, &run.id, &mut buffer).await;
+        let result = self
+            .worker_turn(&state, &input, &mut run, &mut buffer)
+            .await;
         buffer.flush(&state)?;
         let mut reply = buffer.message;
-        let event =
-            match result.and_then(|(answer, usage)| completed_text(answer, buffer.text, usage)) {
-                Ok((silent, parts, usage)) => {
-                    reply.parts = Some(parts);
-                    reply.status = if silent { "silent" } else { "done" }.to_owned();
-                    run.status = "completed".to_owned();
-                    run.summary = "Reply complete".to_owned();
-                    run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
-                    reply_event("message.done", &reply, Some(usage))
+        let event = match result
+            .and_then(|(answer, usage)| completed_text(answer, buffer.text, usage, &mut reply))
+        {
+            Ok((silent, usage)) => {
+                reply.status = if silent { "silent" } else { "done" }.to_owned();
+                run.status = "completed".to_owned();
+                run.summary = "Reply complete".to_owned();
+                run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
+                reply_event("message.done", &reply, Some(usage))
+            }
+            Err(error) => {
+                let (code, description, detail) = failure(error.as_ref());
+                reply.status = "error".to_owned();
+                reply.error = Some(ChatError {
+                    code: code.to_owned(),
+                    message: description.to_owned(),
+                    ..Default::default()
+                });
+                run.status = "failed".to_owned();
+                run.summary = if code == "empty" {
+                    "Empty reply"
+                } else {
+                    "Reply failed"
                 }
-                Err(error) => {
-                    let (code, description, detail) = failure(error.as_ref());
-                    reply.status = "error".to_owned();
-                    reply.error = Some(ChatError {
-                        code: code.to_owned(),
-                        message: description.to_owned(),
-                        ..Default::default()
-                    });
-                    run.status = "failed".to_owned();
-                    run.summary = if code == "empty" {
-                        "Empty reply"
-                    } else {
-                        "Reply failed"
-                    }
-                    .to_owned();
-                    run.error = Some(ChatError {
-                        code: code.to_owned(),
-                        message: description.to_owned(),
-                        detail: detail.to_owned(),
-                    });
-                    MessageEvent {
-                        error: run.error.clone(),
-                        ..reply_event("message.error", &reply, None)
-                    }
+                .to_owned();
+                run.error = Some(ChatError {
+                    code: code.to_owned(),
+                    message: description.to_owned(),
+                    detail: detail.to_owned(),
+                });
+                MessageEvent {
+                    error: run.error.clone(),
+                    ..reply_event("message.error", &reply, None)
                 }
-            };
+            }
+        };
         let mut store = state.lock().unwrap();
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
@@ -280,7 +302,7 @@ impl Runtime {
         &mut self,
         state: &State,
         turn: &TurnInput,
-        run_id: &str,
+        run: &mut Run,
         buffer: &mut ReplyBuffer,
     ) -> Result<(String, Usage)> {
         let dir = turn
@@ -317,7 +339,7 @@ impl Runtime {
             json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
         )).await??;
         let line = timeout_at(deadline, output.next_line()).await??;
-        let hello = frame(Some(line.ok_or(HELLO_EOF)?), "hello", 1)?;
+        let hello = frame(wire(Some(line.ok_or(HELLO_EOF)?))?, "hello", 1)?;
         if hello.kind != "hello"
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
@@ -342,14 +364,21 @@ impl Runtime {
                 request["display_text"] = json!(parts.join("\n"));
             }
             self.ids += 1;
-            store.save_submission(run_id, self.ids)?;
+            store.save_submission(&run.id, self.ids)?;
         }
         deadline = Instant::now() + silence;
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
         let answer = loop {
-            let event = frame(timeout_at(deadline, output.next_line()).await??, "run", seq)?;
+            let raw = wire(timeout_at(deadline, output.next_line()).await??)?;
+            if raw["type"] == "tool_call" {
+                let result = self.fixture_tool(state, run, buffer, serde_json::from_value(raw)?)?;
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, result)).await??;
+                continue;
+            }
+            let event = frame(raw, "run", seq)?;
             seq += 1;
             match event.kind.as_str() {
                 "model_delta" if event.data["channel"] == "text" => {
@@ -368,7 +397,7 @@ impl Runtime {
                         .ok_or("missing completed output")?
                         .to_owned();
                 }
-                "final_result" | "protocol_error" | "tool_call" | "tool_start" | "tool_finish" => {
+                "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
                     return Err(format!("unsupported Octet fixture event {}", event.kind).into());
                 }
                 _ => {}
@@ -385,6 +414,73 @@ impl Runtime {
         }
         result
     }
+
+    fn fixture_tool(
+        &self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        call: ToolCall,
+    ) -> Result<Value> {
+        if !call.allowed(self.request.fixture_effect)
+            || !run.tools.is_empty()
+            || !buffer.text.is_empty()
+        {
+            return Err("unsupported Octet fixture tool call".into());
+        }
+        let mut tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name,
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+        }
+        let root = self.sessions.parent().ok_or("missing fixture directory")?;
+        let effect = write_effect(&root.join("effects"));
+        let failed = effect.is_err();
+        tool.status = if failed { "failed" } else { "completed" }.to_owned();
+        tool.output = Some(String::new());
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        run.tools[0] = tool.clone();
+        state
+            .lock()
+            .unwrap()
+            .run_tool_event(run, "tool.done", &tool)?;
+        Ok(json!({
+            "type": "tool_result", "call_id": tool.id,
+            "content": if failed { "fixture effect could not be written" } else { "effect-ok" },
+            "is_error": failed,
+        }))
+    }
+}
+
+fn write_effect(path: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(b"effect\n")
 }
 
 impl ReplyBuffer {
@@ -399,7 +495,12 @@ impl ReplyBuffer {
         self.pending
             .push_str(if self.visible { delta } else { &self.text });
         self.visible = true;
-        self.message.parts = Some(vec![text_part(self.text.clone())]);
+        let parts = self.message.parts.get_or_insert_default();
+        if let Some(part) = parts.iter_mut().find(|part| part.kind == "text") {
+            part.text = Some(self.text.clone());
+        } else {
+            parts.push(text_part(self.text.clone()));
+        }
         if self.pending.len() >= 2048
             || self
                 .last_flush
@@ -423,7 +524,12 @@ impl ReplyBuffer {
     }
 }
 
-fn completed_text(answer: String, text: String, usage: Usage) -> Result<(bool, Vec<Part>, Usage)> {
+fn completed_text(
+    answer: String,
+    text: String,
+    usage: Usage,
+    reply: &mut Message,
+) -> Result<(bool, Usage)> {
     let final_text = if answer.is_empty() { text } else { answer };
     if final_text.len() > 64 << 10 {
         return Err("reply output budget exhausted".into());
@@ -441,10 +547,18 @@ fn completed_text(answer: String, text: String, usage: Usage) -> Result<(bool, V
             .map(|part| text_part(polymux_chatstyle::tidy(part)))
             .collect()
     };
-    if !silent && parts.is_empty() {
+    let current = reply.parts.get_or_insert_default();
+    if silent {
+        current.clear();
+    } else if let Some(pos) = current.iter().position(|part| part.kind == "text") {
+        current.splice(pos..=pos, parts);
+    } else {
+        current.extend(parts);
+    }
+    if !silent && current.is_empty() {
         return Err("empty Octet reply".into());
     }
-    Ok((silent, parts, usage))
+    Ok((silent, usage))
 }
 
 fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'static str) {
@@ -520,14 +634,62 @@ struct Frame {
     data: Value,
 }
 
-fn frame(line: Option<String>, id: &str, seq: u64) -> Result<Frame> {
+fn wire(line: Option<String>) -> Result<Value> {
     let line = line.ok_or("Octet worker closed before settlement")?;
     if line.len() > 1 << 20 {
         return Err("oversized Octet frame".into());
     }
-    let frame: Frame = serde_json::from_str(&line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+fn frame(raw: Value, id: &str, seq: u64) -> Result<Frame> {
+    let frame: Frame = serde_json::from_value(raw)?;
     if frame.protocol_version != 1 || frame.request_id != id || frame.seq != seq {
         return Err("unexpected Octet frame identity".into());
     }
     Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_declaration_does_not_authorize_execution() {
+        for (enabled, name, call_id, args, allowed) in [
+            (true, EFFECT_TOOL, "call-0", json!({}), true),
+            (false, EFFECT_TOOL, "call-0", json!({}), false),
+            (true, "other", "call-0", json!({}), false),
+            (true, EFFECT_TOOL, "call-1", json!({}), false),
+            (
+                true,
+                EFFECT_TOOL,
+                "call-0",
+                json!({"path": "elsewhere"}),
+                false,
+            ),
+            (true, EFFECT_TOOL, "call-0", json!([]), false),
+        ] {
+            let call = ToolCall {
+                name: name.to_owned(),
+                call_id: call_id.to_owned(),
+                args,
+            };
+            assert_eq!(call.allowed(enabled), allowed);
+        }
+    }
+
+    #[test]
+    fn effect_does_not_modify_an_existing_file() {
+        let dir =
+            std::env::temp_dir().join(format!("polymux-fixture-effect-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("effects");
+        fs::write(&path, b"existing").unwrap();
+        let result = write_effect(&path);
+        let data = fs::read(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists));
+        assert_eq!(data.unwrap(), b"existing");
+    }
 }

@@ -284,8 +284,13 @@ retry and conflict responses, provider history, SSE, and persisted state. A
 second POST while the provider is blocked is parked as a steer. When the
 first run finishes, the pending message gets its own queued run. This matches
 the Go Octet fixture, which does not inject pending input into an active turn.
+The tool differential opts in to one `side_effect` call with empty arguments.
+Its only action is to create a fixed marker in the disposable fixture directory.
+It compares the tool chip and history, both provider requests, streamed reply,
+and saved transcript result. The Go adapter bypasses effect reservations, so
+this does not establish production effect-ledger or tool authorization parity.
 
-This does not verify tool dispatch in Rust, authenticated routes,
+This does not verify general tool dispatch, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
 use it with live data or as a replacement for the Go server.
 
@@ -295,7 +300,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders
