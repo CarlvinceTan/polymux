@@ -74,6 +74,18 @@ impl Maintenance {
         owner: bool,
         active: impl Fn() -> bool,
     ) -> Response<Body> {
+        if !matches!(*request.method(), Method::GET | Method::HEAD | Method::POST) {
+            let mut reply = response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "text/plain; charset=utf-8",
+                full("Method Not Allowed\n"),
+            );
+            reply.headers_mut().insert(
+                header::ALLOW,
+                header::HeaderValue::from_static("GET, HEAD, POST"),
+            );
+            return reply;
+        }
         let reply = if matches!(*request.method(), Method::GET | Method::HEAD) {
             self.report(active())
         } else if !owner {
@@ -130,12 +142,25 @@ impl Maintenance {
                 "The update owner or server process changed. No restart is safe.",
             );
         }
-        if action != "cancel" {
-            return fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unsupported",
-                "This candidate only supports activation of an existing seal.",
-            );
+        match action {
+            // Confirm an inherited seal without starting a drain. The Go CLI
+            // automatically cancels a successful begin if its next call fails.
+            "seal" => return self.report(active()),
+            "begin" => {
+                return fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unsupported",
+                    "This candidate cannot begin a drain.",
+                );
+            }
+            "cancel" => {}
+            _ => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "Choose begin, seal, or cancel.",
+                );
+            }
         }
         let removed =
             File::open(self.marker.parent().expect("marker has a directory")).and_then(|dir| {

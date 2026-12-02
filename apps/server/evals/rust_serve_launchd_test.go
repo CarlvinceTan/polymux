@@ -45,7 +45,7 @@ func TestRustServeLaunchd(t *testing.T) {
 			seedServeStream(t, data)
 			provider := StartEmulator(nil)
 			t.Cleanup(provider.Close)
-			target, log := startServeJob(t, domain, bin, home, data, logs, provider.URL)
+			target, log := startServeJob(t, domain, serveJobLabel(bin.runtime), bin, home, data, logs, provider.URL)
 
 			client := &http.Client{Timeout: 20 * time.Second}
 			defer client.CloseIdleConnections()
@@ -88,12 +88,15 @@ func TestRustServeLaunchd(t *testing.T) {
 	}
 }
 
-func startServeJob(t *testing.T, domain string, bin serveBinary, home, data, logs, provider string) (string, string) {
+func serveJobLabel(name string) string {
+	return fmt.Sprintf("com.flarehq.polymux.server.test.launchd.%d.%s.%d", os.Getpid(), name, time.Now().UnixNano())
+}
+
+func startServeJob(t *testing.T, domain, label string, bin serveBinary, home, data, logs, provider string) (string, string) {
 	t.Helper()
 	if err := os.Mkdir(logs, 0700); err != nil {
 		t.Fatal(err)
 	}
-	label := fmt.Sprintf("com.flarehq.polymux.server.test.launchd.%d.%s.%d", os.Getpid(), bin.runtime, time.Now().UnixNano())
 	target, log := domain+"/"+label, filepath.Join(logs, "launchd.log")
 	env := map[string]string{
 		"HOME": home, "POLYMUX_DATA_DIR": data, "POLYMUX_LOG_DIR": logs,
@@ -164,7 +167,7 @@ func awaitServeJob(t *testing.T, target, log string, previous, launches int) (in
 			continue
 		}
 		number, _ := strconv.Atoi(string(pid[1]))
-		if number == previous || previous != 0 && !launchdCleanExit.Match(state) {
+		if number == previous || launches > 1 && !launchdCleanExit.Match(state) {
 			continue
 		}
 		return number, "http://" + string(ready[len(ready)-1][1])

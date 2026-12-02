@@ -451,8 +451,14 @@ queue or accept writes until the owner activates it with the matching update
 ID (`drain --cancel`). The handoff requires Go to acknowledge the seal first:
 the marker is also present during draining. Rust does not initiate drains or
 automatically expire inherited seals in this slice.
+`TestRustServeLaunchdRollback` reuses the same label, plist path, and data
+directory for Go → sealed Rust → Go. An owner-only `POST /maintenance`
+with the matching ID and `action: "seal"` confirms the inherited seal without
+opening it. Go's legacy full drain is rejected on Rust: accepting `begin`
+would let the CLI cancel the seal if its subsequent check failed. After
+rollback, only Go is activated; the queued turn completes once.
 Rust does not yet implement app-managed installation, production listeners
-and providers, or the complete upgrade and rollback workflow.
+and providers, or the production deploy/rollback script workflow.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -466,7 +472,7 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
 ```
 
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
-above and use `-run '^TestRustServeLaunchd(Activation)?$'`. Run it on a Mac with a GUI
+above and use `-run '^TestRustServeLaunchd(Activation|Rollback)?$'`. Run it on a Mac with a GUI
 login domain. The test uses unique labels and unloads the jobs afterwards.
 
 ### Merge folders
