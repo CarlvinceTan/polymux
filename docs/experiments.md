@@ -368,6 +368,19 @@ POLYMUX_SWIFT_PROBE="$scratch/debug/polymux-wire-probe" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetSwift$'
 ```
 
+The packaged macOS app probe launches disposable Debug `.app` copies via
+`scripts/run.sh --against`, with private credentials and caches. It compares
+the app's cold-start `GET /agents` response against equivalent Go-initialized
+stores. The packaged app still receives `404` for Rust's missing `GET /threads`.
+This checks startup HTTP, not fresh server provisioning, rendered UI or chat.
+
+```sh
+scratch="$(mktemp -d)"
+scripts/check.sh macos "$scratch/Polymux.app"
+POLYMUX_PACKAGED_APP="$scratch/Polymux.app" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetPackagedApp$'
+```
+
 ### Merge folders
 
 The folder-adoption probe compares Go and Rust on disposable incoming and

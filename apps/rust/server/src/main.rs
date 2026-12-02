@@ -247,6 +247,36 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
 }
 
 fn route(state: State, req: Request<Incoming>) -> Response<Body> {
+    if req.uri().path() == "/agents" {
+        if req.method() != Method::GET && req.method() != Method::HEAD {
+            let mut reply = response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "text/plain; charset=utf-8",
+                full("Method Not Allowed\n"),
+            );
+            reply.headers_mut().insert(
+                hyper::header::ALLOW,
+                hyper::header::HeaderValue::from_static("GET, HEAD"),
+            );
+            return reply;
+        }
+        let agents = state.lock().unwrap().agents();
+        return match agents
+            .ok()
+            .and_then(|agents| polymux_settings::to_json(&agents))
+        {
+            Some(json) => response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("{json}\n")),
+            ),
+            None => fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server",
+                "The server could not complete this request.",
+            ),
+        };
+    }
     let parts: Vec<_> = req.uri().path().split('/').collect();
     let [
         "",

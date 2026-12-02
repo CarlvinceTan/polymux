@@ -1,6 +1,7 @@
 #!/bin/sh
-# Run Polymux on throwaway data. Usage: scripts/run.sh [--watch|--no-watch|--server|--fresh|--fixture <flags>...]
+# Run Polymux on throwaway data. Usage: scripts/run.sh [--watch|--no-watch|--server|--fresh|--fixture <flags>...|--against URL TOKEN_FILE]
 # --fresh starts no server: the app runs its own, as a new install does, under a launchd job of this instance's.
+# --against starts only the app with a disposable device credential for a loopback server fixture.
 # In a terminal it hot reloads when sources change. Elsewhere, or with --no-watch, type r and Enter to rebuild.
 # Each run has its own id, data, port, and preferences, so several can run at once.
 # Never touches ~/.polymux, the installed Polymux.app, or its preferences.
@@ -12,12 +13,19 @@ if [ -t 0 ]; then watch=1; fi
 server_only=0
 fixture=0
 fresh=0
+against=
+credential=
 case ${1:-} in
   "") ;;
   --watch) watch=1; shift ;;
   --no-watch) watch=0; shift ;;
   --server) server_only=1; shift ;;
   --fresh) fresh=1; shift ;;
+  --against)
+    [ "$#" = 3 ] || { echo 'usage: scripts/run.sh --against LOOPBACK_URL TOKEN_FILE' >&2; exit 2; }
+    against=$2; credential=$3; watch=0; shift 3
+    command -v testcopy >/dev/null || { echo 'The external app runner requires testcopy.' >&2; exit 2; }
+    ;;
   --fixture)
     fixture=1
     shift
@@ -32,7 +40,7 @@ case ${1:-} in
     # The appearance goes first: after an odd number of flags, AppKit pairs its key with a flag and opens its value as a file, so no window appears.
     set -- -AppleInterfaceStyle "$appearance" --verify-fixture "$@"
     ;;
-  *) echo "usage: $0 [--watch|--no-watch|--server|--fresh|--fixture <flags>...]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--watch|--no-watch|--server|--fresh|--fixture <flags>...|--against URL TOKEN_FILE]" >&2; exit 2 ;;
 esac
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 # shellcheck source=lib/server-app.sh
@@ -62,6 +70,12 @@ forget_job() {
 }
 stop_owned() {
   physical=$(CDPATH='' cd -- "$1" && pwd -P)
+  if [ -f "$1/app.testcopy" ] && [ -s "$1/app.pid" ]; then
+    pid=$(cat "$1/app.pid")
+    executable=$(ps -p "$pid" -o comm= 2>/dev/null || true)
+    case "$executable" in "$physical/"*|"$1/"*) testcopy stop "$pid" >/dev/null || return 1 ;; esac
+    rm -f "$1/app.pid"
+  fi
   for record in "$1"/app.pid "$1"/server.pid "$1"/fixture.pid; do
     [ -f "$record" ] || continue
     pid=$(cat "$record")
@@ -103,7 +117,7 @@ cleanup() {
     wait "$BUILD_PID" 2>/dev/null || true
   fi
   # Remove this instance's provider secrets before its server and metadata disappear.
-  if [ -s "$STATE/data/devices/local-token" ] && [ -n "${ADDRESS:-}" ]; then
+  if [ -z "$against" ] && [ -s "$STATE/data/devices/local-token" ] && [ -n "${ADDRESS:-}" ]; then
     python3 - "$ADDRESS" "$STATE/data/devices/local-token" <<'PY' || true
 import json, pathlib, sys, urllib.parse, urllib.request
 try:
@@ -137,6 +151,25 @@ mkdir -p "$BASE" "$STATE/data" "$STATE/logs"
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 ADDRESS=http://127.0.0.1:$PORT
 APP="$STATE/Polymux $ID.app"
+
+if [ -n "$against" ]; then
+  ADDRESS=$(python3 - "$against" "$credential" "$STATE/client" <<'PY'
+import hashlib, json, pathlib, re, sys
+address, token_file, root = sys.argv[1:]
+match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+if not match or int(match[1]) > 65535:
+    raise SystemExit("External app fixtures require a literal loopback HTTP origin.")
+token = pathlib.Path(token_file).read_text().strip()
+if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+    raise SystemExit("Expected a disposable paired device credential.")
+key = hashlib.sha256(address.encode()).hexdigest()[:32]
+folder = pathlib.Path(root) / ("server-" + key)
+folder.mkdir(mode=0o700, parents=True)
+(folder / "credential.json").write_text(json.dumps({"token": token}))
+print(address)
+PY
+  )
+fi
 
 # scripts/e2e.py builds once, so its many instances skip straight to copying the result.
 build_server() {
@@ -189,6 +222,11 @@ build_app() {
 halt() {
   [ -f "$STATE/$1.pid" ] || return 0
   pid=$(cat "$STATE/$1.pid")
+  if [ "$1" = app ] && [ -f "$STATE/app.testcopy" ]; then
+    testcopy stop "$pid" >/dev/null
+    rm -f "$STATE/app.pid"
+    return
+  fi
   kill "$pid" 2>/dev/null || true
   # The app is launched through open, so it isn't this shell's child to wait for.
   while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
@@ -232,6 +270,14 @@ start_app() {
   if [ "$fixture" = 0 ] && [ "$fresh" = 0 ]; then defaults write "$BUNDLE" serverAddress "$ADDRESS"; fi
   # A crashed instance's number gets reused, and macOS would ask the next one to reopen its windows.
   defaults write "$BUNDLE" ApplePersistenceIgnoreState -bool YES
+  if [ -n "$against" ]; then
+    touch "$STATE/app.testcopy"
+    testcopy launch --profile "polymux-external-$ID" --log "$STATE/app.log" \
+      --env "POLYMUX_DATA_DIR=$STATE/data" --env "POLYMUX_CLIENT_DIR=$STATE/client" \
+      --env "POLYMUX_HOST_DIR=$STATE/agents" \
+      -- "$APP/Contents/MacOS/Polymux" "$@" >"$STATE/app.pid"
+    return
+  fi
   # What a relaunch needs too. The app's job inherits these, which keeps it away from the real one.
   : >"$STATE/app.env"
   if [ "$fresh" = 1 ]; then
@@ -275,16 +321,21 @@ changed() {
   echo "$now" >"$stamp"
 }
 
-if [ "$fixture" = 0 ]; then build_server; fi
-if [ -n "${POLYMUX_SERVER_JOB:-}" ]; then start_job
-elif [ "$fixture" = 0 ] && [ "$fresh" = 0 ]; then start_server; fi
+if [ -z "$against" ]; then
+  if [ "$fixture" = 0 ]; then build_server; fi
+  if [ -n "${POLYMUX_SERVER_JOB:-}" ]; then start_job
+  elif [ "$fixture" = 0 ] && [ "$fresh" = 0 ]; then start_server; fi
+fi
 if [ "$server_only" = 0 ]; then build_app; start_app "$@"; fi
 
 echo "Polymux $ID running"
-if [ "$fixture" = 0 ]; then echo "  server: $ADDRESS  (binary: $STATE/polymux)"; fi
+if [ -n "$against" ]; then echo "  server: $ADDRESS  (external fixture)"
+elif [ "$fixture" = 0 ]; then echo "  server: $ADDRESS  (binary: $STATE/polymux)"; fi
 echo "  data:   $STATE/data"
 echo "  logs:   $STATE/logs, $STATE/server.log, $STATE/app.log"
-if [ "$watch" = 1 ]; then
+if [ -n "$against" ]; then
+  echo "Type a, then Enter to rebuild the app."
+elif [ "$watch" = 1 ]; then
   echo "Watching for changes."
 else
   echo "Type r (both), s (server), or a (app), then Enter to rebuild."
@@ -305,7 +356,7 @@ while :; do
     sleep 1
     continue
   fi
-  if [ "$fixture" = 0 ] && { [ "$watch" = 1 ] || [ "$command" != a ]; } && \
+  if [ -z "$against" ] && [ "$fixture" = 0 ] && { [ "$watch" = 1 ] || [ "$command" != a ]; } && \
     { [ "$watch" = 0 ] || changed "$STATE/server.stamp" "$ROOT/apps/server" "$ROOT/packages/runtime" "$ROOT/packages/memory" "$ROOT/packages/search" "$ROOT/packages/vault" "$ROOT/go.work" "$ROOT/go.work.sum"; }; then
     echo "Rebuilding server"
     if build_server; then halt server; start_server; echo "Server restarted"; else echo "Server build failed; fix it and reload again"; fi

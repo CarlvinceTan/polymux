@@ -1,5 +1,6 @@
 //! Storage compatibility for the server's `polymux.db` format.
 
+mod agents;
 mod attachments;
 mod clock;
 mod devices;
@@ -19,6 +20,7 @@ mod sqlite;
 mod transcripts;
 mod vector;
 mod wake;
+pub use agents::Agent;
 pub use attachments::{Attachment, AttachmentError};
 pub use devices::{Device, DeviceStore, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
