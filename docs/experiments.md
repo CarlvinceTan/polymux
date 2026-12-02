@@ -427,6 +427,13 @@ kill during a tool-free provider request. The same run and reply settle as
 failed on attempt two without another provider call, the duplicate send returns
 200, and a new send completes. This does not establish recovery after a tool
 call, after a provider result has committed, or after killing only the parent.
+Build the worker from this checkout: for the first Octet transcript, it waits
+for the host to commit the session pointer before calling the provider.
+`TestRustServeFirstTranscript`
+kills the runtime after saving the pending pointer but before creating the file,
+then checks restart, a fresh reply, and refusal to replace a missing committed
+transcript. `TestOctetSessionCommitEOF` checks that the worker exits without a
+provider call if the host closes stdin before committing.
 Startup refuses pending maintenance, move state, and database symlinks.
 Launchd installation, production listeners and providers, upgrade and rollback
 are not implemented here.
@@ -438,7 +445,8 @@ cargo build --manifest-path apps/rust/server/Cargo.toml --locked
 POLYMUX_GO_SERVER="$scratch/polymux" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServe(Lifecycle|Turn)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
+    -run '^Test(RustServe(Lifecycle|Turn|FirstTranscript)|OctetSessionCommitEOF)$'
 ```
 
 ### Merge folders

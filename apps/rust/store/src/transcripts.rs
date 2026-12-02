@@ -24,6 +24,29 @@ impl Store {
         Ok(())
     }
 
+    pub fn commit_octet_session(&self, agent: &str, path: &str) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE sessions SET path=?1 WHERE agent_id=?2 AND path=?3",
+            params![
+                format!("octet:{path}"),
+                agent,
+                format!("octet-pending:{path}")
+            ],
+        )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    pub fn forget_pending_octet(&self, agent: &str, path: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM sessions WHERE agent_id=?1 AND path=?2",
+            params![agent, format!("octet-pending:{path}")],
+        )?;
+        Ok(())
+    }
+
     pub fn group_session(&self, thread: &str, agent: &str) -> Result<String> {
         self.0.query_row(
             "SELECT path FROM group_sessions WHERE thread_id=? AND agent_id=?",

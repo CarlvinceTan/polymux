@@ -68,6 +68,8 @@ const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
+const SESSION_COMMIT_UNSUPPORTED: &str =
+    "foreground Octet worker does not support durable session creation";
 const STEER_NOTE: &str = "The user sent this while you were working. Answer it now with send_to_user, in a line or two, then carry on from where you left off and finish the work, unless this message changes or stops it.";
 
 #[derive(Deserialize)]
@@ -183,6 +185,12 @@ impl Runtime {
     pub(crate) fn check_session(&self, store: &polymux_store::Store, thread: &str) -> Result<()> {
         match store.session(thread) {
             Ok(saved) => {
+                if let Some(path) = saved.strip_prefix("octet-pending:") {
+                    // No worker may prompt while this marker is present. Abandon
+                    // only the pointer, not a file the old worker might still own.
+                    store.forget_pending_octet(thread, path)?;
+                    return Ok(());
+                }
                 self.saved_path(&saved)?;
                 Ok(())
             }
@@ -223,7 +231,7 @@ impl Runtime {
                     "Octet fixture supports only queued or resumed direct text jobs".into(),
                 );
             }
-            let input = self.turn_input(&store, &work, run.status == "resuming", clients, auth)?;
+            let input = self.turn_input(&store, &work, &run, clients, auth)?;
             let reply_id = format!("reply:{}", run.id);
             run.status = "running".to_owned();
             run.activity = "preparing".to_owned();
@@ -248,7 +256,12 @@ impl Runtime {
             };
             let reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
             if input.parts.is_some() {
-                store.save_session(thread, &format!("octet:{}", input.path.display()))?;
+                let kind = if self.foreground && input.create {
+                    "octet-pending"
+                } else {
+                    "octet"
+                };
+                store.save_session(thread, &format!("{kind}:{}", input.path.display()))?;
             }
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
@@ -316,6 +329,9 @@ impl Runtime {
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
         run.tool_id = None;
+        if self.foreground && input.create {
+            store.forget_pending_octet(thread, &input.path.to_string_lossy())?;
+        }
         store.finalize_direct_text(event, reply, &mut run)?;
         store.presence(thread, false)?;
         store.finish_job(job)?;
@@ -326,12 +342,12 @@ impl Runtime {
         &self,
         store: &polymux_store::Store,
         work: &polymux_store::Work,
-        resume: bool,
+        run: &Run,
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<TurnInput> {
         let saved = store.session(&work.message.thread_id);
-        if resume {
+        if run.status == "resuming" {
             return Ok(TurnInput {
                 path: self.saved_path(&saved?)?,
                 create: false,
@@ -372,7 +388,15 @@ impl Runtime {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
-        let path = self.sessions.join("sess-1.jsonl");
+        let filename = if self.foreground {
+            format!(
+                "sess-{}.jsonl",
+                run.id.strip_prefix("run:").ok_or("invalid run ID")?
+            )
+        } else {
+            "sess-1.jsonl".to_owned()
+        };
+        let path = self.sessions.join(filename);
         if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
             return Err("fresh Octet fixture needs an unused local transcript path".into());
         }
@@ -384,11 +408,20 @@ impl Runtime {
     }
 
     fn saved_path(&self, saved: &str) -> Result<PathBuf> {
-        let path = fs::canonicalize(
-            saved
-                .strip_prefix("octet:")
-                .ok_or("expected Octet transcript")?,
-        )?;
+        let file = saved
+            .strip_prefix("octet:")
+            .ok_or("expected Octet transcript")?;
+        let info = fs::symlink_metadata(file).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                std::io::Error::new(err.kind(), "established Octet transcript is missing")
+            } else {
+                err
+            }
+        })?;
+        if !info.is_file() {
+            return Err("Octet transcript is not a regular file".into());
+        }
+        let path = fs::canonicalize(file)?;
         if path.parent() != Some(self.sessions.as_path()) {
             return Err("Octet transcript must be under the fixture's octet directory".into());
         }
@@ -446,6 +479,10 @@ impl Runtime {
             return Err(WRONG_WORKER.into());
         }
         let create = turn.create;
+        let session_commit = self.foreground && create;
+        if session_commit && hello.data["features"]["session_commit"] != true {
+            return Err(SESSION_COMMIT_UNSUPPORTED.into());
+        }
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
@@ -454,6 +491,9 @@ impl Runtime {
         });
         if self.request.fixture_steering {
             request["steer_before_request"] = json!(true);
+        }
+        if session_commit {
+            request["wait_for_session_commit"] = json!(true);
         }
         {
             let store = state.lock().unwrap();
@@ -471,6 +511,17 @@ impl Runtime {
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
+        if session_commit {
+            let line = wire(timeout_at(deadline, output.next_line()).await??)?;
+            let accepted = frame(serde_json::from_str(&line)?, "run", seq)?;
+            if accepted.kind != "accepted" || !fs::symlink_metadata(&turn.path)?.is_file()
+                || fs::canonicalize(&turn.path)? != turn.path {
+                return Err("Octet did not create the requested session".into());
+            }
+            state.lock().unwrap().commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
+            timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
+            seq += 1;
+        }
         let answer = loop {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
@@ -813,6 +864,7 @@ fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'stat
         HELLO_EOF => HELLO_EOF,
         WRONG_WORKER => WRONG_WORKER,
         INTERRUPTED_PROVIDER => INTERRUPTED_PROVIDER,
+        SESSION_COMMIT_UNSUPPORTED => SESSION_COMMIT_UNSUPPORTED,
         "empty Octet reply" => {
             return (
                 "empty",

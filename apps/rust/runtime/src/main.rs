@@ -44,6 +44,8 @@ struct Turn {
     dir: PathBuf,
     #[serde(default)]
     create: bool,
+    #[serde(default)]
+    wait_for_session_commit: bool,
     resume: bool,
     model: String,
     base_url: Url,
@@ -87,6 +89,7 @@ struct ToolResult {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostFrame {
     ToolResult(ToolResult),
+    SessionCommit,
     SteerBatch {
         call_id: String,
         messages: Vec<Vec<String>>,
@@ -196,6 +199,10 @@ impl Turn {
         ensure!(
             self.create != self.resume,
             "exactly one of create and resume is required"
+        );
+        ensure!(
+            !self.wait_for_session_commit || self.create,
+            "session commit requires a new session"
         );
         ensure!(
             if self.resume_without_input {
@@ -399,6 +406,12 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
 
     events.emit("accepted", json!({"registered_tools": []}))?;
+    if turn.wait_for_session_commit {
+        ensure!(
+            matches!(steers.recv().await, Some(HostFrame::SessionCommit)),
+            "host closed before session commit"
+        );
+    }
     let mut active = if turn.resume_without_input {
         agent.resume().await?
     } else {
@@ -507,7 +520,8 @@ async fn main() -> Result<()> {
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
-                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true
+                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
+                "session_commit": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
