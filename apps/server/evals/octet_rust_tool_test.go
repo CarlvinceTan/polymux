@@ -168,7 +168,7 @@ func testRustServerOctetTool(t *testing.T, ledger, steer bool) {
 						Type   string
 						CallID string `json:"call_id"`
 					}
-					return json.Unmarshal(data, &ack) == nil && ack.Type == "steer_commit" && ack.CallID == "call-0"
+					return json.Unmarshal(data, &ack) == nil && ack.Type == "steer_commit" && ack.CallID == scriptedCall
 				})
 				checkConsumedSteer(t, db, steerID)
 				checkToolTranscript(t, dir, steerText)
@@ -213,7 +213,7 @@ func testRustServerOctetTool(t *testing.T, ledger, steer bool) {
 			if steer {
 				checkToolTranscript(t, dir, steerText)
 			} else {
-				checkToolTranscript(t, dir, "")
+				checkToolTranscript(t, dir)
 			}
 			if err := provider.Done(); err != nil {
 				t.Fatal(err)
@@ -411,7 +411,7 @@ func checkToolEvents(t *testing.T, trace []string, steer bool) {
 	}
 }
 
-func checkToolTranscript(t *testing.T, dir, steerText string) {
+func checkToolTranscript(t *testing.T, dir string, wantSteers ...string) {
 	t.Helper()
 	file, err := os.Open(filepath.Join(dir, "octet", "sess-1.jsonl"))
 	if err != nil {
@@ -422,7 +422,7 @@ func checkToolTranscript(t *testing.T, dir, steerText string) {
 		Content []map[string]json.RawMessage
 	}
 	var parts []map[string]json.RawMessage
-	steers := 0
+	var steers []string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		var entry struct {
@@ -437,11 +437,11 @@ func checkToolTranscript(t *testing.T, dir, steerText string) {
 		if entry.Value.Type == "message" && entry.Value.User != nil {
 			content := entry.Value.User.Content
 			parts = append(parts, content...)
-			if steerText != "" && len(content) == 2 {
+			if len(content) == 2 {
 				var note, text string
 				if json.Unmarshal(content[0]["Text"], &note) == nil && json.Unmarshal(content[1]["Text"], &text) == nil &&
-					note == agentruntime.SteerNote && text == steerText {
-					steers++
+					note == agentruntime.SteerNote {
+					steers = append(steers, text)
 				}
 			}
 		}
@@ -469,7 +469,7 @@ func checkToolTranscript(t *testing.T, dir, steerText string) {
 	if count != 1 {
 		t.Fatalf("expected one saved tool result, got %d", count)
 	}
-	if steerText != "" && steers != 1 {
-		t.Fatalf("expected one saved steer, got %d", steers)
+	if !slices.Equal(steers, wantSteers) {
+		t.Fatalf("saved steers %q, want %q", steers, wantSteers)
 	}
 }

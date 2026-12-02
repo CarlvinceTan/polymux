@@ -283,11 +283,14 @@ The HTTP differential sends two turns without restarting and compares admission,
 retry and conflict responses, provider history, SSE, and persisted state. A
 second POST while the provider is blocked is parked as a steer. When the
 first run finishes, the pending message normally gets its own queued run.
-The opt-in steering differential instead delivers one pending text message
-at a successful tool-result boundary on the same run. Octet saves the input
-before the host marks its job done, and the worker waits for that commit
-before asking the provider again. This does not cover later arrival timing
-or a crash between the two commits.
+The opt-in steering fixture instead delivers up to eight pending text messages
+after a single successful tool. Its batch differential also runs the Go
+server with its production PiG runtime, inserting one steer before and one
+after the tool completes. Both steers reach request two in order on the
+original run. The comparison normalizes clocks, host tool IDs and tool
+excerpts in SSE; it compares provider history order, not full request bytes.
+This does not cover multi-tool steps, arrivals after the batch snapshot,
+or a crash between the transcript and inbox commits.
 The tool differential opts in to one `side_effect` call with empty arguments.
 Its only action is to create a fixed marker in the disposable fixture directory.
 It compares the tool chip and history, both provider requests, streamed reply,
@@ -312,7 +315,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|Steer|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

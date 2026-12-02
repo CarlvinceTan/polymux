@@ -169,16 +169,20 @@ impl Store {
         pending_steers(&self.0, run)
     }
 
-    /// Marks only an input confirmed durable by the active worker as consumed.
-    pub fn finish_steer(&self, run: &str, job: &str) -> Result<(), JournalError> {
-        let updated = self.0.execute(
-            "UPDATE jobs SET state='done' WHERE id=?1 AND state='steer'
-             AND json_extract(input,'$.parentRunID')=?2",
-            params![job, run],
-        )?;
-        if updated != 1 {
-            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    /// Consumes only the inputs confirmed durable by the active worker.
+    pub fn finish_steers(&mut self, run: &str, jobs: &[String]) -> Result<(), JournalError> {
+        let tx = self.0.transaction()?;
+        for job in jobs {
+            let updated = tx.execute(
+                "UPDATE jobs SET state='done' WHERE id=?1 AND state='steer'
+                 AND json_extract(input,'$.parentRunID')=?2",
+                params![job, run],
+            )?;
+            if updated != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
         }
+        tx.commit()?;
         Ok(())
     }
     /// Admits direct text, parking it on a running turn or queueing a new run.
@@ -1579,10 +1583,22 @@ mod tests {
              INSERT INTO jobs VALUES('late','steer','{\"parentRunID\":\"r\"}',2);",
         )
         .unwrap();
-        let store = Store::new(db);
-        assert!(store.finish_steer("wrong", "delivered").is_err());
-        store.finish_steer("r", "delivered").unwrap();
-        assert!(store.finish_steer("r", "delivered").is_err());
+        let mut store = Store::new(db);
+        let delivered = "delivered".to_owned();
+        assert!(
+            store
+                .finish_steers("wrong", std::slice::from_ref(&delivered))
+                .is_err()
+        );
+        assert!(
+            store
+                .finish_steers("r", &[delivered.clone(), "missing".to_owned()])
+                .is_err()
+        );
+        store
+            .finish_steers("r", std::slice::from_ref(&delivered))
+            .unwrap();
+        assert!(store.finish_steers("r", &[delivered]).is_err());
         let state: String = store
             .0
             .query_row(

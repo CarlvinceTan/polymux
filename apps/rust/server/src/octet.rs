@@ -361,7 +361,7 @@ impl Runtime {
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
-            || self.request.fixture_steering && hello.data["features"]["fixture_steering"] != true
+            || self.request.fixture_steering && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
         }
@@ -372,6 +372,9 @@ impl Runtime {
             "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":"test-key",
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
         });
+        if self.request.fixture_steering {
+            request["steer_before_request"] = json!(true);
+        }
         {
             let store = state.lock().unwrap();
             if let Some(parts) = &turn.parts {
@@ -392,25 +395,23 @@ impl Runtime {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
             if raw["type"] == "tool_call" {
-                let mut result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
+                let result = self.fixture_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
                 deadline = Instant::now() + silence;
-                let steer = if self.request.fixture_steering && result["is_error"] != true {
-                    steer_parts(state, &run.id)?
-                } else {
-                    None
-                };
-                let call = result["call_id"].clone();
-                if let Some((_, parts)) = &steer {
-                    result["steer_parts"] = json!(parts);
-                }
                 timeout_at(deadline, send(&mut input, result)).await??;
-                if let Some((job, _)) = steer {
+                continue;
+            }
+            if raw["type"] == "steer_ready" && self.request.fixture_steering {
+                let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
+                let (jobs, parts) = steer_parts(state, &run.id)?;
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
+                if !jobs.is_empty() {
                     let ack = wire(timeout_at(deadline, output.next_line()).await??)?;
                     let ack: Value = serde_json::from_str(&ack)?;
-                    if ack["type"] != "steer_saved" || ack["call_id"] != call {
+                    if ack["type"] != "steer_saved" || ack["call_id"] != call || ack["count"] != jobs.len() {
                         return Err("missing Octet steer persistence acknowledgement".into());
                     }
-                    state.lock().unwrap().finish_steer(&run.id, &job)?;
+                    state.lock().unwrap().finish_steers(&run.id, &jobs)?;
                     timeout_at(deadline, send(&mut input, json!({"type":"steer_commit","call_id":call}))).await??;
                 }
                 continue;
@@ -516,24 +517,30 @@ impl Runtime {
     }
 }
 
-fn steer_parts(state: &State, run: &str) -> Result<Option<(String, Vec<String>)>> {
-    let mut pending = state.lock().unwrap().pending_steers(run)?;
-    let work = match pending.len() {
-        0 => return Ok(None),
-        1 => pending.pop().expect("one steer"),
-        _ => return Err("fixture supports a single steer per tool result".into()),
-    };
-    let mut parts = vec![STEER_NOTE.to_owned()];
-    for part in work.message.parts.into_iter().flatten() {
-        match part.text {
-            Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
-            _ => return Err("fixture supports text-only steering".into()),
+type SteerBatch = (Vec<String>, Vec<Vec<String>>);
+
+fn steer_parts(state: &State, run: &str) -> Result<SteerBatch> {
+    let pending = state.lock().unwrap().pending_steers(run)?;
+    if pending.len() > 8 {
+        return Err("oversized fixture steer batch".into());
+    }
+    let mut jobs = Vec::new();
+    let mut messages = Vec::new();
+    for work in pending {
+        let mut parts = vec![STEER_NOTE.to_owned()];
+        for part in work.message.parts.into_iter().flatten() {
+            match part.text {
+                Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
+                _ => return Err("fixture supports text-only steering".into()),
+            }
         }
+        if parts.len() == 1 {
+            return Err("fixture steer has no user text".into());
+        }
+        jobs.push(work.message.id);
+        messages.push(parts);
     }
-    if parts.len() == 1 {
-        return Err("fixture steer has no user text".into());
-    }
-    Ok(Some((work.message.id, parts)))
+    Ok((jobs, messages))
 }
 
 fn write_effect(path: &Path) -> std::io::Result<()> {

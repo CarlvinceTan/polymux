@@ -2,13 +2,13 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use octet_agent::{
     Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy, ExtensionHost,
-    FinishReason, InputPart, OutputChannel, ReplaySafety, RunControl, SandboxConfig, Session, Tool,
+    FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session, Tool,
     ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
 };
 use octet_ai::{
@@ -22,6 +22,8 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use url::{Host, Url};
 
 const FRAME_LIMIT: usize = 1 << 20;
+// The pinned RunControl has eight slots while the run is parked at ToolFinished.
+const STEER_BATCH_LIMIT: usize = 8;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +56,8 @@ struct Turn {
     tools: Vec<ToolSpec>,
     #[serde(default)]
     resume_without_input: bool,
+    #[serde(default)]
+    steer_before_request: bool,
     #[serde(default = "fixture_key")]
     api_key: String,
 }
@@ -77,15 +81,19 @@ struct ToolResult {
     is_error: bool,
     #[serde(default)]
     terminate: bool,
-    #[serde(default)]
-    steer_parts: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostFrame {
     ToolResult(ToolResult),
-    SteerCommit { call_id: String },
+    SteerBatch {
+        call_id: String,
+        messages: Vec<Vec<String>>,
+    },
+    SteerCommit {
+        call_id: String,
+    },
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
@@ -94,13 +102,6 @@ struct HostTool {
     spec: ToolSpec,
     next: Arc<AtomicU64>,
     results: Results,
-    steering: Arc<Steering>,
-}
-
-#[derive(Default)]
-struct Steering {
-    control: OnceLock<RunControl>,
-    call: OnceLock<String>,
 }
 
 /// A host tool parks on the parent's result for this exact call. It is never
@@ -141,31 +142,6 @@ impl Tool for HostTool {
                 }
             }
         };
-        if !result.steer_parts.is_empty() {
-            if result.is_error
-                || result.terminate
-                || result.steer_parts.iter().any(String::is_empty)
-            {
-                return Err(ToolError::new("invalid fixture steering input"));
-            }
-            self.steering
-                .call
-                .set(call.clone())
-                .map_err(|_| ToolError::new("fixture accepts a single steer"))?;
-            self.steering
-                .control
-                .get()
-                .ok_or_else(|| ToolError::new("no active run control"))?
-                .steer(UserInput::from(
-                    result
-                        .steer_parts
-                        .into_iter()
-                        .map(InputPart::Text)
-                        .collect::<Vec<_>>(),
-                ))
-                .await
-                .map_err(|err| ToolError::new(err.to_string()))?;
-        }
         if result.is_error {
             return Err(ToolError::new(result.content));
         }
@@ -363,7 +339,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     let (send, receive) = mpsc::unbounded_channel();
-    let (commit, mut commits) = mpsc::unbounded_channel();
+    let (steer, mut steers) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { return };
@@ -373,8 +349,8 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                         return;
                     }
                 }
-                Ok(HostFrame::SteerCommit { call_id }) => {
-                    if commit.send(call_id).is_err() {
+                Ok(frame) => {
+                    if steer.send(frame).is_err() {
                         return;
                     }
                 }
@@ -384,14 +360,12 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     });
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
-    let steering = Arc::new(Steering::default());
     let mut extensions = ExtensionHost::new();
     for spec in &turn.tools {
         extensions.tool(HostTool {
             spec: spec.clone(),
             next: next.clone(),
             results: results.clone(),
-            steering: steering.clone(),
         });
     }
     let policy = if turn.tools.is_empty() {
@@ -430,12 +404,9 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     } else {
         agent.prompt(input).await?
     };
-    steering
-        .control
-        .set(active.control())
-        .map_err(|_| anyhow::anyhow!("duplicate run control"))?;
     let mut output = String::new();
-    let mut steer_saved = false;
+    let mut pending = None;
+    let mut boundary_seen = false;
     while let Some(event) = active.next().await {
         match event {
             AgentEvent::OutputDelta { channel, text } => {
@@ -456,25 +427,47 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                     .collect();
                 events.emit("model_step", json!({"run_usage": usage}))?;
             }
-            AgentEvent::SteeringDelivered { messages } => {
-                let call = steering.call.get().context("unexpected fixture steer")?;
+            AgentEvent::ToolFinished { id, result, .. }
+                if turn.steer_before_request
+                    && result
+                        .as_ref()
+                        .is_ok_and(|result| !result.is_error() && !result.terminates_run()) =>
+            {
                 ensure!(
-                    !steer_saved && messages.len() == 1,
-                    "unexpected fixture steer batch"
+                    !boundary_seen,
+                    "fixture supports one successful tool boundary"
                 );
-                write(&json!({"type": "steer_saved", "call_id": call}))?;
-                let committed = commits
-                    .recv()
-                    .await
-                    .context("host closed before steer commit")?;
-                ensure!(&committed == call, "unexpected steer commit");
-                steer_saved = true;
+                boundary_seen = true;
+                write(&json!({"type": "steer_ready", "call_id": id.0}))?;
+                let Some(HostFrame::SteerBatch { call_id, messages }) = steers.recv().await else {
+                    anyhow::bail!("missing fixture steer batch");
+                };
+                ensure!(call_id == id.0, "unexpected fixture steer boundary");
+                validate_steers(&messages)?;
+                if !messages.is_empty() {
+                    let count = messages.len();
+                    for parts in messages {
+                        active
+                            .control()
+                            .steer(UserInput::from(
+                                parts.into_iter().map(InputPart::Text).collect::<Vec<_>>(),
+                            ))
+                            .await?;
+                    }
+                    pending = Some((call_id, count));
+                }
+            }
+            AgentEvent::SteeringDelivered { messages } => {
+                let (call, count) = pending.take().context("unexpected fixture steer")?;
+                ensure!(messages.len() == count, "incomplete fixture steer batch");
+                write(&json!({"type": "steer_saved", "call_id": call, "count": count}))?;
+                let Some(HostFrame::SteerCommit { call_id }) = steers.recv().await else {
+                    anyhow::bail!("host closed before steer commit");
+                };
+                ensure!(call_id == call, "unexpected steer commit");
             }
             AgentEvent::RunFinished { reason, .. } => {
-                ensure!(
-                    steering.call.get().is_none() || steer_saved,
-                    "fixture steer was not saved"
-                );
+                ensure!(pending.is_none(), "fixture steer was not saved");
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 return events.emit(
                     "final_result",
@@ -485,6 +478,20 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
         }
     }
     anyhow::bail!("run ended without a settlement")
+}
+
+fn validate_steers(messages: &[Vec<String>]) -> Result<()> {
+    ensure!(
+        messages.len() <= STEER_BATCH_LIMIT,
+        "oversized fixture steer batch"
+    );
+    ensure!(
+        messages
+            .iter()
+            .all(|parts| !parts.is_empty() && !parts.iter().any(String::is_empty)),
+        "invalid fixture steer message"
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -500,7 +507,7 @@ async fn main() -> Result<()> {
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
-                "prompt_display_text": true, "polymux_wire": true, "fixture_steering": true
+                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
@@ -523,6 +530,17 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_entire_steer_batch_before_filling_run_control() {
+        let mut messages = vec![vec!["steer".to_owned()]; STEER_BATCH_LIMIT];
+        assert!(validate_steers(&messages).is_ok());
+        messages.push(vec!["would wait for a slot".to_owned()]);
+        assert!(validate_steers(&messages).is_err());
+        messages.pop();
+        messages.last_mut().unwrap().push(String::new());
+        assert!(validate_steers(&messages).is_err());
+    }
 
     fn turn() -> Value {
         json!({

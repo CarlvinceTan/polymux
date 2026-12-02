@@ -210,7 +210,7 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 		Features struct {
 			Streaming bool `json:"streaming"`
 			Wire      bool `json:"polymux_wire"`
-			Steering  bool `json:"fixture_steering"`
+			Steering  bool `json:"fixture_steer_batch"`
 		} `json:"features"`
 	}
 	if err := json.Unmarshal(hello.Data, &capabilities); err != nil || hello.Type != "hello" ||
@@ -237,6 +237,9 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 		"api_key":      evalKey,
 		"display_text": text, "system_prompt": s.definition.SystemPrompt(),
 		"resume_without_input": resumeOnly, "tools": tools,
+	}
+	if os.Getenv("POLYMUX_OCTET_STEER") == "1" {
+		request["steer_before_request"] = true
 	}
 	if !resumeOnly {
 		input := append([]string{clock}, parts...)
@@ -265,7 +268,13 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 			return agentruntime.Result{}, err
 		}
 		if head.Type == "tool_call" {
-			if err := s.runTool(ctx, line, in, stdout, emit); err != nil {
+			if err := s.runTool(ctx, line, in, emit); err != nil {
+				return agentruntime.Result{}, err
+			}
+			continue
+		}
+		if head.Type == "steer_ready" && os.Getenv("POLYMUX_OCTET_STEER") == "1" {
+			if err := octetSteer(ctx, line, in, stdout); err != nil {
 				return agentruntime.Result{}, err
 			}
 			continue
@@ -328,7 +337,7 @@ func parseOctetFrame(line []byte, request string, seq int) (octetFrame, error) {
 	return frame, nil
 }
 
-func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, out *bufio.Scanner, emit func(agentruntime.Delta) error) error {
+func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, emit func(agentruntime.Delta) error) error {
 	var call struct {
 		Type   string          `json:"type"`
 		CallID string          `json:"call_id"`
@@ -339,12 +348,11 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, o
 		return err
 	}
 	result := struct {
-		Type       string   `json:"type"`
-		CallID     string   `json:"call_id"`
-		Content    string   `json:"content"`
-		IsError    bool     `json:"is_error,omitempty"`
-		Terminate  bool     `json:"terminate,omitempty"`
-		SteerParts []string `json:"steer_parts,omitempty"`
+		Type      string `json:"type"`
+		CallID    string `json:"call_id"`
+		Content   string `json:"content"`
+		IsError   bool   `json:"is_error,omitempty"`
+		Terminate bool   `json:"terminate,omitempty"`
 	}{Type: "tool_result", CallID: call.CallID}
 	if emit != nil {
 		if err := emit(agentruntime.Delta{Tool: call.Name, ToolID: call.CallID}); err != nil {
@@ -389,28 +397,41 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, o
 	if result.Content == "" && !result.IsError {
 		result.Content = "No result."
 	}
-	encoder := json.NewEncoder(in)
-	if os.Getenv("POLYMUX_OCTET_STEER") != "1" || result.IsError || result.Terminate {
-		return encoder.Encode(result)
+	return json.NewEncoder(in).Encode(result)
+}
+
+func octetSteer(ctx context.Context, line []byte, in io.Writer, out *bufio.Scanner) error {
+	var ready struct {
+		CallID string `json:"call_id"`
 	}
+	if err := json.Unmarshal(line, &ready); err != nil || ready.CallID == "" {
+		return errors.New("missing Octet steer boundary ID")
+	}
+	batch := make([][]string, 0)
+	send := json.NewEncoder(in)
 	err := core.DrainSteers(ctx, func(messages []core.Message) error {
-		if len(messages) != 1 {
-			return errors.New("fixture supports a single steer per tool result")
+		if len(messages) > 8 {
+			return errors.New("oversized fixture steer batch")
 		}
-		for _, part := range messages[0].Parts {
-			if part.Kind != "text" || part.Text == nil || *part.Text == "" {
-				return errors.New("fixture supports text-only steering")
+		for _, message := range messages {
+			var parts []string
+			for _, part := range message.Parts {
+				if part.Kind != "text" || part.Text == nil || *part.Text == "" {
+					return errors.New("fixture supports text-only steering")
+				}
+				parts = append(parts, *part.Text)
 			}
-			result.SteerParts = append(result.SteerParts, *part.Text)
+			batch = append(batch, parts)
 		}
-		if err := encoder.Encode(result); err != nil {
+		if err := send.Encode(map[string]any{"type": "steer_batch", "call_id": ready.CallID, "messages": batch}); err != nil {
 			return err
 		}
 		var ack struct {
 			Type   string
 			CallID string `json:"call_id"`
+			Count  int
 		}
-		if !out.Scan() || json.Unmarshal(out.Bytes(), &ack) != nil || ack.Type != "steer_saved" || ack.CallID != call.CallID {
+		if !out.Scan() || json.Unmarshal(out.Bytes(), &ack) != nil || ack.Type != "steer_saved" || ack.CallID != ready.CallID || ack.Count != len(batch) {
 			return errors.New("missing Octet steer persistence acknowledgement")
 		}
 		return nil
@@ -418,10 +439,10 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, o
 	if err != nil {
 		return err
 	}
-	if len(result.SteerParts) == 0 {
-		return encoder.Encode(result)
+	if len(batch) == 0 {
+		return send.Encode(map[string]any{"type": "steer_batch", "call_id": ready.CallID, "messages": batch})
 	}
-	return encoder.Encode(map[string]string{"type": "steer_commit", "call_id": call.CallID})
+	return send.Encode(map[string]string{"type": "steer_commit", "call_id": ready.CallID})
 }
 
 func TestX2Octet(t *testing.T) {

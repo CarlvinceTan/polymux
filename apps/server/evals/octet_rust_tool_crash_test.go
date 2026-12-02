@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -459,11 +460,23 @@ func TestOctetWireFenceChild(t *testing.T) {
 		t.Skip("subprocess only")
 	}
 	frame := args[len(args)-1]
-	if frame != "tool_result" && frame != "steer_commit" {
+	if frame != "tool_result" && frame != "steer_commit" && frame != "steer_ready" {
 		t.Fatal("unknown fixture fence")
 	}
 	cmd := exec.Command(args[len(args)-2])
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var output io.ReadCloser
+	var outputDone chan error
+	if frame == "steer_ready" {
+		cmd.Stdout = nil
+		var err error
+		output, err = cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		outputDone = make(chan error, 1)
+		frame = "steer_commit" // Fence both sides of the exchange.
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -472,6 +485,9 @@ func TestOctetWireFenceChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if outputDone != nil {
+		go func() { outputDone <- relaySteerReady(output) }()
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
@@ -500,8 +516,44 @@ func TestOctetWireFenceChild(t *testing.T) {
 	if frame != "" || scanner.Err() != nil {
 		t.Fatalf("host closed before fixture completed: %v", scanner.Err())
 	}
+	if outputDone != nil {
+		if err := <-outputDone; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(0) // Keep the Go test runner's PASS line off the worker wire.
+}
+
+func relaySteerReady(out io.Reader) error {
+	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		line := append(bytes.Clone(scanner.Bytes()), '\n')
+		var head struct{ Type string }
+		if err := json.Unmarshal(line, &head); err != nil {
+			return err
+		}
+		if head.Type == "steer_ready" {
+			if err := os.WriteFile("../steer_ready-withheld", line, 0600); err != nil {
+				return err
+			}
+			deadline := time.Now().Add(6 * time.Second)
+			for {
+				if data, err := os.ReadFile("../steer_ready-release"); err == nil && string(data) == "release" {
+					break
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("host did not release steer_ready")
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
+		if _, err := os.Stdout.Write(line); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
 }
