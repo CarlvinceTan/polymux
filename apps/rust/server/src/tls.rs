@@ -102,6 +102,8 @@ impl LeafIssuer {
         )?);
         if !remainder.is_empty()
             || !parsed.is_ca()
+            || parsed.issuer() != parsed.subject()
+            || parsed.verify_signature(None).is_err()
             || parsed.public_key().raw != key.subject_public_key_info()
             || parsed
                 .key_usage()?

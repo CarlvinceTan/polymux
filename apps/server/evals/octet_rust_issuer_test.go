@@ -153,21 +153,44 @@ func TestRustServerOctetTLSFreshIssuer(t *testing.T) {
 		pinnedLeaf(t, client, web.URL, token, root)
 	}()
 	t.Log("Fresh Rust database matched Go schema; one issuer pin and Rust-enrolled device worked on Rust, restarted Rust, and Go")
+	corruptDER := slices.Clone(root.Raw)
+	corruptDER[len(corruptDER)-1] ^= 1
+	corrupt, err := x509.ParseCertificate(corruptDER)
+	if err != nil || !slices.Equal(corrupt.RawTBSCertificate, root.RawTBSCertificate) || corrupt.CheckSignatureFrom(corrupt) == nil {
+		t.Fatal("fixture must change only the issuer signature")
+	}
+	corruptPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: corruptDER})
+	if _, err := pairDB.ExecContext(ctx, "UPDATE identity SET certificate=? WHERE id=1", corruptPEM); err != nil {
+		t.Fatal(err)
+	}
+	checkIssuerStartupRefused(t, binary, worker, dir, provider)
+	var retained []byte
+	if err := pairDB.QueryRowContext(ctx, "SELECT certificate FROM identity WHERE id=1").Scan(&retained); err != nil ||
+		!slices.Equal(retained, corruptPEM) {
+		t.Fatalf("failed start modified the corrupted issuer: %v", err)
+	}
+	t.Log("Changing only the stored issuer signature caused Rust startup to fail without replacing it")
 	if _, err := pairDB.ExecContext(ctx, "DELETE FROM identity"); err != nil {
 		t.Fatal(err)
 	}
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(deadline, binary, "--fixture", filepath.Join(dir, "db"), agentID,
-		"--octet-https-auth", worker, provider, evalModel)
-	if output, err := cmd.Output(); err == nil || deadline.Err() != nil || len(output) != 0 {
-		t.Fatalf("Rust did not fail closed on the missing stored issuer: %v", err)
-	}
+	checkIssuerStartupRefused(t, binary, worker, dir, provider)
 	var count int
 	if err := pairDB.QueryRowContext(ctx, "SELECT count(*) FROM identity").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("failed start replaced the missing issuer: rows=%d (%v)", count, err)
 	}
 	t.Log("Deleting the identity from a populated pairing database caused Rust startup to fail without replacing it")
+}
+
+func checkIssuerStartupRefused(t *testing.T, binary, worker, dir, provider string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--fixture", filepath.Join(dir, "db"), agentID,
+		"--octet-https-auth", worker, provider, evalModel)
+	output, err := cmd.Output()
+	if _, exited := err.(*exec.ExitError); !exited || ctx.Err() != nil || len(output) != 0 {
+		t.Fatalf("Rust did not refuse startup with an invalid identity: %v", err)
+	}
 }
 
 func openPairDB(t *testing.T, file string) *sql.DB {
