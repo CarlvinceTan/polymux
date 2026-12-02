@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,18 +44,18 @@ func TestRustServeProviderConfig(t *testing.T) {
 	if err := os.WriteFile(key, []byte(" disposable-model-key \n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	config, err := json.Marshal(map[string]any{
+	config := map[string]any{
 		"url": provider.URL + "/v1", "model": evalModel, "keyFile": key,
 		"headers":       map[string]string{"X-Polymux-Probe": "from-model-json"},
 		"sessionHeader": "X-Probe-Conversation", "contextWindow": 32768,
-	})
-	if err != nil {
-		t.Fatal(err)
+		"providerDiagnostics": true,
 	}
-	var goError, goRunError *contract.Error
+	rustFlags := []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID}
 	for _, bin := range []serveBinary{
 		{file: absoluteOctetPath(t, goBin), runtime: "PiG", flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
-		{file: absoluteOctetPath(t, rustBin), runtime: "Octet", flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID}},
+		{file: absoluteOctetPath(t, rustBin), runtime: "Octet", flags: rustFlags},
+		{file: absoluteOctetPath(t, rustBin), runtime: "Octet-default", flags: rustFlags},
+		{file: absoluteOctetPath(t, rustBin), runtime: "Octet-overridden", flags: rustFlags},
 	} {
 		t.Run(bin.runtime, func(t *testing.T) {
 			probe := &providerProbe{release: make(chan struct{}), flushed: make(chan struct{}), session: make(chan string, 2)}
@@ -62,7 +63,19 @@ func TestRustServeProviderConfig(t *testing.T) {
 			home := t.TempDir()
 			data := filepath.Join(home, "data")
 			seedServeAgent(t, data)
-			if err := os.WriteFile(filepath.Join(data, "model.json"), config, 0600); err != nil {
+			settings := maps.Clone(config)
+			switch bin.runtime {
+			case "Octet-default":
+				delete(settings, "providerDiagnostics")
+			case "Octet-overridden":
+				settings["url"] = provider.URL + "/old"
+				bin.env = []string{"POLYMUX_MODEL_URL=" + provider.URL + "/v1"}
+			}
+			profile, err := json.Marshal(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(data, "model.json"), profile, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if bin.runtime == "PiG" {
@@ -104,7 +117,7 @@ func TestRustServeProviderConfig(t *testing.T) {
 				initial.event = readProviderEvent(t, scan, "message.done", "message.error", "run.done")
 			case <-time.After(2 * time.Second):
 				close(probe.release)
-				if bin.runtime == "Octet" {
+				if bin.runtime != "PiG" {
 					t.Fatal("no Rust text delta while the provider was held")
 				}
 				t.Log("PARITY GAP: Go emitted no text delta during the held provider stream")
@@ -138,11 +151,16 @@ func TestRustServeProviderConfig(t *testing.T) {
 			}
 			failed := readProviderEvent(t, scan, "run.done")
 			const publicMessage = "The agent could not complete this reply."
+			detail := `the agent did not answer (model_error): 400: {"message":"Fixture provider rejected the request. [redacted] and [redacted]","type":"invalid_request_error","code":"invalid_request"}`
+			if bin.runtime == "Octet-default" || bin.runtime == "Octet-overridden" {
+				detail = "Octet worker failed"
+			}
 			if rejected.Error == nil || rejected.Error.Code != "provider" ||
 				rejected.Error.Message != publicMessage || rejected.Message == nil || rejected.Message.Status != "error" ||
+				rejected.Error.Detail != detail || rejected.Message.Error == nil || rejected.Message.Error.Detail != "" ||
 				rejected.RunID == nil || failed.Run == nil || failed.Run.ID != *rejected.RunID ||
 				failed.Run.Status != "failed" || failed.Run.Error == nil ||
-				failed.Run.Error.Code != "provider" || failed.Run.Error.Message != publicMessage {
+				*failed.Run.Error != *rejected.Error {
 				t.Fatalf("rejection: event=%s error=%+v message=%+v run=%+v", rejected.Type, rejected.Error, rejected.Message, failed.Run)
 			}
 			if got := probe.calls.Load(); got != 2 {
@@ -174,12 +192,6 @@ func TestRustServeProviderConfig(t *testing.T) {
 			}
 			t.Logf("replay matched completion and rejection; HTTP 400 was not retried; message.error detail=%q; run.done error detail=%q",
 				rejected.Error.Detail, failed.Run.Error.Detail)
-			if bin.runtime == "PiG" {
-				goError, goRunError = rejected.Error, failed.Run.Error
-			} else if goError != nil && (*rejected.Error != *goError || *failed.Run.Error != *goRunError) {
-				t.Logf("KNOWN PARITY GAP: provider diagnostic differs from Go (message.error=%q; run.done=%q)",
-					goError.Detail, goRunError.Detail)
-			}
 			stream.Body.Close()
 			process.stop(t)
 		})
@@ -204,7 +216,10 @@ func (p *providerProbe) respond(w http.ResponseWriter, r *http.Request) {
 	if call == 2 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprint(w, `{"error":{"message":"Fixture provider rejected the request.","type":"invalid_request_error","code":"invalid_request"}}`)
+		fmt.Fprint(w, `{
+  "error": {"message": "Fixture provider rejected the request. t\u006fken=diagnostic-only-sentinel and sk-from-model-json-privatepart",
+            "type": "invalid_request_error", "code": "invalid_request"}
+}`)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

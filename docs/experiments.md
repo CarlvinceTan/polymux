@@ -508,8 +508,14 @@ stable per-conversation header. The owner sees 23 input and 7 output tokens
 on completion, and replay preserves the same events. Rust sends text while
 the provider holds completion; the current Go/PiG build did not send a text
 delta in the two-second hold window. Both fail an HTTP 400 once without
-retrying and show the same public error message. Go includes the provider's
-diagnostic in the error detail; Rust reports `Octet worker failed`.
+retrying and show the same public error message. With
+`"providerDiagnostics": true` in `model.json`, Rust preserves the same
+redacted detail as Go in live and replayed `message.error` and `run.done`
+for the tested OpenAI-style JSON rejection. Enable this only for a trusted
+loopback provider: diagnostic prose is persisted, and redaction cannot
+recognize arbitrary prompt or credential fragments. Without the opt-in,
+or if the URL is overridden to a different endpoint, Rust keeps the
+generic diagnostic.
 This does not verify live HTTPS, registry-backed accounts or model selection,
 context compaction, or usage across multiple provider steps.
 

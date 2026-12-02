@@ -84,6 +84,17 @@ index 7c9a01f..33d5740 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
+diff --git a/crates/octet-ai/src/auth.rs b/crates/octet-ai/src/auth.rs
+index 6f9a401..7cb26e8 100644
+--- a/crates/octet-ai/src/auth.rs
++++ b/crates/octet-ai/src/auth.rs
+@@ -835,0 +836,6 @@ impl CredentialRedactor {
++
++    pub(crate) fn redaction_ranges(&self, input: &str) -> Vec<std::ops::Range<usize>> {
++        self.values.iter().flat_map(|value| {
++            input.match_indices(value.expose()).map(|(start, found)| start..start + found.len())
++        }).collect()
++    }
 diff --git a/crates/octet-ai/src/catalog.rs b/crates/octet-ai/src/catalog.rs
 index 759d434..8d02756 100644
 --- a/crates/octet-ai/src/catalog.rs
@@ -95,6 +106,165 @@ index 759d434..8d02756 100644
 +        {
 +            None
 +        }
+diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
+index 408122e..52c0581 100644
+--- a/crates/octet-ai/src/client.rs
++++ b/crates/octet-ai/src/client.rs
+@@ -308,0 +309 @@ pub struct AiClient {
++    polymux_rejection: Option<Arc<StdMutex<Option<String>>>>,
+@@ -318,0 +320,7 @@ impl AiClient {
++    /// Captures an approved, redacted HTTP 400 detail for the Polymux host.
++    /// This separate channel does not change SDK errors, logs, or retry policy.
++    pub fn capture_polymux_rejection(mut self, detail: Arc<StdMutex<Option<String>>>) -> Self {
++        self.polymux_rejection = Some(detail);
++        self
++    }
++
+@@ -413,0 +422 @@ impl AiClient {
++            polymux_rejection: None,
+@@ -430,0 +440 @@ impl AiClient {
++            polymux_rejection: None,
+@@ -1410,0 +1421 @@ impl AiClient {
++            polymux_rejection: self.polymux_rejection.clone(),
+diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
+index cf240f9..513b46e 100644
+--- a/crates/octet-ai/src/client/diagnostics.rs
++++ b/crates/octet-ai/src/client/diagnostics.rs
+@@ -159,0 +160,107 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
++pub(super) fn polymux_rejection(body: &[u8], redactor: &CredentialRedactor) -> Option<String> {
++    use serde::de::{MapAccess, Visitor};
++    use serde::{Deserialize, Deserializer};
++
++    #[derive(Deserialize)]
++    struct Envelope {
++        error: Fields,
++    }
++    struct Fields(Vec<(String, Option<String>)>);
++    impl<'de> Deserialize<'de> for Fields {
++        fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
++            struct Ordered;
++            impl<'de> Visitor<'de> for Ordered {
++                type Value = Fields;
++                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++                    f.write_str("a flat OpenAI error object")
++                }
++                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
++                    let mut fields = Vec::<(String, Option<String>)>::new();
++                    while let Some((name, value)) = map.next_entry::<String, Option<String>>()? {
++                        if !matches!(name.as_str(), "message" | "type" | "code" | "param")
++                            || fields.iter().any(|(previous, _)| previous == &name)
++                        {
++                            return Err(serde::de::Error::custom("unexpected OpenAI error field"));
++                        }
++                        fields.push((name, value));
++                    }
++                    Ok(Fields(fields))
++                }
++            }
++            decoder.deserialize_map(Ordered)
++        }
++    }
++    // Match Polymux's public error filter after decoding JSON escapes.
++    static SECRETS: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
++        fancy_regex::Regex::new(r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?|bearer\s+|(?:api_key|apikey|key|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+|sk-[a-z0-9_-]+"#).unwrap()
++    });
++    let Envelope { error: Fields(fields) } = serde_json::from_slice(body).ok()?;
++    if !fields.iter().any(|(key, value)| key == "message" && value.as_ref().is_some_and(|s| !s.is_empty())) {
++        return None;
++    }
++    let mut encoded = Vec::with_capacity(fields.len());
++    for (name, value) in fields {
++        let value = if let Some(value) = value {
++            if value.chars().any(|c| c.is_control() || matches!(c,
++                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
++            )) {
++                return None;
++            }
++            let mut spans = redactor.redaction_ranges(&value);
++            for span in SECRETS.find_iter(&value) {
++                spans.push(span.ok()?.range());
++            }
++            // Merge matches from the original text. Redacting a header echo first
++            // can otherwise split a token and leave its suffix visible.
++            spans.sort_unstable_by_key(|span| (span.start, span.end));
++            let mut safe = String::with_capacity(value.len());
++            let mut end = 0;
++            for span in spans {
++                if span.start >= end {
++                    safe.push_str(&value[end..span.start]);
++                    safe.push_str("[redacted]");
++                }
++                end = end.max(span.end);
++            }
++            safe.push_str(&value[end..]);
++            serde_json::to_string(&safe).ok()?
++        } else {
++            "null".into()
++        };
++        encoded.push(format!("\"{name}\":{value}"));
++    }
++    let detail = format!("the agent did not answer (model_error): 400: {{{}}}", encoded.join(","));
++    let mut detail = SECRETS.replace_all(&detail, "[redacted]").into_owned();
++    let mut end = detail.len().min(1024);
++    while !detail.is_char_boundary(end) {
++        end -= 1;
++    }
++    detail.truncate(end);
++    Some(detail)
++}
++
++#[cfg(test)]
++#[test]
++fn polymux_rejection_redacts_configured_values_and_rejects_unsafe_fields() {
++    let mut headers = http::HeaderMap::new();
++    headers.insert("x-test-key", http::HeaderValue::from_static("opaque-fixture-value"));
++    let mut redactor = CredentialRedactor::default();
++    redactor.include_header_values(&headers);
++    let detail = polymux_rejection(
++        br#"{"error":{"code":"invalid_request","message":"opaque-fixture-\u0076alue and t\u006fken=\"example-only\" and sk-opaque-fixture-value-privatepart","param":null}}"#,
++        &redactor,
++    ).unwrap();
++    assert!(!detail.contains("opaque-fixture") && !detail.contains("example-only") && !detail.contains("privatepart"));
++    assert!(detail.contains(r#""code":"invalid_request","message":"[redacted] and [redacted]"#));
++    for invalid in [
++        br#"{"error":{"message":"hidden\u202eprose"}}"#.as_slice(),
++        br#"{"error":{"message":"bad","unexpected":{"secret":"value"}}}"#,
++        br#"{"error":{"message":"truncated"#,
++    ] {
++        assert_eq!(polymux_rejection(invalid, &redactor), None);
++    }
++    let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "é".repeat(1000));
++    let bounded = polymux_rejection(long.as_bytes(), &redactor).unwrap();
++    assert!(bounded.len() <= 1024 && bounded.len() >= 1023);
++}
++
+diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
+index e4c8d2d..52e8e4b 100644
+--- a/crates/octet-ai/src/client/stream.rs
++++ b/crates/octet-ai/src/client/stream.rs
+@@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
++    pub(super) polymux_rejection: Option<Arc<std::sync::Mutex<Option<String>>>>,
+@@ -278,0 +280 @@ pub(super) async fn stream_http(
++        polymux_rejection,
+@@ -413,0 +416 @@ pub(super) async fn stream_http(
++        let mut complete = false;
+@@ -433 +436,15 @@ pub(super) async fn stream_http(
+-                Ok(None) | Err(_) => break,
++                Ok(None) => {
++                    complete = true;
++                    break;
++                }
++                Err(_) => break,
++            }
++        }
++        if status.as_u16() == 400
++            && model.spec.protocol == Protocol::OpenAiChat
++            && matches!(model.endpoint.runtime.openai_chat_profile, crate::types::OpenAiChatRuntimeProfile::Polymux)
++        {
++            if let Some(detail) = polymux_rejection {
++                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
++                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
++                    .flatten();
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644
 --- a/crates/octet-ai/src/protocol/openai_chat/request.rs

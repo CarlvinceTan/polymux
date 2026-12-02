@@ -34,6 +34,7 @@ pub(crate) struct Runtime {
     headers: HashMap<String, String>,
     session_header: String,
     context_window: u64,
+    provider_diagnostics: bool,
     request: RequestProfile,
     approval: Option<GateClient>,
     sessions: PathBuf,
@@ -163,6 +164,7 @@ impl Runtime {
             headers: HashMap::new(),
             session_header: String::new(),
             context_window: 131072,
+            provider_diagnostics: false,
             request,
             approval,
             sessions: fs::canonicalize(db)?
@@ -188,6 +190,7 @@ impl Runtime {
         runtime.api_key = key;
         runtime.headers = config.headers;
         runtime.session_header = config.session_header;
+        runtime.provider_diagnostics = config.provider_diagnostics;
         if config.context_window > 0 {
             runtime.context_window = config.context_window;
         }
@@ -527,6 +530,10 @@ impl Runtime {
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);
         }
+        let request_diagnostics = self.provider_diagnostics && hello.data["features"]["provider_http_400"] == true;
+        if request_diagnostics {
+            request["provider_diagnostics"] = json!(true);
+        }
         {
             let store = state.lock().unwrap();
             if let Some(parts) = &turn.parts {
@@ -597,6 +604,12 @@ impl Runtime {
                         .as_str()
                         .ok_or("missing completed output")?
                         .to_owned();
+                }
+                "final_result" if request_diagnostics && event.data["status"] == "error" => {
+                    if let Some(detail) = provider_detail(&event.data) {
+                        return Err(ProviderRejection(detail.to_owned()).into());
+                    }
+                    return Err("unsupported Octet fixture event final_result".into());
                 }
                 "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
                     return Err(format!("unsupported Octet fixture event {}", event.kind).into());
@@ -884,7 +897,36 @@ fn completed_text(
     Ok((silent, usage))
 }
 
-fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'static str) {
+const PROVIDER_400: &str = "the agent did not answer (model_error): 400: ";
+
+fn provider_detail(data: &Value) -> Option<&str> {
+    data["provider_http_400"].as_str().filter(|detail| {
+        detail.len() <= 1024
+            && detail.starts_with(PROVIDER_400)
+            && !detail.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    })
+}
+
+struct ProviderRejection(String);
+
+impl std::fmt::Debug for ProviderRejection {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("ProviderRejection")
+    }
+}
+
+impl std::fmt::Display for ProviderRejection {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("provider rejected the request")
+    }
+}
+
+impl Error for ProviderRejection {}
+
+fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str, &'a str) {
     if error.is::<Elapsed>() {
         return (
             "timeout",
@@ -906,7 +948,9 @@ fn failure(error: &(dyn Error + 'static)) -> (&'static str, &'static str, &'stat
             );
         }
         "reply output budget exhausted" => "reply output budget exhausted",
-        _ => "Octet worker failed",
+        _ => error
+            .downcast_ref::<ProviderRejection>()
+            .map_or("Octet worker failed", |err| err.0.as_str()),
     };
     (
         "provider",
@@ -979,6 +1023,26 @@ fn frame(raw: Value, id: &str, seq: u64) -> Result<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_detail_rejects_malformed_frames() {
+        let valid = format!("{PROVIDER_400}{{\"message\":\"bounded detail");
+        assert_eq!(
+            provider_detail(&json!({"provider_http_400": valid})),
+            Some(valid.as_str())
+        );
+        for value in [
+            json!(null),
+            json!(400),
+            json!({"message": "not a string"}),
+            json!("unexpected prefix"),
+            json!(format!("{valid}\nnext line")),
+            json!(format!("{valid}\u{202e}bidi")),
+            json!(format!("{valid}{}", "é".repeat(513))),
+        ] {
+            assert!(provider_detail(&json!({"provider_http_400": value})).is_none());
+        }
+    }
 
     #[test]
     fn tool_declaration_does_not_authorize_execution() {

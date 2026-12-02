@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use octet_agent::{
-    Agent, AgentConfig, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy, ExtensionHost,
-    FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session, Tool,
-    ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
+    Agent, AgentConfig, AgentError, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy,
+    ExtensionHost, FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig, Session,
+    Tool, ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
 };
 use octet_ai::{
     Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
@@ -66,6 +66,8 @@ struct Turn {
     api_key: String,
     #[serde(default)]
     headers: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    provider_diagnostics: bool,
 }
 
 fn fixture_key() -> String {
@@ -405,8 +407,13 @@ async fn run_turn(
     } else {
         EffectPolicy::UnsafeHost
     };
+    let rejection = Arc::new(std::sync::Mutex::new(None));
+    let mut client = octet_ai::AiClient::new();
+    if turn.provider_diagnostics {
+        client = client.capture_polymux_rejection(rejection.clone());
+    }
     let mut agent = Agent::new(AgentConfig {
-        client: octet_ai::AiClient::new(),
+        client,
         model: turn.model()?,
         session: open_session(&path, turn)?,
         system: turn.system_prompt.clone(),
@@ -509,6 +516,22 @@ async fn run_turn(
             }
             AgentEvent::RunFinished { reason, .. } => {
                 ensure!(pending.is_none(), "fixture steer was not saved");
+                if let FinishReason::Failed(AgentError::Ai(octet_ai::AiError::Http(error))) =
+                    &reason
+                {
+                    if error.status.as_u16() == 400 {
+                        if let Some(detail) =
+                            rejection.lock().unwrap_or_else(|e| e.into_inner()).take()
+                        {
+                            return events.emit(
+                                "final_result",
+                                json!({
+                                    "status": "error", "provider_http_400": detail
+                                }),
+                            );
+                        }
+                    }
+                }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 return events.emit(
                     "final_result",
@@ -549,7 +572,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
-                "provider_headers": true,
+                "provider_headers": true, "provider_http_400": true,
                 "session_commit": true, "stop_on_host_eof": true
             }}
         }))?;

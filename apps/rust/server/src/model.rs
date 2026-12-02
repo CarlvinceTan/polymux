@@ -22,6 +22,7 @@ pub(crate) struct Model {
     pub headers: HashMap<String, String>,
     pub session_header: String,
     pub context_window: u64,
+    pub provider_diagnostics: bool,
 }
 
 impl Model {
@@ -69,6 +70,7 @@ impl Model {
             return Err("invalid model headers".into());
         }
         if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
+            config.provider_diagnostics &= url == config.url;
             config.url = url;
         }
         if let Some(model) = nonempty_env("POLYMUX_MODEL") {
