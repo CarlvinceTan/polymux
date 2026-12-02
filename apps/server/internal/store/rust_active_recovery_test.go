@@ -186,7 +186,8 @@ func normalizeRecoveryClocks(t *testing.T, raw string, start, end time.Time) str
 		match := generatedRecoveryClock.FindStringSubmatchIndex(field)
 		stamp := field[match[2]:match[3]]
 		parsed, err := time.Parse(time.RFC3339Nano, stamp)
-		if err != nil || parsed.Before(start) || parsed.After(end) || parsed.UTC().Format(time.RFC3339Nano) != stamp {
+		fixedRunStart := field[:match[2]] == `"createdAt":"` && parsed.UTC().Format("2006-01-02T15:04:05.000000000Z") == stamp
+		if err != nil || parsed.Before(start) || parsed.After(end) || parsed.UTC().Format(time.RFC3339Nano) != stamp && !fixedRunStart {
 			t.Fatalf("unexpected generated recovery timestamp %q", stamp)
 		}
 		return field[:match[2]] + "<clock>" + field[match[3]:]

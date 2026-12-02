@@ -1,8 +1,8 @@
 use crate::{
-    ChatError, JournalError, Message, MessageEvent, Run, Store, ToolActivity, clock, journal, runs,
-    sqlite,
+    ChatError, JournalError, Message, MessageEvent, Run, Store, ToolActivity, Work, clock, journal,
+    runs, sqlite,
 };
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
@@ -122,46 +122,7 @@ impl Store {
 
     fn recovery_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
         let tx = self.0.transaction()?;
-        let data: String = tx.query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
-            row.get(0)
-        })?;
-        let previous: Run = serde_json::from_str::<Option<Run>>(&data)
-            .map_err(JournalError::Decode)?
-            .unwrap_or_default();
-        if previous.agent_id != run.agent_id || previous.conversation_id != run.conversation_id {
-            return Err(JournalError::InvalidRun);
-        }
-        if runs::terminal(&previous.status) {
-            return if previous.status == run.status {
-                Ok(())
-            } else {
-                Err(JournalError::ReopenRun)
-            };
-        }
-        let created_at = clock::utc(&tx)?;
-        let event = RecoveryEvent {
-            seq: journal::next_seq(&tx, &run.conversation_id)?,
-            conversation_id: &run.conversation_id,
-            kind,
-            agent_id: &run.agent_id,
-            created_at,
-            run_id: &run.id,
-            run: None,
-            tool: None,
-        };
-        run.seq = event.seq;
-        run.updated_at.clone_from(&event.created_at);
-        runs::put_run(&tx, run, &journal::encoded(run)?)?;
-        insert_recovery_event(
-            &tx,
-            &RecoveryEvent {
-                run: Some(run),
-                ..event
-            },
-        )?;
-        if runs::terminal(&run.status) {
-            check_coordination(&tx, run)?;
-        }
+        append_run(&tx, run, kind)?;
         tx.commit()?;
         Ok(())
     }
@@ -289,12 +250,83 @@ impl Store {
 fn check_coordination(db: &Connection, run: &Run) -> Result<(), JournalError> {
     let coordinated: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM runs WHERE json_extract(data,'$.parentRunID')=?1)
-         OR EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.parentRunID')=?1 AND json_extract(data,'$.status')='queued')
-         OR EXISTS(SELECT 1 FROM jobs WHERE state='steer' AND json_extract(input,'$.parentRunID')=?1)",
+         OR EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.parentRunID')=?1 AND json_extract(data,'$.status')='queued')",
         [&run.id], |row| row.get(0),
     )?;
     if coordinated || (run.trigger == "child" && run.parent_run_id.is_some()) {
         return Err(JournalError::RecoveryCoordination);
+    }
+    Ok(())
+}
+
+fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), JournalError> {
+    let data: Option<String> = tx
+        .query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(data) = data {
+        let previous: Run = serde_json::from_str::<Option<Run>>(&data)
+            .map_err(JournalError::Decode)?
+            .unwrap_or_default();
+        if previous.agent_id != run.agent_id || previous.conversation_id != run.conversation_id {
+            return Err(JournalError::InvalidRun);
+        }
+        if runs::terminal(&previous.status) {
+            if previous.status != run.status {
+                return Err(JournalError::ReopenRun);
+            }
+            *run = previous;
+            return Ok(());
+        }
+    }
+    let created_at = clock::utc(tx)?;
+    run.seq = journal::next_seq(tx, &run.conversation_id)?;
+    run.updated_at.clone_from(&created_at);
+    runs::put_run(tx, run, &journal::encoded(run)?)?;
+    insert_recovery_event(
+        tx,
+        &RecoveryEvent {
+            seq: run.seq,
+            conversation_id: &run.conversation_id,
+            kind,
+            agent_id: &run.agent_id,
+            created_at,
+            run_id: &run.id,
+            run: Some(run),
+            tool: None,
+        },
+    )?;
+    if runs::terminal(&run.status) {
+        check_coordination(tx, run)?;
+        release_steers(tx, &run.id)?;
+    }
+    Ok(())
+}
+
+fn release_steers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+    let pending: Vec<Work> = recovery_rows_with(
+        tx,
+        "SELECT input FROM jobs WHERE state='steer' AND json_extract(input,'$.parentRunID')=? ORDER BY enqueued_seq,rowid",
+        [parent],
+    )?;
+    for mut work in pending {
+        work.parent_run_id = None;
+        tx.execute(
+            "UPDATE jobs SET state='queued',delivery='queue',input=? WHERE id=?",
+            params![journal::encoded(&work)?, work.message.id],
+        )?;
+        for target in work.targets.iter().flatten() {
+            let mut run = runs::new_run(
+                tx,
+                &work.message.id,
+                &work.message.thread_id,
+                target,
+                "message",
+            )?;
+            run.source_message_id = Some(work.message.id.clone());
+            append_run(tx, &mut run, "run.start")?;
+        }
     }
     Ok(())
 }
@@ -341,8 +373,16 @@ fn recovery_rows<T: serde::de::DeserializeOwned + Default>(
     db: &Connection,
     sql: &str,
 ) -> Result<Vec<T>, JournalError> {
+    recovery_rows_with(db, sql, [])
+}
+
+fn recovery_rows_with<T: serde::de::DeserializeOwned + Default>(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<T>, JournalError> {
     let mut query = db.prepare(sql)?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query(params)?;
     let mut records = Vec::new();
     while let Some(row) = rows.next()? {
         let value = row.get_ref(0)?;

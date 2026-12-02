@@ -121,27 +121,7 @@ impl Store {
         agent: &str,
         trigger: &str,
     ) -> Result<Run, JournalError> {
-        let key = polymux_settings::to_json(&[job, thread, agent]).ok_or(JournalError::Encode)?;
-        let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
-        let mut id = "run:".to_owned();
-        for byte in digest.as_ref() {
-            use std::fmt::Write;
-            write!(id, "{byte:02x}").expect("writing to a string cannot fail");
-        }
-        let now = clock::utc_nanos(&self.0)?;
-        Ok(Run {
-            id,
-            job_id: job.to_owned(),
-            conversation_id: thread.to_owned(),
-            agent_id: agent.to_owned(),
-            trigger: trigger.to_owned(),
-            status: "queued".to_owned(),
-            attempt: 1,
-            created_at: now.clone(),
-            updated_at: now,
-            summary: "Queued".to_owned(),
-            ..Default::default()
-        })
+        new_run(&self.0, job, thread, agent, trigger)
     }
 
     /// Stores a voice run without advancing the conversation journal.
@@ -238,6 +218,36 @@ impl Store {
         }
         Ok(runs)
     }
+}
+
+pub(crate) fn new_run(
+    db: &rusqlite::Connection,
+    job: &str,
+    thread: &str,
+    agent: &str,
+    trigger: &str,
+) -> Result<Run, JournalError> {
+    let key = polymux_settings::to_json(&[job, thread, agent]).ok_or(JournalError::Encode)?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    let mut id = "run:".to_owned();
+    for byte in digest.as_ref() {
+        use std::fmt::Write;
+        write!(id, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    let now = clock::utc_nanos(db)?;
+    Ok(Run {
+        id,
+        job_id: job.to_owned(),
+        conversation_id: thread.to_owned(),
+        agent_id: agent.to_owned(),
+        trigger: trigger.to_owned(),
+        status: "queued".to_owned(),
+        attempt: 1,
+        created_at: now.clone(),
+        updated_at: now,
+        summary: "Queued".to_owned(),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn terminal(status: &str) -> bool {
