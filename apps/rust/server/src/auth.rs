@@ -94,10 +94,14 @@ impl Auth {
                 DeviceStore::open(&path)?
             }
         };
-        Ok(Self {
+        Ok(Self::with_store(store))
+    }
+
+    pub(crate) fn with_store(store: DeviceStore) -> Self {
+        Self {
             store: Arc::new(Mutex::new(store)),
             budget: Arc::new(Mutex::new(None)),
-        })
+        }
     }
 
     pub(crate) fn tls(

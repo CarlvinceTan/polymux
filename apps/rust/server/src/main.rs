@@ -5,6 +5,8 @@ mod client;
 mod media;
 mod octet;
 mod read;
+#[cfg(unix)]
+mod serve;
 mod tls;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -39,8 +41,21 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some("--fixture".as_ref()) {
-        return Err("usage: polymux-server-fixture --fixture DISPOSABLE_DB THREAD".into());
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(unix)]
+        Some("serve" | "server") => return serve::run(args).await,
+        #[cfg(unix)]
+        Some("version") => {
+            println!("{}", serve::BUILD);
+            return Ok(());
+        }
+        Some("--fixture") => {}
+        _ => {
+            return Err(
+                "usage: polymux-server-fixture serve --help | --fixture DISPOSABLE_DB THREAD"
+                    .into(),
+            );
+        }
     }
     let file = args.next().ok_or("expected disposable database")?;
     let thread = args

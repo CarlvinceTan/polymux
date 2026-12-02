@@ -69,6 +69,68 @@ fn valid_token(value: &str) -> bool {
 }
 
 impl DeviceStore {
+    /// Reuse a valid Go owner credential or replace a missing or revoked one.
+    /// The caller holds the server data lock.
+    #[cfg(unix)]
+    pub fn local_token(&mut self, dir: &Path) -> Result<zeroize::Zeroizing<String>, DeviceError> {
+        use std::{
+            fs,
+            io::{ErrorKind, Write},
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        let file = dir.join("local-token");
+        match fs::symlink_metadata(&file) {
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Err("owner credential is not a regular file".into());
+                }
+                let data = zeroize::Zeroizing::new(fs::read(&file)?);
+                if self.authenticate(&data)?.is_some_and(|device| !device.peer) {
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+                    return Ok(zeroize::Zeroizing::new(String::from_utf8(data.to_vec())?));
+                }
+                let active = self.0.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash=? AND agent='local' AND revoked=0)",
+                    [hash(&data)], |row| row.get::<_, bool>(0),
+                )?;
+                if active {
+                    return Err("invalid owner credential".into());
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let random = || {
+            let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+            SystemRandom::new()
+                .fill(bytes.as_mut())
+                .map_err(|_| std::io::Error::other("owner credential randomness unavailable"))?;
+            Ok::<_, std::io::Error>(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
+        };
+        let token = zeroize::Zeroizing::new(random()?);
+        let id = random()?;
+        let tmp = dir.join(format!(".local-token-{id}"));
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let publish = (|| {
+            output.write_all(token.as_bytes())?;
+            output.sync_all()?;
+            let tx = self.0.transaction()?;
+            tx.execute("INSERT INTO devices(id,name,agent,capabilities,token_hash) VALUES(?,'Local Mac app','local','[]',?)", (&id, hash(token.as_bytes())))?;
+            tx.commit()?;
+            fs::rename(&tmp, &file)?;
+            Ok::<(), DeviceError>(())
+        })();
+        if publish.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        publish?;
+        Ok(token)
+    }
+
     pub fn device_name(&self, id: &str) -> Result<Option<String>> {
         self.0
             .query_row(

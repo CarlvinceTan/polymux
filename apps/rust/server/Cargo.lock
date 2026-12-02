@@ -646,6 +646,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "libc",
  "percent-encoding",
  "png",
  "polymux-chatstyle",

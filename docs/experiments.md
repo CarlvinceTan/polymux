@@ -404,6 +404,30 @@ POLYMUX_PACKAGED_APP="$scratch/Polymux.app" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctetPackaged(App|Send)$'
 ```
 
+### Foreground serve
+
+On Unix, the Rust binary also accepts `serve --bootstrap-only` without any
+fixture arguments. This is an opt-in loopback startup slice: it takes the
+same data lock as Go, opens the chat and pairing stores, and serves owner
+proof, authenticated health and supported reads. It retains a valid owner
+token and replaces a revoked one. SIGTERM stops accepting connections
+and gives existing requests five seconds before closing survivors.
+
+Use an explicit disposable data directory and disable Bonjour and tunnels.
+Health identifies this mode as `bootstrap`, not a running Octet engine.
+It does not admit jobs or write requests and refuses to start over pending
+maintenance or move state. It does not implement launchd installation,
+TLS listeners, production providers or upgrade and rollback.
+
+```sh
+scratch="$(mktemp -d)"
+go build -tags sqlite_fts5 -o "$scratch/polymux" ./apps/server/cmd/polymux
+cargo build --manifest-path apps/rust/server/Cargo.toml --locked
+POLYMUX_GO_SERVER="$scratch/polymux" \
+POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeLifecycle$'
+```
+
 ### Merge folders
 
 The folder-adoption probe compares Go and Rust on disposable incoming and
