@@ -107,11 +107,12 @@ impl Store {
         )
     }
 
-    /// Context for the fixture's first message to a single agent.
-    pub fn first_text_context(
+    /// Context for the single-agent fixture without tasks or automatic results.
+    pub fn direct_text_context(
         &self,
         agent: &str,
         message: &str,
+        saved: bool,
     ) -> Result<Vec<String>, JournalError> {
         #[derive(Serialize)]
         #[serde(rename_all = "PascalCase")]
@@ -124,10 +125,13 @@ impl Store {
         let peer = self.0.query_row(
             "SELECT id, coalesce(json_extract(data,'$.name'),''), coalesce(json_extract(data,'$.role'),'')
              FROM agents WHERE id=?1 AND (SELECT count(*) FROM agents)=1
-             AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND id<>?2)
+             AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND id<>?2
+                 AND (NOT ?3 OR status<>'done' OR id LIKE 'receipt:%'))
+             AND NOT EXISTS(SELECT 1 FROM runs WHERE thread_id=?1 AND job_id<>?2
+                 AND (status<>'completed' OR json_extract(data,'$.trigger')<>'message'))
              AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
              AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1)",
-            params![agent, message],
+            params![agent, message, saved],
             |row| Ok(Peer {
                 id: row.get(0)?,
                 name: bounded(row.get(1)?, 128),

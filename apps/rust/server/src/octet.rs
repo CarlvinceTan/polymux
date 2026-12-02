@@ -46,6 +46,7 @@ const WRONG_WORKER: &str = "expected the experimental Octet worker";
 
 struct TurnInput {
     path: PathBuf,
+    create: bool,
     parts: Option<Vec<String>>,
 }
 
@@ -206,24 +207,20 @@ impl Runtime {
     ) -> Result<TurnInput> {
         let saved = store.session(&work.message.thread_id);
         if resume {
-            let path = saved?;
-            let path = fs::canonicalize(
-                path.strip_prefix("octet:")
-                    .ok_or("expected Octet transcript")?,
-            )?;
-            if path.parent() != Some(self.sessions.as_path()) {
-                return Err("Octet transcript must be under the fixture's octet directory".into());
-            }
-            return Ok(TurnInput { path, parts: None });
+            return Ok(TurnInput {
+                path: self.saved_path(&saved?)?,
+                create: false,
+                parts: None,
+            });
         }
-        if !matches!(saved, Err(rusqlite::Error::QueryReturnedNoRows))
-            || work.message.reply_to_id.is_some()
+        if work.message.reply_to_id.is_some()
             || !work.device_id.is_empty()
             || work.parent_run_id.is_some()
         {
-            return Err("fresh Octet fixture needs a first, unquoted direct message".into());
+            return Err("Octet fixture needs an unquoted direct message".into());
         }
-        let mut parts = store.first_text_context(&work.message.thread_id, &work.message.id)?;
+        let mut parts =
+            store.direct_text_context(&work.message.thread_id, &work.message.id, saved.is_ok())?;
         let prefix = parts.len();
         for part in work.message.parts.iter().flatten() {
             let text = part.text.as_ref().filter(|text| !text.is_empty());
@@ -234,6 +231,17 @@ impl Runtime {
         }
         if parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
+        }
+        match saved {
+            Ok(path) => {
+                return Ok(TurnInput {
+                    path: self.saved_path(&path)?,
+                    create: false,
+                    parts: Some(parts),
+                });
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(err) => return Err(err.into()),
         }
         match fs::create_dir(&self.sessions) {
             Ok(()) => {}
@@ -246,8 +254,21 @@ impl Runtime {
         }
         Ok(TurnInput {
             path,
+            create: true,
             parts: Some(parts),
         })
+    }
+
+    fn saved_path(&self, saved: &str) -> Result<PathBuf> {
+        let path = fs::canonicalize(
+            saved
+                .strip_prefix("octet:")
+                .ok_or("expected Octet transcript")?,
+        )?;
+        if path.parent() != Some(self.sessions.as_path()) {
+            return Err("Octet transcript must be under the fixture's octet directory".into());
+        }
+        Ok(path)
     }
 
     async fn worker_turn(
@@ -299,10 +320,10 @@ impl Runtime {
         {
             return Err(WRONG_WORKER.into());
         }
-        let create = turn.parts.is_some();
+        let create = turn.create;
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
-            "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":!create,
+            "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":"test-key",
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
         });

@@ -4,6 +4,7 @@ package evals
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,20 +31,37 @@ import (
 )
 
 func TestRustServerOctetRestart(t *testing.T) {
-	testRustServerOctetTurn(t, "")
+	testRustServerOctetTurn(t, "", nil)
 }
 
 func TestRustServerOctetFresh(t *testing.T) {
-	testRustServerOctetTurn(t, "fresh")
+	testRustServerOctetTurn(t, "fresh", nil)
+}
+
+type octetHistory struct {
+	dirs      [2]string
+	clocks    [2]string
+	firstUser [2]json.RawMessage
+	profile   []byte
+}
+
+func TestRustServerOctetSecond(t *testing.T) {
+	if os.Getenv("POLYMUX_RUST_SERVER") == "" || os.Getenv("POLYMUX_OCTET_HOST") == "" {
+		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
+	}
+	history := &octetHistory{dirs: [2]string{t.TempDir(), t.TempDir()}}
+	if t.Run("first", func(t *testing.T) { testRustServerOctetTurn(t, "fresh", history) }) {
+		t.Run("second", func(t *testing.T) { testRustServerOctetTurn(t, "second", history) })
+	}
 }
 
 func TestRustServerOctetFailures(t *testing.T) {
 	for _, mode := range []string{"handshake", "timeout"} {
-		t.Run(mode, func(t *testing.T) { testRustServerOctetTurn(t, mode) })
+		t.Run(mode, func(t *testing.T) { testRustServerOctetTurn(t, mode, nil) })
 	}
 }
 
-func testRustServerOctetTurn(t *testing.T, mode string) {
+func testRustServerOctetTurn(t *testing.T, mode string, history *octetHistory) {
 	t.Helper()
 	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" || worker == "" {
@@ -52,19 +70,25 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 	job := "x2k-user"
 	source := t.TempDir()
 	var profile []byte
-	if mode == "fresh" {
-		job = "fresh-user"
+	ordinary := mode == "fresh" || mode == "second"
+	switch mode {
+	case "fresh":
+		job = firstJob
 		seedFreshOctet(t, source, job)
-	} else {
+	case "second":
+		job, profile = "second-user", history.profile
+	default:
 		profile = seedCrashedOctet(t, source)
 	}
 	const silence = 1200 * time.Millisecond
 	chunks := []string{"First", " then second", " then third", " then silence"}
 	wantRun, wantReply, wantText, wantCode, wantSubmission := "completed", "done", "Recovered reply <&>", "", int64(1)
-	wantAttempt, success := int64(2), mode == "" || mode == "fresh"
+	wantAttempt, success := int64(2), mode == "" || ordinary
 	switch mode {
 	case "fresh":
-		wantText, wantAttempt, wantSubmission = "Fresh reply <&>", 1, 2
+		wantText, wantAttempt, wantSubmission = firstReply, 1, 2
+	case "second":
+		wantText, wantAttempt, wantSubmission = secondReply, 1, 1
 	case "handshake":
 		worker = filepath.Join(t.TempDir(), "no-hello")
 		if err := os.WriteFile(worker, []byte("#!/bin/sh\nread -r hello\nexit 0\n"), 0700); err != nil {
@@ -84,10 +108,35 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 	var requests [2]*ChatRequest
 	for n, name := range []string{"go", "rust"} {
 		t.Run(name, func(t *testing.T) {
-			dir, db, cursor := cloneOctetFixture(t, source, mode == "fresh")
+			dir := ""
+			if history != nil {
+				dir = history.dirs[n]
+			}
+			var db *store.Store
+			var cursor int64
+			var before []byte
+			var traceStart time.Time
+			if mode == "second" {
+				var err error
+				dir, err = filepath.EvalSymlinks(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db, err = store.Open(t.Context(), filepath.Join(dir, "db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				before = checkOctetTranscript(t, db, dir, 1)
+				traceStart = time.Now() // The two second admissions have independent clocks.
+				queueOctetText(t, db, job, secondInput)
+				cursor = octetCursor(t, db)
+			} else {
+				dir, db, cursor = cloneOctetFixture(t, source, dir, mode == "fresh")
+			}
 			defer db.Close()
 			id := RunID(job, agentID)
-			if mode != "fresh" {
+			if !ordinary {
 				if err := db.SaveSubmission(t.Context(), id, 73); err != nil {
 					t.Fatal(err)
 				}
@@ -102,7 +151,7 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 					return TextReply(wantText)
 				},
 			}}
-			if mode == "fresh" {
+			if ordinary {
 				steps[0].Expect = nil // Verify and normalize the captured request after settlement.
 			}
 			switch mode {
@@ -126,6 +175,9 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 			}
 			defer releaseProvider()
 			start := time.Now()
+			if traceStart.IsZero() {
+				traceStart = start
+			}
 			var base string
 			if name == "go" {
 				t.Setenv("POLYMUX_OCTET_HOST", worker)
@@ -193,7 +245,7 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 				}
 			}
 			var stream turnTiming
-			traces[n] = readOctetTurn(t, base, cursor, start, wantRun, &stream, func() {
+			traces[n] = readOctetTurn(t, base, cursor, traceStart, wantRun, &stream, func() {
 				if success {
 					releaseProvider()
 				}
@@ -240,8 +292,8 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 			}
 			run, err := db.Run(ctx, id)
 			if err != nil || run.Status != wantRun || run.Attempt != wantAttempt ||
-				mode != "fresh" && (len(run.Tools) == 0 || run.Tools[0].Status != "completed") ||
-				mode == "fresh" && len(run.Tools) != 0 {
+				!ordinary && (len(run.Tools) == 0 || run.Tools[0].Status != "completed") ||
+				ordinary && len(run.Tools) != 0 {
 				t.Fatalf("recovered run state: %+v %v", run, err)
 			}
 			if success && (run.Outcome == nil || *run.Outcome != "reply") ||
@@ -261,27 +313,51 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 				t.Fatalf("agent left active: %v %v", active, err)
 			}
 			effects, err := os.ReadFile(filepath.Join(dir, "effects"))
-			if mode == "fresh" && !os.IsNotExist(err) {
-				t.Fatalf("fresh text turn ran a tool: %q %v", effects, err)
+			if ordinary && !os.IsNotExist(err) {
+				t.Fatalf("ordinary text turn ran a tool: %q %v", effects, err)
 			}
-			if mode != "fresh" && (err != nil || string(effects) != "effect\n") {
+			if !ordinary && (err != nil || string(effects) != "effect\n") {
 				t.Fatalf("saved effect was replayed: %q %v", effects, err)
 			}
 			if err := provider.Done(); err != nil {
 				t.Fatal(err)
 			}
-			if replay := fetchOctetEvents(t, base, cursor, start); !slices.Equal(replay, traces[n]) {
+			if replay := fetchOctetEvents(t, base, cursor, traceStart); !slices.Equal(replay, traces[n]) {
 				t.Fatalf("live SSE differs from HTTP event replay: %v", replay)
 			}
 			if mode != "handshake" {
 				requests[n] = provider.Requests()[0]
 			}
 			if mode == "fresh" {
-				checkFreshTranscript(t, db, dir, wantText)
+				checkOctetTranscript(t, db, dir, 1)
 				if n == 0 {
 					profile = requestProfile(t, requests[n])
+					if history != nil {
+						history.profile = profile
+					}
 				}
-				normalizeFreshRequest(t, requests[n], start)
+				clock := normalizeDirectRequest(t, requests[n], start, "")
+				if history != nil {
+					history.clocks[n] = clock
+					history.firstUser[n] = requests[n].Messages[1].Content
+				}
+			} else if mode == "second" {
+				after := checkOctetTranscript(t, db, dir, 2)
+				if !bytes.HasPrefix(after, before) {
+					t.Fatal("original session records changed while appending the second turn")
+				}
+				normalizeDirectRequest(t, requests[n], start, history.clocks[n])
+				if !bytes.Equal(requests[n].Messages[1].Content, history.firstUser[n]) {
+					t.Fatal("the first user message changed in provider history")
+				}
+				oldID := RunID(firstJob, agentID)
+				old, err := db.Message(ctx, "reply:"+oldID)
+				if err != nil || old.Status != "done" || store.Text(old) != firstReply {
+					t.Fatalf("first reply changed: %+v %v", old, err)
+				}
+				if got, ok := db.Submission(ctx, oldID); !ok || got != 2 {
+					t.Fatalf("first submission changed: %d %v", got, ok)
+				}
 			}
 			t.Logf("%s: job done, run=%s, reply=%s, agent idle, submission=%d, %d SSE events, %d provider requests",
 				name, run.Status, msg.Status, wantSubmission, len(traces[n]), len(provider.Requests()))
@@ -317,8 +393,8 @@ func testRustServerOctetTurn(t *testing.T, mode string) {
 	if err := json.Unmarshal(requests[1].Tools, &rustTools); err != nil || !reflect.DeepEqual(goTools, rustTools) {
 		t.Fatalf("provider tool declarations differ: %v", err)
 	}
-	if mode == "fresh" && string(requests[0].raw) != string(requests[1].raw) {
-		t.Fatal("fresh provider request bodies differ after normalizing the clock")
+	if ordinary && string(requests[0].raw) != string(requests[1].raw) {
+		t.Fatal("provider request bodies differ after normalizing the clocks")
 	}
 	t.Log("Go and Rust matched all SSE payloads, ordered provider messages, and tool declarations")
 }
@@ -357,8 +433,14 @@ func seedCrashedOctet(t *testing.T, dir string) []byte {
 	return requestProfile(t, seed.Requests()[1])
 }
 
-const freshInput = "Fresh user text"
-const freshTail = "Another input part"
+const (
+	firstJob    = "fresh-user"
+	freshInput  = "Fresh user text"
+	freshTail   = "Another input part"
+	firstReply  = "Fresh reply <&>"
+	secondInput = "Second user text"
+	secondReply = "Second reply <&>"
+)
 
 func seedFreshOctet(t *testing.T, dir, id string) {
 	t.Helper()
@@ -371,53 +453,88 @@ func seedFreshOctet(t *testing.T, dir, id string) {
 	if err := db.Register(ctx, []contract.Agent{{ID: agentID, Name: "Polly", Model: evalModel}}); err != nil {
 		t.Fatal(err)
 	}
-	text := freshInput
-	tail := freshTail
-	_, created, err := db.Send(ctx, agentID, contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}},
-		[]contract.Part{{Kind: contract.PartKindText, Text: &text}, {Kind: contract.PartKindText, Text: &tail}}, agentID)
+	queueOctetText(t, db, id, freshInput, freshTail)
+}
+
+func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
+	t.Helper()
+	parts := make([]contract.Part, 0, len(text))
+	for _, part := range text {
+		parts = append(parts, contract.Part{Kind: contract.PartKindText, Text: &part})
+	}
+	_, created, err := db.Send(t.Context(), agentID, contract.SendRequest{ID: id, Text: strings.Join(text, "\n"), AttachmentIDs: []string{}}, parts, agentID)
 	if err != nil || !created {
-		t.Fatalf("seed fresh queued message: created=%v %v", created, err)
+		t.Fatalf("queue fixture message: created=%v %v", created, err)
 	}
 }
 
 var octetClock = regexp.MustCompile(`Current UTC time: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \(([A-Za-z]+)\)`)
 
-func normalizeFreshRequest(t *testing.T, req *ChatRequest, start time.Time) {
+func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, previousClock string) string {
 	t.Helper()
-	if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" {
-		t.Fatalf("expected system and exactly one user message: %+v", req.Messages)
+	wantRoles := []string{"system", "user"}
+	if previousClock != "" {
+		wantRoles = append(wantRoles, "assistant", "user")
 	}
-	m := &req.Messages[1]
-	var parts []struct{ Type, Text string }
-	if err := json.Unmarshal(m.Content, &parts); err != nil || len(parts) != 5 ||
-		parts[0].Type != "text" || parts[3].Text != freshInput || parts[4].Text != freshTail {
-		t.Fatalf("unexpected fresh user input parts: %s (%v)", m.Content, err)
+	roles := make([]string, len(req.Messages))
+	for i, m := range req.Messages {
+		roles[i] = m.Role
 	}
-	clock := octetClock.FindSubmatchIndex(m.Content)
-	if clock == nil || string(m.Content[clock[0]:clock[1]]) != parts[0].Text {
-		t.Fatalf("expected UTC clock and original user text: %s", m.Content)
+	if !slices.Equal(roles, wantRoles) {
+		t.Fatalf("provider history roles %v, want %v", roles, wantRoles)
 	}
-	stamp, err := time.Parse(time.RFC3339, string(m.Content[clock[2]:clock[3]]))
+	clock := normalizeUserClock(t, req, 1, []string{freshInput, freshTail})
+	if previousClock != "" {
+		if clock != previousClock {
+			t.Fatalf("first input clock changed: %q want %q", clock, previousClock)
+		}
+		var v string
+		if err := json.Unmarshal(req.Messages[2].Content, &v); err != nil || v != firstReply {
+			t.Fatalf("provider lost previous reply: %s (%v)", req.Messages[2].Content, err)
+		}
+		clock = normalizeUserClock(t, req, 3, []string{secondInput})
+	}
+	match := octetClock.FindStringSubmatch(clock)
+	stamp, err := time.Parse(time.RFC3339, match[1])
 	if err != nil || stamp.Before(start.Truncate(time.Second)) || stamp.After(time.Now()) ||
-		stamp.Weekday().String() != string(m.Content[clock[4]:clock[5]]) {
-		t.Fatalf("invalid fresh request clock: %s", m.Content[clock[0]:clock[1]])
+		stamp.Weekday().String() != match[2] {
+		t.Fatalf("invalid current request clock: %q", clock)
 	}
-	m.Content = json.RawMessage(strings.Replace(string(m.Content), parts[0].Text, "<clock>", 1))
-	req.raw = json.RawMessage(strings.Replace(string(req.raw), parts[0].Text, "<clock>", 1))
+	return clock
 }
 
-func checkFreshTranscript(t *testing.T, db *store.Store, dir, reply string) {
+func normalizeUserClock(t *testing.T, req *ChatRequest, index int, text []string) string {
+	t.Helper()
+	m := &req.Messages[index]
+	var parts []struct{ Type, Text string }
+	if err := json.Unmarshal(m.Content, &parts); err != nil || len(parts) != 3+len(text) || parts[0].Type != "text" {
+		t.Fatalf("unexpected user input parts: %s (%v)", m.Content, err)
+	}
+	for i, want := range text {
+		if parts[i+3].Type != "text" || parts[i+3].Text != want {
+			t.Fatalf("input part %d: %+v, want %q", i, parts[i+3], want)
+		}
+	}
+	clock := parts[0].Text
+	if octetClock.FindString(clock) != clock || clock == "" {
+		t.Fatalf("expected UTC clock in the first part: %s", m.Content)
+	}
+	m.Content = json.RawMessage(strings.Replace(string(m.Content), clock, "<clock>", 1))
+	req.raw = json.RawMessage(strings.Replace(string(req.raw), clock, "<clock>", 1))
+	return clock
+}
+
+func checkOctetTranscript(t *testing.T, db *store.Store, dir string, turns int) []byte {
 	t.Helper()
 	want := filepath.Join(dir, "octet", "sess-1.jsonl")
 	path, err := db.Session(t.Context(), agentID)
 	if err != nil || path != "octet:"+want {
 		t.Fatalf("saved session: %q %v", path, err)
 	}
-	file, err := os.Open(want)
+	data, err := os.ReadFile(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
 	type turn struct {
 		Content []map[string]string
 	}
@@ -429,7 +546,7 @@ func checkFreshTranscript(t *testing.T, db *store.Store, dir, reply string) {
 		}
 	}
 	var messages []entry
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
 		var record entry
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
@@ -442,15 +559,28 @@ func checkFreshTranscript(t *testing.T, db *store.Store, dir, reply string) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 || messages[0].Value.User == nil || messages[1].Value.Assistant == nil ||
-		messages[0].ID == "" || messages[1].Parent != messages[0].ID {
-		t.Fatalf("expected one user turn followed by its reply, got %+v", messages)
+	if len(messages) != 2*turns {
+		t.Fatalf("transcript has %d messages, want %d", len(messages), 2*turns)
 	}
-	user, assistant := messages[0].Value.User.Content, messages[1].Value.Assistant.Content
-	if len(user) != 5 || user[3]["Text"] != freshInput || user[4]["Text"] != freshTail ||
-		len(assistant) != 1 || assistant[0]["Text"] != reply {
-		t.Fatalf("unexpected stored turn content: user=%v assistant=%v", user, assistant)
+	inputs := [][]string{{freshInput, freshTail}, {secondInput}}
+	replies := []string{firstReply, secondReply}
+	for i := range turns {
+		user, assistant := messages[2*i], messages[2*i+1]
+		if user.Value.User == nil || assistant.Value.Assistant == nil || user.ID == "" || assistant.ID == "" ||
+			assistant.Parent != user.ID || i > 0 && user.Parent != messages[2*i-1].ID {
+			t.Fatalf("transcript turn %d is not linked: %+v %+v", i+1, user, assistant)
+		}
+		parts, response := user.Value.User.Content, assistant.Value.Assistant.Content
+		if len(parts) != 3+len(inputs[i]) || len(response) != 1 || response[0]["Text"] != replies[i] {
+			t.Fatalf("unexpected stored turn content: user=%v assistant=%v", parts, response)
+		}
+		for p, text := range inputs[i] {
+			if parts[p+3]["Text"] != text {
+				t.Fatalf("transcript turn %d part %d: %v, want %q", i+1, p, parts[p+3], text)
+			}
+		}
 	}
+	return data
 }
 
 func checkRecoveredRequest(req *ChatRequest) error {
@@ -492,9 +622,12 @@ func requestProfile(t *testing.T, req *ChatRequest) []byte {
 	return profile
 }
 
-func cloneOctetFixture(t *testing.T, source string, fresh bool) (string, *store.Store, int64) {
+func cloneOctetFixture(t *testing.T, source, dir string, fresh bool) (string, *store.Store, int64) {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,11 +663,16 @@ func cloneOctetFixture(t *testing.T, source string, fresh bool) (string, *store.
 			t.Fatal(err)
 		}
 	}
+	return dir, db, octetCursor(t, db)
+}
+
+func octetCursor(t *testing.T, db *store.Store) int64 {
+	t.Helper()
 	var cursor int64
 	if err := db.DB.QueryRow(`SELECT last_seq FROM threads WHERE id=?`, agentID).Scan(&cursor); err != nil {
 		t.Fatal(err)
 	}
-	return dir, db, cursor
+	return cursor
 }
 
 var resumeClock = regexp.MustCompile(`"(?:createdAt|updatedAt|finishedAt|startedAt)":"([^"]+)"`)
