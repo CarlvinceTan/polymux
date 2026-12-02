@@ -474,6 +474,17 @@ chat turn. The Rust host commands require an explicit fixture opt-in and
 isolated temp paths. Release app installation and production provider parity
 remain unverified.
 
+`TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
+layout with ad-hoc-signed binaries under a disposable launchd label. The
+normal installer's drain gate defers Rust before shutdown: its packaged CLI
+cannot run `drain`. The Go control installs and verifies a sealed candidate;
+the production rollback helper restores the original signed Go executable
+byte-for-byte and reopens admission. The same extracted Rust binary can
+still enter a Go-controlled sealed handoff and roll back using the existing
+fixture launchers. That is not a normal Rust upgrade. The public CLI
+installer is fresh-install-only, and this does not verify Developer ID
+signing, notarization, or the release app's `host update`.
+
 Opt-in Octet `serve --device-listen 127.0.0.1:PORT` separates the local HTTP API,
 the pinned TLS 1.3 `/redeem` listener, and the loopback HTTP tunnel origin
 (`--public-listen`). The tunnel origin never serves local proof.
@@ -533,6 +544,12 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
 above and use `-run '^TestRustServeLaunchd(Activation|Rollback)?$'`. Run it on a Mac with a GUI
 login domain. The test uses unique labels and unloads the jobs afterwards.
+For the CLI release gate, build Rust with `--release` and
+`POLYMUX_BUILD_SHA="$(git rev-parse HEAD)"`, point `POLYMUX_RUST_SERVER`
+at the release binary, and build two Go CLIs with different
+`-ldflags '-X main.buildSHA=...'` stamps. Set `POLYMUX_GO_RELEASE_PREVIOUS`
+to the older control, `POLYMUX_GO_SERVER` to the newer one, and
+`POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
 To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 `Polymux.app` from `scripts/check.sh macos` and use
 `-run '^TestRustServeApp(Host|Pairing)$'`.
