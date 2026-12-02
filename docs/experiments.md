@@ -411,9 +411,9 @@ fixture arguments. This is an opt-in loopback startup slice: it takes the
 same data lock as Go, opens the chat and pairing stores, and serves owner
 proof, authenticated health and supported reads. It retains a valid owner
 token and replaces a revoked one. SIGTERM stops accepting connections
-and gives them a five-second HTTP drain window. The probe verifies that
-idle SSE closes within that window plus teardown; synchronous SQLite waits
-under contention can extend process exit beyond it.
+and gives them a five-second HTTP drain window. Idle SSE closes when
+shutdown starts; synchronous SQLite waits under contention can still
+extend process exit beyond that window.
 
 Use an explicit disposable data directory and disable Bonjour and tunnels.
 `--bootstrap-only` still serves reads without job admission. To admit plain
@@ -438,8 +438,13 @@ then checks restart, a fresh reply, and refusal to replace a missing committed
 transcript. `TestOctetSessionCommitEOF` checks that the worker exits without a
 provider call if the host closes stdin before committing.
 Startup refuses pending maintenance, move state, and database symlinks.
-Launchd installation, production listeners and providers, upgrade and rollback
-are not implemented here.
+
+On macOS, `TestRustServeLaunchd` runs both binaries under the Go app's
+LaunchAgent template with disposable data, loopback listeners, and test-only
+arguments. It checks authenticated readiness and local proof, SIGTERM with
+open SSE, a zero exit status, KeepAlive restart, and bootout with open SSE.
+Rust does not yet implement app-managed installation, production listeners
+and providers, upgrade, or rollback.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -451,6 +456,10 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
     -run '^Test(RustServe(Lifecycle|Turn|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
 ```
+
+For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
+above and use `-run '^TestRustServeLaunchd$'`. Run it on a Mac with a GUI
+login domain. The test uses unique labels and unloads the jobs afterwards.
 
 ### Merge folders
 

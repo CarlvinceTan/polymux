@@ -451,9 +451,11 @@ impl Http {
                 full(format!("{data}\n")),
             );
         }
-        self.auth
-            .clone()
-            .guard_stream(route(self.state.clone(), request).await, device)
+        self.auth.clone().guard_stream(
+            route(self.state.clone(), request).await,
+            device,
+            Some(self.admission.clone()),
+        )
     }
 }
 

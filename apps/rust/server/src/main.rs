@@ -224,7 +224,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         route(state, request).await
                     };
                     let reply = match (auth, device) {
-                        (Some(auth), Some(device)) => auth.guard_stream(reply, device),
+                        (Some(auth), Some(device)) => auth.guard_stream(reply, device, None),
                         _ => reply,
                     };
                     Ok::<_, Infallible>(reply)

@@ -7,7 +7,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::time::{Instant, interval_at};
+use tokio::{
+    sync::watch,
+    time::{Instant, interval_at},
+};
 
 #[derive(Clone)]
 pub(crate) struct Auth {
@@ -202,7 +205,12 @@ impl Auth {
         reply
     }
 
-    pub(crate) fn guard_stream(self, reply: Response<Body>, device: String) -> Response<Body> {
+    pub(crate) fn guard_stream(
+        self,
+        reply: Response<Body>,
+        device: String,
+        shutdown: Option<watch::Receiver<bool>>,
+    ) -> Response<Body> {
         if reply
             .headers()
             .get(header::CONTENT_TYPE)
@@ -212,11 +220,20 @@ impl Auth {
         }
         let (parts, mut source) = reply.into_parts();
         let body = StreamBody::new(async_stream::stream! {
+            let stopped = async move {
+                if let Some(mut stop) = shutdown {
+                    let _ = stop.wait_for(|stopped| *stopped).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::pin!(stopped);
             let period = Duration::from_secs(2);
             let mut watch = interval_at(Instant::now() + period, period);
             loop {
                 tokio::select! {
                     biased;
+                    _ = &mut stopped => break,
                     _ = watch.tick() => {
                         if !self.store.lock().unwrap().is_active(&device).unwrap_or(false) {
                             break;
