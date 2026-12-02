@@ -289,6 +289,10 @@ Its only action is to create a fixed marker in the disposable fixture directory.
 It compares the tool chip and history, both provider requests, streamed reply,
 and saved transcript result. The Go adapter bypasses effect reservations, so
 this does not establish production effect-ledger or tool authorization parity.
+The unsaved-result crash differential withholds `tool_result` at the worker
+pipe after the host has written the marker and committed `tool.done`. After
+SIGKILL and restart, Octet records an indeterminate result, asks the provider
+once without re-running the tool, and both hosts finish the resumed job.
 
 This does not verify general tool dispatch, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
@@ -300,7 +304,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Tool|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

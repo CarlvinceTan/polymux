@@ -132,15 +132,7 @@ func TestRustServerOctetTool(t *testing.T) {
 				t.Fatalf("expected two model requests, got %d", len(reqs))
 			}
 			if i == 0 {
-				var p map[string]json.RawMessage
-				if err := json.Unmarshal(requestProfile(t, reqs[0]), &p); err != nil {
-					t.Fatal(err)
-				}
-				p["fixture_effect"] = json.RawMessage("true")
-				profile, err = json.Marshal(p)
-				if err != nil {
-					t.Fatal(err)
-				}
+				profile = octetEffectProfile(t, reqs[0])
 			}
 			clock := normalizeDirectRequest(t, reqs[0], start, "", freshInput)
 			followup := reqs[1]
@@ -180,6 +172,20 @@ func TestRustServerOctetTool(t *testing.T) {
 		t.Fatal("provider request bytes differ after clock normalization")
 	}
 	t.Log("Go and Rust matched both provider requests and the complete tool SSE trace")
+}
+
+func octetEffectProfile(t *testing.T, req *ChatRequest) []byte {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(requestProfile(t, req), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["fixture_effect"] = json.RawMessage("true")
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func checkToolMarker(t *testing.T, file string) {

@@ -1,0 +1,391 @@
+//go:build darwin
+
+package evals
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CarlvinceTan/polymux/apps/server/internal/agentruntime"
+	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
+	"github.com/CarlvinceTan/polymux/apps/server/internal/server"
+	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
+	"github.com/MichaelKinsy/PiG/agent"
+)
+
+func TestRustServerOctetUnsavedToolResult(t *testing.T) {
+	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if binary == "" || worker == "" {
+		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
+	}
+	const job, text = "x2k-user", "effect then crash" // Same admission as the Go X2 child.
+	id := RunID(job, agentID)
+	worker = absoluteOctetPath(t, worker)
+	proxy := octetResultFence(t, worker)
+	var profile []byte
+	var traces [2][]string
+	var requests [2]string
+	var outcomes [2]string
+	const recovered = "The earlier tool outcome is not confirmed."
+	for n, name := range []string{"go", "rust"} {
+		if !t.Run(name, func(t *testing.T) {
+			dir := absoluteOctetPath(t, t.TempDir())
+			dbPath, marker := filepath.Join(dir, "db"), filepath.Join(dir, "effects")
+			def := agentruntime.Definition{
+				Agent: contract.Agent{ID: agentID, Name: "Polly", Model: evalModel}, Tools: []string{},
+				ExtraTools: []agent.AgentTool{&fileEffect{path: marker}},
+			}
+			db, err := store.Open(t.Context(), dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Register(t.Context(), []contract.Agent{def.Agent}); err != nil {
+				_ = db.Close()
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			initial := StartEmulator([]Step{Fixed(nil, ToolReply(scriptedCall, "side_effect", map[string]any{}))})
+			defer initial.Close()
+			fence := filepath.Join(dir, "result-withheld")
+			firstClock := time.Now()
+			var kill func()
+			defer func() {
+				if kill != nil {
+					kill()
+				}
+			}()
+			if n == 0 {
+				t.Setenv("POLYMUX_OCTET_HOST", proxy)
+				child := startOctetChild(t, dir, initial.URL, "start", "")
+				kill = func() {
+					killGroup(t, child.Process.Pid)
+					if raw, err := os.ReadFile(filepath.Join(dir, "worker.pid")); err == nil {
+						if pid, err := strconv.Atoi(string(raw)); err == nil {
+							killGroup(t, pid)
+						}
+					}
+					if err := child.Wait(); err == nil {
+						t.Error("Go fixture did not crash")
+					}
+				}
+			} else {
+				var base string
+				base, kill = startRustAdmission(t, binary, proxy, dir, initial.URL, profile)
+				postOctetText(t, base, contract.SendRequest{ID: job, Text: text, AttachmentIDs: []string{}}, http.StatusAccepted)
+			}
+			waitOctetResultFence(t, fence)
+			kill()
+			kill = nil
+
+			checkToolMarker(t, marker)
+			if err := initial.Done(); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 {
+				profile = octetEffectProfile(t, initial.Requests()[0])
+			}
+			db, err = store.Open(t.Context(), dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			cut := checkUnsavedToolState(t, db, id, job, "running", 1, 2, true)
+			cursor := octetCursor(t, db)
+			path, err := db.Session(t.Context(), agentID)
+			if err != nil || path != "octet:"+filepath.Join(dir, "octet", "sess-1.jsonl") {
+				t.Fatalf("crash transcript path %q (%v)", path, err)
+			}
+			before, _ := readToolCut(t, strings.TrimPrefix(path, "octet:"), false)
+			t.Log("killed after marker and tool.done, with a tool call but no result in Octet's saved transcript")
+
+			restarted := StartEmulator([]Step{Fixed(nil, TextReply(recovered))})
+			defer restarted.Close()
+			var base string
+			var stop func()
+			if n == 0 {
+				t.Setenv("POLYMUX_OCTET_HOST", worker)
+				api, err := server.New(t.Context(), db, server.Config{
+					DataDir: dir, Model: evalModel, Definitions: []agentruntime.Definition{def},
+					Factory: newOctetFactory(dir, restarted.URL, evalModel), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				web := httptest.NewServer(api)
+				base, stop = web.URL, func() { web.Close(); api.Close() }
+			} else {
+				base, stop = startRustAdmission(t, binary, worker, dir, restarted.URL, profile)
+			}
+			defer stop()
+			trace := readOctetTurn(t, base, cursor, firstClock, "completed", &turnTiming{}, func() {})
+			if replay := fetchOctetEvents(t, base, cursor, firstClock); !slices.Equal(trace, replay) {
+				t.Fatal("crash recovery SSE and HTTP replay differ")
+			}
+			traces[n] = trace
+			got := checkUnsavedToolState(t, db, id, job, "done", 2, 1, false)
+			if got.CreatedAt != cut.CreatedAt || got.Error != nil || got.Outcome == nil || *got.Outcome != "reply" {
+				t.Fatalf("wrong recovered run: %+v", got)
+			}
+			reply, err := db.Message(t.Context(), "reply:"+id)
+			if err != nil || store.Text(reply) != recovered {
+				t.Fatalf("unexpected recovered reply: %+v (%v)", reply, err)
+			}
+			checkToolMarker(t, marker)
+			after, savedOutcome := readToolCut(t, strings.TrimPrefix(path, "octet:"), true)
+			if !bytes.HasPrefix(after, before) {
+				t.Fatal("restart changed the original saved tool call")
+			}
+			if err := restarted.Done(); err != nil || restarted.Count() != 1 {
+				t.Fatalf("restart provider calls: count=%d (%v)", restarted.Count(), err)
+			}
+			req := restarted.Requests()[0]
+			result, ok := toolMessage(req, scriptedCall)
+			outcome := contentText(result.Content)
+			if !ok || outcome != savedOutcome || !strings.Contains(outcome, "indeterminate after restart") ||
+				len(req.Messages) != 4 || req.Messages[1].Role != "user" || req.Messages[2].Role != "assistant" {
+				t.Fatalf("unexpected restart provider history: %s", req.raw)
+			}
+			checkToolRestartEvents(t, trace)
+			initialReq := initial.Requests()[0]
+			initialClock := normalizeUserClock(t, initialReq, 1, []string{text})
+			if clock := normalizeUserClock(t, req, 1, []string{text}); clock != initialClock ||
+				!bytes.Equal(req.Messages[1].Content, initialReq.Messages[1].Content) {
+				t.Fatal("restart changed the original provider input")
+			}
+			requests[n], outcomes[n] = string(req.raw), outcome
+			t.Logf("recovered job done; run=%s attempt=%d, %d SSE events, model received %q", got.Status, got.Attempt, len(trace), outcome)
+		}) {
+			return
+		}
+	}
+	if requests[0] != requests[1] || outcomes[0] != outcomes[1] {
+		t.Fatalf("recovered provider request differs: Go result %q, Rust result %q", outcomes[0], outcomes[1])
+	}
+	if !slices.Equal(traces[0], traces[1]) {
+		for i := range min(len(traces[0]), len(traces[1])) {
+			if traces[0][i] != traces[1][i] {
+				t.Fatalf("restart SSE %d differs:\nGo %s\nRust %s", i+1, traces[0][i], traces[1][i])
+			}
+		}
+		t.Fatal("restart SSE lengths differ")
+	}
+	t.Log("Go and Rust matched restart SSE and left the single effect marker untouched")
+}
+
+func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string, attempt, submission int64, active bool) contract.Run {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var got string
+		if err := db.DB.QueryRow("SELECT state FROM jobs WHERE id=?", job).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == state {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job state %q want %q", got, state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run, err := db.Run(t.Context(), id)
+	wantRun, wantReply := "running", "streaming"
+	if !active {
+		wantRun, wantReply = "completed", "done"
+	}
+	if err != nil || run.Status != wantRun || run.Attempt != attempt || run.ToolID != nil ||
+		len(run.Tools) != 1 || run.Tools[0].Name != "side_effect" || run.Tools[0].ID != "call-0" || run.Tools[0].Status != "completed" {
+		t.Fatalf("unexpected tool run at %s: %+v (%v)", state, run, err)
+	}
+	reply, err := db.Message(t.Context(), "reply:"+id)
+	if err != nil || reply.Status != wantReply || len(reply.Parts) == 0 || reply.Error != nil {
+		t.Fatalf("unexpected reply at %s: %+v (%v)", state, reply, err)
+	}
+	if got, ok := db.Submission(t.Context(), id); !ok || got != submission {
+		t.Fatalf("submission %d %v, want %d", got, ok, submission)
+	}
+	var present bool
+	if err := db.DB.QueryRow("SELECT json_extract(data,'$.active') FROM agents WHERE id=?", agentID).Scan(&present); err != nil || present != active {
+		t.Fatalf("presence %v want %v (%v)", present, active, err)
+	}
+	return run
+}
+
+func checkToolRestartEvents(t *testing.T, trace []string) {
+	t.Helper()
+	var kinds []string
+	for _, raw := range trace {
+		var event contract.Event
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatal(err)
+		}
+		kind := event.Type
+		if kind == "run.update" && event.Run != nil {
+			kind += ":" + event.Run.Status
+		}
+		kinds = append(kinds, kind)
+	}
+	want := []string{"run.update:resuming", "run.update:running", "agent.presence", "message.start",
+		"run.update:running", "message.delta", "message.done", "run.done", "agent.presence"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("unexpected recovery events (including possible tool replay): %v", kinds)
+	}
+}
+
+func readToolCut(t *testing.T, file string, finished bool) ([]byte, string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type message struct {
+		Content []struct {
+			ToolCall *struct {
+				ID, Name string
+			}
+			ToolResult *struct {
+				CallID  string `json:"tool_call_id"`
+				IsError bool   `json:"is_error"`
+				Content []struct{ Text string }
+			}
+		}
+	}
+	calls, results := 0, 0
+	var outcome strings.Builder
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		var entry struct {
+			Value struct{ Assistant, User *message }
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []*message{entry.Value.Assistant, entry.Value.User} {
+			if m == nil {
+				continue
+			}
+			for _, part := range m.Content {
+				if call := part.ToolCall; call != nil {
+					calls++
+					if call.ID != scriptedCall || call.Name != "side_effect" {
+						t.Fatalf("unexpected saved call: %+v", call)
+					}
+				}
+				if result := part.ToolResult; result != nil {
+					results++
+					if result.CallID != scriptedCall || !result.IsError {
+						t.Fatalf("unexpected saved result: %+v", result)
+					}
+					for _, block := range result.Content {
+						outcome.WriteString(block.Text)
+					}
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !finished && results != 0 || finished && results != 1 {
+		t.Fatalf("unexpected transcript at finished=%v: %d calls, %d results", finished, calls, results)
+	}
+	return data, outcome.String()
+}
+
+func absoluteOctetPath(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+func waitOctetResultFence(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		var m struct {
+			CallID  string `json:"call_id"`
+			Content string
+			IsError bool `json:"is_error"`
+		}
+		if err == nil && json.Unmarshal(data, &m) == nil && m.CallID == "call-0" && m.Content == "effect-ok" && !m.IsError {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("host did not produce the result at the crash fence")
+}
+
+func octetResultFence(t *testing.T, worker string) string {
+	t.Helper()
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	binary := absoluteOctetPath(t, os.Args[0])
+	file := filepath.Join(t.TempDir(), "octet-result-fence")
+	script := "#!/bin/sh\nexec " + quote(binary) + " -test.run='^TestOctetResultFenceChild$' -- octet-result-fence " + quote(worker) + "\n"
+	if err := os.WriteFile(file, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// TestOctetResultFenceChild forwards the wire up to, but not including, tool_result.
+func TestOctetResultFenceChild(t *testing.T) {
+	args := os.Args
+	if len(args) < 3 || args[len(args)-2] != "octet-result-fence" {
+		t.Skip("subprocess only")
+	}
+	cmd := exec.Command(args[len(args)-1])
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		line := append(bytes.Clone(scanner.Bytes()), '\n')
+		var head struct{ Type string }
+		if err := json.Unmarshal(line, &head); err != nil {
+			t.Fatal(err)
+		}
+		if head.Type == "tool_result" {
+			if err := os.WriteFile("../result-withheld", line, 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Leave stdin open; the parent kills this entire process group.
+			_ = cmd.Wait()
+			t.Fatal("Octet exited while its result was withheld")
+		}
+		if _, err := input.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = input.Close()
+	t.Fatalf("host closed before tool_result: %v", scanner.Err())
+}
