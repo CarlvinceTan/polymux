@@ -171,11 +171,13 @@ this does not exercise the transcript files or the cleanup worker.
 The attachment metadata probe compares SQLite row bytes and paths after save,
 duplicate save, update, and rejection, then reads the rows in both directions.
 The corpus includes optional fields, escaped names, legacy keys, and dimension
-rounding. A run-free publication probe also compares the event and message
+rounding. Publication probes also compare the event and message
 bytes, sequence and indexing updates, attachment path retention, notice
 deduplication and push filtering. It verifies full rollback on missing
 threads, conflicting messages, and a failure after the notice is inserted.
-Run-linked publication and HTTP attachment serving are separate.
+For run-linked cards, the probe checks rejection of late streaming writes,
+notice filtering for completed cards, and unchanged run rows. Updating run
+state and serving attachments over HTTP are separate.
 
 The SQLite merge probe checks workspace import, FTS rows, schedule parking,
 attachment path rebasing, and rollback with connection reuse. Rust preserves
@@ -193,7 +195,7 @@ POLYMUX_RUST_DB_TRANSCRIPTS="$PWD/apps/rust/store/target/debug/examples/transcri
 POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachment_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustAttachmentParity$'
 POLYMUX_RUST_DB_PUBLICATION="$PWD/apps/rust/store/target/debug/examples/publication_fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustPublicationParity$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRust(RunLinked)?PublicationParity$'
 POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```

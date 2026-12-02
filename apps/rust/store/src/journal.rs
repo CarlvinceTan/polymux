@@ -165,7 +165,7 @@ fn empty_list<T>(value: &Option<Vec<T>>) -> bool {
     value.as_ref().is_none_or(Vec::is_empty)
 }
 
-/// Journal envelope for events that do not transition a run.
+/// Journal envelope for message events, including those linked to a run.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageEvent {
@@ -189,6 +189,8 @@ pub struct MessageEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ChatError>,
     pub created_at: String,
+    #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -196,7 +198,7 @@ pub enum JournalError {
     Database(rusqlite::Error),
     Decode(serde_json::Error),
     Encode,
-    RunLinked,
+    Cancelled,
     Conflict(String),
 }
 
@@ -212,9 +214,7 @@ impl std::fmt::Display for JournalError {
             Self::Database(error) => error.fmt(f),
             Self::Decode(error) => error.fmt(f),
             Self::Encode => f.write_str("encode journal record"),
-            Self::RunLinked => {
-                f.write_str("run-linked journal events are not supported by this port")
-            }
+            Self::Cancelled => f.write_str("context canceled"),
             Self::Conflict(id) => write!(f, "message {id} belongs to another chat"),
         }
     }
@@ -223,7 +223,7 @@ impl std::fmt::Display for JournalError {
 impl std::error::Error for JournalError {}
 
 impl Store {
-    /// Atomically publishes an attachment and a run-free conversation event.
+    /// Atomically publishes an attachment and its conversation event.
     pub fn publish_attachment(
         &mut self,
         attachment: &Attachment,
@@ -231,11 +231,6 @@ impl Store {
         event: MessageEvent,
         message: Option<Message>,
     ) -> Result<MessageEvent, JournalError> {
-        if message.as_ref().is_some_and(|m| m.run_id.is_some())
-            || event.message.as_ref().is_some_and(|m| m.run_id.is_some())
-        {
-            return Err(JournalError::RunLinked);
-        }
         let data = encoded(attachment)?;
         let tx = self.0.transaction()?;
         tx.execute(
@@ -257,6 +252,21 @@ pub(crate) fn append(
     mut event: MessageEvent,
     message: Option<Message>,
 ) -> Result<MessageEvent, JournalError> {
+    if message.as_ref().is_some_and(|m| m.status == "streaming")
+        && let Some(run_id) = &event.run_id
+    {
+        let status = tx
+            .query_row("SELECT status FROM runs WHERE id=?", [run_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
+        if matches!(
+            status.as_deref(),
+            Some("completed" | "failed" | "cancelled" | "interrupted")
+        ) {
+            return Err(JournalError::Cancelled);
+        }
+    }
     if event.created_at.is_empty() {
         event.created_at = clock::utc(tx)?;
     }

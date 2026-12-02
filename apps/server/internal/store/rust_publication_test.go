@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,115 @@ func TestRustPublicationParity(t *testing.T) {
 		t.Fatalf("Go persisted rows %q\nRust persisted rows %q", want, got)
 	}
 	t.Log("matched four committed events, one immutable attachment path, one notice, push filtering, and three transactional rollbacks")
+}
+
+func TestRustRunLinkedPublicationParity(t *testing.T) {
+	probe := os.Getenv("POLYMUX_RUST_DB_PUBLICATION")
+	if probe == "" {
+		t.Skip("set POLYMUX_RUST_DB_PUBLICATION to the Rust publication_fixture executable")
+	}
+	seed := func() string {
+		file := seedPublication(t)
+		db := openRaw(t, file, "rw")
+		defer db.Close()
+		if _, err := db.Exec(`
+INSERT INTO runs(id,job_id,thread_id,agent_id,status,data) VALUES
+ ('live','job','a','a','running','{"trigger":"message"}'),
+ ('completed','job','a','a','completed','{"trigger":"created"}'),
+ ('failed','job','a','a','failed','{"trigger":"routine"}'),
+ ('cancelled','job','a','a','cancelled','{"trigger":"peer"}'),
+ ('interrupted','job','a','a','interrupted','{"trigger":"message"}');`); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	steps := func() []publishStep {
+		var result []publishStep
+		add := func(id, status, eventRun, messageRun string, embedded bool) {
+			step := publicationSteps()[0]
+			step.Attachment.ID, step.Path = id, id
+			step.Message.ID, step.Message.Status, step.Message.RunID = id, status, &messageRun
+			step.Event.Attachment = &step.Attachment
+			step.Message.Parts[0].Attachment = &step.Attachment
+			step.Event.MessageID, step.Event.RunID = new(id), &eventRun
+			step.Event.Type = "message.attachment"
+			if status == "done" {
+				step.Event.Type = "message.done"
+			}
+			if embedded {
+				step.Event.Message = step.Message
+				step.Message = nil
+			}
+			result = append(result, step)
+		}
+		add("live", "streaming", "live", "failed", false)
+		add("unknown-run", "streaming", "not-found", "failed", false)
+		for _, terminal := range []string{"completed", "failed", "cancelled", "interrupted"} {
+			add("reject-"+terminal, "streaming", terminal, "live", false)
+		}
+		add("embedded", "streaming", "completed", "completed", true)
+		add("created", "done", "failed", "completed", false)
+		add("peer", "done", "failed", "cancelled", false)
+		add("message", "done", "failed", "interrupted", false)
+		add("routine", "done", "completed", "failed", false)
+		add("unknown-notice", "done", "completed", "missing", false)
+		add("push-fail", "done", "completed", "failed", false)
+		add("routine", "done", "completed", "failed", false)
+		return result
+	}
+	goFile, rustFile := seed(), seed()
+	start := time.Now()
+	want := publishGo(t, goFile, steps())
+	got := publishRust(t, probe, rustFile, steps())
+	end := time.Now()
+	if !slices.Equal(want, got) || len(got) != 14 {
+		t.Fatalf("Go events %q\nRust events %q", want, got)
+	}
+	if !slices.Equal(got[2:6], []string{"cancelled", "cancelled", "cancelled", "cancelled"}) || got[12] != "trigger" {
+		t.Fatal("terminal run or notice rollback was not exercised")
+	}
+	state := func(file string) []string {
+		db := openRaw(t, file, "ro")
+		defer db.Close()
+		var snapshot []string
+		for _, entry := range []struct{ query, want string }{
+			{`SELECT last_seq FROM threads WHERE id='a'`, "9"},
+			{`SELECT count(*) FROM attachments`, "8"},
+			{`SELECT count(*) FROM messages`, "7"},
+			{`SELECT json_group_array(notice_key) FROM (SELECT notice_key FROM notices ORDER BY seq)`, `["routine","unknown-notice"]`},
+			{`SELECT json_group_array(device_id) FROM (SELECT device_id FROM push_queue ORDER BY notice_seq)`, `["enabled","enabled"]`},
+			{`SELECT json_group_array(json_array(id,status,data)) FROM (SELECT * FROM runs ORDER BY id)`, ""},
+			{`SELECT json_group_array(data) FROM (SELECT data FROM events ORDER BY seq)`, ""},
+			{`SELECT json_group_array(json_array(id,path,data)) FROM (SELECT * FROM attachments ORDER BY id)`, ""},
+			{`SELECT json_group_array(data) FROM (SELECT data FROM messages ORDER BY id)`, ""},
+		} {
+			var data string
+			if err := db.QueryRow(entry.query).Scan(&data); err != nil || entry.want != "" && data != entry.want {
+				t.Fatalf("%s: got %q, want %q: %v", entry.query, data, entry.want, err)
+			}
+			snapshot = append(snapshot, data)
+		}
+		rows, err := db.Query(`SELECT data FROM notices ORDER BY seq`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var data string
+			if err := rows.Scan(&data); err != nil {
+				t.Fatal(err)
+			}
+			snapshot = append(snapshot, clockJSON(t, data, start, end))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	if want, got := state(goFile), state(rustFile); !slices.Equal(want, got) {
+		t.Fatalf("Go rows %q\nRust rows %q", want, got)
+	}
+	t.Log("matched terminal streaming rejection, done-card notices, run links, and rollback without changing run state")
 }
 
 func seedPublication(t *testing.T) string {
@@ -137,6 +248,8 @@ func publishGo(t *testing.T, file string, steps []publishStep) []string {
 			result = append(result, string(raw))
 		case errors.Is(err, sql.ErrNoRows):
 			result = append(result, "missing")
+		case errors.Is(err, context.Canceled):
+			result = append(result, "cancelled")
 		case strings.Contains(err.Error(), "belongs to another chat"):
 			result = append(result, "conflict")
 		case errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintTrigger:

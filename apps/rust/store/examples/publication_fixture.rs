@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let text = match event {
             Ok(event) => polymux_settings::to_json(&event).ok_or("encode event")?,
             Err(JournalError::Conflict(_)) => "conflict".to_owned(),
+            Err(JournalError::Cancelled) => "cancelled".to_owned(),
             Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows)) => {
                 "missing".to_owned()
             }
