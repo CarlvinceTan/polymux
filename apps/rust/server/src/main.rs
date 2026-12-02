@@ -1,6 +1,7 @@
 mod admit;
 mod auth;
 mod octet;
+mod tls;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -48,10 +49,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .map(|arg| arg.to_str().ok_or("invalid fixture mode"))
         .transpose()?;
     let (runtime, admit, auth) = match mode {
-        Some(mode @ ("--octet" | "--octet-http" | "--octet-http-auth")) => (
+        Some(mode @ ("--octet" | "--octet-http" | "--octet-http-auth" | "--octet-https-auth")) => (
             Some(octet::Runtime::new(Path::new(&file), args)?),
             mode != "--octet",
-            if mode == "--octet-http-auth" {
+            if matches!(mode, "--octet-http-auth" | "--octet-https-auth") {
                 Some(auth::Auth::open(Path::new(&file))?)
             } else {
                 None
@@ -60,9 +61,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         None => (None, false, None),
         _ => {
             return Err(
-                "expected --octet, --octet-http, or --octet-http-auth WORKER PROVIDER MODEL".into(),
+                "expected --octet, --octet-http, --octet-http-auth, or --octet-https-auth WORKER PROVIDER MODEL".into(),
             );
         }
+    };
+    let tls = if mode == Some("--octet-https-auth") {
+        Some(tls::open(Path::new(&file))?)
+    } else {
+        None
     };
     let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
     if runtime.is_some() {
@@ -125,36 +131,58 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let state = Arc::clone(&state);
         let thread = Arc::clone(&thread);
         let auth = auth.clone();
+        let tls = tls.clone();
+        let enroll = tls.is_some();
         tokio::spawn(async move {
-            let _ = http1::Builder::new()
-                .serve_connection(
-                    TokioIo::new(socket),
-                    service_fn(move |request| {
-                        let state = Arc::clone(&state);
-                        let thread = Arc::clone(&thread);
-                        let auth = auth.clone();
-                        async move {
-                            let device = match &auth {
-                                Some(auth) => match auth.authenticate(&request) {
-                                    Ok(device) => Some(device),
-                                    Err(refused) => return Ok::<_, Infallible>(refused.reply()),
-                                },
-                                None => None,
-                            };
-                            let reply = if admit && admit::matches(&request) {
-                                admit::post(state, &thread, request, device.as_deref()).await
-                            } else {
-                                route(state, request)
-                            };
-                            let reply = match (auth, device) {
-                                (Some(auth), Some(device)) => auth.guard_stream(reply, device),
-                                _ => reply,
-                            };
-                            Ok::<_, Infallible>(reply)
-                        }
-                    }),
-                )
-                .await;
+            let service = service_fn(move |request: Request<Incoming>| {
+                let state = Arc::clone(&state);
+                let thread = Arc::clone(&thread);
+                let auth = auth.clone();
+                async move {
+                    if enroll
+                        && request.method() == Method::POST
+                        && request.uri().path() == "/network/pair"
+                    {
+                        return Ok::<_, Infallible>(
+                            auth.as_ref()
+                                .expect("TLS fixture requires auth")
+                                .pair(request)
+                                .await,
+                        );
+                    }
+                    let device = match &auth {
+                        Some(auth) => match auth.authenticate(&request) {
+                            Ok(device) => Some(device),
+                            Err(refused) => return Ok::<_, Infallible>(refused.reply()),
+                        },
+                        None => None,
+                    };
+                    let reply = if admit && admit::matches(&request) {
+                        admit::post(state, &thread, request, device.as_deref()).await
+                    } else {
+                        route(state, request)
+                    };
+                    let reply = match (auth, device) {
+                        (Some(auth), Some(device)) => auth.guard_stream(reply, device),
+                        _ => reply,
+                    };
+                    Ok::<_, Infallible>(reply)
+                }
+            });
+            let builder = http1::Builder::new();
+            if let Some(tls) = tls {
+                if let Ok(Ok(socket)) =
+                    tokio::time::timeout(Duration::from_secs(5), tls.accept(socket)).await
+                {
+                    let _ = builder
+                        .serve_connection(TokioIo::new(socket), service)
+                        .await;
+                }
+            } else {
+                let _ = builder
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await;
+            }
         });
     }
 }

@@ -684,6 +684,11 @@ type turnTiming struct {
 
 func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, status string, timing *turnTiming, release func(), token ...string) []string {
 	t.Helper()
+	return readOctetTurnWith(t, http.DefaultClient, base, cursor, start, status, timing, release, token...)
+}
+
+func readOctetTurnWith(t *testing.T, client *http.Client, base string, cursor int64, start time.Time, status string, timing *turnTiming, release func(), token ...string) []string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/threads/%s/stream?after=%d", base, agentID, cursor), nil)
@@ -691,7 +696,7 @@ func readOctetTurn(t *testing.T, base string, cursor int64, start time.Time, sta
 		t.Fatal(err)
 	}
 	octetBearer(req, token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

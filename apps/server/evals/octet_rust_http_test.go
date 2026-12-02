@@ -280,6 +280,11 @@ func checkSteerEvents(t *testing.T, trace []string, jobs [2]string) {
 
 func postOctetText(t *testing.T, base string, body contract.SendRequest, status int, token ...string) string {
 	t.Helper()
+	return postOctetTextWith(t, http.DefaultClient, base, body, status, token...)
+}
+
+func postOctetTextWith(t *testing.T, client *http.Client, base string, body contract.SendRequest, status int, token ...string) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	data, err := json.Marshal(body)
@@ -292,7 +297,7 @@ func postOctetText(t *testing.T, base string, body contract.SendRequest, status 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	octetBearer(req, token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +432,11 @@ func startRustHTTP(t *testing.T, binary, worker, dir, provider string, profile [
 	case line := <-ready:
 		var info struct{ Address string }
 		if err := json.Unmarshal([]byte(line), &info); err == nil && info.Address != "" {
-			return "http://" + info.Address, stop
+			scheme := "http://"
+			if mode == "--octet-https-auth" {
+				scheme = "https://"
+			}
+			return scheme + info.Address, stop
 		}
 		stop()
 		t.Fatalf("invalid Rust fixture readiness: %q", line)

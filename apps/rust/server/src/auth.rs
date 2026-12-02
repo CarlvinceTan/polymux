@@ -1,7 +1,7 @@
 use crate::{Body, full, response};
-use http_body_util::{BodyExt, StreamBody};
+use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::{Request, Response, StatusCode, body::Incoming, header};
-use polymux_store::DeviceStore;
+use polymux_store::{DeviceStore, Redemption};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -10,7 +10,51 @@ use std::{
 use tokio::time::{Instant, interval_at};
 
 #[derive(Clone)]
-pub(crate) struct Auth(Arc<Mutex<DeviceStore>>);
+pub(crate) struct Auth {
+    store: Arc<Mutex<DeviceStore>>,
+    budget: Arc<Mutex<Option<(Instant, u8)>>>,
+}
+
+#[derive(Default)]
+struct Pairing {
+    code: Option<String>,
+    token: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for Pairing {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = Pairing;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a pairing object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Pairing, M::Error> {
+                let mut pair = Pairing::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    let field = if key.eq_ignore_ascii_case("code") {
+                        &mut pair.code
+                    } else if key.eq_ignore_ascii_case("token") {
+                        &mut pair.token
+                    } else {
+                        return Err(serde::de::Error::unknown_field(&key, &["code", "token"]));
+                    };
+                    // Go accepts repeated fields and ignores null for a string.
+                    if let Some(value) = map.next_value::<Option<String>>()? {
+                        *field = Some(value);
+                    }
+                }
+                Ok(pair)
+            }
+        }
+        d.deserialize_map(Fields)
+    }
+}
 
 pub(crate) enum Refused {
     Unauthorized,
@@ -35,7 +79,10 @@ impl Auth {
         if path.canonicalize()? != path {
             return Err("pairing database must be inside the fixture directory".into());
         }
-        Ok(Self(Arc::new(Mutex::new(DeviceStore::open(&path)?))))
+        Ok(Self {
+            store: Arc::new(Mutex::new(DeviceStore::open(&path)?)),
+            budget: Arc::new(Mutex::new(None)),
+        })
     }
 
     pub(crate) fn authenticate(&self, req: &Request<Incoming>) -> Result<String, Refused> {
@@ -45,7 +92,7 @@ impl Auth {
             .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
             .ok_or(Refused::Unauthorized)?;
         let device = self
-            .0
+            .store
             .lock()
             .unwrap()
             .authenticate(token)
@@ -56,6 +103,77 @@ impl Auth {
             return Err(Refused::Peer);
         }
         Ok(device.id)
+    }
+
+    fn allow_pair(&self) -> bool {
+        // All fixture connections are loopback and share Go's device-route budget.
+        let mut budget = self.budget.lock().unwrap();
+        let now = Instant::now();
+        let (start, count) = budget.get_or_insert((now, 0));
+        if now.duration_since(*start) >= Duration::from_secs(60) {
+            (*start, *count) = (now, 0);
+        }
+        if *count >= 20 {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    pub(crate) async fn pair(&self, req: Request<Incoming>) -> Response<Body> {
+        let reject = || {
+            response(
+                StatusCode::FORBIDDEN,
+                "application/octet-stream",
+                full(vec![0u8; 64]),
+            )
+        };
+        let mut reply = if req
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|v| !v.is_empty())
+            || req
+                .headers()
+                .get("x-polymux-client")
+                .is_none_or(|v| v != "polymux-kit")
+            || !self.allow_pair()
+        {
+            reject()
+        } else if let Ok(body) = Limited::new(req.into_body(), 4096).collect().await
+            && let Ok(input) = serde_json::from_slice::<Option<Pairing>>(&body.to_bytes())
+        {
+            let input = input.unwrap_or_default();
+            match self.store.lock().unwrap().redeem(
+                input.code.as_deref().unwrap_or_default(),
+                input.token.as_deref().unwrap_or_default(),
+            ) {
+                Ok(Redemption::Accepted) => Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .body(full(""))
+                    .unwrap(),
+                result => {
+                    let (status, code) = match result {
+                        Ok(Redemption::Used) => (StatusCode::CONFLICT, "pair_used"),
+                        Ok(Redemption::Expired) => (StatusCode::GONE, "pair_expired"),
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, "pair_failed"),
+                    };
+                    response(
+                        status,
+                        "application/json",
+                        full(format!(
+                            "{{\"code\":\"{code}\",\"message\":\"Create a new pairing link in Connections.\"}}\n"
+                        )),
+                    )
+                }
+            }
+        } else {
+            reject()
+        };
+        reply.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        reply
     }
 
     pub(crate) fn guard_stream(self, reply: Response<Body>, device: String) -> Response<Body> {
@@ -74,7 +192,7 @@ impl Auth {
                 tokio::select! {
                     biased;
                     _ = watch.tick() => {
-                        if !self.0.lock().unwrap().is_active(&device).unwrap_or(false) {
+                        if !self.store.lock().unwrap().is_active(&device).unwrap_or(false) {
                             break;
                         }
                     }

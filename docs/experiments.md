@@ -311,6 +311,15 @@ SSE, and event replay. It also revokes a device through a second store and
 checks that its open SSE stream closes. The fixture still binds loopback;
 TLS, enrollment, peer routes, and device reports are outside this mode.
 
+`--octet-https-auth` adds loopback TLS 1.3 and `POST /network/pair`.
+It needs the disposable Go pairing database and a pre-issued leaf chain
+and private key in `devices/fixture-chain.pem` and `devices/fixture-key.pem`.
+The TLS differential trusts only the fixture issuer, redeems a Go-issued
+invitation, checks retries, expiry and the loopback rate limit, and uses the
+enrolled token to send a message and read the same 11 SSE events in both
+servers. Certificate issuance and renewal, legacy `/redeem`, and Swift
+client trust are not covered.
+
 This does not verify general tool dispatch,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
 use it with live data or as a replacement for the Go server.
@@ -321,7 +330,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(TLS|Auth|Tool|Steer|SteerBatch|EffectLedger|UnsavedToolResult|HTTP|Overlap|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders
