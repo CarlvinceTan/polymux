@@ -33,7 +33,7 @@ pub(crate) fn open(mut ca_pem: &[u8], mut key_pem: &[u8]) -> Result<TlsAcceptor>
             .ok_or("missing device issuer PKCS#8 key")??,
     );
     let issuer = LeafIssuer::new(ca, &key)?;
-    issuer.certificate(OffsetDateTime::now_utc())?;
+    issuer.certificate(OffsetDateTime::now_utc)?;
     let mut config =
         rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             .with_no_client_auth()
@@ -98,8 +98,9 @@ impl LeafIssuer {
         })
     }
 
-    fn certificate(&self, now: OffsetDateTime) -> Result<Arc<CertifiedKey>> {
+    fn certificate(&self, clock: impl FnOnce() -> OffsetDateTime) -> Result<Arc<CertifiedKey>> {
         let mut cached = self.cached.lock().unwrap();
+        let now = clock();
         if now >= self.expires {
             return Err("device identity expired; explicitly reset it and re-pair".into());
         }
@@ -144,7 +145,7 @@ impl LeafIssuer {
 
 impl ResolvesServerCert for LeafIssuer {
     fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.certificate(OffsetDateTime::now_utc()).ok()
+        self.certificate(OffsetDateTime::now_utc).ok()
     }
 }
 
@@ -165,18 +166,29 @@ mod tests {
         let wrong_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         assert!(LeafIssuer::new(cert.der().clone(), &wrong_key.serialized_der().into()).is_err());
         let issuer = LeafIssuer::new(cert.der().clone(), &key.serialized_der().into()).unwrap();
-        let first = issuer.certificate(now).unwrap();
+        let first = issuer.certificate(|| now).unwrap();
         let threshold = now + Duration::days(89);
         assert!(Arc::ptr_eq(
             &first,
             &issuer
-                .certificate(threshold - Duration::seconds(1))
+                .certificate(|| threshold - Duration::seconds(1))
                 .unwrap()
         ));
-        let renewed = issuer.certificate(threshold).unwrap();
+        let renewed = issuer.certificate(|| threshold).unwrap();
         assert_ne!(first.cert[0], renewed.cert[0]);
         let (_, leaf) = parse_x509_certificate(&renewed.cert[0]).unwrap();
         assert_eq!(leaf.validity().not_after.to_datetime(), params.not_after);
-        assert!(issuer.certificate(params.not_after).is_err());
+        // The time checked for expiry must be sampled after acquiring the cache lock.
+        assert!(
+            issuer
+                .certificate(|| {
+                    assert!(matches!(
+                        issuer.cached.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    params.not_after
+                })
+                .is_err()
+        );
     }
 }
