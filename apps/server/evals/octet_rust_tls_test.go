@@ -144,7 +144,12 @@ func TestRustServerOctetTLS(t *testing.T) {
 			if i == 0 {
 				profile = requestProfile(t, provider.Requests()[0])
 			}
-			for range 14 { // Leave attempt 20 for an expired replay.
+			replays := 14 // Leave attempt 20 for an expired replay.
+			if i == 1 {
+				checkPairRace(t, client, base, pairs, cert)
+				replays--
+			}
+			for range replays {
 				checkPair(t, client, base, claim(token), "", "polymux-kit", 204, "", "")
 			}
 			pairDB, err := sql.Open("sqlite3", filepath.Join(dir, "devices", "pairing.db"))
@@ -170,15 +175,9 @@ func TestRustServerOctetTLS(t *testing.T) {
 
 func checkPair(t *testing.T, client *http.Client, base, input, origin, app string, status int, contentType, body string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/network/pair", strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := newPairRequest(t, base, input, app)
 	if origin != "" {
 		req.Header.Set("Origin", origin)
-	}
-	if app != "" {
-		req.Header.Set("X-Polymux-Client", app)
 	}
 	reply, err := client.Do(req)
 	if err != nil {
@@ -191,6 +190,70 @@ func checkPair(t *testing.T, client *http.Client, base, input, origin, app strin
 		len(reply.TLS.VerifiedChains) == 0 {
 		t.Fatalf("pair status %s, want %d, body %q, headers %v (%v)", reply.Status, status, data, reply.Header, err)
 	}
+}
+
+func newPairRequest(t *testing.T, base, input, app string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/network/pair", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app != "" {
+		req.Header.Set("X-Polymux-Client", app)
+	}
+	return req
+}
+
+func checkPairRace(t *testing.T, client *http.Client, rust string, pairs *device.Store, cert *tls.Certificate) {
+	t.Helper()
+	web := httptest.NewUnstartedServer(device.New(pairs).Require(http.NotFoundHandler()))
+	web.TLS = pairs.TLSConfig()
+	web.TLS.Certificates = []tls.Certificate{*cert}
+	web.StartTLS()
+	defer web.Close()
+	ctx := t.Context()
+	code, err := pairs.IssueGrant(ctx, device.Grant{Name: "Concurrent claim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type claim struct {
+		token string
+		reply int
+		err   error
+	}
+	start, done := make(chan struct{}), make(chan claim, 2)
+	for _, base := range []string{web.URL, rust} {
+		token := device.NewToken()
+		req := newPairRequest(t, base, fmt.Sprintf(`{"code":%q,"token":%q}`, code, token), "polymux-kit")
+		go func() {
+			<-start
+			resp, err := client.Do(req)
+			result := claim{token: token, err: err}
+			if err == nil {
+				result.reply = resp.StatusCode
+				_, result.err = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+			done <- result
+		}()
+	}
+	close(start)
+	results := [2]claim{<-done, <-done}
+	var statuses []int
+	for _, result := range results {
+		pair, authErr := pairs.Authenticate(ctx, result.token)
+		if result.err != nil || (authErr == nil) != (result.reply == http.StatusNoContent) ||
+			(authErr == nil && pair.Name != "Concurrent claim") {
+			t.Fatalf("concurrent claim HTTP %d, usable=%v, request error=%v", result.reply, authErr == nil, result.err)
+		}
+		statuses = append(statuses, result.reply)
+	}
+	slices.Sort(statuses)
+	rows, err := pairs.List(ctx)
+	if !slices.Equal(statuses, []int{204, 409}) || err != nil || len(rows) != 2 {
+		t.Fatalf("concurrent Go/Rust redemption: responses %v, total device rows %d (%v)", statuses, len(rows), err)
+	}
+	t.Log("Concurrent Go/Rust redemption of one invite: one 204, one 409, one new usable device")
 }
 
 func writeFixtureTLS(t *testing.T, dir string, cert *tls.Certificate) {
