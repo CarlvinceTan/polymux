@@ -19,7 +19,7 @@ mod wake;
 pub use attachments::{Attachment, AttachmentError};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
-pub use inbox::Work;
+pub use inbox::{DirectAdmission, Work};
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, Usage, VaultCard,
@@ -103,6 +103,14 @@ impl Store {
     pub fn has_thread(&self, id: &str) -> rusqlite::Result<bool> {
         self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn has_direct_thread(&self, id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND agent_id=?1)",
             [id],
             |row| row.get(0),
         )

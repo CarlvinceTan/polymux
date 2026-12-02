@@ -24,6 +24,7 @@ pub(crate) struct Runtime {
     model: String,
     request: RequestProfile,
     sessions: PathBuf,
+    ids: i64,
 }
 
 #[derive(Default, Deserialize)]
@@ -85,10 +86,11 @@ impl Runtime {
                 .parent()
                 .ok_or("expected fixture database directory")?
                 .join("octet"),
+            ids: 0,
         })
     }
 
-    pub(crate) async fn execute(&self, state: State, thread: &str, job: &str) -> Result<()> {
+    pub(crate) async fn execute(&mut self, state: State, thread: &str, job: &str) -> Result<()> {
         let (mut run, input, reply) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
@@ -149,6 +151,9 @@ impl Runtime {
             visible: false,
             last_flush: None,
         };
+        if input.create {
+            self.ids += 1;
+        }
         let result = self.worker_turn(&state, &input, &run.id, &mut buffer).await;
         buffer.flush(&state)?;
         let mut reply = buffer.message;
@@ -272,7 +277,7 @@ impl Runtime {
     }
 
     async fn worker_turn(
-        &self,
+        &mut self,
         state: &State,
         turn: &TurnInput,
         run_id: &str,
@@ -336,7 +341,8 @@ impl Runtime {
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
             }
-            store.save_submission(run_id, if create { 2 } else { 1 })?;
+            self.ids += 1;
+            store.save_submission(run_id, self.ids)?;
         }
         deadline = Instant::now() + silence;
         timeout_at(deadline, send(&mut input, request)).await??;

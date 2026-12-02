@@ -275,11 +275,16 @@ The fresh-turn differential starts both servers from the same pre-admitted
 first direct message. It compares the provider request and HTTP/SSE, then
 checks the new Octet transcript, reply, run, job, and submission. The fixture
 copies Go's system prompt and tool declarations; Rust builds the text input.
-The second-turn differential restarts both fixtures on their own saved
+The second-turn differential restarts both servers on their own saved
 sessions, admits a distinct queued message before startup, and compares the
 provider history and appended transcript alongside HTTP/SSE and job state.
+The `--octet-http` mode also accepts plain text on `POST /threads/{id}/messages`.
+The HTTP differential sends two turns without restarting and compares admission,
+retry and conflict responses, provider history, SSE, and persisted state. This
+mode is limited to one idle direct chat; it rejects overlapping new messages
+rather than queueing or steering them.
 
-This does not verify HTTP message admission, warm multi-job dispatch, tool dispatch in Rust, authenticated routes,
+This does not verify tool dispatch in Rust, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
 use it with live data or as a replacement for the Go server.
 
@@ -289,7 +294,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Fresh|Second|Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(HTTP|Fresh|Second|Restart|Failures)$'
 ```
 
 ### Merge folders

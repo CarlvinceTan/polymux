@@ -1,3 +1,4 @@
+mod admit;
 mod octet;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -40,13 +41,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or("expected fixture thread")?;
-    let runtime = if let Some(mode) = args.next() {
-        if mode != "--octet" {
-            return Err("expected --octet WORKER PROVIDER MODEL".into());
-        }
-        Some(octet::Runtime::new(Path::new(&file), args)?)
-    } else {
-        None
+    let (runtime, admit) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some(mode @ ("--octet" | "--octet-http")) => (
+            Some(octet::Runtime::new(Path::new(&file), args)?),
+            mode == "--octet-http",
+        ),
+        None => (None, false),
+        _ => return Err("expected --octet or --octet-http WORKER PROVIDER MODEL".into()),
     };
     let mut store = Store::open(Path::new(&file)).map_err(|err| err.to_string())?;
     store.recover()?;
@@ -56,43 +57,70 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // The injected dispatcher reports a claim, then waits for the test to
     // release its result so the same HTTP client can observe an open stream.
     let actor = Arc::clone(&state);
-    let (ready, claimed) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        match claim(actor.clone(), &thread).await {
-            Ok(job) => {
-                let _ = ready.send(Ok(job.clone()));
-                if let Some(runtime) = runtime {
-                    if let Err(error) = runtime.execute(actor, &thread, &job).await {
-                        eprintln!("Octet fixture turn failed: {error}");
+    let actor_thread = thread.clone();
+    let startup = if admit {
+        let mut runtime = runtime.expect("HTTP fixture has an Octet runtime");
+        tokio::spawn(async move {
+            loop {
+                let job = match claim(actor.clone(), &actor_thread).await {
+                    Ok(job) => job,
+                    Err(error) => {
+                        eprintln!("Octet fixture claim failed: {error}");
+                        break;
                     }
-                } else {
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(error) = dispatch(actor, thread, job) {
-                            eprintln!("fixture dispatch: {error}");
-                        }
-                    });
+                };
+                if let Err(error) = runtime.execute(actor.clone(), &actor_thread, &job).await {
+                    eprintln!("Octet fixture turn failed: {error}");
                 }
             }
-            Err(err) => {
-                let _ = ready.send(Err(err));
+        });
+        serde_json::json!({"address": listener.local_addr()?.to_string()})
+    } else {
+        let (ready, claimed) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            match claim(actor.clone(), &actor_thread).await {
+                Ok(job) => {
+                    let _ = ready.send(Ok(job.clone()));
+                    if let Some(mut runtime) = runtime {
+                        if let Err(error) = runtime.execute(actor, &actor_thread, &job).await {
+                            eprintln!("Octet fixture turn failed: {error}");
+                        }
+                    } else {
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(error) = dispatch(actor, actor_thread, job) {
+                                eprintln!("fixture dispatch: {error}");
+                            }
+                        });
+                    }
+                }
+                Err(err) => {
+                    let _ = ready.send(Err(err));
+                }
             }
-        }
-    });
-    let job = claimed.await??;
-    println!(
-        "{}",
-        serde_json::json!({"address": listener.local_addr()?.to_string(), "job": job})
-    );
+        });
+        serde_json::json!({"address": listener.local_addr()?.to_string(), "job": claimed.await??})
+    };
+    println!("{startup}");
+    let thread: Arc<str> = thread.into();
     loop {
         let (socket, _) = listener.accept().await?;
         let state = Arc::clone(&state);
+        let thread = Arc::clone(&thread);
         tokio::spawn(async move {
             let _ = http1::Builder::new()
                 .serve_connection(
                     TokioIo::new(socket),
                     service_fn(move |request| {
                         let state = Arc::clone(&state);
-                        async { Ok::<_, Infallible>(route(state, request)) }
+                        let thread = Arc::clone(&thread);
+                        async move {
+                            let reply = if admit && admit::matches(&request) {
+                                admit::post(state, &thread, request).await
+                            } else {
+                                route(state, request)
+                            };
+                            Ok::<_, Infallible>(reply)
+                        }
                     }),
                 )
                 .await;

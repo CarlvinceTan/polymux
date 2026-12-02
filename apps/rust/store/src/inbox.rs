@@ -1,6 +1,22 @@
 use crate::{ExternalAgent, JournalError, Message, Store};
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize)]
+pub(crate) struct DirectRequest<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+    #[serde(rename = "attachmentIDs")]
+    pub attachments: Option<&'a [String]>,
+}
+
+pub enum DirectAdmission {
+    Accepted(String),
+    Replayed(String),
+    Conflict,
+    Collision,
+    Busy,
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Work {

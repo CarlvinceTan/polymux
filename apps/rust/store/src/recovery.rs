@@ -152,6 +152,98 @@ impl Store {
         self.recovery_event(run, kind)
     }
 
+    /// Admits an idle direct-text fixture turn and its queued run together.
+    pub fn admit_text(
+        &mut self,
+        thread: &str,
+        id: &str,
+        text: &str,
+        attachments: Option<&[String]>,
+    ) -> Result<crate::DirectAdmission, JournalError> {
+        use crate::DirectAdmission::*;
+        let request = journal::encoded(&crate::inbox::DirectRequest {
+            id,
+            text,
+            attachments,
+        })?;
+        let tx = self.recovery_tx()?;
+        let previous = tx.query_row(
+            "SELECT j.request,m.thread_id,m.data FROM jobs j JOIN messages m ON m.id=j.id WHERE j.id=?",
+            [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?)),
+        ).optional()?;
+        if let Some((old, owner, message)) = previous {
+            return Ok(if old == request && owner == thread {
+                Replayed(message)
+            } else {
+                Conflict
+            });
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Collision);
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE thread_id=? AND state IN ('queued','running','steer'))",
+            [thread], |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Busy);
+        }
+        let mut message = Message {
+            id: id.to_owned(),
+            thread_id: thread.to_owned(),
+            role: "user".to_owned(),
+            status: "done".to_owned(),
+            created_at: clock::utc(&tx)?,
+            parts: Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some(text.to_owned()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        for kind in ["message.start", "message.done"] {
+            let event = MessageEvent {
+                conversation_id: thread.to_owned(),
+                kind: kind.to_owned(),
+                message_id: Some(id.to_owned()),
+                ..Default::default()
+            };
+            message = journal::append_waking(&tx, event, Some(message), Some(&tx.wakes.events))?
+                .message
+                .ok_or(JournalError::Encode)?;
+        }
+        let payload = journal::encoded(&message)?;
+        let work = Work {
+            trigger: "message".to_owned(),
+            message,
+            targets: Some(vec![thread.to_owned()]),
+            routing: "mentions".to_owned(),
+            ..Default::default()
+        };
+        tx.execute(
+            "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq)
+             VALUES(?1,?2,?3,?4,'queued','queue',
+               (SELECT coalesce(max(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?2))",
+            params![id, thread, request, journal::encoded(&work)?],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
+             VALUES (?1,unixepoch('now','+4 hours'),
+                 json_object('enabled',json('true'),'intervalSeconds',14400,
+                 'nextAt',strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 hours')))",
+            [thread],
+        )?;
+        let mut run = runs::new_run(&tx, id, thread, thread, "message")?;
+        run.source_message_id = Some(id.to_owned());
+        append_run(&tx, &mut run, "run.start")?;
+        tx.commit()?;
+        self.2.jobs.notify(thread);
+        Ok(Accepted(payload))
+    }
+
     pub fn append_message(
         &mut self,
         event: MessageEvent,

@@ -127,7 +127,7 @@ func testRustServerOctetTurn(t *testing.T, mode string, history *octetHistory) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = db.Close() })
-				before = checkOctetTranscript(t, db, dir, 1)
+				before = checkOctetTranscript(t, db, dir, 1, freshInput, freshTail)
 				traceStart = time.Now() // The two second admissions have independent clocks.
 				queueOctetText(t, db, job, secondInput)
 				cursor = octetCursor(t, db)
@@ -329,24 +329,24 @@ func testRustServerOctetTurn(t *testing.T, mode string, history *octetHistory) {
 				requests[n] = provider.Requests()[0]
 			}
 			if mode == "fresh" {
-				checkOctetTranscript(t, db, dir, 1)
+				checkOctetTranscript(t, db, dir, 1, freshInput, freshTail)
 				if n == 0 {
 					profile = requestProfile(t, requests[n])
 					if history != nil {
 						history.profile = profile
 					}
 				}
-				clock := normalizeDirectRequest(t, requests[n], start, "")
+				clock := normalizeDirectRequest(t, requests[n], start, "", freshInput, freshTail)
 				if history != nil {
 					history.clocks[n] = clock
 					history.firstUser[n] = requests[n].Messages[1].Content
 				}
 			} else if mode == "second" {
-				after := checkOctetTranscript(t, db, dir, 2)
+				after := checkOctetTranscript(t, db, dir, 2, freshInput, freshTail)
 				if !bytes.HasPrefix(after, before) {
 					t.Fatal("original session records changed while appending the second turn")
 				}
-				normalizeDirectRequest(t, requests[n], start, history.clocks[n])
+				normalizeDirectRequest(t, requests[n], start, history.clocks[n], freshInput, freshTail)
 				if !bytes.Equal(requests[n].Messages[1].Content, history.firstUser[n]) {
 					t.Fatal("the first user message changed in provider history")
 				}
@@ -470,7 +470,7 @@ func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
 
 var octetClock = regexp.MustCompile(`Current UTC time: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \(([A-Za-z]+)\)`)
 
-func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, previousClock string) string {
+func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, previousClock string, firstParts ...string) string {
 	t.Helper()
 	wantRoles := []string{"system", "user"}
 	if previousClock != "" {
@@ -483,7 +483,7 @@ func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, pre
 	if !slices.Equal(roles, wantRoles) {
 		t.Fatalf("provider history roles %v, want %v", roles, wantRoles)
 	}
-	clock := normalizeUserClock(t, req, 1, []string{freshInput, freshTail})
+	clock := normalizeUserClock(t, req, 1, firstParts)
 	if previousClock != "" {
 		if clock != previousClock {
 			t.Fatalf("first input clock changed: %q want %q", clock, previousClock)
@@ -524,7 +524,7 @@ func normalizeUserClock(t *testing.T, req *ChatRequest, index int, text []string
 	return clock
 }
 
-func checkOctetTranscript(t *testing.T, db *store.Store, dir string, turns int) []byte {
+func checkOctetTranscript(t *testing.T, db *store.Store, dir string, turns int, firstParts ...string) []byte {
 	t.Helper()
 	want := filepath.Join(dir, "octet", "sess-1.jsonl")
 	path, err := db.Session(t.Context(), agentID)
@@ -562,7 +562,7 @@ func checkOctetTranscript(t *testing.T, db *store.Store, dir string, turns int) 
 	if len(messages) != 2*turns {
 		t.Fatalf("transcript has %d messages, want %d", len(messages), 2*turns)
 	}
-	inputs := [][]string{{freshInput, freshTail}, {secondInput}}
+	inputs := [][]string{firstParts, {secondInput}}
 	replies := []string{firstReply, secondReply}
 	for i := range turns {
 		user, assistant := messages[2*i], messages[2*i+1]
