@@ -628,6 +628,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite-vec",
+ "time",
  "unicode-segmentation",
  "windows-sys 0.52.0",
  "zeroize",

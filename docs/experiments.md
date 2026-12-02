@@ -369,10 +369,11 @@ POLYMUX_SWIFT_PROBE="$scratch/debug/polymux-wire-probe" \
 ```
 
 The packaged macOS app probe launches disposable Debug `.app` copies via
-`scripts/run.sh --against`, with private credentials and caches. It compares
-the app's cold-start `GET /agents` response against equivalent Go-initialized
-stores. The packaged app still receives `404` for Rust's missing `GET /threads`.
-This checks startup HTTP, not fresh server provisioning, rendered UI or chat.
+`scripts/run.sh --against`, with private credentials and caches. On equivalent
+Go-initialized stores, the app gets matching `GET /agents` and `GET /threads`
+responses and caches four chats, including the same unread reply and retained
+tasks. Rust still returns `404` for `GET /sidebar`. This does not cover fresh
+server provisioning, rendered UI or chat interactions.
 
 ```sh
 scratch="$(mktemp -d)"

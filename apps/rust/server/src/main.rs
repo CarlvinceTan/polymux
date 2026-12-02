@@ -247,7 +247,7 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
 }
 
 fn route(state: State, req: Request<Incoming>) -> Response<Body> {
-    if req.uri().path() == "/agents" {
+    if matches!(req.uri().path(), "/agents" | "/threads") {
         if req.method() != Method::GET && req.method() != Method::HEAD {
             let mut reply = response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -260,11 +260,19 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             );
             return reply;
         }
-        let agents = state.lock().unwrap().agents();
-        return match agents
-            .ok()
-            .and_then(|agents| polymux_settings::to_json(&agents))
-        {
+        let store = state.lock().unwrap();
+        let json = if req.uri().path() == "/agents" {
+            store
+                .agents()
+                .ok()
+                .and_then(|rows| polymux_settings::to_json(&rows))
+        } else {
+            store
+                .chats()
+                .ok()
+                .and_then(|rows| polymux_settings::to_json(&rows))
+        };
+        return match json {
             Some(json) => response(
                 StatusCode::OK,
                 "application/json",

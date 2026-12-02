@@ -17,6 +17,7 @@ mod repair;
 mod runs;
 mod secrets;
 mod sqlite;
+mod threads;
 mod transcripts;
 mod vector;
 mod wake;
