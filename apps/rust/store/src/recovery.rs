@@ -7,6 +7,27 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Finishes the jobs still marked running after active run recovery.
+    pub fn recover_jobs(&mut self) -> Result<(), JournalError> {
+        let jobs = {
+            let mut query = self
+                .0
+                .prepare("SELECT id FROM jobs WHERE state='running'")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for job in jobs {
+            let tx = self.0.transaction()?;
+            tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&job])?;
+            finish_runs(&tx, &job)?;
+            finish_handoffs(&tx, &job)?;
+            finish_peer(&tx, &job)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// Recovers active run rows. Finishing leftover jobs and peer reconciliation are separate.
     pub fn recover_active_runs(&mut self) -> Result<(), JournalError> {
         let active: Vec<Run> = recovery_rows(
@@ -159,29 +180,7 @@ impl Store {
 
     /// Reports whether a saved turn can resume without replaying a tool call.
     pub fn resume_ready(&self, run: &Run) -> bool {
-        if run.attempt > 1
-            || run.tool_id.is_some()
-            || run.tools.iter().any(|tool| tool.status == "running")
-        {
-            return false;
-        }
-        let path = if run.conversation_id == run.agent_id {
-            self.session(&run.agent_id)
-        } else {
-            self.group_session(&run.conversation_id, &run.agent_id)
-        };
-        let Ok(path) = path else { return false };
-        if let Some(file) = path.strip_prefix("octet:") {
-            return fs::metadata(file).is_ok_and(|info| info.len() > 0);
-        }
-        let Some(id) = path
-            .strip_prefix("durable:")
-            .and_then(|id| id.parse::<i64>().ok())
-        else {
-            return false;
-        };
-        self.durable_ready(id, run.tools.is_empty())
-            .unwrap_or(false)
+        resume_ready(&self.0, run)
     }
 
     pub fn resuming_runs(&self) -> Result<BTreeSet<String>, JournalError> {
@@ -193,43 +192,74 @@ impl Store {
             .map(|run| run.id)
             .collect())
     }
+}
 
-    fn durable_ready(&self, id: i64, no_tools: bool) -> rusqlite::Result<bool> {
-        let file: String = self.0.query_row(
-            "SELECT file FROM pragma_database_list WHERE name='main'",
-            [],
-            |row| row.get(0),
-        )?;
-        let file = file.strip_prefix("file:").unwrap_or(&file);
-        let file = file.split_once('?').map_or(file, |(file, _)| file);
-        if file.is_empty() {
-            return Ok(false);
-        }
-        let parent = Path::new(file).parent().unwrap_or_else(|| Path::new("."));
-        let db = Connection::open_with_flags(
-            parent.join("durable.db"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        db.busy_timeout(Duration::from_secs(5))?;
-        let (kind, is_error): (String, Option<i64>) = db.query_row(
-            "SELECT json_extract(record,'$.kind'), ifnull(json_extract(record,'$.model[0].isError'),0)
+fn resume_ready(db: &Connection, run: &Run) -> bool {
+    if run.attempt > 1
+        || run.tool_id.is_some()
+        || run.tools.iter().any(|tool| tool.status == "running")
+    {
+        return false;
+    }
+    let path = if run.conversation_id == run.agent_id {
+        db.query_row(
+            "SELECT path FROM sessions WHERE agent_id=?",
+            [&run.agent_id],
+            |row| row.get::<_, String>(0),
+        )
+    } else {
+        db.query_row(
+            "SELECT path FROM group_sessions WHERE thread_id=? AND agent_id=?",
+            [&run.conversation_id, &run.agent_id],
+            |row| row.get::<_, String>(0),
+        )
+    };
+    let Ok(path) = path else { return false };
+    if let Some(file) = path.strip_prefix("octet:") {
+        return fs::metadata(file).is_ok_and(|info| info.len() > 0);
+    }
+    let Some(id) = path
+        .strip_prefix("durable:")
+        .and_then(|id| id.parse::<i64>().ok())
+    else {
+        return false;
+    };
+    durable_ready(db, id, run.tools.is_empty()).unwrap_or(false)
+}
+
+fn durable_ready(store: &Connection, id: i64, no_tools: bool) -> rusqlite::Result<bool> {
+    let file: String = store.query_row(
+        "SELECT file FROM pragma_database_list WHERE name='main'",
+        [],
+        |row| row.get(0),
+    )?;
+    let file = file.strip_prefix("file:").unwrap_or(&file);
+    let file = file.split_once('?').map_or(file, |(file, _)| file);
+    if file.is_empty() {
+        return Ok(false);
+    }
+    let parent = Path::new(file).parent().unwrap_or_else(|| Path::new("."));
+    let db =
+        Connection::open_with_flags(parent.join("durable.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let (kind, is_error): (String, Option<i64>) = db.query_row(
+        "SELECT json_extract(record,'$.kind'), ifnull(json_extract(record,'$.model[0].isError'),0)
              FROM entries WHERE conversation_id=? ORDER BY id DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get(0)?, sqlite::scan_int(row.get_ref(1)?))),
-        )?;
-        let Some(is_error) = is_error else {
-            return Ok(false);
-        };
-        if !(kind == "pi.tool-result" && is_error == 0 || kind == "pi.user" && no_tools) {
-            return Ok(false);
-        }
-        let live: i64 = db.query_row(
+        [id],
+        |row| Ok((row.get(0)?, sqlite::scan_int(row.get_ref(1)?))),
+    )?;
+    let Some(is_error) = is_error else {
+        return Ok(false);
+    };
+    if !(kind == "pi.tool-result" && is_error == 0 || kind == "pi.user" && no_tools) {
+        return Ok(false);
+    }
+    let live: i64 = db.query_row(
             "SELECT count(*) FROM tasks WHERE conversation_id=? AND kind='pi.tool' AND status!='terminal'",
             [id],
             |row| row.get(0),
         )?;
-        Ok(live == 0)
-    }
+    Ok(live == 0)
 }
 
 const DESCENDANTS: &str = "WITH RECURSIVE kids(id) AS (
@@ -309,7 +339,7 @@ fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalE
             "stopped",
             "The parent run ended before this work finished.",
         ));
-        end_descendant(tx, run)?;
+        end_run(tx, run)?;
     }
     close_peers(tx, parent)?;
     for run in kids {
@@ -324,7 +354,7 @@ fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalE
     Ok(())
 }
 
-fn end_descendant(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
+fn end_run(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
     for tool in &mut run.tools {
         if tool.status == "running" {
             tool.status.clone_from(&run.status);
@@ -381,23 +411,30 @@ struct Delivery {
     hops: Option<i64>,
 }
 
+fn pending_peers(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<(Delivery, Work)>, JournalError> {
+    let mut query = db.prepare(sql)?;
+    let mut rows = query.query(params)?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next()? {
+        pending.push((
+            decode::<Delivery>(&row.get::<_, String>(0)?)?,
+            decode::<Work>(&row.get::<_, String>(1)?)?,
+        ));
+    }
+    Ok(pending)
+}
+
 fn close_peers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
-    let pending = {
-        let mut query = tx.prepare(
-            "SELECT data,input FROM deliveries WHERE json_extract(data,'$.parentRunID')=?
-             AND json_extract(data,'$.status')='queued'",
-        )?;
-        let mut rows = query.query([parent])?;
-        let mut pending = Vec::new();
-        while let Some(row) = rows.next()? {
-            pending.push((
-                decode::<Delivery>(&row.get::<_, String>(0)?)?,
-                decode::<Work>(&row.get::<_, String>(1)?)?,
-            ));
-        }
-        pending
-    };
-    for (delivery, work) in pending {
+    for (delivery, work) in pending_peers(
+        tx,
+        "SELECT data,input FROM deliveries WHERE json_extract(data,'$.parentRunID')=?
+         AND json_extract(data,'$.status')='queued'",
+        [parent],
+    )? {
         let mut run = runs::new_run(
             tx,
             &work.message.id,
@@ -418,14 +455,116 @@ fn close_peers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
                 "stopped",
                 "This peer request was cancelled or a participant was removed.",
             ));
-            end_descendant(tx, &mut run)?;
+            end_run(tx, &mut run)?;
         }
         if delivery.intent != "handoff" {
             tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&run.job_id])?;
         }
-        peer_receipt(tx, &delivery.id, &run)?;
+        peer_receipt(tx, &delivery.id, &run, None)?;
     }
     Ok(())
+}
+
+fn job_work(db: &Connection, job: &str) -> Result<Work, JournalError> {
+    let input: Option<String> =
+        db.query_row("SELECT input FROM jobs WHERE id=?", [job], |row| row.get(0))?;
+    input
+        .as_deref()
+        .map(decode)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn finish_runs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+    tx.execute(
+        "UPDATE tasks SET status='needs_review',next_at=NULL
+        WHERE json_extract(data,'$.jobID')=? AND status IN('running','ready')",
+        [job],
+    )?;
+    let active: Vec<Run> = recovery_rows_with(
+        tx,
+        "SELECT data FROM runs WHERE status IN('queued','running') AND job_id=?",
+        [job],
+    )?;
+    for mut run in active {
+        if run.status == "running" && resume_ready(tx, &run) {
+            tx.execute("UPDATE jobs SET state='queued' WHERE id=?", [job])?;
+            continue;
+        }
+        if run.status == "queued" {
+            run.status = "cancelled".to_owned();
+            run.summary = "Not dispatched".to_owned();
+        } else {
+            run.status = "interrupted".to_owned();
+            run.summary = "Outcome could not be saved".to_owned();
+            run.error = Some(recovery_error(
+                "interrupted",
+                "Execution ended without a durable outcome. Tool effects may be incomplete; review before retrying.",
+            ));
+        }
+        end_run(tx, &mut run)?;
+        let work = job_work(tx, job)?;
+        if !work.delivery_id.is_empty() {
+            peer_receipt(tx, &work.delivery_id, &run, None)?;
+        }
+    }
+    Ok(())
+}
+
+fn finish_handoffs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+    for (delivery, work) in pending_peers(tx,
+        "SELECT data,input FROM deliveries WHERE json_extract(data,'$.intent')='handoff'
+         AND json_extract(data,'$.status')='queued'
+         AND (json_extract(input,'$.message.replyToID')=?1 OR json_extract(input,'$.message.id')=?1)",
+        [job],
+    )? {
+        let mut run = runs::new_run(tx, &work.message.id, &work.message.thread_id, &delivery.target_agent_id, "handoff")?;
+        let stored = run_data(tx, &run.id)?.as_deref().map(decode::<Run>).transpose()?;
+        if let Some(stored) = stored.filter(|stored| runs::terminal(&stored.status)) {
+            run = stored;
+        } else {
+            run.parent_run_id = work.parent_run_id;
+            run.status = "cancelled".to_owned();
+            run.summary = "Handoff not dispatched".to_owned();
+            run.finished_at = Some(clock::utc(tx)?);
+            append_run(tx, &mut run, "run.done")?;
+        }
+        peer_receipt(tx, &delivery.id, &run, None)?;
+    }
+    Ok(())
+}
+
+fn finish_peer(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+    let work = job_work(tx, job)?;
+    if !matches!(work.trigger.as_str(), "peer" | "follow_up") || work.delivery_id.is_empty() {
+        return Ok(());
+    }
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=?)",
+        [&work.delivery_id],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(());
+    }
+    let data: String = tx.query_row("SELECT data FROM runs WHERE job_id=?", [job], |row| {
+        row.get(0)
+    })?;
+    let run: Run = decode(&data)?;
+    if !runs::terminal(&run.status) {
+        return Ok(());
+    }
+    let result = if let Some(id) = &run.message_id {
+        let data: Option<String> = tx
+            .query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        data.as_deref().map(decode::<Message>).transpose()?
+    } else {
+        None
+    };
+    peer_receipt(tx, &work.delivery_id, &run, result.as_ref())
 }
 
 fn decode<T: serde::de::DeserializeOwned + Default>(raw: &str) -> Result<T, JournalError> {
@@ -443,7 +582,12 @@ fn required_run(db: &Connection, id: &str) -> Result<Run, JournalError> {
     decode(&run_data(db, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
 }
 
-fn peer_receipt(tx: &Transaction<'_>, id: &str, run: &Run) -> Result<(), JournalError> {
+fn peer_receipt(
+    tx: &Transaction<'_>,
+    id: &str,
+    run: &Run,
+    result: Option<&Message>,
+) -> Result<(), JournalError> {
     let raw: String = tx.query_row("SELECT data FROM deliveries WHERE id=?", [id], |row| {
         row.get(0)
     })?;
@@ -480,7 +624,12 @@ fn peer_receipt(tx: &Transaction<'_>, id: &str, run: &Run) -> Result<(), Journal
     if delivery.intent != "handoff" && !timed_out {
         let parent = required_run(tx, &delivery.parent_run_id)?;
         let text = if stored.status == "completed" {
-            "Peer work completed without a text result.".to_owned()
+            let text = result.map(journal::message_text).unwrap_or_default();
+            if text.is_empty() {
+                "Peer work completed without a text result.".to_owned()
+            } else {
+                text
+            }
         } else {
             format!("Peer work {}. Review before retrying.", stored.status)
         };

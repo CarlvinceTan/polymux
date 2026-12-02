@@ -406,16 +406,29 @@ fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<()
 }
 
 fn has_content(message: &Message) -> bool {
+    if message.parts.iter().flatten().any(|part| {
+        part.attachment
+            .as_ref()
+            .is_some_and(|item| item.kind == "html")
+    }) {
+        return true;
+    }
+    let pieces = text_parts(message);
+    pieces.len() >= 2 || pieces.first().is_some_and(|text| !text.is_empty())
+}
+
+pub(crate) fn message_text(message: &Message) -> String {
+    text_parts(message).join("\n")
+}
+
+fn text_parts(message: &Message) -> Vec<&str> {
     let mut pieces = Vec::new();
     for part in message.parts.iter().flatten() {
         pieces.extend(part.text.as_deref());
         if let Some(attachment) = &part.attachment {
-            if attachment.kind == "html" {
-                return true;
-            }
             pieces.push(attachment.name.as_str());
             pieces.extend(attachment.extracted_text.as_deref());
         }
     }
-    pieces.len() >= 2 || pieces.first().is_some_and(|text| !text.is_empty())
+    pieces
 }

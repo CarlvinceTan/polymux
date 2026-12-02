@@ -12,6 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.recover_tasks().map_err(JournalError::from)
         } else if mode == "recover-active-runs" {
             store.recover_active_runs()
+        } else if mode == "recover-jobs" {
+            store.recover_jobs()
         } else {
             return Err("unknown resume fixture mode".into());
         };

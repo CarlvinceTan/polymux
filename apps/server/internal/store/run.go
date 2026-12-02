@@ -371,6 +371,13 @@ func (s *Store) recoverRuns(ctx context.Context) error {
 	if err := s.recoverActiveRuns(ctx); err != nil {
 		return err
 	}
+	if err := s.recoverJobs(ctx); err != nil {
+		return err
+	}
+	return s.reconcilePeers(ctx)
+}
+
+func (s *Store) recoverJobs(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM jobs WHERE state='running'`)
 	if err != nil {
 		return err
@@ -394,7 +401,7 @@ func (s *Store) recoverRuns(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.reconcilePeers(ctx)
+	return nil
 }
 
 func (s *Store) recoverActiveRuns(ctx context.Context) error {
