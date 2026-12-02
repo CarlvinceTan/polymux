@@ -1,4 +1,4 @@
-use crate::{ChatError, JournalError, Message, Store};
+use crate::{ChatError, JournalError, Message, Store, clock};
 use rusqlite::{Transaction, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -90,6 +90,36 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>
 }
 
 impl Store {
+    pub fn new_run(
+        &self,
+        job: &str,
+        thread: &str,
+        agent: &str,
+        trigger: &str,
+    ) -> Result<Run, JournalError> {
+        let key = polymux_settings::to_json(&[job, thread, agent]).ok_or(JournalError::Encode)?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+        let mut id = "run:".to_owned();
+        for byte in digest.as_ref() {
+            use std::fmt::Write;
+            write!(id, "{byte:02x}").expect("writing to a string cannot fail");
+        }
+        let now = clock::utc_nanos(&self.0)?;
+        Ok(Run {
+            id,
+            job_id: job.to_owned(),
+            conversation_id: thread.to_owned(),
+            agent_id: agent.to_owned(),
+            trigger: trigger.to_owned(),
+            status: "queued".to_owned(),
+            attempt: 1,
+            created_at: now.clone(),
+            updated_at: now,
+            summary: "Queued".to_owned(),
+            ..Default::default()
+        })
+    }
+
     /// Stores a voice run without advancing the conversation journal.
     pub fn put_private_run(&mut self, run: &Run) -> Result<(), JournalError> {
         if run.id.is_empty() || run.job_id.is_empty() || run.conversation_id.is_empty() {

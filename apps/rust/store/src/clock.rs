@@ -32,9 +32,18 @@ pub(crate) fn now() -> (i64, String) {
 }
 
 pub(crate) fn utc(db: &Connection) -> rusqlite::Result<String> {
+    format_utc(db, now())
+}
+
+pub(crate) fn utc_nanos(db: &Connection) -> rusqlite::Result<String> {
+    let (seconds, nanos) = time_parts();
+    format_utc(db, (seconds, format!(".{nanos:09}")))
+}
+
+fn format_utc(db: &Connection, parts: (i64, String)) -> rusqlite::Result<String> {
     db.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%S',?1,'unixepoch') || ?2 || 'Z'",
-        now(),
+        parts,
         |row| row.get(0),
     )
 }

@@ -4,6 +4,7 @@ mod attachments;
 mod clock;
 mod files;
 mod history;
+mod inbox;
 mod journal;
 mod merge;
 mod migrate;
@@ -15,6 +16,7 @@ mod vector;
 pub use attachments::{Attachment, AttachmentError};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
+pub use inbox::Work;
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, VaultCard,
