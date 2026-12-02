@@ -7,6 +7,7 @@ use crate::{
     maintenance::{Maintenance, updating},
     octet::Runtime,
     response, route, tls,
+    tunnel::Tunnel,
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::{
@@ -47,7 +48,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns --no-tunnel [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -56,6 +57,7 @@ struct Config {
     listen: SocketAddr,
     device: Option<SocketAddr>,
     public: Option<SocketAddr>,
+    tunnel: Option<PathBuf>,
     worker: Option<(OsString, String)>,
 }
 
@@ -69,6 +71,7 @@ impl Config {
         let mut bootstrap = false;
         let mut worker = None;
         let mut agent = None;
+        let mut tunnel = None;
         let mut no_mdns = env::var("POLYMUX_NO_MDNS").as_deref() == Ok("1");
         let mut no_tunnel = env::var("POLYMUX_TUNNEL").as_deref() == Ok("0");
         let mut args = args;
@@ -89,7 +92,7 @@ impl Config {
                     return Ok(None);
                 }
                 "listen" | "device-listen" | "public-listen" | "data" | "log-dir"
-                | "octet-worker" | "octet-agent" => {
+                | "octet-worker" | "octet-agent" | "tunnel-sidecar" => {
                     let value = if arg.contains('=') {
                         OsString::from(value)
                     } else {
@@ -109,6 +112,7 @@ impl Config {
                         }
                         "data" => data = value,
                         "octet-worker" => worker = Some(value),
+                        "tunnel-sidecar" => tunnel = Some(PathBuf::from(value)),
                         "octet-agent" => {
                             agent = Some(value.into_string().map_err(|_| "invalid Octet agent")?)
                         }
@@ -131,7 +135,7 @@ impl Config {
                 _ => return Err(format!("unsupported serve option {arg:?}\n{USAGE}").into()),
             }
         }
-        if !no_mdns || !no_tunnel || data.is_empty() {
+        if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() {
             return Err(USAGE.into());
         }
         let worker = match (bootstrap, worker, agent) {
@@ -181,6 +185,9 @@ impl Config {
         } else {
             Some(loopback(&public)?)
         };
+        if tunnel.is_some() && device.is_none() {
+            return Err("--tunnel-sidecar requires --device-listen and opt-in Octet serve".into());
+        }
         let data = PathBuf::from(data);
         let log = if log.is_empty() {
             data.join("../logs")
@@ -193,6 +200,7 @@ impl Config {
             listen,
             device,
             public,
+            tunnel,
             worker,
         }))
     }
@@ -274,6 +282,16 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         }),
         _ => None,
     };
+    let (tunnel, sidecar) = if let Some(binary) = config.tunnel {
+        let target = public
+            .as_ref()
+            .ok_or("expected tunnel origin listener")?
+            .local_addr()?;
+        let (tunnel, sidecar) = Tunnel::open(&data, binary, target)?;
+        (Some(tunnel), Some(sidecar))
+    } else {
+        (None, None)
+    };
     let mut log = open_log(&config.log)?;
     let db = data.join("polymux.db");
     let mut store = Store::open_locked(&db).map_err(|err| err.to_string())?;
@@ -329,6 +347,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         active: AtomicBool::new(false),
         maintenance,
         pairing: device.is_some(),
+        tunnel,
         local_origin: format!("http://{address}"),
         public_origin: public
             .as_ref()
@@ -338,6 +357,13 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     });
     if let Some((runtime, agent)) = runtime {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
+    }
+    if let Some(sidecar) = sidecar {
+        let stop = stop.clone();
+        workers.spawn(async move {
+            sidecar.run(stop).await;
+            Ok(())
+        });
     }
     let mode = if http.agent.is_some() {
         "octet"
@@ -398,7 +424,6 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     drop(listener);
     drop(device);
-    drop(public);
     let _ = shutdown.send(true);
     match tokio::time::timeout(GRACE, async {
         tokio::join!(
@@ -423,6 +448,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             )?;
         }
     }
+    drop(public);
     result?;
     Ok(())
 }
@@ -574,6 +600,7 @@ struct Http {
     active: AtomicBool,
     maintenance: Option<Maintenance>,
     pairing: bool,
+    tunnel: Option<Tunnel>,
     local_origin: String,
     public_origin: Option<String>,
 }
@@ -611,6 +638,16 @@ impl Http {
                 .find(|(key, _)| key == "role")
                 .filter(|(_, value)| value == "peer")
                 .map_or("", |_| "peer");
+            if let Some(tunnel) = &self.tunnel {
+                let Some(ticket) = tunnel.ticket().await else {
+                    return fail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "tunnel_unavailable",
+                        "The tunnel is not ready. Try again shortly.",
+                    );
+                };
+                return self.auth.invite(&tunnel.origin, role, Some(&ticket));
+            }
             let origin = if lane == Lane::Public {
                 self.public_origin
                     .as_deref()
@@ -618,7 +655,7 @@ impl Http {
             } else {
                 &self.local_origin
             };
-            return self.auth.invite(origin, role);
+            return self.auth.invite(origin, role, None);
         }
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();

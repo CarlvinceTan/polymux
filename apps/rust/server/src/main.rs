@@ -12,6 +12,8 @@ mod read;
 #[cfg(unix)]
 mod serve;
 mod tls;
+#[cfg(unix)]
+mod tunnel;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{

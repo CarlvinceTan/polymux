@@ -489,8 +489,17 @@ on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 handler. It uses the app's existing loopback trust rule with no custom
 trust root or replacement endpoint. The app saves its own credential, then
 fetches a new chat after both processes restart without replaying the link.
-This does not implement Rust issuance of legacy TLS enrollment tickets or
-Iroh tunnel tickets.
+This does not implement Rust issuance of legacy TLS enrollment tickets.
+
+For a disposable live tunnel, pass `--tunnel-sidecar PATH` in place of
+`--no-tunnel`, with split listeners enabled. It runs the same dumbpipe
+sidecar as Go, forwards only to the loopback public HTTP listener, and
+issues a tunnel-only invitation so the app cannot connect directly.
+`TestRustServeAppTunnelPairing` restarts both app and server, changes the
+sidecar's forwarding port, and checks the app fetches a new chat with its
+original credential and ticket. Rust keeps the sidecar identity in the
+Go-compatible `tunnel/secret`. The test does not distinguish relayed from
+direct Iroh QUIC transport or verify release installation.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -509,6 +518,8 @@ login domain. The test uses unique labels and unloads the jobs afterwards.
 To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 `Polymux.app` from `scripts/check.sh macos` and use
 `-run '^TestRustServeApp(Host|Pairing)$'`.
+For live Iroh also set `POLYMUX_DUMBPIPE` to the pinned `dumbpipe` v0.40.0
+executable and use `-run '^TestRustServeAppTunnelPairing$'`.
 
 ### Merge folders
 

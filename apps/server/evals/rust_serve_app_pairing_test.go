@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,19 @@ import (
 )
 
 func TestRustServeAppPairing(t *testing.T) {
+	runRustAppPairing(t, "")
+}
+
+func TestRustServeAppTunnelPairing(t *testing.T) {
+	sidecar := os.Getenv("POLYMUX_DUMBPIPE")
+	if sidecar == "" {
+		t.Skip("set POLYMUX_DUMBPIPE to the pinned dumbpipe executable for live Iroh")
+	}
+	runRustAppPairing(t, absoluteOctetPath(t, sidecar))
+}
+
+func runRustAppPairing(t *testing.T, sidecar string) {
+	t.Helper()
 	if os.Getenv("POLYMUX_TEST_LAUNCHD") != "1" {
 		t.Skip("set POLYMUX_TEST_LAUNCHD=1 to launch a disposable app")
 	}
@@ -35,19 +49,22 @@ func TestRustServeAppPairing(t *testing.T) {
 	data := filepath.Join(home, "data")
 	seedServeAgent(t, data)
 	deviceAddr, publicAddr := serveListenerAddresses(t)
-	origin := "http://" + publicAddr
+	issuer := "http://" + publicAddr
 	bin := serveBinary{
 		file: absoluteOctetPath(t, rust), runtime: "Octet",
 		flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID,
 			"--device-listen", deviceAddr, "--public-listen", publicAddr},
 		env: []string{"POLYMUX_MODEL_URL=http://127.0.0.1:1/v1", "POLYMUX_MODEL=" + evalModel, "POLYMUX_MODEL_KEY=" + evalKey},
 	}
+	if sidecar != "" {
+		bin.flags = append(bin.flags, "--no-tunnel=false", "--tunnel-sidecar", sidecar)
+	}
 	process := startServe(t, bin, home, data)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	defer httpClient.CloseIdleConnections()
-	serveRequest(t, httpClient, "GET", origin+"/network/invite", "", "", 401).Body.Close()
+	serveRequest(t, httpClient, "GET", issuer+"/network/invite", "", "", 401).Body.Close()
 	// The unmodified Go client only formats the invitation returned by Rust.
-	report := hostCommand(t, goBin, "pair", "--url", origin, "--token-file", filepath.Join(data, "devices", "local-token"), "--no-qr")
+	report := hostCommand(t, goBin, "pair", "--url", issuer, "--token-file", filepath.Join(data, "devices", "local-token"), "--no-qr")
 	var link string
 	for _, line := range strings.Split(report, "\n") {
 		if strings.HasPrefix(line, "polymux://") {
@@ -59,8 +76,26 @@ func TestRustServeAppPairing(t *testing.T) {
 	}
 	invite, err := url.Parse(link)
 	if err != nil || invite.Scheme != "polymux" || invite.Host != "connect" ||
-		invite.Query().Get("url") != origin || len(invite.Query().Get("token")) != 43 || invite.Query().Has("ticket") {
-		t.Fatal("Rust did not issue a direct link for its actual listener")
+		len(invite.Query().Get("token")) != 43 {
+		t.Fatal("Rust did not issue a valid pairing invitation")
+	}
+	origin, route := invite.Query().Get("url"), invite.Query().Get("ticket")
+	var firstSidecar int
+	var originalSecret []byte
+	if sidecar == "" {
+		if origin != issuer || route != "" {
+			t.Fatal("Rust did not issue a direct link for its actual listener")
+		}
+	} else {
+		if !strings.HasPrefix(route, "endpoint") || !strings.HasPrefix(origin, "http://") ||
+			!strings.HasSuffix(origin, ".tunnel.invalid") {
+			t.Fatal("Rust invitation would not require live Iroh")
+		}
+		firstSidecar = childDumbpipe(t, process.pid.Pid, sidecar)
+		originalSecret, err = os.ReadFile(filepath.Join(data, "tunnel", "secret"))
+		if err != nil || len(originalSecret) != 65 {
+			t.Fatalf("Rust did not persist its tunnel identity: %v", err)
+		}
 	}
 	hash := func(text string) string {
 		value := sha256.Sum256([]byte(text))
@@ -138,18 +173,32 @@ func TestRustServeAppPairing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved struct{ Token string }
-	if err := json.Unmarshal(raw, &saved); err != nil || len(saved.Token) != 43 || saved.Token == invite.Query().Get("token") {
+	var saved struct{ Token, Ticket string }
+	if err := json.Unmarshal(raw, &saved); err != nil || len(saved.Token) != 43 ||
+		saved.Token == invite.Query().Get("token") || saved.Ticket != route {
 		t.Fatal("app did not persist a distinct device credential")
 	}
 	if err := pairDB.QueryRow(`SELECT claim,device FROM invitations WHERE hash=?`, ticket).Scan(&claim, &paired); err != nil || claim != hash(saved.Token) || paired == "" {
 		t.Fatalf("Rust did not record the packaged app's claim: %v", err)
 	}
-	t.Log("the packaged app followed Rust's unchanged direct pairing link, saved its own credential, and cached the chat")
+	t.Log("the packaged app followed Rust's unchanged pairing link, saved its own credential, and cached the chat")
 
 	hostCommand(t, "testcopy", "stop", pid)
 	pid = ""
 	process.stop(t)
+	if firstSidecar != 0 {
+		awaitJobExit(t, firstSidecar, time.Now().Add(3*time.Second))
+		_, nextPublic := serveListenerAddresses(t)
+		if nextPublic == publicAddr || nextPublic == deviceAddr {
+			t.Fatal("could not reserve a distinct forwarding port for the second sidecar")
+		}
+		for i, arg := range bin.flags {
+			if arg == "--public-listen" {
+				bin.flags[i+1] = nextPublic
+				break
+			}
+		}
+	}
 	db, err := store.Open(t.Context(), filepath.Join(data, "polymux.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +212,18 @@ func TestRustServeAppPairing(t *testing.T) {
 	process = startServe(t, bin, home, data)
 	launch()
 	awaitCachedChat(t, filepath.Join(savedDir, "cache.sqlite"), newChat)
+	if firstSidecar != 0 {
+		second := childDumbpipe(t, process.pid.Pid, sidecar)
+		secret, err := os.ReadFile(filepath.Join(data, "tunnel", "secret"))
+		if err != nil || string(secret) != string(originalSecret) || second == firstSidecar {
+			t.Fatalf("restart did not retain the identity with a replacement sidecar: %v", err)
+		}
+		hostCommand(t, "testcopy", "stop", pid)
+		pid = ""
+		process.stop(t)
+		awaitJobExit(t, second, time.Now().Add(3*time.Second))
+		t.Log("both dumbpipe children exited on shutdown; a new child and forwarding port served the reopened app using its original ticket")
+	}
 	current, err := os.ReadFile(credentialFile)
 	if err != nil || string(current) != string(raw) {
 		t.Fatalf("relaunch replaced the paired credential: %v", err)
@@ -172,9 +233,28 @@ func TestRustServeAppPairing(t *testing.T) {
 		t.Fatalf("relaunch did not retain the original device claim: %v", err)
 	}
 	t.Log("after restarting both processes, the app reconnected at the same origin and fetched a new chat with its original credential")
-	hostCommand(t, "testcopy", "stop", pid)
-	pid = ""
-	process.stop(t)
+	if pid != "" {
+		hostCommand(t, "testcopy", "stop", pid)
+		pid = ""
+		process.stop(t)
+	}
+}
+
+func childDumbpipe(t *testing.T, parent int, binary string) int {
+	t.Helper()
+	output := hostCommand(t, "/bin/ps", "-ww", "-axo", "pid=,ppid=,comm=")
+	name := filepath.Base(binary)
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[1] == strconv.Itoa(parent) && filepath.Base(strings.Join(fields[2:], " ")) == name {
+			pid, err := strconv.Atoi(fields[0])
+			if err == nil {
+				return pid
+			}
+		}
+	}
+	t.Fatal("no Rust-owned dumbpipe sidecar was running")
+	return 0
 }
 
 func awaitPairingFile(t *testing.T, file string) {

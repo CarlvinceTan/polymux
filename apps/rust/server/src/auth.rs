@@ -81,13 +81,16 @@ impl Refused {
 
 impl Auth {
     #[cfg(unix)]
-    pub(crate) fn invite(&self, origin: &str, role: &str) -> Response<Body> {
+    pub(crate) fn invite(&self, origin: &str, role: &str, ticket: Option<&str>) -> Response<Body> {
         let token = self.store.lock().unwrap().issue_invite(role);
         let (status, body) = match token {
-            Ok(token) => (
-                StatusCode::OK,
-                serde_json::json!({"url": origin, "token": token.as_str()}),
-            ),
+            Ok(token) => {
+                let mut body = serde_json::json!({"url": origin, "token": token.as_str()});
+                if let Some(ticket) = ticket {
+                    body["ticket"] = serde_json::json!(ticket);
+                }
+                (StatusCode::OK, body)
+            }
             Err(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({"error": "could not issue a pairing credential"}),
