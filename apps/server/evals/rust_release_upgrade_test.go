@@ -147,32 +147,7 @@ trap cancel_drain EXIT
 	// Same gate as install.sh; the disposable Rust plist supplies its opt-in worker.
 	const gate = `drain_server "$candidate" "$endpoint" || exit 75
 `
-	const replace = `target="$DOMAIN/$LABEL"
-launchctl bootout "$target"
-DRAIN_STOPPED=1
-attempts=0
-while :; do
-  if ! job=$(launchctl print "$target" 2>&1); then
-    case "$job" in
-      *"Could not find service"*) if ! kill -0 "$DRAIN_PID" 2>/dev/null; then break; fi ;;
-      *) printf '%s\n' "$job" >&2; exit 1 ;;
-    esac
-  fi
-  attempts=$((attempts + 1))
-  [ "$attempts" -lt 50 ] || exit 1
-  sleep 0.2
-done
-install -S -m 0755 "$candidate" "$installed"
-# Like the normal Go host installer, allow launchd time to release its slot.
-attempts=0
-until launchctl bootstrap "$DOMAIN" "$candidate_plist"; do
-  attempts=$((attempts + 1))
-  [ "$attempts" -lt 5 ] || exit 1
-  sleep 1
-done
-verify_server
-`
-	if out, err := run(gate + replace); err != nil {
+	if out, err := run(gate + replaceRelease); err != nil {
 		t.Fatalf("%s release candidate did not install and verify: %v: %s", candidate.runtime, err, out)
 	}
 	hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
@@ -276,6 +251,32 @@ func addReleaseHistoryAgent(t *testing.T, data, id string) {
 		t.Fatal(err)
 	}
 }
+
+const replaceRelease = `target="$DOMAIN/$LABEL"
+launchctl bootout "$target"
+DRAIN_STOPPED=1
+attempts=0
+while :; do
+  if ! job=$(launchctl print "$target" 2>&1); then
+    case "$job" in
+      *"Could not find service"*) if ! kill -0 "$DRAIN_PID" 2>/dev/null; then break; fi ;;
+      *) printf '%s\n' "$job" >&2; exit 1 ;;
+    esac
+  fi
+  attempts=$((attempts + 1))
+  [ "$attempts" -lt 50 ] || exit 1
+  sleep 0.2
+done
+install -S -m 0755 "$candidate" "$installed"
+# Like the normal Go host installer, allow launchd time to release its slot.
+attempts=0
+until launchctl bootstrap "$DOMAIN" "$candidate_plist"; do
+  attempts=$((attempts + 1))
+  [ "$attempts" -lt 5 ] || exit 1
+  sleep 1
+done
+verify_server
+`
 
 func releaseCLI(t *testing.T, variable string) string {
 	t.Helper()

@@ -1,7 +1,6 @@
 use crate::{
     Body, State, admit,
     auth::Auth,
-    claim,
     client::Clients,
     fail, full,
     maintenance::{Maintenance, updating},
@@ -29,10 +28,7 @@ use std::{
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -338,7 +334,6 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         agent,
         clients: Clients::default(),
         admission: stop.clone(),
-        active: AtomicBool::new(false),
         maintenance,
         pairing: device.is_some(),
         tunnel,
@@ -510,21 +505,31 @@ async fn work(
     agent: Arc<str>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    if let Some(maintenance) = &http.maintenance {
-        tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(()),
-            _ = maintenance.wait() => {}
-        }
-    }
+    let maintenance = http
+        .maintenance
+        .as_ref()
+        .expect("foreground worker needs admission");
+    let mut changes = maintenance.changes();
     loop {
-        let job = tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(()),
-            job = claim(http.state.clone(), &agent) => job?,
+        if *stop.borrow() {
+            return Ok(());
+        }
+        let wake = http.state.lock().unwrap().job_queued(&agent);
+        let Some((job, _permit)) =
+            maintenance.claim(|| match http.state.lock().unwrap().job(&agent) {
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                result => result.map(Some),
+            })?
+        else {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return Ok(()),
+                _ = changes.changed() => {}
+                _ = wake.notified() => {}
+            }
+            continue;
         };
-        http.active.store(true, Ordering::Relaxed);
-        let result = runtime
+        runtime
             .execute(
                 http.state.clone(),
                 &agent,
@@ -532,9 +537,7 @@ async fn work(
                 &http.clients,
                 Some(&http.auth),
             )
-            .await;
-        http.active.store(false, Ordering::Relaxed);
-        result?;
+            .await?;
     }
 }
 
@@ -591,7 +594,6 @@ struct Http {
     agent: Option<Arc<str>>,
     clients: Clients,
     admission: watch::Receiver<bool>,
-    active: AtomicBool,
     maintenance: Option<Maintenance>,
     pairing: bool,
     tunnel: Option<Tunnel>,
@@ -602,6 +604,10 @@ struct Http {
 impl Http {
     async fn request(&self, request: Request<Incoming>, lane: Lane) -> Response<Body> {
         if lane == Lane::Device {
+            let permit = self.maintenance.as_ref().map(Maintenance::write);
+            if matches!(permit, Some(None)) {
+                return updating();
+            }
             return self.auth.redeem_app(request).await;
         }
         if lane == Lane::Public {
@@ -618,16 +624,33 @@ impl Http {
             && request.method() == Method::POST
             && request.uri().path() == "/network/pair"
         {
+            let permit = self.maintenance.as_ref().map(Maintenance::write);
+            if matches!(permit, Some(None)) {
+                return updating();
+            }
             return self.auth.pair(request).await;
         }
         let device = match self.auth.authenticate(&request) {
             Ok(id) => id,
             Err(err) => return err.reply(),
         };
-        if self.pairing
+        let invite = self.pairing
             && matches!(*request.method(), Method::GET | Method::HEAD)
-            && request.uri().path() == "/network/invite"
+            && request.uri().path() == "/network/invite";
+        if let Some(maintenance) = &self.maintenance
+            && request.uri().path() == "/maintenance"
         {
+            return maintenance
+                .request(request, device == self.owner_id, &self.state)
+                .await;
+        }
+        let permit = (invite || !matches!(*request.method(), Method::GET | Method::HEAD))
+            .then(|| self.maintenance.as_ref().map(Maintenance::write))
+            .flatten();
+        if matches!(permit, Some(None)) {
+            return updating();
+        }
+        if invite {
             let role = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
                 .find(|(key, _)| key == "role")
                 .filter(|(_, value)| value == "peer")
@@ -653,17 +676,6 @@ impl Http {
         }
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();
-        }
-        let active = || self.active.load(Ordering::Relaxed);
-        if let Some(maintenance) = &self.maintenance {
-            if request.uri().path() == "/maintenance" {
-                return maintenance
-                    .request(request, device == self.owner_id, active)
-                    .await;
-            }
-            if maintenance.sealed() && !matches!(*request.method(), Method::GET | Method::HEAD) {
-                return updating();
-            }
         }
         if let Some(agent) = self.agent.as_deref() {
             if admit::matches(&request) {
@@ -696,7 +708,7 @@ impl Http {
                 "status": "ok", "runtime": if self.agent.is_some() { "Octet" } else { "bootstrap" }, "buildSHA": BUILD, "semanticSearch": false,
                 "maintenance": self.maintenance.as_ref().map_or_else(
                     || json!({"state": "running", "active": 0, "blocked": 0}),
-                    |maintenance| maintenance.status(active()),
+                    Maintenance::status,
                 ),
             });
             return response(

@@ -8,9 +8,13 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
     pub fn check_maintenance_seal(&self) -> rusqlite::Result<bool> {
+        Ok(self.maintenance_blocked()? == 0)
+    }
+
+    pub fn maintenance_blocked(&self) -> rusqlite::Result<i64> {
         self.0.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
-             AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN ('running','resuming','waiting_input'))",
+            "SELECT (SELECT count(*) FROM jobs WHERE state='running')
+                  + (SELECT count(*) FROM runs WHERE status IN ('running','resuming','waiting_input'))",
             [],
             |row| row.get(0),
         )

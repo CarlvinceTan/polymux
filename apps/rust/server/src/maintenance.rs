@@ -1,4 +1,4 @@
-use crate::{Body, fail, full, response, serve::BUILD};
+use crate::{Body, State, fail, full, response, serve::BUILD};
 use http_body_util::{BodyExt, Limited};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::Mutex,
@@ -15,9 +15,31 @@ use tokio::sync::watch;
 
 pub(crate) struct Maintenance {
     marker: PathBuf,
-    id: Mutex<Option<Vec<u8>>>,
-    sealed: watch::Sender<bool>,
+    inner: Mutex<Admission>,
+    changes: watch::Sender<Phase>,
     instance: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Running,
+    Draining,
+    Ready,
+}
+
+struct Admission {
+    id: Option<Vec<u8>>,
+    phase: Phase,
+    active: u64,
+    inherited: bool,
+}
+
+pub(crate) struct Permit<'a>(&'a Maintenance);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().active -= 1;
+    }
 }
 
 impl Maintenance {
@@ -45,34 +67,120 @@ impl Maintenance {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| io::Error::other("maintenance instance randomness unavailable"))?;
+        let phase = if id.is_some() {
+            Phase::Ready
+        } else {
+            Phase::Running
+        };
         Ok(Self {
             marker,
-            sealed: watch::Sender::new(id.is_some()),
-            id: Mutex::new(id),
+            inner: Mutex::new(Admission {
+                id,
+                phase,
+                active: 0,
+                inherited: phase == Phase::Ready,
+            }),
+            changes: watch::Sender::new(phase),
             instance: nonce.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
     }
 
     pub(crate) fn sealed(&self) -> bool {
-        *self.sealed.borrow()
+        *self.changes.borrow() == Phase::Ready
     }
 
-    pub(crate) async fn wait(&self) {
-        let _ = self.sealed.subscribe().wait_for(|sealed| !*sealed).await;
+    pub(crate) fn changes(&self) -> watch::Receiver<Phase> {
+        self.changes.subscribe()
     }
 
-    pub(crate) fn status(&self, active: bool) -> Value {
+    pub(crate) fn claim<T>(
+        &self,
+        next: impl FnOnce() -> rusqlite::Result<Option<T>>,
+    ) -> rusqlite::Result<Option<(T, Permit<'_>)>> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.phase != Phase::Running {
+            return Ok(None);
+        }
+        Ok(next()?.map(|job| {
+            admission.active += 1;
+            (job, Permit(self))
+        }))
+    }
+
+    pub(crate) fn write(&self) -> Option<Permit<'_>> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.phase == Phase::Ready {
+            return None;
+        }
+        admission.active += 1;
+        Some(Permit(self))
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        self.inner.lock().unwrap().status(0)
+    }
+
+    fn phase(&self, admission: &mut Admission, phase: Phase) {
+        admission.phase = phase;
+        self.changes.send_replace(phase);
+    }
+
+    fn begin(&self, admission: &mut Admission, id: &str) -> io::Result<()> {
+        let temp = self
+            .marker
+            .with_file_name(format!(".maintenance.{}", self.instance));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let published = file
+            .write_all(id.as_bytes())
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::hard_link(&temp, &self.marker));
+        let _ = fs::remove_file(temp);
+        published?;
+        // Once published, a directory sync failure must leave claiming paused.
+        admission.id = Some(id.as_bytes().to_vec());
+        self.phase(admission, Phase::Draining);
+        self.sync_parent()
+    }
+
+    fn sync_parent(&self) -> io::Result<()> {
+        File::open(self.marker.parent().expect("marker has a directory"))?.sync_all()
+    }
+
+    fn report(&self, admission: &Admission, blocked: i64) -> Response<Body> {
+        let mut value = admission.status(blocked);
+        value["buildSHA"] = json!(BUILD);
+        value["instance"] = json!(self.instance);
+        response(
+            StatusCode::OK,
+            "application/json",
+            full(format!("{value}\n")),
+        )
+    }
+}
+
+impl Admission {
+    fn status(&self, blocked: i64) -> Value {
         json!({
-            "state": if self.sealed() { "ready" } else { "running" },
-            "active": u8::from(active), "blocked": 0,
+            "state": match self.phase {
+                Phase::Running => "running",
+                Phase::Draining => "draining",
+                Phase::Ready => "ready",
+            },
+            "active": self.active, "blocked": blocked,
         })
     }
+}
 
+impl Maintenance {
     pub(crate) async fn request(
         &self,
         request: Request<Incoming>,
         owner: bool,
-        active: impl Fn() -> bool,
+        store: &State,
     ) -> Response<Body> {
         if !matches!(*request.method(), Method::GET | Method::HEAD | Method::POST) {
             let mut reply = response(
@@ -87,7 +195,7 @@ impl Maintenance {
             return reply;
         }
         let reply = if matches!(*request.method(), Method::GET | Method::HEAD) {
-            self.report(active())
+            self.report(&self.inner.lock().unwrap(), 0)
         } else if !owner {
             fail(
                 StatusCode::FORBIDDEN,
@@ -119,7 +227,7 @@ impl Maintenance {
                     "invalid_request",
                     "Supply a bounded update identity.",
                 ),
-                Some(input) => self.activate(&input.id, &input.action, active),
+                Some(input) => self.update(&input.id, &input.action, store),
             }
         };
         let mut reply = reply;
@@ -130,12 +238,25 @@ impl Maintenance {
         reply
     }
 
-    fn activate(&self, id: &str, action: &str, active: impl Fn() -> bool) -> Response<Body> {
-        let mut pending = self.id.lock().unwrap();
-        if pending.is_none() && action == "cancel" {
-            return self.report(active());
+    fn update(&self, id: &str, action: &str, store: &State) -> Response<Body> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.id.is_none() {
+            match action {
+                "cancel" => return self.report(&admission, 0),
+                "begin" => {
+                    if self.begin(&mut admission, id).is_err() {
+                        return fail(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal",
+                            "Could not persist the maintenance marker.",
+                        );
+                    }
+                    return self.report(&admission, 0);
+                }
+                _ => {}
+            }
         }
-        if pending.as_deref() != Some(id.as_bytes()) {
+        if admission.id.as_deref() != Some(id.as_bytes()) {
             return fail(
                 StatusCode::CONFLICT,
                 "update_changed",
@@ -143,15 +264,43 @@ impl Maintenance {
             );
         }
         match action {
-            // Confirm an inherited seal without starting a drain. The Go CLI
-            // automatically cancels a successful begin if its next call fails.
-            "seal" | "confirm" => return self.report(active()),
-            "begin" => {
+            "seal" | "confirm" => {
+                let Ok(blocked) = store.lock().unwrap().maintenance_blocked() else {
+                    return fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal",
+                        "Could not verify maintenance readiness.",
+                    );
+                };
+                if action == "seal" && admission.active == 0 && blocked == 0 {
+                    if admission.phase != Phase::Ready && self.sync_parent().is_err() {
+                        return fail(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal",
+                            "Could not persist the maintenance marker.",
+                        );
+                    }
+                    self.phase(&mut admission, Phase::Ready);
+                }
+                return self.report(&admission, blocked);
+            }
+            // A legacy CLI can cancel after a successful begin on this instance.
+            "begin" if admission.inherited => {
                 return fail(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "unsupported",
-                    "This candidate cannot begin a drain.",
+                    "This candidate is already sealed.",
                 );
+            }
+            "begin" => {
+                if self.sync_parent().is_err() {
+                    return fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal",
+                        "Could not persist the maintenance marker.",
+                    );
+                }
+                return self.report(&admission, 0);
             }
             "cancel" => {}
             _ => {
@@ -162,11 +311,7 @@ impl Maintenance {
                 );
             }
         }
-        let removed =
-            File::open(self.marker.parent().expect("marker has a directory")).and_then(|dir| {
-                fs::remove_file(&self.marker)?;
-                dir.sync_all()
-            });
+        let removed = fs::remove_file(&self.marker).and_then(|_| self.sync_parent());
         if removed.is_err() {
             return fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -174,21 +319,10 @@ impl Maintenance {
                 "Could not remove the maintenance marker.",
             );
         }
-        *pending = None;
-        let active = active();
-        self.sealed.send_replace(false);
-        self.report(active)
-    }
-
-    fn report(&self, active: bool) -> Response<Body> {
-        let mut value = self.status(active);
-        value["buildSHA"] = json!(BUILD);
-        value["instance"] = json!(self.instance);
-        response(
-            StatusCode::OK,
-            "application/json",
-            full(format!("{value}\n")),
-        )
+        admission.id = None;
+        admission.inherited = false;
+        self.phase(&mut admission, Phase::Running);
+        self.report(&admission, 0)
     }
 }
 

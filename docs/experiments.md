@@ -449,8 +449,8 @@ turn before replacing the disposable Go job with opt-in Rust. Rust verifies
 there is no unfinished execution, preserves the seal, and does not claim the
 queue or accept writes until the owner activates it with the matching update
 ID (`drain --cancel`). The handoff requires Go to acknowledge the seal first:
-the marker is also present during draining. Rust does not initiate drains or
-automatically expire inherited seals in this slice.
+the marker is also present during draining. Rust does not automatically
+expire inherited seals.
 `TestRustServeLaunchdRollback` runs the rollback function used by
 `scripts/deploy.sh` against disposable paths and one launchd label and plist.
 An owner-only `POST /maintenance` with the matching ID and `action: "confirm"`
@@ -483,8 +483,17 @@ through the production rollback helper, restoring the original signed Go
 bytes, history and owner. A packaged Go candidate provides both controls.
 Both binaries run directly from the installed path; Rust uses its
 own fixture plist and a fresh Octet chat. Existing PiG transcripts are not
-converted. This does not run the full installer or verify a Rust-to-Rust
-drain, Developer ID signing, notarization, or the release app's `host update`.
+converted. This does not run the full installer or verify Developer ID
+signing, notarization, or the release app's `host update`.
+
+`TestRustReleaseDrain` replaces a packaged Rust incumbent with a different
+packaged Rust build on the same disposable job. Draining pauses new claims
+while accepting queued messages. The seal waits for both the in-flight turn
+and an outstanding HTTP write, and the queued job stays untouched on both
+processes until explicit activation. It then uses the incumbent's Octet
+transcript and finishes on attempt one. An inherited marker with unfinished
+execution still blocks startup; forced termination during a drain is not a
+supported cutover.
 
 On a failed Rust CLI drain, automatic cleanup stays on the original
 connection. The installer also skips cleanup after an unsuccessful drain
@@ -556,6 +565,10 @@ at the release binary, and build two Go CLIs with different
 `-ldflags '-X main.buildSHA=...'` stamps. Set `POLYMUX_GO_RELEASE_PREVIOUS`
 to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
+For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`
+stamps and set `POLYMUX_RUST_RELEASE_PREVIOUS` and `POLYMUX_RUST_SERVER`
+to the two binaries. With the same worker and opt-in, run
+`-run '^TestRustReleaseDrain$'`.
 To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 `Polymux.app` from `scripts/check.sh macos` and use
 `-run '^TestRustServeApp(Host|Pairing)$'`.
