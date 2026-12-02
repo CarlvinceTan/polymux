@@ -80,9 +80,14 @@ pub struct ExternalAgent {
     pub command: String,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "null_default"
+        deserialize_with = "decode_args"
     )]
     pub args: Vec<String>,
+}
+
+fn decode_args<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    let args: Vec<Option<String>> = null_default(input)?;
+    Ok(args.into_iter().map(Option::unwrap_or_default).collect())
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

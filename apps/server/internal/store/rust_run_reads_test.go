@@ -83,6 +83,23 @@ func TestRustRunReadParity(t *testing.T) {
 	compareRunReads(t, s, probe, file, []runReadQuery{
 		{Mode: "run", ID: "latest"}, {Mode: "page", ID: "a", Before: 4, Limit: -1},
 	})
+	t.Run("external-args", func(t *testing.T) {
+		queries := []runReadQuery{{Mode: "run", ID: "latest"}, {Mode: "page", ID: "a", Before: 4, Limit: -1}}
+		for _, tc := range []struct{ name, raw string }{
+			{"null-array", `null`}, {"empty-array", `[]`},
+			{"null-elements", `[null,"<&>",null,""]`}, {"non-string", `["ok",42]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := s.DB.Exec(`UPDATE runs SET data=json_set(data,'$.external.args',json(?)) WHERE id='latest'`, tc.raw); err != nil {
+					t.Fatal(err)
+				}
+				compareRunReads(t, s, probe, file, queries)
+			})
+		}
+		if _, err := s.DB.Exec(`UPDATE runs SET data=json_remove(data,'$.external.args') WHERE id='latest'`); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if _, err := s.DB.Exec(`UPDATE runs SET data=json_set(data,'$.tools[0].output',42) WHERE id='latest'`); err != nil {
 		t.Fatal(err)
 	}
