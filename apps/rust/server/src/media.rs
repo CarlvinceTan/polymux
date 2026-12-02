@@ -182,7 +182,7 @@ pub(crate) async fn generate(
     Ok("Attached Generated image.png to the conversation.".into())
 }
 
-fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const MAX_DECODE: usize = 16 << 20;
     let mut decoder = png::Decoder::new_with_limits(
         std::io::Cursor::new(bytes),

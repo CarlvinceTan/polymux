@@ -497,10 +497,19 @@ paired with a successful single-text result before its final answer.
 The packaged tool probe compares Go's next provider request with Rust's:
 the ordered roles, call ID and name, raw argument string, and exact result
 text match, with no additional tool start recorded. The comparison excludes
-host-generated prompt text. Imports still reject incomplete, branched,
-compacted, multi-call, and media history. Attachment parity is unverified.
-Historical PiG system entries do not override the Rust system prompt.
-Rolling back after activation is not supported.
+host-generated prompt text. `RustContinuePiGImage` uploads a PNG to Go and
+checks the next provider request in both packages for the same original
+image bytes, `image/png`, and ordered user text, image, attachment label,
+assistant reply and follow-up.
+
+Image import accepts one inline static PNG up to 128 KiB and 4000 pixels on
+each axis within the existing 256 KiB history budget. The Rust model profile
+must set `imageInput: true` for the configured URL and model; switching
+either via an environment override disables that flag. New image sends in
+Rust, other attachment formats, incomplete, branched, compacted, and
+multi-call histories are outside this slice. Historical PiG system entries
+do not override the Rust system prompt. Rolling back after activation is
+not supported.
 
 `TestRustPiGPublicationRestart` SIGKILLs an unsealed importer after its
 worker verifies the first transcript but before pointer publication, then
@@ -589,8 +598,8 @@ at the release binary, and build two Go CLIs with different
 `-ldflags '-X main.buildSHA=...'` stamps. Set `POLYMUX_GO_RELEASE_PREVIOUS`
 to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
-Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG(Tool)?$'`
-for the text and tool migrations and text preactivation rollback.
+Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG(Tool|Image)?$'`
+for the text, tool and PNG migrations and text preactivation rollback.
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.
 For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`

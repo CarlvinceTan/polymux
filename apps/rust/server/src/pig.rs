@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use polymux_store::Store;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OpenFlags};
@@ -13,12 +14,13 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const MAX_TEXT: usize = 256 << 10;
-const UNSUPPORTED: &str = "unsupported PiG transcript; only completed, linear direct text and paired text tool results can be imported";
+const MAX_HISTORY: usize = 256 << 10;
+const MAX_PNG: usize = 128 << 10;
+const UNSUPPORTED: &str = "unsupported PiG transcript; only completed, linear direct history with text, paired text tool results, or one bounded PNG can be imported";
 
 #[derive(Serialize)]
 enum Message {
-    User(Vec<String>),
+    User(Vec<UserPart>),
     Assistant {
         model: String,
         parts: Vec<String>,
@@ -34,6 +36,13 @@ enum Message {
         name: String,
         text: String,
     },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum UserPart {
+    Text(String),
+    Image { png: String },
 }
 
 enum Next {
@@ -58,14 +67,23 @@ impl Drop for Staged {
 }
 
 impl Staged {
-    pub(crate) async fn open(worker: &Path, sessions: &Path, source: String) -> Result<Self> {
+    pub(crate) async fn open(
+        worker: &Path,
+        sessions: &Path,
+        source: String,
+        image_input: bool,
+    ) -> Result<Self> {
         let id = source.strip_prefix("durable:").ok_or(UNSUPPORTED)?;
         let conversation = id.parse::<i64>()?;
         if conversation <= 0 || conversation.to_string() != id {
             return Err(UNSUPPORTED.into());
         }
         let data = sessions.parent().ok_or("missing PiG data directory")?;
-        let payload = serde_json::to_vec(&history(&data.join("durable.db"), conversation)?)?;
+        let payload = serde_json::to_vec(&history(
+            &data.join("durable.db"),
+            conversation,
+            image_input,
+        )?)?;
         if payload.len() > 512 << 10 {
             return Err("PiG transcript exceeds import budget".into());
         }
@@ -136,15 +154,15 @@ impl Staged {
     }
 }
 
-fn history(file: &Path, id: i64) -> Result<Vec<Message>> {
+fn history(file: &Path, id: i64, image_input: bool) -> Result<Vec<Message>> {
     let db = Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    read_history(&db, id)
+    read_history(&db, id, image_input)
 }
 
-fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
+fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Message>> {
     let tx = db.unchecked_transaction()?;
     let valid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND owner_conversation_id IS NULL
@@ -161,19 +179,20 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
         "SELECT head, CASE WHEN length(CAST(record AS BLOB)) <= ?2 THEN record END
          FROM entries WHERE conversation_id=?1 ORDER BY id LIMIT 1025",
     )?;
-    let mut rows = query.query((id, MAX_TEXT as i64))?;
+    let mut rows = query.query((id, MAX_HISTORY as i64))?;
     let mut messages = Vec::new();
     let mut bytes = 0;
     let mut count = 0;
     let mut next = Next::User;
     let mut calls = std::collections::HashSet::new();
+    let mut seen_image = false;
     while let Some(row) = rows.next()? {
         count += 1;
         let head: Option<i64> = row.get(0)?;
         let raw: Option<String> = row.get(1)?;
         let raw = raw.ok_or(UNSUPPORTED)?;
         bytes += raw.len();
-        if head.is_some() || count > 1024 || bytes > MAX_TEXT {
+        if head.is_some() || count > 1024 || bytes > MAX_HISTORY {
             return Err(UNSUPPORTED.into());
         }
         let entry: Value = serde_json::from_str(&raw)?;
@@ -191,15 +210,14 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
             .as_array()
             .filter(|parts| !parts.is_empty())
             .ok_or(UNSUPPORTED)?;
-        let texts = || {
-            parts
-                .iter()
-                .map(text_part)
-                .collect::<std::result::Result<Vec<_>, _>>()
-        };
         let (imported, following) = match (next, entry["kind"].as_str(), message["role"].as_str()) {
             (Next::User, Some("pi.user"), Some("user")) => (
-                Message::User(texts()?),
+                Message::User(
+                    parts
+                        .iter()
+                        .map(|part| user_part(part, image_input, &mut seen_image))
+                        .collect::<Result<_>>()?,
+                ),
                 Next::Assistant { after_tool: false },
             ),
             (Next::Assistant { after_tool }, Some("pi.assistant"), Some("assistant"))
@@ -274,6 +292,31 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
     Ok(messages)
 }
 
+fn user_part(part: &Value, image_input: bool, seen_image: &mut bool) -> Result<UserPart> {
+    if part["type"] != "image" {
+        return Ok(UserPart::Text(text_part(part)?));
+    }
+    if !image_input {
+        return Err("PiG image history requires imageInput for the configured model".into());
+    }
+    if *seen_image || part["mimeType"] != "image/png" {
+        return Err(UNSUPPORTED.into());
+    }
+    let png = nonempty(&part["data"])?;
+    if png.len() > MAX_PNG.div_ceil(3) * 4 {
+        return Err(UNSUPPORTED.into());
+    }
+    let bytes = STANDARD.decode(&png).map_err(|_| UNSUPPORTED)?;
+    if bytes.len() > MAX_PNG
+        || !crate::media::dimensions(&bytes)
+            .is_some_and(|(width, height)| width <= 4000 && height <= 4000)
+    {
+        return Err(UNSUPPORTED.into());
+    }
+    *seen_image = true;
+    Ok(UserPart::Image { png })
+}
+
 fn raw_arguments(record: &str) -> Result<String> {
     #[derive(Deserialize)]
     struct Entry<'a> {
@@ -327,6 +370,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn import_keeps_one_inline_png_between_text_parts() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[31, 103, 197, 255, 244, 117, 11, 99])
+                .unwrap();
+        }
+        let encoded = STANDARD.encode(&bytes);
+        let image = serde_json::json!({"type":"image","mimeType":"image/png","data":encoded});
+        let source = [
+            serde_json::json!({"type":"text","text":"before"}),
+            image.clone(),
+            serde_json::json!({"type":"text","text":"after"}),
+        ];
+        let mut seen_image = false;
+        let pieces = source
+            .iter()
+            .map(|part| user_part(part, true, &mut seen_image))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(matches!(pieces.as_slice(),
+            [UserPart::Text(before), UserPart::Image { png }, UserPart::Text(after)]
+                if before == "before" && png == &encoded && after == "after"));
+        assert!(user_part(&image, true, &mut seen_image).is_err());
+        assert!(user_part(&image, false, &mut false).is_err());
+        for (mime, data) in [
+            ("image/jpeg", encoded),
+            (
+                "image/png",
+                "https://example.invalid/history.png".to_owned(),
+            ),
+            ("image/png", STANDARD.encode(&bytes[..bytes.len() - 12])),
+            ("image/png", STANDARD.encode(vec![0; MAX_PNG + 1])),
+        ] {
+            assert!(
+                user_part(
+                    &serde_json::json!({"type":"image","mimeType":mime,"data":data}),
+                    true,
+                    &mut false
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn import_refuses_non_linear_or_unsettled_history() {
         let fixture = || {
             let db = Connection::open_in_memory().unwrap();
@@ -344,8 +437,9 @@ mod tests {
             ).unwrap();
             db
         };
-        let messages = read_history(&fixture(), 2).unwrap();
-        assert!(matches!(&messages[0], Message::User(parts) if parts == &["old question"]));
+        let messages = read_history(&fixture(), 2, false).unwrap();
+        assert!(matches!(&messages[0], Message::User(parts)
+            if matches!(parts.as_slice(), [UserPart::Text(text)] if text == "old question")));
         assert!(
             matches!(&messages[1], Message::Assistant { parts, .. } if parts == &["old answer"])
         );
@@ -361,7 +455,7 @@ mod tests {
         ] {
             let db = fixture();
             db.execute_batch(statement).unwrap();
-            assert!(read_history(&db, 2).is_err(), "{statement}");
+            assert!(read_history(&db, 2, false).is_err(), "{statement}");
         }
     }
 
@@ -385,7 +479,7 @@ mod tests {
             ).unwrap();
             db
         };
-        let messages = read_history(&fixture(), 2).unwrap();
+        let messages = read_history(&fixture(), 2, false).unwrap();
         assert!(
             matches!(&messages[1], Message::Call { arguments, .. } if arguments == r#"{"z":1,"a":2}"#)
         );
@@ -407,7 +501,7 @@ mod tests {
         ] {
             let db = fixture();
             db.execute_batch(statement).unwrap();
-            assert!(read_history(&db, 2).is_err(), "{statement}");
+            assert!(read_history(&db, 2, false).is_err(), "{statement}");
         }
     }
 }

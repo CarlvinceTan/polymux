@@ -68,6 +68,8 @@ struct Turn {
     headers: std::collections::HashMap<String, String>,
     #[serde(default)]
     provider_diagnostics: bool,
+    #[serde(default)]
+    image_input: bool,
 }
 
 fn fixture_key() -> String {
@@ -292,7 +294,11 @@ impl Turn {
             protocol: Protocol::OpenAiChat,
             capabilities: Capabilities {
                 responses_features: Default::default(),
-                input_modalities: ModalitySet::none(),
+                input_modalities: if self.image_input {
+                    ModalitySet::none().with(octet_ai::Modality::Image)
+                } else {
+                    ModalitySet::none()
+                },
                 output_modalities: ModalitySet::none(),
                 tools: !self.tools.is_empty(),
                 parallel_tool_calls: false,
@@ -345,9 +351,16 @@ fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
 
 fn import_pig(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum UserPart {
+        Text(String),
+        Image { png: String },
+    }
+
+    #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     enum Message {
-        User(Vec<String>),
+        User(Vec<UserPart>),
         Assistant {
             model: String,
             parts: Vec<String>,
@@ -393,7 +406,23 @@ fn import_pig(path: &Path) -> Result<()> {
         };
         let message = match entry {
             Message::User(parts) => octet_ai::Message::User(octet_ai::UserMessage {
-                content: parts.into_iter().map(octet_ai::UserPart::Text).collect(),
+                content: parts
+                    .into_iter()
+                    .map(|part| match part {
+                        UserPart::Text(text) => Ok(octet_ai::UserPart::Text(text)),
+                        UserPart::Image { png } => {
+                            let octet_ai::ImageSource::Inline(bytes) =
+                                serde_json::from_value(json!({"Inline": png}))?
+                            else {
+                                anyhow::bail!("expected inline PiG PNG")
+                            };
+                            Ok(octet_ai::UserPart::Media(octet_ai::Media::image_bytes(
+                                bytes,
+                                "image/png".parse()?,
+                            )))
+                        }
+                    })
+                    .collect::<Result<_>>()?,
             }),
             Message::Assistant { model, parts } => assistant(
                 model,
@@ -680,6 +709,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
+                "historical_images": true,
                 "provider_headers": true, "provider_http_400": true,
                 "session_commit": true, "stop_on_host_eof": true
             }}

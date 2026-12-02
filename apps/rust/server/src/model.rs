@@ -23,6 +23,7 @@ pub(crate) struct Model {
     pub session_header: String,
     pub context_window: u64,
     pub provider_diagnostics: bool,
+    pub image_input: bool,
 }
 
 impl Model {
@@ -71,9 +72,11 @@ impl Model {
         }
         if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
             config.provider_diagnostics &= url == config.url;
+            config.image_input &= url == config.url;
             config.url = url;
         }
         if let Some(model) = nonempty_env("POLYMUX_MODEL") {
+            config.image_input &= model == config.model;
             config.model = model;
         }
         if config.model.is_empty() {

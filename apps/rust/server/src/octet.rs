@@ -37,6 +37,7 @@ pub(crate) struct Runtime {
     session_header: String,
     context_window: u64,
     provider_diagnostics: bool,
+    image_input: bool,
     request: RequestProfile,
     approval: Option<GateClient>,
     sessions: PathBuf,
@@ -169,6 +170,7 @@ impl Runtime {
             session_header: String::new(),
             context_window: 131072,
             provider_diagnostics: false,
+            image_input: false,
             request,
             approval,
             sessions: fs::canonicalize(db)?
@@ -195,6 +197,7 @@ impl Runtime {
         runtime.headers = config.headers;
         runtime.session_header = config.session_header;
         runtime.provider_diagnostics = config.provider_diagnostics;
+        runtime.image_input = config.image_input;
         if config.context_window > 0 {
             runtime.context_window = config.context_window;
         }
@@ -221,8 +224,15 @@ impl Runtime {
                     if !store.check_maintenance_seal()? {
                         return Err("cannot import a PiG transcript with unfinished work".into());
                     }
-                    self.migration =
-                        Some(crate::pig::Staged::open(&self.worker, &self.sessions, saved).await?);
+                    self.migration = Some(
+                        crate::pig::Staged::open(
+                            &self.worker,
+                            &self.sessions,
+                            saved,
+                            self.image_input,
+                        )
+                        .await?,
+                    );
                     return Ok(());
                 }
                 self.saved_path(&saved)?;
@@ -563,6 +573,12 @@ impl Runtime {
         let request_diagnostics = self.provider_diagnostics && hello.data["features"]["provider_http_400"] == true;
         if request_diagnostics {
             request["provider_diagnostics"] = json!(true);
+        }
+        if self.image_input {
+            if hello.data["features"]["historical_images"] != true {
+                return Err("Octet worker does not support historical image input".into());
+            }
+            request["image_input"] = json!(true);
         }
         {
             let store = state.lock().unwrap();
