@@ -16,26 +16,29 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const MAX_HISTORY: usize = 256 << 10;
 const MAX_PNG: usize = 128 << 10;
+const MAX_CALLS: usize = 16;
 const UNSUPPORTED: &str = "unsupported PiG transcript; only completed, linear direct history with text, paired text tool results, or one bounded PNG can be imported";
 
 #[derive(Serialize)]
 enum Message {
     User(Vec<UserPart>),
-    Assistant {
-        model: String,
-        parts: Vec<String>,
-    },
-    Call {
-        model: String,
-        id: String,
-        name: String,
-        arguments: String,
-    },
-    Result {
-        id: String,
-        name: String,
-        text: String,
-    },
+    Assistant { model: String, parts: Vec<String> },
+    Calls { model: String, calls: Vec<ToolCall> },
+    Results(Vec<ToolResult>),
+}
+
+#[derive(Serialize)]
+struct ToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Serialize)]
+struct ToolResult {
+    id: String,
+    name: String,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -48,7 +51,13 @@ enum UserPart {
 enum Next {
     User,
     Assistant { after_tool: bool },
-    Result { id: String, name: String },
+    Results(Vec<PendingResult>),
+}
+
+struct PendingResult {
+    id: String,
+    name: String,
+    text: Option<String>,
 }
 
 pub(crate) struct Staged {
@@ -184,7 +193,7 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
     let mut bytes = 0;
     let mut count = 0;
     let mut next = Next::User;
-    let mut calls = std::collections::HashSet::new();
+    let mut call_ids = std::collections::HashSet::new();
     let mut seen_image = false;
     while let Some(row) = rows.next()? {
         count += 1;
@@ -212,78 +221,85 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
             .ok_or(UNSUPPORTED)?;
         let (imported, following) = match (next, entry["kind"].as_str(), message["role"].as_str()) {
             (Next::User, Some("pi.user"), Some("user")) => (
-                Message::User(
+                Some(Message::User(
                     parts
                         .iter()
                         .map(|part| user_part(part, image_input, &mut seen_image))
                         .collect::<Result<_>>()?,
-                ),
+                )),
                 Next::Assistant { after_tool: false },
             ),
             (Next::Assistant { after_tool }, Some("pi.assistant"), Some("assistant"))
                 if message["api"] == "openai-completions" =>
             {
                 let model = nonempty(&message["model"])?;
-                match (message["stopReason"].as_str(), parts.as_slice()) {
-                    (Some("stop"), _) => (
-                        Message::Assistant {
+                match message["stopReason"].as_str() {
+                    Some("stop") => (
+                        Some(Message::Assistant {
                             model,
                             parts: parts
                                 .iter()
                                 .map(replay_text)
                                 .collect::<std::result::Result<_, _>>()?,
-                        },
+                        }),
                         Next::User,
                     ),
-                    (Some("toolUse"), [call]) if !after_tool && call["type"] == "toolCall" => {
-                        let id = nonempty(&call["id"])?;
-                        let name = nonempty(&call["name"])?;
-                        let arguments = &call["arguments"];
-                        if id.len() > 64
-                            || !id
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-                            || !calls.insert(id.clone())
-                            || !arguments.is_object()
-                            || !call["thoughtSignature"].is_null()
-                            || !call["namespace"].is_null()
-                            || !call["argumentsError"].is_null()
-                        {
-                            return Err(UNSUPPORTED.into());
-                        }
+                    Some("toolUse") if !after_tool => {
+                        let calls = tool_calls(&raw, parts, &mut call_ids)?;
+                        let pending = calls
+                            .iter()
+                            .map(|call| PendingResult {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                text: None,
+                            })
+                            .collect();
                         (
-                            Message::Call {
-                                model,
-                                id: id.clone(),
-                                name: name.clone(),
-                                arguments: raw_arguments(&raw)?,
-                            },
-                            Next::Result { id, name },
+                            Some(Message::Calls { model, calls }),
+                            Next::Results(pending),
                         )
                     }
                     _ => return Err(UNSUPPORTED.into()),
                 }
             }
-            (Next::Result { id, name }, Some("pi.tool-result"), Some("toolResult"))
-                if message["toolCallId"] == id
-                    && message["toolName"] == name
-                    && message["isError"] == false =>
+            (Next::Results(mut pending), Some("pi.tool-result"), Some("toolResult"))
+                if message["isError"] == false =>
             {
                 let [part] = parts.as_slice() else {
                     return Err(UNSUPPORTED.into());
                 };
-                (
-                    Message::Result {
-                        id,
-                        name,
-                        text: replay_text(part)?,
-                    },
-                    Next::Assistant { after_tool: true },
-                )
+                let slot = pending
+                    .iter_mut()
+                    .find(|slot| {
+                        message["toolCallId"] == slot.id
+                            && message["toolName"] == slot.name
+                            && slot.text.is_none()
+                    })
+                    .ok_or(UNSUPPORTED)?;
+                slot.text = Some(replay_text(part)?);
+                // PiG's OrderToolResults replays in call order, not completion order.
+                if pending.iter().all(|slot| slot.text.is_some()) {
+                    let results = pending
+                        .into_iter()
+                        .map(|slot| {
+                            Ok(ToolResult {
+                                id: slot.id,
+                                name: slot.name,
+                                text: slot.text.ok_or(UNSUPPORTED)?,
+                            })
+                        })
+                        .collect::<Result<_>>()?;
+                    (
+                        Some(Message::Results(results)),
+                        Next::Assistant { after_tool: true },
+                    )
+                } else {
+                    (None, Next::Results(pending))
+                }
             }
             _ => return Err(UNSUPPORTED.into()),
         };
-        messages.push(imported);
+        messages.extend(imported);
         next = following;
     }
     if messages.is_empty() || !matches!(next, Next::User) {
@@ -317,7 +333,11 @@ fn user_part(part: &Value, image_input: bool, seen_image: &mut bool) -> Result<U
     Ok(UserPart::Image { png })
 }
 
-fn raw_arguments(record: &str) -> Result<String> {
+fn tool_calls(
+    record: &str,
+    parts: &[Value],
+    ids: &mut std::collections::HashSet<String>,
+) -> Result<Vec<ToolCall>> {
     #[derive(Deserialize)]
     struct Entry<'a> {
         #[serde(borrow)]
@@ -326,16 +346,48 @@ fn raw_arguments(record: &str) -> Result<String> {
     #[derive(Deserialize)]
     struct Model<'a> {
         #[serde(borrow)]
-        content: [Call<'a>; 1],
+        content: Vec<Call<'a>>,
     }
     #[derive(Deserialize)]
     struct Call<'a> {
         #[serde(borrow)]
         arguments: &'a RawValue,
     }
-    // PiG replays an arguments string; don't reorder its JSON members.
+    if parts.is_empty() || parts.len() > MAX_CALLS {
+        return Err(UNSUPPORTED.into());
+    }
+    // PiG replays the raw arguments string, including JSON member order.
     let entry: Entry<'_> = serde_json::from_str(record)?;
-    Ok(entry.model[0].content[0].arguments.get().to_owned())
+    let raw = &entry.model[0].content;
+    if raw.len() != parts.len() {
+        return Err(UNSUPPORTED.into());
+    }
+    parts
+        .iter()
+        .zip(raw)
+        .map(|(part, raw)| {
+            let id = nonempty(&part["id"])?;
+            let name = nonempty(&part["name"])?;
+            if part["type"] != "toolCall"
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                || !ids.insert(id.clone())
+                || !part["arguments"].is_object()
+                || !part["thoughtSignature"].is_null()
+                || !part["namespace"].is_null()
+                || !part["argumentsError"].is_null()
+            {
+                return Err(UNSUPPORTED.into());
+            }
+            Ok(ToolCall {
+                id,
+                name,
+                arguments: raw.arguments.get().to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn nonempty(value: &Value) -> std::result::Result<String, &'static str> {
@@ -472,23 +524,47 @@ mod tests {
                 INSERT INTO conversations VALUES (2,NULL,NULL,'{"id":2}');
                 INSERT INTO entries VALUES
                 (8,2,NULL,'{"kind":"pi.user","model":[{"role":"user","content":[{"type":"text","text":"old question"}]}]}'),
-                (9,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"toolUse","content":[{"type":"toolCall","id":"call-A","name":"lookup","arguments":{"z":1,"a":2}}]}]}'),
-                (10,2,NULL,'{"kind":"pi.tool-result","model":[{"role":"toolResult","toolCallId":"call-A","toolName":"lookup","isError":false,"content":[{"type":"text","text":"result"}]}]}'),
+                (9,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"toolUse","content":[{"type":"toolCall","id":"call-A","name":"lookup","arguments":{"z":1,"a":2}},{"type":"toolCall","id":"call-B","name":"lookup","arguments":{"z":3,"a":4}}]}]}'),
+                (10,2,NULL,'{"kind":"pi.tool-result","model":[{"role":"toolResult","toolCallId":"call-B","toolName":"lookup","isError":false,"content":[{"type":"text","text":"second result"}]}]}'),
+                (11,2,NULL,'{"kind":"pi.tool-result","model":[{"role":"toolResult","toolCallId":"call-A","toolName":"lookup","isError":false,"content":[{"type":"text","text":"first result"}]}]}'),
                 (12,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"stop","content":[{"type":"text","text":"old answer"}]}]}');
                 "#,
             ).unwrap();
             db
         };
         let messages = read_history(&fixture(), 2, false).unwrap();
-        assert!(
-            matches!(&messages[1], Message::Call { arguments, .. } if arguments == r#"{"z":1,"a":2}"#)
+        let [
+            _,
+            Message::Calls { calls, .. },
+            Message::Results(results),
+            Message::Assistant { .. },
+        ] = messages.as_slice()
+        else {
+            panic!("expected one batch and its two results before the answer");
+        };
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| (call.id.as_str(), call.arguments.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("call-A", r#"{"z":1,"a":2}"#),
+                ("call-B", r#"{"z":3,"a":4}"#)
+            ]
         );
-        assert!(
-            matches!(&messages[2], Message::Result { id, text, .. } if id == "call-A" && text == "result")
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| (result.id.as_str(), result.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("call-A", "first result"), ("call-B", "second result")]
         );
         for statement in [
             "DELETE FROM entries WHERE id=10",
+            "DELETE FROM entries WHERE id=11",
             "DELETE FROM entries WHERE id=12",
+            "UPDATE entries SET record=replace(record,'call-B','call-A') WHERE id=10",
+            "UPDATE entries SET record=replace(record,'call-B','call-A') WHERE id=9",
             "UPDATE entries SET record=json_set(record,'$.model[0].toolCallId','different') WHERE id=10",
             "UPDATE entries SET record=json_set(record,'$.model[0].toolName','different') WHERE id=10",
             "UPDATE entries SET record=json_set(record,'$.model[0].isError',json('true')) WHERE id=10",

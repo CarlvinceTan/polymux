@@ -49,6 +49,7 @@ type Response struct {
 	// ArgChunks must concatenate to JSON(ToolArgs) when set.
 	ArgChunks     []string
 	AssistantText string
+	ToolBatch     []ScriptedTool
 
 	Status  int
 	Message string
@@ -61,6 +62,10 @@ type Response struct {
 	OnFlushed func() // after the last scripted hold chunk
 	// Release is closed by the test to end a hold; request cancel also ends it.
 	Release <-chan struct{}
+}
+
+type ScriptedTool struct {
+	ID, Name, Arguments string
 }
 
 // Step is one expected provider request and its scripted reply.
@@ -321,19 +326,28 @@ func (e *Emulator) writeReply(w http.ResponseWriter, r *http.Request, stepIndex 
 		if reply.AssistantText != "" {
 			emit(map[string]any{"content": reply.AssistantText}, nil)
 		}
-		emit(map[string]any{"tool_calls": []any{map[string]any{
-			"index": 0, "id": reply.ToolID, "type": "function",
-			"function": map[string]any{"name": reply.ToolName, "arguments": ""},
-		}}}, nil)
-		chunks := reply.ArgChunks
-		if len(chunks) == 0 {
-			encoded, _ := json.Marshal(reply.ToolArgs)
-			chunks = []string{string(encoded)}
-		}
-		for _, fragment := range chunks {
+		call := func(i int, id, name string, chunks []string) {
 			emit(map[string]any{"tool_calls": []any{map[string]any{
-				"index": 0, "function": map[string]any{"arguments": fragment},
+				"index": i, "id": id, "type": "function",
+				"function": map[string]any{"name": name, "arguments": ""},
 			}}}, nil)
+			for _, fragment := range chunks {
+				emit(map[string]any{"tool_calls": []any{map[string]any{
+					"index": i, "function": map[string]any{"arguments": fragment},
+				}}}, nil)
+			}
+		}
+		if len(reply.ToolBatch) == 0 {
+			chunks := reply.ArgChunks
+			if len(chunks) == 0 {
+				encoded, _ := json.Marshal(reply.ToolArgs)
+				chunks = []string{string(encoded)}
+			}
+			call(0, reply.ToolID, reply.ToolName, chunks)
+		} else {
+			for i, tool := range reply.ToolBatch {
+				call(i, tool.ID, tool.Name, []string{tool.Arguments})
+			}
 		}
 		emit(map[string]any{}, "tool_calls")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")

@@ -58,6 +58,11 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
+	t.Run("RustContinuePiGMultiCall", func(t *testing.T) {
+		oracle := &releaseHistory{tool: &toolHistory{batch: true}}
+		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+	})
 	t.Run("RustContinuePiGImage", func(t *testing.T) {
 		oracle := &releaseHistory{image: newImageHistory(t)}
 		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
@@ -71,6 +76,7 @@ type releaseHistory struct {
 }
 
 type toolHistory struct {
+	batch     bool
 	goContext []toolHistoryMessage
 }
 
@@ -90,6 +96,16 @@ const (
 	historyCall = "pig-history-call"
 	historyArgs = `{"shared":false,"query":"disposable history"}`
 )
+
+func (h *toolHistory) fixture() ([]ScriptedTool, map[string]string) {
+	if !h.batch {
+		return []ScriptedTool{{historyCall, "recall_memory", historyArgs}}, map[string]string{historyCall: "[]"}
+	}
+	return []ScriptedTool{
+		{"pig-batch-z", "read", `{"path":"first.txt","offset":1}`},
+		{"pig-batch-a", "read", `{"path":"second.txt","limit":1}`},
+	}, map[string]string{"pig-batch-z": "first result", "pig-batch-a": "second result"}
+}
 
 func toolContext(req *ChatRequest, fixtureTexts ...string) ([]toolHistoryMessage, error) {
 	var history []toolHistoryMessage
@@ -135,10 +151,22 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		tool, image = history.tool, history.image
 	}
 	if tool != nil {
+		calls, results := tool.fixture()
 		agents := []agentruntime.Definition{{
 			Agent: contract.Agent{ID: agentID, Name: "Serve probe", Model: evalModel},
-			Tools: []string{"recall_memory"},
+			Tools: []string{calls[0].Name},
 		}}
+		if tool.batch {
+			dir := filepath.Join(data, "agents", agentID)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for i, file := range []string{"first.txt", "second.txt"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(results[calls[i].ID]), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		body, err := json.Marshal(agents)
 		if err != nil {
 			t.Fatal(err)
@@ -162,14 +190,20 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	marker := filepath.Join(data, "maintenance")
 	steps := []Step{Fixed(nil, TextReply(beforeReply))}
 	beforeCalls := 1
+	var calls []ScriptedTool
+	var results map[string]string
 	if tool != nil {
+		calls, results = tool.fixture()
 		beforeCalls++
 		steps = []Step{
-			Fixed(nil, Response{Kind: "tool", ToolID: historyCall, ToolName: "recall_memory", ToolArgs: json.RawMessage(historyArgs)}),
+			Fixed(nil, Response{Kind: "tool", ToolBatch: calls}),
 			Fixed(func(req *ChatRequest) error {
-				if !hasToolResult(req, historyCall, "") {
-					history, _ := toolContext(req)
-					return fmt.Errorf("incumbent did not return the tool result: %+v", history)
+				for _, call := range calls {
+					result, ok := toolMessage(req, call.ID)
+					if !ok || contentText(result.Content) != results[call.ID] {
+						history, _ := toolContext(req)
+						return fmt.Errorf("incumbent did not return the expected %s result: %+v", call.ID, history)
+					}
 				}
 				return nil
 			}, TextReply(beforeReply)),
@@ -294,8 +328,8 @@ trap cancel_drain EXIT
 	if (tool == nil && first.text != beforeReply) || provider.Count() != beforeCalls {
 		t.Fatalf("incumbent turn failed: %+v, calls=%d: %v", first, provider.Count(), provider.Done())
 	}
-	if tool != nil && toolStarts() != 1 {
-		t.Fatal("incumbent did not dispatch exactly one tool")
+	if tool != nil && toolStarts() != len(calls) {
+		t.Fatalf("incumbent did not dispatch exactly %d tools", len(calls))
 	}
 	if image != nil {
 		image.check(t, provider.Requests()[0], beforeText, "", "", "PiG")
@@ -404,7 +438,7 @@ resume_drain
 		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d", got, provider.Count())
 	}
 	if tool != nil {
-		if toolStarts() != 1 {
+		if toolStarts() != len(calls) {
 			t.Fatal("cutover or follow-up redispatched a historical tool")
 		}
 		history, err := toolContext(provider.Requests()[beforeCalls], beforeText, afterText, beforeReply)
@@ -412,22 +446,27 @@ resume_drain
 			t.Fatal(err)
 		}
 		if candidate.runtime == "PiG" {
-			if len(history) != 5 || history[0].Role != "user" || history[0].Text != beforeText ||
-				history[1].Role != "assistant" || len(history[1].Calls) != 1 ||
-				history[1].Calls[0].ID != historyCall || history[1].Calls[0].Type != "function" ||
-				history[1].Calls[0].Function.Name != "recall_memory" ||
-				history[1].Calls[0].Function.Arguments != historyArgs ||
-				history[2].Role != "tool" || history[2].ResultID != historyCall || history[2].Text != "[]" ||
-				history[3].Role != "assistant" || history[3].Text != beforeReply ||
-				history[4].Role != "user" || history[4].Text != afterText {
+			n := len(calls)
+			if len(history) != n+4 || history[0].Role != "user" || history[0].Text != beforeText ||
+				history[1].Role != "assistant" || len(history[1].Calls) != n ||
+				history[n+2].Role != "assistant" || history[n+2].Text != beforeReply ||
+				history[n+3].Role != "user" || history[n+3].Text != afterText {
 				t.Fatalf("unexpected PiG follow-up context: %+v", history)
+			}
+			for i, want := range calls {
+				call, result := history[1].Calls[i], history[2+i]
+				if call.ID != want.ID || call.Type != "function" || call.Function.Name != want.Name ||
+					call.Function.Arguments != want.Arguments ||
+					result.Role != "tool" || result.ResultID != want.ID || result.Text != results[want.ID] {
+					t.Fatalf("unexpected PiG tool batch: %+v", history)
+				}
 			}
 			tool.goContext = history
 			t.Logf("Go provider oracle: %+v", history)
 		} else if !reflect.DeepEqual(history, tool.goContext) {
 			t.Fatalf("Rust follow-up context = %+v; Go = %+v", history, tool.goContext)
 		} else {
-			t.Log("Rust provider follow-up matched Go's ordered tool call, raw arguments, result ID and text; tool.start count stayed at one")
+			t.Logf("Rust follow-up matched Go's ordered calls, raw arguments and result IDs/text; tool.start count stayed at %d", len(calls))
 		}
 	}
 	if image != nil {

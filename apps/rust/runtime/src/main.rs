@@ -359,23 +359,27 @@ fn import_pig(path: &Path) -> Result<()> {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
+    struct ToolCall {
+        id: String,
+        name: String,
+        arguments: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ToolResult {
+        id: String,
+        name: String,
+        text: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     enum Message {
         User(Vec<UserPart>),
-        Assistant {
-            model: String,
-            parts: Vec<String>,
-        },
-        Call {
-            model: String,
-            id: String,
-            name: String,
-            arguments: String,
-        },
-        Result {
-            id: String,
-            name: String,
-            text: String,
-        },
+        Assistant { model: String, parts: Vec<String> },
+        Calls { model: String, calls: Vec<ToolCall> },
+        Results(Vec<ToolResult>),
     }
     ensure!(
         path.parent() == Some(Path::new(""))
@@ -431,29 +435,35 @@ fn import_pig(path: &Path) -> Result<()> {
                     .map(octet_ai::AssistantPart::Text)
                     .collect(),
             ),
-            Message::Call {
+            Message::Calls { model, calls } => assistant(
                 model,
-                id,
-                name,
-                arguments,
-            } => assistant(
-                model,
-                vec![octet_ai::AssistantPart::ToolCall(octet_ai::ToolCall {
-                    id: octet_ai::ToolCallId(id),
-                    name,
-                    arguments_json: arguments,
-                    async_execution: false,
-                    argument_error: None,
-                })],
+                calls
+                    .into_iter()
+                    .map(|call| {
+                        octet_ai::AssistantPart::ToolCall(octet_ai::ToolCall {
+                            id: octet_ai::ToolCallId(call.id),
+                            name: call.name,
+                            arguments_json: call.arguments,
+                            async_execution: false,
+                            argument_error: None,
+                        })
+                    })
+                    .collect(),
             ),
-            Message::Result { id, name, text } => octet_ai::Message::User(octet_ai::UserMessage {
-                content: vec![octet_ai::UserPart::ToolResult(octet_ai::ToolResult {
-                    tool_call_id: octet_ai::ToolCallId(id),
-                    content: vec![octet_ai::ToolResultPart::Text(text)],
-                    is_error: false,
-                    added_tool_names: None,
-                    tool_name: Some(name),
-                })],
+            // The journal coalesces adjacent tool results into one native user turn.
+            Message::Results(results) => octet_ai::Message::User(octet_ai::UserMessage {
+                content: results
+                    .into_iter()
+                    .map(|result| {
+                        octet_ai::UserPart::ToolResult(octet_ai::ToolResult {
+                            tool_call_id: octet_ai::ToolCallId(result.id),
+                            content: vec![octet_ai::ToolResultPart::Text(result.text)],
+                            is_error: false,
+                            added_tool_names: None,
+                            tool_name: Some(result.name),
+                        })
+                    })
+                    .collect(),
             }),
         };
         messages.push(message);
