@@ -118,7 +118,7 @@ func TestRustStartupHTTPParity(t *testing.T) {
 
 // traceHTTPRestart returns normalized frames and HTTP response bodies for a
 // single real client that connects, waits for a live frame, and reconnects.
-func traceHTTPRestart(t *testing.T, base string, emit func(string) int64) [5][]string {
+func traceHTTPRestart(t *testing.T, base string, emit func(string) int64) [6][]string {
 	t.Helper()
 	open := func(path, last string) (*http.Response, context.CancelFunc) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
@@ -147,7 +147,7 @@ func traceHTTPRestart(t *testing.T, base string, emit func(string) int64) [5][]s
 		}
 		return bufio.NewReader(response.Body), func() { cancel(); response.Body.Close() }
 	}
-	var trace [5][]string
+	var trace [6][]string
 	reader, close := stream("/threads/a/stream", "")
 	defer close()
 	for i := int64(1); i <= 502; i++ {
@@ -199,6 +199,27 @@ func traceHTTPRestart(t *testing.T, base string, emit func(string) int64) [5][]s
 			t.Fatalf("%s = %d %q %v", bad.path, response.StatusCode, body, err)
 		}
 		trace[4] = append(trace[4], string(body))
+	}
+	for _, page := range []struct {
+		limit string
+		size  int
+	}{
+		{"9223372036854775808", 504},
+		{"184467440737095516160x", 504},
+		{"9223372036854775808x", 100},
+		{"-9223372036854775809", 100},
+	} {
+		response, cancel := open("/threads/a/events?limit="+page.limit, "")
+		var events []json.RawMessage
+		err := json.NewDecoder(response.Body).Decode(&events)
+		response.Body.Close()
+		cancel()
+		if err != nil || response.StatusCode != http.StatusOK || len(events) != page.size {
+			t.Fatalf("limit %s: want %d events, got %d, status %d: %v", page.limit, page.size, len(events), response.StatusCode, err)
+		}
+		for _, event := range events {
+			trace[5] = append(trace[5], normalizeHTTPEvent(t, event))
+		}
 	}
 	return trace
 }

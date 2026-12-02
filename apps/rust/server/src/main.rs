@@ -179,10 +179,7 @@ fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     if *action == "events" {
         let limit = form_urlencoded::parse(query)
             .find(|(key, _)| key == "limit")
-            .and_then(|(_, val)| val.parse::<i64>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(100)
-            .min(1000);
+            .map_or(100, |(_, val)| page_limit(&val));
         return match state.lock().unwrap().event_records(&id, after, limit) {
             Ok(records) => response(
                 StatusCode::OK,
@@ -250,6 +247,25 @@ fn cursor(value: Option<&str>) -> Option<i64> {
     } else {
         value.parse().ok().filter(|n| *n >= 0)
     }
+}
+
+fn page_limit(value: &str) -> i64 {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    let mut n = 0u64;
+    for byte in digits.bytes() {
+        if !byte.is_ascii_digit() {
+            return 100;
+        }
+        // Atoi saturates on positive range errors, and Go's handler caps that result.
+        let Some(next) = n
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(u64::from(byte - b'0')))
+        else {
+            return 1000;
+        };
+        n = next;
+    }
+    if n == 0 { 100 } else { n.min(1000) as i64 }
 }
 
 fn fail(status: StatusCode, code: &str, message: &str) -> Response<Body> {
