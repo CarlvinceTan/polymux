@@ -59,6 +59,16 @@ failure and query escaping. The embedding client,
 llama.cpp startup, media extraction and video sampling in `packages/search`
 are not ported, and nothing consumes this crate yet.
 
+### Chat style
+
+[`apps/rust/chatstyle`](../apps/rust/chatstyle/) ports `Tidy` and `Tell`: the
+autocorrect quote fixes, the four assistant "tells" and their fixes, and the
+rule that code fences and inline code are never rewritten. Three tests mirror
+the Go cases, and `tests/parity.rs` checks 79 strings — the Go table plus nested
+fences, stray backticks, case variants and lone punctuation — against the Go
+package's recorded output in `tests/go-golden.json`, which matches on every one.
+Nothing consumes the crate yet.
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its
