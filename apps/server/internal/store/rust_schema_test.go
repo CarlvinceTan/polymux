@@ -21,6 +21,9 @@ func TestRustStoreOpenParity(t *testing.T) {
 		t.Skip("set POLYMUX_RUST_DB_UPGRADE to the Rust upgrade_fixture executable")
 	}
 	file := func(t *testing.T) string {
+		if runtime.GOOS == "windows" {
+			return filepath.Join(t.TempDir(), "missing #", "nested", "polymux.db")
+		}
 		return filepath.Join(t.TempDir(), "missing #?", "nested", "polymux?.db")
 	}
 	goFile, rustFile := file(t), file(t)

@@ -4,6 +4,7 @@ mod attachments;
 mod clock;
 mod history;
 mod journal;
+mod merge;
 mod migrate;
 mod repair;
 mod transcripts;
@@ -14,6 +15,7 @@ pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, VaultCard,
 };
+pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
 pub use transcripts::Cleanup;
 

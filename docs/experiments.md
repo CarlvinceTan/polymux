@@ -177,6 +177,11 @@ deduplication and push filtering. It verifies full rollback on missing
 threads, conflicting messages, and a failure after the notice is inserted.
 Run-linked publication and HTTP attachment serving are separate.
 
+The SQLite merge probe checks workspace import, FTS rows, schedule parking,
+attachment path rebasing, and rollback with connection reuse. Rust preserves
+Go's rejection of a source-only project's membership when its project is not
+already in the destination. It does not merge application files or secrets.
+
 ```sh
 cargo build --manifest-path apps/rust/store/Cargo.toml --locked --examples
 POLYMUX_RUST_DB_PROBE="$PWD/apps/rust/store/target/debug/examples/read_fixture" \
@@ -189,6 +194,8 @@ POLYMUX_RUST_DB_ATTACHMENTS="$PWD/apps/rust/store/target/debug/examples/attachme
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustAttachmentParity$'
 POLYMUX_RUST_DB_PUBLICATION="$PWD/apps/rust/store/target/debug/examples/publication_fixture" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustPublicationParity$'
+POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture" \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```
 
 ### Octet runtime
