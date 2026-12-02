@@ -3,6 +3,15 @@ use rusqlite::{Connection, OpenFlags};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Parks interrupted tasks for review and records uncertain tool outcomes.
+    pub fn recover_tasks(&self) -> rusqlite::Result<()> {
+        // Go commits the task update before attempting the effects update.
+        self.0.execute_batch(
+            "UPDATE tasks SET status='needs_review',next_at=NULL WHERE status='running';
+             UPDATE effects SET status='unknown' WHERE status='started';",
+        )
+    }
+
     /// Repairs streaming replies before recovering tasks and runs.
     pub fn recover_replies(&mut self) -> Result<(), JournalError> {
         let replies: Vec<Message> = recovery_rows(

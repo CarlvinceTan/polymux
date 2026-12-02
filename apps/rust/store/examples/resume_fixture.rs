@@ -5,11 +5,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let file = args.next().ok_or("expected database")?;
     if let Some(mode) = args.next() {
-        if mode != "recover-replies" {
-            return Err("unknown resume fixture mode".into());
-        }
         let mut store = Store::open_existing(Path::new(&file))?;
-        match store.recover_replies() {
+        let result = if mode == "recover-replies" {
+            store.recover_replies()
+        } else if mode == "recover-tasks" {
+            store.recover_tasks().map_err(JournalError::from)
+        } else {
+            return Err("unknown resume fixture mode".into());
+        };
+        match result {
             Ok(()) => println!("recovered"),
             Err(JournalError::Decode(_)) => println!("decode"),
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
