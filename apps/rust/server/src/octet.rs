@@ -73,6 +73,8 @@ struct ReplyBuffer {
 
 const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
+const IMAGE_INPUT_REQUIRED: &str =
+    "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
@@ -651,6 +653,9 @@ impl Runtime {
                         .ok_or("missing completed output")?
                         .to_owned();
                 }
+                "final_result" if event.data["status"] == "error" && event.data["code"] == "image_input_required" => {
+                    return Err(IMAGE_INPUT_REQUIRED.into());
+                }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
                         return Err(ProviderRejection(detail.to_owned()).into());
@@ -986,6 +991,7 @@ fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str,
         INTERRUPTED_PROVIDER => INTERRUPTED_PROVIDER,
         SESSION_COMMIT_UNSUPPORTED => SESSION_COMMIT_UNSUPPORTED,
         HOST_EOF_UNSUPPORTED => HOST_EOF_UNSUPPORTED,
+        IMAGE_INPUT_REQUIRED => IMAGE_INPUT_REQUIRED,
         "empty Octet reply" => {
             return (
                 "empty",

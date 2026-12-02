@@ -543,10 +543,23 @@ async fn run_turn(
     if turn.provider_diagnostics {
         client = client.capture_polymux_rejection(rejection.clone());
     }
+    let session = open_session(&path, turn)?;
+    if !turn.create
+        && !turn.image_input
+        && session.context_ref()?.iter().any(|message| {
+            matches!(message, octet_ai::Message::User(user) if user.content.iter().any(|part|
+            matches!(part, octet_ai::UserPart::Media(octet_ai::Media::Image(_)))))
+        })
+    {
+        return events.emit(
+            "final_result",
+            json!({"status":"error","code":"image_input_required"}),
+        );
+    }
     let mut agent = Agent::new(AgentConfig {
         client,
         model: turn.model()?,
-        session: open_session(&path, turn)?,
+        session,
         system: turn.system_prompt.clone(),
         sandbox: SandboxConfig::new(dir),
         effect_broker: EffectBroker::new(policy),

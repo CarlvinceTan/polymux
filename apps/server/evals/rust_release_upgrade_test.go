@@ -450,6 +450,24 @@ resume_drain
 	} else {
 		t.Logf("%s CLI activated the same sealed release candidate; original history and a fresh authenticated turn verified", candidate.runtime)
 	}
+	if image != nil && expected.runtime == "Octet" {
+		previousSession := session()
+		removeServeJob(t, target)
+		hostCommand(t, "/usr/bin/plutil", "-replace", "EnvironmentVariables.POLYMUX_MODEL", "-string", "not-vision", candidatePlist)
+		if err := os.Truncate(log, 0); err != nil {
+			t.Fatal(err)
+		}
+		launchctl(t, "bootstrap", domain, candidatePlist)
+		_, endpoint = awaitServeJob(t, target, log, 0, 1)
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
+			`{"id":"image-route-changed","text":"Do not replay without the image.","attachmentIDs":[]}`, 202).Body.Close()
+		failed := awaitServeTurn(t, db, "image-route-changed", "failed", "done")
+		if !strings.Contains(failed.detail, "not configured for image input") ||
+			provider.Count() != beforeCalls+1 || session() != previousSession {
+			t.Fatalf("changed route silently replayed or changed the image history: %+v, calls=%d", failed, provider.Count())
+		}
+		t.Log("model override refused replay before any provider request and retained the Octet pointer")
+	}
 	removeServeJob(t, target)
 }
 

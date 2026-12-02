@@ -505,7 +505,9 @@ assistant reply and follow-up.
 Image import accepts one inline static PNG up to 128 KiB and 4000 pixels on
 each axis within the existing 256 KiB history budget. The Rust model profile
 must set `imageInput: true` for the configured URL and model; switching
-either via an environment override disables that flag. New image sends in
+either via an environment override disables that flag. A migrated image
+session refuses to replay on a route without it when the server and worker
+are built from the same revision. New image sends in
 Rust, other attachment formats, incomplete, branched, compacted, and
 multi-call histories are outside this slice. Historical PiG system entries
 do not override the Rust system prompt. Rolling back after activation is
