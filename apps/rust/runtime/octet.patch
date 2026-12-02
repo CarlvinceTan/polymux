@@ -127,10 +127,10 @@ index 408122e..52c0581 100644
 @@ -1410,0 +1421 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
-index cf240f9..513b46e 100644
+index cf240f9..9b86000 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
 +++ b/crates/octet-ai/src/client/diagnostics.rs
-@@ -159,0 +160,107 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
+@@ -159,0 +160,113 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
 +pub(super) fn polymux_rejection(body: &[u8], redactor: &CredentialRedactor) -> Option<String> {
 +    use serde::de::{MapAccess, Visitor};
 +    use serde::{Deserialize, Deserializer};
@@ -166,7 +166,8 @@ index cf240f9..513b46e 100644
 +    }
 +    // Match Polymux's public error filter after decoding JSON escapes.
 +    static SECRETS: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
-+        fancy_regex::Regex::new(r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?|bearer\s+|(?:api_key|apikey|key|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+|sk-[a-z0-9_-]+"#).unwrap()
++        // Go's \s is ASCII-only, even with Unicode case folding.
++        fancy_regex::Regex::new(r#"(?i)(authorization["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?(?:bearer[\t\n\f\r ]+|basic[\t\n\f\r ]+)?|bearer[\t\n\f\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?)[^\t\n\f\r "',;&}]+|sk-[a-z0-9_-]+"#).unwrap()
 +    });
 +    let Envelope { error: Fields(fields) } = serde_json::from_slice(body).ok()?;
 +    if !fields.iter().any(|(key, value)| key == "message" && value.as_ref().is_some_and(|s| !s.is_empty())) {
@@ -226,6 +227,11 @@ index cf240f9..513b46e 100644
 +    ).unwrap();
 +    assert!(!detail.contains("opaque-fixture") && !detail.contains("example-only") && !detail.contains("privatepart"));
 +    assert!(detail.contains(r#""code":"invalid_request","message":"[redacted] and [redacted]"#));
++    let nbsp = polymux_rejection(
++        br#"{"error":{"message":"token=first\u00a0nonbreaking-suffix"}}"#,
++        &redactor,
++    ).unwrap();
++    assert!(nbsp.ends_with(r#"{"message":"[redacted]"}"#));
 +    for invalid in [
 +        br#"{"error":{"message":"hidden\u202eprose"}}"#.as_slice(),
 +        br#"{"error":{"message":"bad","unexpected":{"secret":"value"}}}"#,

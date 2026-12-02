@@ -151,7 +151,7 @@ func TestRustServeProviderConfig(t *testing.T) {
 			}
 			failed := readProviderEvent(t, scan, "run.done")
 			const publicMessage = "The agent could not complete this reply."
-			detail := `the agent did not answer (model_error): 400: {"message":"Fixture provider rejected the request. [redacted] and [redacted]","type":"invalid_request_error","code":"invalid_request"}`
+			detail := `the agent did not answer (model_error): 400: {"message":"Fixture provider rejected the request. [redacted] and [redacted] and [redacted]","type":"invalid_request_error","code":"invalid_request"}`
 			if bin.runtime == "Octet-default" || bin.runtime == "Octet-overridden" {
 				detail = "Octet worker failed"
 			}
@@ -217,7 +217,7 @@ func (p *providerProbe) respond(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, `{
-  "error": {"message": "Fixture provider rejected the request. t\u006fken=diagnostic-only-sentinel and sk-from-model-json-privatepart",
+  "error": {"message": "Fixture provider rejected the request. t\u006fken=diagnostic-only-sentinel and sk-from-model-json-privatepart and token=first\u00a0nonbreaking-suffix",
             "type": "invalid_request_error", "code": "invalid_request"}
 }`)
 		return
