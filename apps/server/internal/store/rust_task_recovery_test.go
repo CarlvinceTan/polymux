@@ -45,9 +45,7 @@ INSERT INTO effects(run_id,call_id,name,digest,status) VALUES
  ('message','c','fixture','digest','returned'),
  ('routine','d','fixture','digest','unknown');
 CREATE TRIGGER abort_task_recovery BEFORE UPDATE ON tasks
- WHEN NEW.id='active-b' BEGIN SELECT RAISE(ABORT,'fixture task write'); END;
-CREATE TRIGGER abort_effect_recovery BEFORE UPDATE ON effects
- WHEN NEW.call_id='b' BEGIN SELECT RAISE(ABORT,'fixture effect write'); END;`); err != nil {
+ WHEN NEW.id='active-b' BEGIN SELECT RAISE(ABORT,'fixture task write'); END;`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,17 +55,19 @@ CREATE TRIGGER abort_effect_recovery BEFORE UPDATE ON effects
 	}
 	oracle := &Store{DB: goDB}
 	for _, step := range []struct {
-		name, drop, result, tasks, effects string
+		name, setup, result, tasks, effects string
 	}{
 		{"task-write-failure", "", "trigger", `[["running",11],["running",12]]`, `["started","started","returned","unknown"]`},
-		{"effect-write-failure", "DROP TRIGGER abort_task_recovery", "trigger", `[["needs_review",null],["needs_review",null]]`, `["started","started","returned","unknown"]`},
+		{"effect-write-failure", `DROP TRIGGER abort_task_recovery;
+CREATE TRIGGER abort_effect_recovery BEFORE UPDATE ON effects
+ WHEN NEW.call_id='b' BEGIN SELECT RAISE(ABORT,'fixture effect write'); END;`, "trigger", `[["needs_review",null],["needs_review",null]]`, `["started","started","returned","unknown"]`},
 		{"retry", "DROP TRIGGER abort_effect_recovery", "recovered", `[["needs_review",null],["needs_review",null]]`, `["unknown","unknown","returned","unknown"]`},
 		{"repeat", "", "recovered", `[["needs_review",null],["needs_review",null]]`, `["unknown","unknown","returned","unknown"]`},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			if step.drop != "" {
+			if step.setup != "" {
 				for _, db := range []*sql.DB{goDB, rustDB} {
-					if _, err := db.Exec(step.drop); err != nil {
+					if _, err := db.Exec(step.setup); err != nil {
 						t.Fatal(err)
 					}
 				}
