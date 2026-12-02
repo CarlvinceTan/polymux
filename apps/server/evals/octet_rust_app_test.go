@@ -272,6 +272,8 @@ func checkReadRequests(t *testing.T, base, token, db string) {
 		{hidden, `{"seq":9223372036854775808}`, "invalid_request", "Invalid JSON request.", 400, 0},
 		{hidden, `{"seq":4,"extra":1}`, "invalid_request", "Invalid JSON request.", 400, 0},
 		{hidden, `{"seq":4} {}`, "invalid_request", "Expected one JSON object.", 400, 0},
+		{hidden, `{"seq":4}` + strings.Repeat(" ", 1<<20), "invalid_request", "Expected one JSON object.", 400, 0},
+		{hidden, strings.Repeat(" ", 1<<20) + `{"seq":4}`, "invalid_request", "Invalid JSON request.", 400, 0},
 		{"missing", `!`, "not_found", "Conversation not found.", 404, 0},
 		{hidden, `null`, "", "", 200, 0},
 		{hidden, `{"SEQ":-0,"ſEQ":3,"seq":null}`, "", "", 200, 3},
@@ -292,18 +294,18 @@ func checkReadRequests(t *testing.T, base, token, db string) {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		if err != nil || resp.StatusCode != row.status {
-			t.Fatalf("read %q returned HTTP %d %s (%v), want %d", row.request, resp.StatusCode, body, err, row.status)
+			t.Fatalf("read %.80q returned HTTP %d %s (%v), want %d", row.request, resp.StatusCode, body, err, row.status)
 		}
 		if row.code != "" {
 			var got contract.Error
 			if err := json.Unmarshal(body, &got); err != nil || got.Code != row.code || got.Message != row.message {
-				t.Fatalf("read %q error response: %s (%v)", row.request, body, err)
+				t.Fatalf("read %.80q error response: %s (%v)", row.request, body, err)
 			}
 		} else {
 			var got contract.Thread
 			if err := json.Unmarshal(body, &got); err != nil || got.ID != hidden || got.LastReadSeq != row.read ||
 				got.LastSeq != 5 || got.Task == nil || got.Task.Status != "done" || got.Runs == nil {
-				t.Fatalf("read %q thread response: %s (%v)", row.request, body, err)
+				t.Fatalf("read %.80q thread response: %s (%v)", row.request, body, err)
 			}
 		}
 		assertServerRead(t, db, hidden, row.read)

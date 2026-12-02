@@ -1,5 +1,5 @@
 use crate::{Body, State, fail, full, response};
-use http_body_util::{BodyExt, Limited};
+use http_body_util::BodyExt;
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -27,15 +27,28 @@ pub(crate) async fn acknowledge(state: State, id: &str, req: Request<Incoming>) 
         }
         Err(_) => return server_error(),
     }
-    let Ok(body) = Limited::new(req.into_body(), 1 << 20).collect().await else {
-        return invalid("Invalid JSON request.");
-    };
-    let body = body.to_bytes();
+    let mut incoming = req.into_body();
+    let mut body = Vec::new();
+    let mut truncated = false;
+    const LIMIT: usize = 1 << 20;
+    while let Some(frame) = incoming.frame().await {
+        let Ok(frame) = frame else {
+            return invalid("Invalid JSON request.");
+        };
+        if let Ok(data) = frame.into_data() {
+            let count = data.len().min(LIMIT - body.len());
+            body.extend_from_slice(&data[..count]);
+            if count < data.len() {
+                truncated = true;
+                break;
+            }
+        }
+    }
     let mut decoder = serde_json::Deserializer::from_slice(&body);
     let Ok(read) = Option::<Read>::deserialize(&mut decoder) else {
         return invalid("Invalid JSON request.");
     };
-    if decoder.end().is_err() {
+    if truncated || decoder.end().is_err() {
         return invalid("Expected one JSON object.");
     }
     let seq = read.map_or(0, |read| read.0);
