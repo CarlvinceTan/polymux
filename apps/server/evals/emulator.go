@@ -45,7 +45,7 @@ type Response struct {
 
 	ToolID   string
 	ToolName string
-	ToolArgs map[string]any
+	ToolArgs any // Object, or json.RawMessage to prescribe member order.
 	// ArgChunks must concatenate to JSON(ToolArgs) when set.
 	ArgChunks     []string
 	AssistantText string

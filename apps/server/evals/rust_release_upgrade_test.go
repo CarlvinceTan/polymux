@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,16 +50,88 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		{name: "RustRollbackPiG", file: rustNext, runtime: "Octet", rollback: true, migrate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback, tc.migrate)
+			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback, tc.migrate, nil)
 		})
+	}
+	t.Run("RustContinuePiGTool", func(t *testing.T) {
+		oracle := &toolHistory{}
+		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+	})
+}
+
+type toolHistory struct {
+	goContext []toolHistoryMessage
+}
+
+type toolHistoryMessage struct {
+	Role, Text, ResultID string
+	Calls                []toolHistoryCall
+}
+
+type toolHistoryCall struct {
+	ID, Type string
+	Function struct {
+		Name, Arguments string
 	}
 }
 
-func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback, migrate bool) {
+const (
+	historyCall = "pig-history-call"
+	historyArgs = `{"shared":false,"query":"disposable history"}`
+)
+
+func toolContext(req *ChatRequest, fixtureTexts ...string) ([]toolHistoryMessage, error) {
+	var history []toolHistoryMessage
+	for _, msg := range req.Messages {
+		if msg.Role == "system" || msg.Role == "developer" {
+			continue
+		}
+		entry := toolHistoryMessage{Role: msg.Role, Text: contentText(msg.Content), ResultID: msg.ToolCallID}
+		if msg.Role == "user" {
+			// Go and Rust prepend different host context (clock, peers, policy).
+			for _, text := range fixtureTexts {
+				prefix, ok := strings.CutSuffix(entry.Text, text)
+				if !ok {
+					continue
+				}
+				for _, prior := range fixtureTexts {
+					if strings.Contains(prefix, prior) {
+						return nil, fmt.Errorf("provider user prefix duplicated fixture history: %q", prior)
+					}
+				}
+				entry.Text = text
+				break
+			}
+		}
+		if len(msg.ToolCalls) != 0 {
+			if err := json.Unmarshal(msg.ToolCalls, &entry.Calls); err != nil {
+				return nil, err
+			}
+		}
+		history = append(history, entry)
+	}
+	return history, nil
+}
+
+func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback, migrate bool, tool *toolHistory) {
 	t.Helper()
 	home := absoluteOctetPath(t, t.TempDir())
 	data := filepath.Join(home, "data")
 	seedServeAgent(t, data)
+	if tool != nil {
+		agents := []agentruntime.Definition{{
+			Agent: contract.Agent{ID: agentID, Name: "Serve probe", Model: evalModel},
+			Tools: []string{"recall_memory"},
+		}}
+		body, err := json.Marshal(agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(data, "agents.json"), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	historyAgent := agentID
 	if candidate.runtime == "Octet" && !migrate {
 		// On the non-migration cases, leave the Octet worker's chat fresh.
@@ -72,9 +145,27 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	const beforeText = "Check persisted history across the update."
 	const afterText = "Check the verified executable."
 	marker := filepath.Join(data, "maintenance")
-	provider := StartEmulator([]Step{Fixed(nil, TextReply(beforeReply)), Fixed(func(req *ChatRequest) error {
+	steps := []Step{Fixed(nil, TextReply(beforeReply))}
+	beforeCalls := 1
+	if tool != nil {
+		beforeCalls++
+		steps = []Step{
+			Fixed(nil, Response{Kind: "tool", ToolID: historyCall, ToolName: "recall_memory", ToolArgs: json.RawMessage(historyArgs)}),
+			Fixed(func(req *ChatRequest) error {
+				if !hasToolResult(req, historyCall, "") {
+					history, _ := toolContext(req)
+					return fmt.Errorf("incumbent did not return the tool result: %+v", history)
+				}
+				return nil
+			}, TextReply(beforeReply)),
+		}
+	}
+	steps = append(steps, Fixed(func(req *ChatRequest) error {
 		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 			return fmt.Errorf("provider contacted before admission reopened: %v", err)
+		}
+		if tool != nil {
+			return nil // Compare the captured request on the test goroutine.
 		}
 		if migrate {
 			var history []string
@@ -92,7 +183,8 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 			}
 		}
 		return nil
-	}, TextReply(afterReply))})
+	}, TextReply(afterReply)))
+	provider := StartEmulator(steps)
 	t.Cleanup(provider.Close)
 	socket, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -123,6 +215,14 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 			t.Fatal(err)
 		}
 		return path
+	}
+	toolStarts := func() int {
+		t.Helper()
+		var count int
+		if err := db.QueryRow(`SELECT count(*) FROM events WHERE thread_id=? AND json_extract(data,'$.type')='tool.start'`, agentID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
 	send := func(agent, id, text string) serveTurn {
 		t.Helper()
@@ -168,8 +268,12 @@ trap cancel_drain EXIT
 
 	const incumbentTurn = "before-release-update"
 	first := send(historyAgent, incumbentTurn, beforeText)
-	if first.text != beforeReply || provider.Count() != 1 {
-		t.Fatalf("incumbent turn failed: %+v, calls=%d", first, provider.Count())
+	// A tool turn can put a non-text part first in the visible reply.
+	if (tool == nil && first.text != beforeReply) || provider.Count() != beforeCalls {
+		t.Fatalf("incumbent turn failed: %+v, calls=%d: %v", first, provider.Count(), provider.Done())
+	}
+	if tool != nil && toolStarts() != 1 {
+		t.Fatal("incumbent did not dispatch exactly one tool")
 	}
 	var pigPath string
 	if migrate {
@@ -209,7 +313,7 @@ trap cancel_drain EXIT
 	refused := serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
 		`{"id":"release-sealed-write","text":"Do not admit this.","attachmentIDs":[]}`, 503)
 	refused.Body.Close()
-	if provider.Count() != 1 {
+	if provider.Count() != beforeCalls {
 		t.Fatal("sealed candidate contacted the provider")
 	}
 	if migrate && session() != pigPath {
@@ -271,8 +375,35 @@ resume_drain
 		t.Fatalf("upgrade changed incumbent history: got %+v, want %+v", got, first)
 	}
 	got := send(agentID, "after-release-update", afterText)
-	if got.text != afterReply || provider.Count() != 2 || provider.Done() != nil {
+	if got.text != afterReply || provider.Count() != beforeCalls+1 || provider.Done() != nil {
 		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d", got, provider.Count())
+	}
+	if tool != nil {
+		if toolStarts() != 1 {
+			t.Fatal("cutover or follow-up redispatched a historical tool")
+		}
+		history, err := toolContext(provider.Requests()[beforeCalls], beforeText, afterText, beforeReply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.runtime == "PiG" {
+			if len(history) != 5 || history[0].Role != "user" || history[0].Text != beforeText ||
+				history[1].Role != "assistant" || len(history[1].Calls) != 1 ||
+				history[1].Calls[0].ID != historyCall || history[1].Calls[0].Type != "function" ||
+				history[1].Calls[0].Function.Name != "recall_memory" ||
+				history[1].Calls[0].Function.Arguments != historyArgs ||
+				history[2].Role != "tool" || history[2].ResultID != historyCall || history[2].Text != "[]" ||
+				history[3].Role != "assistant" || history[3].Text != beforeReply ||
+				history[4].Role != "user" || history[4].Text != afterText {
+				t.Fatalf("unexpected PiG follow-up context: %+v", history)
+			}
+			tool.goContext = history
+			t.Logf("Go provider oracle: %+v", history)
+		} else if !reflect.DeepEqual(history, tool.goContext) {
+			t.Fatalf("Rust follow-up context = %+v; Go = %+v", history, tool.goContext)
+		} else {
+			t.Log("Rust provider follow-up matched Go's ordered tool call, raw arguments, result ID and text; tool.start count stayed at one")
+		}
 	}
 	if migrate {
 		path := session()
@@ -282,7 +413,9 @@ resume_drain
 		if !rollback && sourceDigest() != beforeDigest {
 			t.Fatal("Rust modified the original PiG database")
 		}
-		t.Logf("%s provider follow-up saw the prior PiG user and assistant context exactly once, in order", expected.runtime)
+		if tool == nil {
+			t.Logf("%s provider follow-up saw the prior PiG user and assistant context exactly once, in order", expected.runtime)
+		}
 	}
 	if rollback {
 		t.Log("production rollback restored the original signed Go bytes, history and a working authenticated turn")

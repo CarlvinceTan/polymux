@@ -1,8 +1,8 @@
 use polymux_store::Store;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, value::RawValue};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -14,14 +14,32 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const MAX_TEXT: usize = 256 << 10;
-const UNSUPPORTED: &str =
-    "unsupported PiG transcript; only completed, linear direct text can be imported";
+const UNSUPPORTED: &str = "unsupported PiG transcript; only completed, linear direct text and paired text tool results can be imported";
 
 #[derive(Serialize)]
-struct Message {
-    role: &'static str,
-    parts: Vec<String>,
-    model: Option<String>,
+enum Message {
+    User(Vec<String>),
+    Assistant {
+        model: String,
+        parts: Vec<String>,
+    },
+    Call {
+        model: String,
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Result {
+        id: String,
+        name: String,
+        text: String,
+    },
+}
+
+enum Next {
+    User,
+    Assistant { after_tool: bool },
+    Result { id: String, name: String },
 }
 
 pub(crate) struct Staged {
@@ -147,6 +165,8 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
     let mut messages = Vec::new();
     let mut bytes = 0;
     let mut count = 0;
+    let mut next = Next::User;
+    let mut calls = std::collections::HashSet::new();
     while let Some(row) = rows.next()? {
         count += 1;
         let head: Option<i64> = row.get(0)?;
@@ -163,51 +183,128 @@ fn read_history(db: &Connection, id: i64) -> Result<Vec<Message>> {
         let [message] = entry["model"].as_array().ok_or(UNSUPPORTED)?.as_slice() else {
             return Err(UNSUPPORTED.into());
         };
-        let (role, model) = match (entry["kind"].as_str(), message["role"].as_str()) {
-            // Historical policies are not allowed to override the Rust host's system prompt.
-            (Some("pi.system"), Some("system")) => continue,
-            (Some("pi.user"), Some("user")) if messages.len() % 2 == 0 => ("user", None),
-            (Some("pi.assistant"), Some("assistant"))
-                if messages.len() % 2 == 1
-                    && message["api"] == "openai-completions"
-                    && message["stopReason"] == "stop" =>
-            {
-                (
-                    "assistant",
-                    Some(
-                        message["model"]
-                            .as_str()
-                            .filter(|m| !m.is_empty())
-                            .ok_or(UNSUPPORTED)?
-                            .to_owned(),
-                    ),
-                )
-            }
-            _ => return Err(UNSUPPORTED.into()),
-        };
+        // Historical policies are not allowed to override the Rust host's system prompt.
+        if entry["kind"] == "pi.system" && message["role"] == "system" {
+            continue;
+        }
         let parts = message["content"]
             .as_array()
             .filter(|parts| !parts.is_empty())
             .ok_or(UNSUPPORTED)?;
-        let parts = parts
-            .iter()
-            .map(|part| {
-                if part["type"] != "text" {
-                    return Err(UNSUPPORTED);
+        let texts = || {
+            parts
+                .iter()
+                .map(text_part)
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let (imported, following) = match (next, entry["kind"].as_str(), message["role"].as_str()) {
+            (Next::User, Some("pi.user"), Some("user")) => (
+                Message::User(texts()?),
+                Next::Assistant { after_tool: false },
+            ),
+            (Next::Assistant { after_tool }, Some("pi.assistant"), Some("assistant"))
+                if message["api"] == "openai-completions" =>
+            {
+                let model = nonempty(&message["model"])?;
+                match (message["stopReason"].as_str(), parts.as_slice()) {
+                    (Some("stop"), _) => (
+                        Message::Assistant {
+                            model,
+                            parts: texts()?,
+                        },
+                        Next::User,
+                    ),
+                    (Some("toolUse"), [call]) if !after_tool && call["type"] == "toolCall" => {
+                        let id = nonempty(&call["id"])?;
+                        let name = nonempty(&call["name"])?;
+                        let arguments = &call["arguments"];
+                        if id.len() > 64
+                            || !id
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                            || !calls.insert(id.clone())
+                            || !arguments.is_object()
+                            || !call["thoughtSignature"].is_null()
+                            || !call["namespace"].is_null()
+                            || !call["argumentsError"].is_null()
+                        {
+                            return Err(UNSUPPORTED.into());
+                        }
+                        (
+                            Message::Call {
+                                model,
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: raw_arguments(&raw)?,
+                            },
+                            Next::Result { id, name },
+                        )
+                    }
+                    _ => return Err(UNSUPPORTED.into()),
                 }
-                part["text"]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned)
-                    .ok_or(UNSUPPORTED)
-            })
-            .collect::<std::result::Result<_, _>>()?;
-        messages.push(Message { role, parts, model });
+            }
+            (Next::Result { id, name }, Some("pi.tool-result"), Some("toolResult"))
+                if message["toolCallId"] == id
+                    && message["toolName"] == name
+                    && message["isError"] == false =>
+            {
+                let [part] = parts.as_slice() else {
+                    return Err(UNSUPPORTED.into());
+                };
+                let text = text_part(part)?;
+                if text.trim().is_empty() {
+                    return Err(UNSUPPORTED.into());
+                }
+                (
+                    Message::Result { id, name, text },
+                    Next::Assistant { after_tool: true },
+                )
+            }
+            _ => return Err(UNSUPPORTED.into()),
+        };
+        messages.push(imported);
+        next = following;
     }
-    if messages.is_empty() || messages.len() % 2 != 0 {
+    if messages.is_empty() || !matches!(next, Next::User) {
         return Err(UNSUPPORTED.into());
     }
     Ok(messages)
+}
+
+fn raw_arguments(record: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Entry<'a> {
+        #[serde(borrow)]
+        model: [Model<'a>; 1],
+    }
+    #[derive(Deserialize)]
+    struct Model<'a> {
+        #[serde(borrow)]
+        content: [Call<'a>; 1],
+    }
+    #[derive(Deserialize)]
+    struct Call<'a> {
+        #[serde(borrow)]
+        arguments: &'a RawValue,
+    }
+    // PiG replays an arguments string; don't reorder its JSON members.
+    let entry: Entry<'_> = serde_json::from_str(record)?;
+    Ok(entry.model[0].content[0].arguments.get().to_owned())
+}
+
+fn nonempty(value: &Value) -> std::result::Result<String, &'static str> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or(UNSUPPORTED)
+}
+
+fn text_part(part: &Value) -> std::result::Result<String, &'static str> {
+    if part["type"] != "text" {
+        return Err(UNSUPPORTED);
+    }
+    nonempty(&part["text"])
 }
 
 #[cfg(test)]
@@ -233,8 +330,10 @@ mod tests {
             db
         };
         let messages = read_history(&fixture(), 2).unwrap();
-        assert_eq!(messages[0].parts, ["old question"]);
-        assert_eq!(messages[1].parts, ["old answer"]);
+        assert!(matches!(&messages[0], Message::User(parts) if parts == &["old question"]));
+        assert!(
+            matches!(&messages[1], Message::Assistant { parts, .. } if parts == &["old answer"])
+        );
         for statement in [
             "UPDATE conversations SET owner_conversation_id=1",
             "UPDATE entries SET head=8 WHERE id=12",
@@ -244,6 +343,50 @@ mod tests {
             "INSERT INTO submissions VALUES(2,'placed')",
             "INSERT INTO tasks VALUES(2,'running')",
             "DELETE FROM entries WHERE id=12",
+        ] {
+            let db = fixture();
+            db.execute_batch(statement).unwrap();
+            assert!(read_history(&db, 2).is_err(), "{statement}");
+        }
+    }
+
+    #[test]
+    fn import_requires_a_matched_tool_result_and_final_answer() {
+        let fixture = || {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                r#"
+                CREATE TABLE conversations(id, owner_conversation_id, owner_task_id, record);
+                CREATE TABLE tasks(conversation_id, status);
+                CREATE TABLE submissions(conversation_id, status);
+                CREATE TABLE entries(id, conversation_id, head, record);
+                INSERT INTO conversations VALUES (2,NULL,NULL,'{"id":2}');
+                INSERT INTO entries VALUES
+                (8,2,NULL,'{"kind":"pi.user","model":[{"role":"user","content":[{"type":"text","text":"old question"}]}]}'),
+                (9,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"toolUse","content":[{"type":"toolCall","id":"call-A","name":"lookup","arguments":{"z":1,"a":2}}]}]}'),
+                (10,2,NULL,'{"kind":"pi.tool-result","model":[{"role":"toolResult","toolCallId":"call-A","toolName":"lookup","isError":false,"content":[{"type":"text","text":"result"}]}]}'),
+                (12,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"stop","content":[{"type":"text","text":"old answer"}]}]}');
+                "#,
+            ).unwrap();
+            db
+        };
+        let messages = read_history(&fixture(), 2).unwrap();
+        assert!(
+            matches!(&messages[1], Message::Call { arguments, .. } if arguments == r#"{"z":1,"a":2}"#)
+        );
+        assert!(
+            matches!(&messages[2], Message::Result { id, text, .. } if id == "call-A" && text == "result")
+        );
+        for statement in [
+            "DELETE FROM entries WHERE id=10",
+            "DELETE FROM entries WHERE id=12",
+            "UPDATE entries SET record=json_set(record,'$.model[0].toolCallId','different') WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].toolName','different') WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].isError',json('true')) WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].content[0].text',' ') WHERE id=10",
+            "UPDATE entries SET record=json_set(record,'$.model[0].content[0].type','image') WHERE id=10",
+            "UPDATE entries SET record=replace(record,'call-A','invalid.id')",
+            "INSERT INTO entries SELECT id+10, conversation_id, head, record FROM entries",
         ] {
             let db = fixture();
             db.execute_batch(statement).unwrap();

@@ -346,10 +346,23 @@ fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
 fn import_pig(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Message {
-        role: String,
-        parts: Vec<String>,
-        model: Option<String>,
+    enum Message {
+        User(Vec<String>),
+        Assistant {
+            model: String,
+            parts: Vec<String>,
+        },
+        Call {
+            model: String,
+            id: String,
+            name: String,
+            arguments: String,
+        },
+        Result {
+            id: String,
+            name: String,
+            text: String,
+        },
     }
     ensure!(
         path.parent() == Some(Path::new(""))
@@ -365,35 +378,54 @@ fn import_pig(path: &Path) -> Result<()> {
     ensure!(input.len() <= 512 << 10, "PiG import exceeds budget");
     let entries: Vec<Message> = serde_json::from_slice(&input)?;
     ensure!(
-        !entries.is_empty() && entries.len() % 2 == 0,
+        matches!(entries.first(), Some(Message::User(_)))
+            && matches!(entries.last(), Some(Message::Assistant { .. })),
         "incomplete PiG history"
     );
     let mut messages = Vec::with_capacity(entries.len());
-    for (i, entry) in entries.into_iter().enumerate() {
-        ensure!(
-            !entry.parts.is_empty() && entry.parts.iter().all(|part| !part.is_empty()),
-            "empty PiG text"
-        );
-        let message = match (i % 2, entry.role.as_str(), entry.model) {
-            (0, "user", None) => octet_ai::Message::User(octet_ai::UserMessage {
-                content: entry
-                    .parts
-                    .into_iter()
-                    .map(octet_ai::UserPart::Text)
-                    .collect(),
+    for entry in entries {
+        let assistant = |model, content| {
+            octet_ai::Message::Assistant(octet_ai::AssistantMessage {
+                content,
+                model: ModelId(model),
+                protocol: Protocol::OpenAiChat,
+            })
+        };
+        let message = match entry {
+            Message::User(parts) => octet_ai::Message::User(octet_ai::UserMessage {
+                content: parts.into_iter().map(octet_ai::UserPart::Text).collect(),
             }),
-            (1, "assistant", Some(model)) if !model.is_empty() => {
-                octet_ai::Message::Assistant(octet_ai::AssistantMessage {
-                    content: entry
-                        .parts
-                        .into_iter()
-                        .map(octet_ai::AssistantPart::Text)
-                        .collect(),
-                    model: ModelId(model),
-                    protocol: Protocol::OpenAiChat,
-                })
-            }
-            _ => anyhow::bail!("unsupported PiG message"),
+            Message::Assistant { model, parts } => assistant(
+                model,
+                parts
+                    .into_iter()
+                    .map(octet_ai::AssistantPart::Text)
+                    .collect(),
+            ),
+            Message::Call {
+                model,
+                id,
+                name,
+                arguments,
+            } => assistant(
+                model,
+                vec![octet_ai::AssistantPart::ToolCall(octet_ai::ToolCall {
+                    id: octet_ai::ToolCallId(id),
+                    name,
+                    arguments_json: arguments,
+                    async_execution: false,
+                    argument_error: None,
+                })],
+            ),
+            Message::Result { id, name, text } => octet_ai::Message::User(octet_ai::UserMessage {
+                content: vec![octet_ai::UserPart::ToolResult(octet_ai::ToolResult {
+                    tool_call_id: octet_ai::ToolCallId(id),
+                    content: vec![octet_ai::ToolResultPart::Text(text)],
+                    is_error: false,
+                    added_tool_names: None,
+                    tool_name: Some(name),
+                })],
+            }),
         };
         messages.push(message);
     }
