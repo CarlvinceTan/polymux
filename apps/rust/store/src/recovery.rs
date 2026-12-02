@@ -7,6 +7,26 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 impl Store {
+    /// Runs the startup recovery phases after opening and registering the store.
+    pub fn recover(&mut self) -> Result<(), JournalError> {
+        self.0.execute(
+            "UPDATE push_queue SET state='unknown' WHERE state='sending'",
+            [],
+        )?;
+        self.recover_replies()?;
+        self.recover_tasks()?;
+        self.recover_active_runs()?;
+        self.recover_jobs()?;
+        self.reconcile_peers()
+    }
+
+    fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
+        Ok(RecoveryTx {
+            sql: self.0.transaction()?,
+            wakes: &self.2,
+        })
+    }
+
     /// Repairs queued deliveries whose target can no longer produce a receipt.
     pub fn reconcile_peers(&mut self) -> Result<(), JournalError> {
         let pending = pending_peers(
@@ -43,7 +63,7 @@ impl Store {
 
     /// Records a peer outcome and advances the waiting parent in one transaction.
     pub fn receipt(&mut self, id: &str, run: &Run, result: &Message) -> Result<(), JournalError> {
-        let tx = self.0.transaction()?;
+        let tx = self.recovery_tx()?;
         peer_receipt(&tx, id, run, Some(result))?;
         tx.commit()?;
         Ok(())
@@ -60,7 +80,7 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for job in jobs {
-            let tx = self.0.transaction()?;
+            let tx = self.recovery_tx()?;
             tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&job])?;
             finish_runs(&tx, &job)?;
             finish_handoffs(&tx, &job)?;
@@ -114,6 +134,7 @@ impl Store {
                     self.recovery_event(&mut run, "run.update")?;
                     self.0
                         .execute("UPDATE jobs SET state='queued' WHERE id=?", [&run.job_id])?;
+                    self.2.jobs.notify(&run.conversation_id);
                     continue;
                 }
             }
@@ -159,7 +180,7 @@ impl Store {
         for tool in &mut run.tools {
             if tool.status == "running" {
                 tool.status = status.to_owned();
-                let tx = self.0.transaction()?;
+                let tx = self.recovery_tx()?;
                 append_tool(&tx, &run.conversation_id, &run.agent_id, &run.id, tool)?;
                 tx.commit()?;
             }
@@ -169,7 +190,7 @@ impl Store {
     }
 
     fn recovery_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
-        let tx = self.0.transaction()?;
+        let tx = self.recovery_tx()?;
         append_run(&tx, run, kind)?;
         tx.commit()?;
         Ok(())
@@ -213,8 +234,8 @@ impl Store {
                 }),
                 ..Default::default()
             };
-            let tx = self.0.transaction()?;
-            journal::append(&tx, event, Some(reply))?;
+            let tx = self.recovery_tx()?;
+            journal::append_waking(&tx, event, Some(reply), Some(&tx.wakes.events))?;
             tx.commit()?;
         }
         Ok(())
@@ -233,6 +254,25 @@ impl Store {
             .filter(|run| run.trigger != "routine" && self.resume_ready(run))
             .map(|run| run.id)
             .collect())
+    }
+}
+
+struct RecoveryTx<'a> {
+    sql: Transaction<'a>,
+    wakes: &'a crate::wake::Wakes,
+}
+
+impl<'a> std::ops::Deref for RecoveryTx<'a> {
+    type Target = Transaction<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sql
+    }
+}
+
+impl RecoveryTx<'_> {
+    fn commit(self) -> rusqlite::Result<()> {
+        self.sql.commit()
     }
 }
 
@@ -310,7 +350,7 @@ const DESCENDANTS: &str = "WITH RECURSIVE kids(id) AS (
     SELECT child.id FROM runs child JOIN kids ON json_extract(child.data,'$.parentRunID')=kids.id
 )";
 
-fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), JournalError> {
+fn append_run(tx: &RecoveryTx<'_>, run: &mut Run, kind: &str) -> Result<(), JournalError> {
     let data: Option<String> = tx
         .query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
             row.get(0)
@@ -375,7 +415,7 @@ fn append_run(tx: &Transaction<'_>, run: &mut Run, kind: &str) -> Result<(), Jou
     Ok(())
 }
 
-fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+fn cancel_descendants(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
     let mut kids: Vec<Run> = recovery_rows_with(
         tx,
         &format!("{DESCENDANTS} SELECT data FROM runs WHERE id IN(SELECT id FROM kids)"),
@@ -406,7 +446,7 @@ fn cancel_descendants(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalE
     Ok(())
 }
 
-fn end_run(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
+fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
     for tool in &mut run.tools {
         if tool.status == "running" {
             tool.status.clone_from(&run.status);
@@ -424,7 +464,7 @@ fn end_run(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
         )?;
         if let Some(mut message) = messages.into_iter().next() {
             message.status = "error".to_owned();
-            journal::append(
+            journal::append_waking(
                 tx,
                 MessageEvent {
                     conversation_id: run.conversation_id.clone(),
@@ -436,6 +476,7 @@ fn end_run(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
                     ..Default::default()
                 },
                 Some(message),
+                Some(&tx.wakes.events),
             )?;
         }
     }
@@ -480,7 +521,7 @@ fn pending_peers(
     Ok(pending)
 }
 
-fn close_peers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+fn close_peers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
     for (delivery, work) in pending_peers(
         tx,
         "SELECT data,input FROM deliveries WHERE json_extract(data,'$.parentRunID')=?
@@ -527,7 +568,7 @@ fn job_work(db: &Connection, job: &str) -> Result<Work, JournalError> {
         .map(Option::unwrap_or_default)
 }
 
-fn finish_runs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+fn finish_runs(tx: &RecoveryTx<'_>, job: &str) -> Result<(), JournalError> {
     tx.execute(
         "UPDATE tasks SET status='needs_review',next_at=NULL
         WHERE json_extract(data,'$.jobID')=? AND status IN('running','ready')",
@@ -541,6 +582,7 @@ fn finish_runs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
     for mut run in active {
         if run.status == "running" && resume_ready(tx, &run) {
             tx.execute("UPDATE jobs SET state='queued' WHERE id=?", [job])?;
+            tx.wakes.jobs.notify(&run.conversation_id);
             continue;
         }
         if run.status == "queued" {
@@ -563,7 +605,7 @@ fn finish_runs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
     Ok(())
 }
 
-fn finish_handoffs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+fn finish_handoffs(tx: &RecoveryTx<'_>, job: &str) -> Result<(), JournalError> {
     for (delivery, work) in pending_peers(tx,
         "SELECT data,input FROM deliveries WHERE json_extract(data,'$.intent')='handoff'
          AND json_extract(data,'$.status')='queued'
@@ -586,7 +628,7 @@ fn finish_handoffs(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> 
     Ok(())
 }
 
-fn finish_peer(tx: &Transaction<'_>, job: &str) -> Result<(), JournalError> {
+fn finish_peer(tx: &RecoveryTx<'_>, job: &str) -> Result<(), JournalError> {
     let work = job_work(tx, job)?;
     if !matches!(work.trigger.as_str(), "peer" | "follow_up") || work.delivery_id.is_empty() {
         return Ok(());
@@ -639,7 +681,7 @@ fn required_run(db: &Connection, id: &str) -> Result<Run, JournalError> {
 }
 
 fn peer_receipt(
-    tx: &Transaction<'_>,
+    tx: &RecoveryTx<'_>,
     id: &str,
     run: &Run,
     result: Option<&Message>,
@@ -775,7 +817,7 @@ fn peer_receipt(
     )
 }
 
-fn resolve_peers(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError> {
+fn resolve_peers(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
     let (pending, failed, total): (i64, i64, i64) = tx.query_row(
         "SELECT count(*) FILTER(WHERE json_extract(data,'$.status')='queued'),
          count(*) FILTER(WHERE json_extract(data,'$.status') IN('failed','cancelled','interrupted')),count(*)
@@ -801,7 +843,7 @@ fn resolve_peers(tx: &Transaction<'_>, run: &mut Run) -> Result<(), JournalError
     Ok(())
 }
 
-fn followup(tx: &Transaction<'_>, parent: &Run) -> Result<(), JournalError> {
+fn followup(tx: &RecoveryTx<'_>, parent: &Run) -> Result<(), JournalError> {
     if parent.conversation_id != parent.agent_id {
         return Ok(());
     }
@@ -914,6 +956,7 @@ fn followup(tx: &Transaction<'_>, parent: &Run) -> Result<(), JournalError> {
             seq
         ],
     )?;
+    tx.wakes.jobs.notify(&work.message.thread_id);
     let mut run = runs::new_run(
         tx,
         &work.message.id,
@@ -957,7 +1000,7 @@ fn escape_envelope(mut text: &str) -> String {
 }
 
 fn receipt_message(
-    tx: &Transaction<'_>,
+    tx: &RecoveryTx<'_>,
     delivery: &Delivery,
     parent: &Run,
     prefix: &str,
@@ -980,7 +1023,7 @@ fn receipt_message(
         }]),
         ..Default::default()
     };
-    journal::append(
+    journal::append_waking(
         tx,
         MessageEvent {
             conversation_id: message.thread_id.clone(),
@@ -990,12 +1033,13 @@ fn receipt_message(
             ..Default::default()
         },
         Some(message),
+        Some(&tx.wakes.events),
     )?;
     Ok(())
 }
 
 fn append_tool(
-    tx: &Transaction<'_>,
+    tx: &RecoveryTx<'_>,
     thread: &str,
     agent: &str,
     run: &str,
@@ -1035,7 +1079,7 @@ struct Activity<'a> {
     agent_ids: Option<[&'a str; 2]>,
 }
 
-fn child_finished(tx: &Transaction<'_>, run: &Run, parent: &str) -> Result<(), JournalError> {
+fn child_finished(tx: &RecoveryTx<'_>, run: &Run, parent: &str) -> Result<(), JournalError> {
     let name = tx
         .query_row(
             "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
@@ -1068,7 +1112,7 @@ fn child_finished(tx: &Transaction<'_>, run: &Run, parent: &str) -> Result<(), J
 }
 
 fn append_activity(
-    tx: &Transaction<'_>,
+    tx: &RecoveryTx<'_>,
     thread: &str,
     agent: &str,
     payload: &Activity<'_>,
@@ -1090,7 +1134,7 @@ fn append_activity(
     )
 }
 
-fn release_steers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError> {
+fn release_steers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
     let pending: Vec<Work> = recovery_rows_with(
         tx,
         "SELECT input FROM jobs WHERE state='steer' AND json_extract(input,'$.parentRunID')=? ORDER BY enqueued_seq,rowid",
@@ -1102,6 +1146,7 @@ fn release_steers(tx: &Transaction<'_>, parent: &str) -> Result<(), JournalError
             "UPDATE jobs SET state='queued',delivery='queue',input=? WHERE id=?",
             params![journal::encoded(&work)?, work.message.id],
         )?;
+        tx.wakes.jobs.notify(&work.message.thread_id);
         for target in work.targets.iter().flatten() {
             let mut run = runs::new_run(
                 tx,
@@ -1141,13 +1186,14 @@ struct RecoveryEvent<'a> {
 }
 
 fn insert_recovery_event(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &RecoveryTx<'_>,
     event: &RecoveryEvent<'_>,
 ) -> Result<(), JournalError> {
     tx.execute(
         "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
         rusqlite::params![event.conversation_id, event.seq, journal::encoded(event)?],
     )?;
+    tx.wakes.events.notify(event.conversation_id);
     Ok(())
 }
 

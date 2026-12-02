@@ -241,7 +241,7 @@ impl Store {
             "INSERT INTO attachments(id,data,path) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
             params![attachment.id, data, path],
         )?;
-        let event = append(&tx, event, message)?;
+        let event = append_waking(&tx, event, message, Some(&self.2.events))?;
         tx.commit()?;
         Ok(event)
     }
@@ -253,8 +253,17 @@ pub(crate) fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
 
 pub(crate) fn append(
     tx: &Transaction<'_>,
+    event: MessageEvent,
+    message: Option<Message>,
+) -> Result<MessageEvent, JournalError> {
+    append_waking(tx, event, message, None)
+}
+
+pub(crate) fn append_waking(
+    tx: &Transaction<'_>,
     mut event: MessageEvent,
     message: Option<Message>,
+    wake: Option<&crate::wake::WakeHub>,
 ) -> Result<MessageEvent, JournalError> {
     if message.as_ref().is_some_and(|m| m.status == "streaming")
         && let Some(run_id) = &event.run_id
@@ -304,6 +313,9 @@ pub(crate) fn append(
         "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
         params![event.conversation_id, event.seq, encoded(&event)?],
     )?;
+    if let Some(wake) = wake {
+        wake.notify(&event.conversation_id);
+    }
     if let (true, Some(message)) = (has_message, &event.message) {
         save_notice(tx, &event.kind, message)?;
     }

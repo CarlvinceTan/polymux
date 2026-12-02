@@ -15,6 +15,7 @@ mod secrets;
 mod sqlite;
 mod transcripts;
 mod vector;
+mod wake;
 pub use attachments::{Attachment, AttachmentError};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
@@ -30,6 +31,7 @@ pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
 pub use transcripts::Cleanup;
+pub use wake::Wake;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde::de::DeserializeOwned;
@@ -39,11 +41,33 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub struct Store(Connection, Arc<()>);
+pub struct Store(Connection, Arc<()>, wake::Wakes);
 
 impl Store {
     fn new(connection: Connection) -> Self {
-        Self(connection, Arc::new(()))
+        Self(connection, Arc::new(()), wake::Wakes::default())
+    }
+
+    pub fn thread_changed(&self, thread: &str) -> Wake {
+        self.2.events.watch(thread)
+    }
+
+    pub fn job_queued(&self, thread: &str) -> Wake {
+        self.2.jobs.watch(thread)
+    }
+
+    pub fn event_records(
+        &self,
+        thread: &str,
+        after: i64,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT data FROM events WHERE thread_id=? AND seq>? ORDER BY seq LIMIT ?")?;
+        query
+            .query_map(params![thread, after, limit], |row| row.get(0))?
+            .collect()
     }
 
     /// Opens the database, applies schema migrations, and repairs startup cards.

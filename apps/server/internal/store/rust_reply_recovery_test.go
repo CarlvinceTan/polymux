@@ -150,8 +150,14 @@ func TestRustReplyRecoveryParity(t *testing.T) {
 
 func seedCrashedReplies(t *testing.T, saved string) string {
 	t.Helper()
-	ctx := t.Context()
 	file := filepath.Join(t.TempDir(), "crash.db")
+	seedCrashedRepliesAt(t, file, saved)
+	return file
+}
+
+func seedCrashedRepliesAt(t *testing.T, file, saved string) {
+	t.Helper()
+	ctx := t.Context()
 	s, err := Open(ctx, file)
 	if err != nil {
 		t.Fatal(err)
@@ -195,5 +201,4 @@ CREATE TRIGGER fail_reply_recovery BEFORE INSERT ON events
  BEGIN SELECT RAISE(ABORT,'fixture restart failure'); END;`); err != nil {
 		t.Fatal(err)
 	}
-	return file
 }
