@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+mod word_ranges;
+
 /// A candidate in relevance order from a lexical or vector index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
@@ -14,7 +16,7 @@ pub struct Match {
 /// the last word as a prefix match. This mirrors `packages/search.Query`.
 pub fn query(text: &str) -> String {
     let words = text
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !query_char(c))
         .filter(|word| !word.is_empty())
         .take(32)
         .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
@@ -26,6 +28,14 @@ pub fn query(text: &str) -> String {
         .map(|(index, word)| if index == last { word + "*" } else { word })
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+fn query_char(character: char) -> bool {
+    let code = u32::from(character);
+    let ranges = word_ranges::WORDS;
+    ranges
+        .get(ranges.partition_point(|(_, end)| *end < code))
+        .is_some_and(|(start, _)| *start <= code)
 }
 
 /// Supplies ordered candidates from a caller-owned corpus.
@@ -62,11 +72,7 @@ pub struct Engine<'a> {
 impl Engine<'_> {
     /// Returns up to 40 hits, breaking equal scores by ID. A semantic failure
     /// degrades to lexical search; a lexical failure is returned.
-    pub fn search(
-        &self,
-        query: &str,
-        source: &dyn Source,
-    ) -> Result<(Vec<Hit>, bool), String> {
+    pub fn search(&self, query: &str, source: &dyn Source) -> Result<(Vec<Hit>, bool), String> {
         let lexical = source.lexical(query)?;
         let (vector, semantic) = match self.embedder {
             None => (Vec::new(), false),
@@ -110,6 +116,14 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_uses_letters_and_decimal_digits_only() {
+        assert_eq!(
+            query("go½swim 你好 १२ \u{0345} Ⅳ \u{488}"),
+            "\"go\" OR \"swim\" OR \"你好\" OR \"१२\"*"
+        );
+    }
 
     struct Fixture {
         lexical: Vec<Match>,
@@ -242,9 +256,7 @@ mod tests {
             vector_error: false,
             embed_error: false,
         };
-        let (hits, _) = Engine { embedder: None }
-            .search("query", &fixture)
-            .unwrap();
+        let (hits, _) = Engine { embedder: None }.search("query", &fixture).unwrap();
         assert_eq!(hits.len(), 40);
         assert_eq!(hits[39].id, "doc-039");
     }

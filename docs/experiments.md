@@ -134,6 +134,10 @@ missing-thread cursors against Go and compares all thread counters on reopen.
 The history probe checks browsing and lexical search through the same
 membership, cursor, status and role filters as Go. It compares marked FTS
 snippets and tie ordering, including access after membership revocation.
+The Rust search query builder uses Go's Unicode letter and decimal-digit
+ranges. The Go test verifies the generated table; refresh it after changes
+to those categories with `POLYMUX_RUST_WORDS_WRITE=1 go test -count=1
+./packages/search -run '^TestRustQueryWordRanges$'`.
 
 Rust also applies the v2 sequence backfill, v3 groups, v4 execution state, and
 inbox order to populated v1–v4 fixtures, including either inbox column alone. The
