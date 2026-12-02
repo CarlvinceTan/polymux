@@ -388,9 +388,12 @@ pane; it does not type in the composer. Both backends accept the send, call
 the scripted provider once, and persist a completed run and reply. The
 client caches both messages and drains its outbox. The probe exercises a
 chat with a saved reply but no engine transcript and a second bot on the
-roster. It compares the ordered provider user parts except for the current
-clock and device context. Go includes the announced device and timezone;
-Rust still does not. This is not a session migration or multi-bot execution test.
+roster. The app sends an authenticated `PUT /client` on both backends.
+The probe compares the ordered provider user parts, including the paired
+device label, platform, timezone, UTC offset and capabilities. It checks
+local time against the reported zone before normalizing clock values.
+Client tool relay, device renaming, session migration and multi-bot
+execution are outside this probe.
 
 ```sh
 scratch="$(mktemp -d)"

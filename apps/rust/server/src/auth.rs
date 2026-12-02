@@ -72,6 +72,10 @@ impl Refused {
 }
 
 impl Auth {
+    pub(crate) fn device_name(&self, id: &str) -> Option<String> {
+        self.store.lock().unwrap().device_name(id).ok().flatten()
+    }
+
     pub(crate) fn open(
         db: &Path,
         provision: bool,

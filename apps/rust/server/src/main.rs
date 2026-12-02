@@ -1,6 +1,7 @@
 mod admit;
 mod approval;
 mod auth;
+mod client;
 mod media;
 mod octet;
 mod read;
@@ -86,6 +87,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     store.recover()?;
     let state = Arc::new(Mutex::new(store));
+    let clients = Arc::new(client::Clients::default());
+    let actor_clients = Arc::clone(&clients);
+    let actor_auth = auth.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
 
     // The injected dispatcher reports a claim, then waits for the test to
@@ -103,7 +107,16 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         break;
                     }
                 };
-                if let Err(error) = runtime.execute(actor.clone(), &actor_thread, &job).await {
+                if let Err(error) = runtime
+                    .execute(
+                        actor.clone(),
+                        &actor_thread,
+                        &job,
+                        &actor_clients,
+                        actor_auth.as_ref(),
+                    )
+                    .await
+                {
                     eprintln!("Octet fixture turn failed: {error}");
                 }
             }
@@ -116,7 +129,16 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 Ok(job) => {
                     let _ = ready.send(Ok(job.clone()));
                     if let Some(mut runtime) = runtime {
-                        if let Err(error) = runtime.execute(actor, &actor_thread, &job).await {
+                        if let Err(error) = runtime
+                            .execute(
+                                actor,
+                                &actor_thread,
+                                &job,
+                                &actor_clients,
+                                actor_auth.as_ref(),
+                            )
+                            .await
+                        {
                             eprintln!("Octet fixture turn failed: {error}");
                         }
                     } else {
@@ -141,6 +163,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let state = Arc::clone(&state);
         let thread = Arc::clone(&thread);
         let auth = auth.clone();
+        let clients = Arc::clone(&clients);
         let approval = approval.clone();
         let tls = tls.clone();
         let enroll = tls.is_some();
@@ -149,6 +172,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 let state = Arc::clone(&state);
                 let thread = Arc::clone(&thread);
                 let auth = auth.clone();
+                let clients = Arc::clone(&clients);
                 let approval = approval.clone();
                 async move {
                     if enroll
@@ -169,13 +193,17 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         },
                         None => None,
                     };
-                    let reply = if let Some((approval, id)) = approval
+                    let reply = if request.uri().path() == "/client" && device.is_some() {
+                        clients
+                            .report(device.as_deref().expect("authenticated client"), request)
+                            .await
+                    } else if let Some((approval, id)) = approval
                         .as_ref()
                         .zip(approval::approval_id(&request, &thread))
                     {
                         approval.answer(state, &thread, &id, request).await
                     } else if admit && admit::matches(&request) {
-                        admit::post(state, &thread, request, device.as_deref()).await
+                        admit::post(state, &thread, request, device.as_deref(), &clients).await
                     } else {
                         route(state, request).await
                     };

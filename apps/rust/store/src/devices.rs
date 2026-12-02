@@ -69,6 +69,16 @@ fn valid_token(value: &str) -> bool {
 }
 
 impl DeviceStore {
+    pub fn device_name(&self, id: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT COALESCE(NULLIF(label,''),name) FROM devices WHERE id=? AND revoked=0",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Opens an existing pairing database without creating it.
     pub fn open(file: &Path) -> Result<Self> {
         let store = Self::connect(file)?;

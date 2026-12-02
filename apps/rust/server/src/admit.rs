@@ -34,6 +34,7 @@ pub(crate) async fn post(
     target: &str,
     req: Request<Incoming>,
     device: Option<&str>,
+    clients: &crate::client::Clients,
 ) -> Response<Body> {
     let id =
         thread(&req).and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
@@ -90,13 +91,19 @@ pub(crate) async fn post(
             "The fixture accepts plain direct text only.",
         );
     }
-    let result = state.lock().unwrap().admit_text(
+    let mut store = state.lock().unwrap();
+    let result = store.admit_text(
         target,
         &request.id,
         &request.text,
         request.attachments.as_deref(),
         device,
     );
+    if matches!(&result, Ok(DirectAdmission::Accepted(_)))
+        && let Some(device) = device
+    {
+        clients.touch(device);
+    }
     let (status, body) = match result {
         Ok(DirectAdmission::Accepted(body)) => (StatusCode::ACCEPTED, body),
         Ok(DirectAdmission::Replayed(body)) => (StatusCode::OK, body),

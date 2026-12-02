@@ -1,6 +1,8 @@
 use crate::{
     State,
     approval::{self, GateClient},
+    auth::Auth,
+    client::Clients,
     media,
 };
 use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, Usage};
@@ -161,7 +163,14 @@ impl Runtime {
         self.approval.clone()
     }
 
-    pub(crate) async fn execute(&mut self, state: State, thread: &str, job: &str) -> Result<()> {
+    pub(crate) async fn execute(
+        &mut self,
+        state: State,
+        thread: &str,
+        job: &str,
+        clients: &Clients,
+        auth: Option<&Auth>,
+    ) -> Result<()> {
         let (mut run, input, reply) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
@@ -182,7 +191,7 @@ impl Runtime {
                     "Octet fixture supports only queued or resumed direct text jobs".into(),
                 );
             }
-            let input = self.turn_input(&store, &work, run.status == "resuming")?;
+            let input = self.turn_input(&store, &work, run.status == "resuming", clients, auth)?;
             let reply_id = format!("reply:{}", run.id);
             run.status = "running".to_owned();
             run.activity = "preparing".to_owned();
@@ -282,6 +291,8 @@ impl Runtime {
         store: &polymux_store::Store,
         work: &polymux_store::Work,
         resume: bool,
+        clients: &Clients,
+        auth: Option<&Auth>,
     ) -> Result<TurnInput> {
         let saved = store.session(&work.message.thread_id);
         if resume {
@@ -295,6 +306,9 @@ impl Runtime {
             return Err("Octet fixture needs an unquoted direct message".into());
         }
         let mut parts = store.direct_text_context(&work.message.thread_id, &work.message.id)?;
+        if let Some(context) = clients.context(&work.device_id, auth) {
+            parts.insert(1, context);
+        }
         let prefix = parts.len();
         for part in work.message.parts.iter().flatten() {
             let text = part.text.as_ref().filter(|text| !text.is_empty());

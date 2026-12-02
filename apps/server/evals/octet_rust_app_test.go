@@ -20,7 +20,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +44,7 @@ func TestRustServerOctetPackagedSend(t *testing.T) {
 
 const appSendText = "Packaged app parity message"
 const appReplyText = "Packaged app parity reply."
+const appDeviceName = `Packaged "probe" Mac`
 
 func runPackagedApp(t *testing.T, send bool) {
 	t.Helper()
@@ -74,6 +77,24 @@ func runPackagedApp(t *testing.T, send bool) {
 			token, err := pairs.IssueAppToken(t.Context(), "Packaged app probe")
 			if err != nil {
 				t.Fatal(err)
+			}
+			var peerToken string
+			if send {
+				devices, err := pairs.List(t.Context())
+				if err != nil || len(devices) != 1 {
+					t.Fatalf("expected one paired fixture device: %d (%v)", len(devices), err)
+				}
+				if err := pairs.Relabel(t.Context(), devices[0].ID, appDeviceName); err != nil {
+					t.Fatal(err)
+				}
+				invite, err := pairs.IssueGrant(t.Context(), device.Grant{Name: "Probe peer", Role: device.RolePeer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				peerToken = device.NewToken()
+				if err := pairs.RedeemInvite(t.Context(), invite, peerToken); err != nil {
+					t.Fatal(err)
+				}
 			}
 			tokenFile := filepath.Join(dir, "app-token")
 			if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
@@ -113,7 +134,7 @@ func runPackagedApp(t *testing.T, send bool) {
 				base, stop = startRustHTTP(t, binary, worker, dir, provider, profile, "--octet-http-auth")
 			}
 			defer stop()
-			proxy, traffic := recordAppStartup(t, base)
+			proxy, traffic := recordAppStartup(t, base, send)
 			defer func() { proxy.CloseClientConnections(); proxy.Close() }()
 			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 			defer cancel()
@@ -168,6 +189,7 @@ func runPackagedApp(t *testing.T, send bool) {
 				} else if !reflect.DeepEqual(referenceInput, input) {
 					t.Fatalf("provider user context differs:\nGo   %q\nRust %q", referenceInput, input)
 				}
+				checkClientReports(t, base, token, peerToken)
 				return
 			}
 			var agents, threads, sidebar, replay, read *appRequest
@@ -293,12 +315,61 @@ func runPackagedApp(t *testing.T, send bool) {
 	}
 }
 
+func checkClientReports(t *testing.T, base, token, peerToken string) {
+	t.Helper()
+	const minimal = `{"platform":"macos","timezone":"Australia/Sydney"}`
+	for _, row := range []struct {
+		body, auth, origin, fetch, want string
+		status                          int
+	}{
+		{minimal, "", "", "", "", 401},
+		{minimal, "Bearer invalid", "", "", "", 401},
+		{minimal, "Bearer " + peerToken, "", "", "route unavailable to this device", 403},
+		{`!`, "Bearer " + token, "https://example.test", "", `{"code":"native_only","message":"Use the Polymux app to manage settings and speech."}`, 403},
+		{minimal, "Bearer " + token, "", "same-origin", `{"code":"native_only","message":"Use the Polymux app to manage settings and speech."}`, 403},
+		{`{"platform":"ios","timezone":"Australia/Sydney","capabilities":["computer"]}`, "Bearer " + token, "", "", `{"code":"client","message":"Report a platform, an IANA timezone and known connections."}`, 400},
+		{`{"platform":"macos","timezone":"Asia/Not-A-Zone"}`, "Bearer " + token, "", "", `{"code":"client","message":"Report a platform, an IANA timezone and known connections."}`, 400},
+		{`{"platform":"macos","timezone":"Australia/Sydney","extra":1}`, "Bearer " + token, "", "", `{"code":"invalid_request","message":"Invalid JSON request."}`, 400},
+		{minimal + ` {}`, "Bearer " + token, "", "", `{"code":"invalid_request","message":"Expected one JSON object."}`, 400},
+		{minimal, "Bearer " + token, "", "", `{"platform":"macos","timezone":"Australia/Sydney","capabilities":[]}`, 200},
+		{`{"Platform":"macos","platform":null,"timezone":"Australia/Sydney","capabilities":["location","alarms","location"],"permissions":["screenRecording","accessibility"]}`, "Bearer " + token, "", "", `{"platform":"macos","timezone":"Australia/Sydney","capabilities":["alarms","location"],"permissions":["accessibility","screenRecording"]}`, 200},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, base+"/client", strings.NewReader(row.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", row.auth)
+		req.Header.Set("Origin", row.origin)
+		req.Header.Set("Sec-Fetch-Site", row.fetch)
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != row.status || row.want != "" && strings.TrimSpace(string(body)) != row.want {
+			t.Fatalf("PUT /client %s: got HTTP %d %s (%v), want %d %s", row.body, resp.StatusCode, body, err, row.status, row.want)
+		}
+	}
+	t.Log("client reports matched authorization, native guard, validation, and list normalization")
+}
+
+var deviceTime = regexp.MustCompile(`(Local time there: )([A-Za-z]+ \d{1,2} [A-Za-z]+ \d{4} \d{2}:\d{2})( [+-]\d{2}:\d{2})`)
+
 func checkPackagedSend(t *testing.T, ctx context.Context, client <-chan string, traffic <-chan appRequest, exited <-chan error, dir string, emulator *Emulator) []string {
 	t.Helper()
+	start := time.Now()
 	var sent appRequest
+	var report contract.ClientState
 	for sent.path == "" {
 		select {
 		case row := <-traffic:
+			if row.path == "/client" {
+				if err := json.Unmarshal(row.body, &report); row.status != 200 || err != nil ||
+					report.Platform != "macos" || report.Timezone == "" || report.Capabilities == nil {
+					t.Fatalf("packaged client report: HTTP %d %s (%v)", row.status, row.body, err)
+				}
+			}
 			if row.path == "/threads/"+agentID+"/messages" {
 				sent = row
 			}
@@ -307,6 +378,13 @@ func checkPackagedSend(t *testing.T, ctx context.Context, client <-chan string, 
 		case <-ctx.Done():
 			t.Fatal("packaged app did not send a direct chat")
 		}
+	}
+	if report.Timezone == "" {
+		t.Fatal("packaged app did not successfully announce its device before sending")
+	}
+	location, err := time.LoadLocation(report.Timezone)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if sent.status != http.StatusAccepted || sent.send.ID == "" || sent.send.Text != appSendText {
 		t.Fatalf("packaged app send: HTTP %d, request %+v, response %s", sent.status, sent.send, sent.body)
@@ -355,7 +433,7 @@ func checkPackagedSend(t *testing.T, ctx context.Context, client <-chan string, 
 	req := emulator.Requests()[0]
 	var seen bool
 	var input []string
-	var reportedDevice bool
+	var deviceParts int
 	for _, message := range req.Messages {
 		if message.Role != "user" {
 			continue
@@ -372,19 +450,31 @@ func checkPackagedSend(t *testing.T, ctx context.Context, client <-chan string, 
 			switch {
 			case strings.HasPrefix(text, "Current UTC time: "):
 				text = "Current UTC time: <normalized>"
-			case strings.HasPrefix(text, "The user sent this from "), strings.HasPrefix(text, "No user device started this turn; "):
-				// Client announcements and the resulting device context are not ported.
-				reportedDevice = true
-				continue
+			case strings.HasPrefix(text, "The user sent this from "):
+				deviceParts++
+				allowed := strings.Join(report.Capabilities, ", ")
+				if allowed == "" {
+					allowed = "none"
+				}
+				matched := false
+				for minute, end := start.Truncate(time.Minute), time.Now(); !minute.After(end); minute = minute.Add(time.Minute) {
+					want := fmt.Sprintf(`The user sent this from %q (macOS). Local time there: %s (%s). Use this device's timezone for times and schedules; its location is where the user is. Connections allowed on it: %s.`,
+						appDeviceName, minute.In(location).Format("Monday 2 January 2006 15:04 -07:00"), report.Timezone, allowed)
+					matched = matched || text == want
+				}
+				if !matched {
+					t.Fatal("provider device context did not match the paired device, report and time zone")
+				}
+				text = deviceTime.ReplaceAllString(text, `${1}<normalized>${3}`)
 			}
 			input = append(input, text)
 			seen = seen || text == appSendText
 		}
 	}
-	if !seen {
-		t.Fatal("provider did not receive the app's user message")
+	if !seen || deviceParts != 1 {
+		t.Fatalf("provider did not receive the app's user message and one device context: sent=%v device parts=%d", seen, deviceParts)
 	}
-	t.Logf("packaged app POST 202; one provider request, completed reply %q in server and app databases; outbox empty; device context=%v", appReplyText, reportedDevice)
+	t.Logf("packaged app PUT /client 200 and POST 202; provider saw %q (macOS, %s); reply %q in server and app databases; outbox empty", appDeviceName, report.Timezone, appReplyText)
 	return input
 }
 
@@ -629,7 +719,7 @@ type appRequest struct {
 type appReadKey struct{}
 type appSendKey struct{}
 
-func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan appRequest) {
+func recordAppStartup(t *testing.T, target string, send bool) (*httptest.Server, <-chan appRequest) {
 	t.Helper()
 	upstream, err := url.Parse(target)
 	if err != nil {
@@ -638,6 +728,8 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	proxy.FlushInterval = -1
 	traffic := make(chan appRequest, 16)
+	reported := make(chan struct{})
+	signalReport := sync.OnceFunc(func() { close(reported) })
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		req := resp.Request
 		if req.Header.Get("X-Polymux-Client") != "polymux-kit" {
@@ -645,6 +737,7 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		}
 		path := req.URL.Path
 		switch {
+		case send && req.Method == http.MethodPut && path == "/client":
 		case req.Method == http.MethodPost && (path == "/threads/"+agentID+"/read" || path == "/threads/"+agentID+"/messages"):
 		case req.Method == http.MethodGet && (path == "/agents" || path == "/threads" || path == "/sidebar" || path == "/threads/"+agentID+"/events"):
 		default:
@@ -667,9 +760,21 @@ func recordAppStartup(t *testing.T, target string) (*httptest.Server, <-chan app
 		case traffic <- row:
 		default:
 		}
+		if path == "/client" {
+			signalReport()
+		}
 		return nil
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The app starts its chat and check-in independently. Let the real
+		// check-in reach the backend before forwarding the app's send.
+		if send && r.Method == http.MethodPost && r.URL.Path == "/threads/"+agentID+"/messages" {
+			select {
+			case <-reported:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if r.Method == http.MethodPost && (r.URL.Path == "/threads/"+agentID+"/read" || r.URL.Path == "/threads/"+agentID+"/messages") {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 			_ = r.Body.Close()
