@@ -44,6 +44,11 @@ struct ReplyBuffer {
 const HELLO_EOF: &str = "Octet host ended before its handshake";
 const WRONG_WORKER: &str = "expected the experimental Octet worker";
 
+struct TurnInput {
+    path: PathBuf,
+    parts: Option<Vec<String>>,
+}
+
 impl Runtime {
     pub(crate) fn new(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let worker = fs::canonicalize(args.next().ok_or("expected Octet worker")?)?;
@@ -83,12 +88,12 @@ impl Runtime {
     }
 
     pub(crate) async fn execute(&self, state: State, thread: &str, job: &str) -> Result<()> {
-        let (mut run, path, reply) = {
+        let (mut run, input, reply) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
-            if run.status != "resuming"
+            if !matches!(run.status.as_str(), "queued" | "resuming")
                 || run.trigger != "message"
                 || work.trigger != "message"
                 || run.conversation_id != thread
@@ -99,16 +104,11 @@ impl Runtime {
                 || work.message.id != job
                 || work.message.thread_id != thread
             {
-                return Err("Octet fixture supports only resumed direct text jobs".into());
+                return Err(
+                    "Octet fixture supports only queued or resumed direct text jobs".into(),
+                );
             }
-            let path = store.session(thread)?;
-            let path = path
-                .strip_prefix("octet:")
-                .ok_or("expected Octet transcript")?;
-            let path = fs::canonicalize(path)?;
-            if path.parent() != Some(self.sessions.as_path()) {
-                return Err("Octet transcript must be under the fixture's octet directory".into());
-            }
+            let input = self.turn_input(&store, &work, run.status == "resuming")?;
             let reply_id = format!("reply:{}", run.id);
             run.status = "running".to_owned();
             run.activity = "preparing".to_owned();
@@ -132,10 +132,13 @@ impl Runtime {
                 ..Default::default()
             };
             let reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
+            if input.parts.is_some() {
+                store.save_session(thread, &format!("octet:{}", input.path.display()))?;
+            }
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            (run, path, reply)
+            (run, input, reply)
         };
 
         let mut buffer = ReplyBuffer {
@@ -145,7 +148,7 @@ impl Runtime {
             visible: false,
             last_flush: None,
         };
-        let result = self.worker_turn(&state, &path, &run.id, &mut buffer).await;
+        let result = self.worker_turn(&state, &input, &run.id, &mut buffer).await;
         buffer.flush(&state)?;
         let mut reply = buffer.message;
         let event =
@@ -195,19 +198,75 @@ impl Runtime {
         Ok(())
     }
 
+    fn turn_input(
+        &self,
+        store: &polymux_store::Store,
+        work: &polymux_store::Work,
+        resume: bool,
+    ) -> Result<TurnInput> {
+        let saved = store.session(&work.message.thread_id);
+        if resume {
+            let path = saved?;
+            let path = fs::canonicalize(
+                path.strip_prefix("octet:")
+                    .ok_or("expected Octet transcript")?,
+            )?;
+            if path.parent() != Some(self.sessions.as_path()) {
+                return Err("Octet transcript must be under the fixture's octet directory".into());
+            }
+            return Ok(TurnInput { path, parts: None });
+        }
+        if !matches!(saved, Err(rusqlite::Error::QueryReturnedNoRows))
+            || work.message.reply_to_id.is_some()
+            || !work.device_id.is_empty()
+            || work.parent_run_id.is_some()
+        {
+            return Err("fresh Octet fixture needs a first, unquoted direct message".into());
+        }
+        let mut parts = store.first_text_context(&work.message.thread_id, &work.message.id)?;
+        let prefix = parts.len();
+        for part in work.message.parts.iter().flatten() {
+            let text = part.text.as_ref().filter(|text| !text.is_empty());
+            if part.kind != "text" || text.is_none() {
+                return Err("fresh Octet fixture accepts only nonempty text parts".into());
+            }
+            parts.extend(text.cloned());
+        }
+        if parts.len() == prefix {
+            return Err("fresh Octet fixture needs user text".into());
+        }
+        match fs::create_dir(&self.sessions) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        let path = self.sessions.join("sess-1.jsonl");
+        if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
+            return Err("fresh Octet fixture needs an unused local transcript path".into());
+        }
+        Ok(TurnInput {
+            path,
+            parts: Some(parts),
+        })
+    }
+
     async fn worker_turn(
         &self,
         state: &State,
-        path: &Path,
+        turn: &TurnInput,
         run_id: &str,
         buffer: &mut ReplyBuffer,
     ) -> Result<(String, Usage)> {
-        let dir = path.parent().ok_or("missing Octet transcript directory")?;
-        let session = path
+        let dir = turn
+            .path
+            .parent()
+            .ok_or("missing Octet transcript directory")?;
+        let session = turn
+            .path
             .file_stem()
             .and_then(|name| name.to_str())
             .ok_or("invalid Octet session")?;
-        if path.extension().is_none_or(|ext| ext != "jsonl") {
+        if turn.path.extension().is_none_or(|ext| ext != "jsonl") {
             return Err("expected .jsonl transcript".into());
         }
         let mut command = Command::new(&self.worker);
@@ -240,14 +299,26 @@ impl Runtime {
         {
             return Err(WRONG_WORKER.into());
         }
-        state.lock().unwrap().save_submission(run_id, 1)?;
-        deadline = Instant::now() + silence;
-        timeout_at(deadline, send(&mut input, json!({
+        let create = turn.parts.is_some();
+        let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
-            "session_id":session,"dir":dir,"create":false,"resume":true,"resume_without_input":true,
+            "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":!create,
             "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":131072,"api_key":"test-key",
             "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
-        }))).await??;
+        });
+        {
+            let store = state.lock().unwrap();
+            if let Some(parts) = &turn.parts {
+                let (utc, day) = store.utc_second()?;
+                let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
+                let clock = format!("Current UTC time: {utc} ({weekday})");
+                request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
+                request["display_text"] = json!(parts.join("\n"));
+            }
+            store.save_submission(run_id, if create { 2 } else { 1 })?;
+        }
+        deadline = Instant::now() + silence;
+        timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
         let answer = loop {

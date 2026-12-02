@@ -17,6 +17,7 @@ const evalKey = "test-key"
 
 // ChatRequest is one OpenAI-compatible chat completion body.
 type ChatRequest struct {
+	raw      json.RawMessage
 	Bytes    int             `json:"-"`
 	Model    string          `json:"model"`
 	Stream   bool            `json:"stream"`
@@ -197,6 +198,7 @@ func (e *Emulator) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	req.Bytes = len(body)
+	req.raw = body
 	e.requests = append(e.requests, &req)
 	e.times = append(e.times, time.Now())
 	if req.Model != e.model {

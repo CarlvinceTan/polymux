@@ -271,7 +271,12 @@ wait for a full quiet interval after the last delta. The test compares
 terminal SSE events, the stored partial reply, provider disconnection,
 idle presence, and submission records. Go's default silence limit is unchanged.
 
-This does not verify fresh jobs, tool dispatch in Rust, authenticated routes,
+The fresh-turn differential starts both servers from the same pre-admitted
+first direct message. It compares the provider request and HTTP/SSE, then
+checks the new Octet transcript, reply, run, job, and submission. The fixture
+copies Go's system prompt and tool declarations; Rust builds the text input.
+
+This does not verify message admission, later turns, tool dispatch in Rust, authenticated routes,
 arbitrary saved event payloads, slow clients, or shutdown behavior. Do not
 use it with live data or as a replacement for the Go server.
 
@@ -281,7 +286,7 @@ POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" 
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustStartupHTTPParity$'
 POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh /tmp/polymux-octet-build)" \
 POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/debug/polymux-server-fixture" \
-  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Restart|Failures)$'
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServerOctet(Fresh|Restart|Failures)$'
 ```
 
 ### Merge folders
