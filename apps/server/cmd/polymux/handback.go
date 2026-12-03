@@ -181,7 +181,7 @@ func loadHandback(ctx context.Context, db *sql.DB, data, worker string, pointer 
 		return errors.New("invalid PiG provenance for an imported Octet transcript")
 	}
 	seen := make(map[string]bool, len(export.Runs))
-	for _, run := range export.Runs {
+	for i, run := range export.Runs {
 		if seen[run] {
 			return errors.New("Octet handback repeats a run")
 		}
@@ -189,14 +189,47 @@ func loadHandback(ctx context.Context, db *sql.DB, data, worker string, pointer 
 		var successful bool
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN jobs j ON j.id=r.job_id
 			WHERE r.id=?1 AND r.thread_id=?2 AND r.agent_id=?2 AND j.thread_id=?2
+			AND j.id NOT GLOB 'created:*' AND json_extract(r.data,'$.trigger') IS NOT 'created'
 			AND r.status='completed' AND json_extract(r.data,'$.outcome')='reply' AND j.state='done')`,
 			run, pointer.agent).Scan(&successful)
 		if err != nil {
 			return err
+		}
+		if !successful && fresh && i == 0 {
+			successful, err = committedIntro(ctx, db, run, pointer.agent, export.Messages[:2])
+			if err != nil {
+				return err
+			}
 		}
 		if !successful {
 			return errors.New("Octet handback contains a run without a committed Polymux reply")
 		}
 	}
 	return nil
+}
+
+func committedIntro(ctx context.Context, db *sql.DB, run, agent string, pair []core.HandbackMessage) (bool, error) {
+	user, assistant := pair[0].Parts, pair[1].Parts
+	if len(user) == 0 || len(assistant) != 1 {
+		return false, nil
+	}
+	var done bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM runs r JOIN jobs j ON j.id=r.job_id
+		JOIN messages m ON m.id=json_extract(r.data,'$.messageID')
+		WHERE r.id=?1 AND r.thread_id=?2 AND r.agent_id=?2 AND j.thread_id=?2
+		AND j.id='created:'||?2 AND j.state='done'
+		AND r.status='completed' AND json_extract(r.data,'$.trigger')='created'
+		AND json_extract(r.data,'$.outcome')='introduced'
+		AND json_extract(r.data,'$.sourceMessageID') IS NULL
+		AND json_extract(j.input,'$.trigger')='created'
+		AND json_extract(j.input,'$.message.parts[0].text')=?3
+		AND m.thread_id=?2 AND m.role='assistant' AND m.status='done'
+		AND json_extract(m.data,'$.runID')=?1
+		AND json_extract(m.data,'$.replyToID') IS NULL
+		AND json_array_length(m.data,'$.parts')=1
+		AND json_extract(m.data,'$.parts[0].kind')='text'
+		AND json_extract(m.data,'$.parts[0].text')=?4)`,
+		run, agent, user[len(user)-1], assistant[0]).Scan(&done)
+	return done, err
 }

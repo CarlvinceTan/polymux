@@ -598,9 +598,10 @@ direct bot, including its sidebar record, queued run, and hidden intro job.
 `TestRustServeQueuedIntro` runs that Go-created job in either runtime and
 checks that a restart preserves the hidden prompt and visible greeting in
 provider context. `TestRustServeQueuedIntroCrash` checks that Rust does
-not repeat a provider request after a kill. Bot creation is not wired into
-Rust HTTP; tool-based introductions, role and memory prompts, and PiG
-handback after an introduction remain outside these probes.
+not repeat a provider request after a kill. `TestRustServeIntroHandback`
+verifies Go can replay that pair and refuses handback without the committed
+greeting. Bot creation is not wired into Rust HTTP; tool-based introductions
+and role and memory prompts remain outside these probes.
 
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
