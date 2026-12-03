@@ -608,8 +608,14 @@ disposable empty store and a preconfigured provider. The local owner can
 create one bot with the default avatar and model; the store commits its
 owner ID and queued intro together. Restart restores that ID instead of
 adopting other saved agents. The fixture requires reasoning off and saves
-fallback off explicitly. It does not implement provider setup, arbitrary
+fallback off explicitly. It does not implement full provider setup, arbitrary
 profiles, multiple bots or full native onboarding.
+
+Before the first bot exists, that disposable mode also accepts native
+`POST /providers` for adding a custom OpenAI-compatible provider.
+`TestRustServeProviderSave` compares responses, stored settings and restart
+reads with Go. This does not provision credentials, edit existing providers,
+test connections or run OAuth; the first bot still needs a configured key.
 
 The separate `--octet-agents ID,ID` mode runs explicitly listed direct
 bots in one loopback-only disposable server. Each bot needs a saved,

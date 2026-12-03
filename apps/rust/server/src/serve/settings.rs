@@ -2,13 +2,16 @@ use crate::{Body, fail, full, response};
 use http_body_util::BodyExt;
 use hyper::{Request, Response, StatusCode, body::Incoming, header};
 use polymux_providers::{Keychain, active};
-use polymux_settings::{Error, GoList, Settings as Snapshot, SettingsPatch, Store, to_json};
+use polymux_settings::{
+    Error, GoList, Provider, Settings as Snapshot, SettingsPatch, Store, to_json,
+};
 use serde::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::{
     borrow::Cow,
     fmt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -17,11 +20,13 @@ pub(super) struct Settings {
     pub(super) store: Store,
     pub(super) key_dir: PathBuf,
     pub(super) writes: std::sync::Mutex<()>,
+    provider_version: AtomicU64,
     cached: Mutex<Option<VoiceKeys>>,
 }
 
 struct VoiceKeys {
     revision: i64,
+    provider_version: u64,
     checked: Instant,
     keys: GoList<String>,
 }
@@ -32,12 +37,23 @@ impl Settings {
             store: Store::open(&data.join("settings.json"))?,
             key_dir,
             writes: std::sync::Mutex::new(()),
+            provider_version: AtomicU64::new(0),
             cached: Mutex::new(None),
         })
     }
 
     pub(super) async fn reply(&self) -> Response<Body> {
         self.snapshot(self.store.snapshot()).await
+    }
+
+    pub(super) fn save_providers(
+        &self,
+        providers: &[Provider],
+    ) -> Result<(), polymux_providers::Refusal> {
+        polymux_providers::save(&self.store, providers)?;
+        // Provider writes leave the persisted settings revision unchanged.
+        self.provider_version.fetch_add(1, Ordering::Release);
+        Ok(())
     }
 
     pub(super) async fn patch(&self, request: Request<Incoming>) -> Response<Body> {
@@ -82,8 +98,10 @@ impl Settings {
 
     async fn snapshot(&self, mut settings: Snapshot) -> Response<Body> {
         let mut cached = self.cached.lock().await;
+        let provider_version = self.provider_version.load(Ordering::Acquire);
         if let Some(found) = &*cached
             && found.revision == settings.revision
+            && found.provider_version == provider_version
             && found.checked.elapsed() <= Duration::from_secs(30)
         {
             settings.speech_keys = found.keys.clone();
@@ -117,6 +135,7 @@ impl Settings {
         settings.speech_keys = GoList(Some(found));
         *cached = Some(VoiceKeys {
             revision: settings.revision,
+            provider_version,
             checked: Instant::now(),
             keys: settings.speech_keys.clone(),
         });
@@ -125,10 +144,10 @@ impl Settings {
 }
 
 const BODY_LIMIT: usize = 1 << 20;
-const INVALID_JSON: &str = "Invalid JSON request.";
-const ONE_OBJECT: &str = "Expected one JSON object.";
+pub(super) const INVALID_JSON: &str = "Invalid JSON request.";
+pub(super) const ONE_OBJECT: &str = "Expected one JSON object.";
 
-async fn decode(mut body: Incoming) -> Result<SettingsPatch, &'static str> {
+pub(super) async fn object(mut body: Incoming) -> Result<(Fields, bool), &'static str> {
     let mut data = Vec::new();
     let mut truncated = false;
     while let Some(frame) = body.frame().await {
@@ -162,6 +181,14 @@ async fn decode(mut body: Incoming) -> Result<SettingsPatch, &'static str> {
             .map_err(|_| INVALID_JSON)?;
         (object, input.byte_offset())
     };
+    Ok((
+        object,
+        truncated || data[end..].iter().any(|&b| !json_space(b)),
+    ))
+}
+
+async fn decode(body: Incoming) -> Result<SettingsPatch, &'static str> {
+    let (object, trailing) = object(body).await?;
     let mut patch = SettingsPatch::default();
     let mut live = Vec::new();
     let mut images = Vec::new();
@@ -196,7 +223,7 @@ async fn decode(mut body: Incoming) -> Result<SettingsPatch, &'static str> {
     patch.video_order = order(videos, |p: &mut polymux_settings::MediaOrder| {
         (&mut p.mode, &mut p.models)
     })?;
-    if truncated || data[end..].iter().any(|&b| !json_space(b)) {
+    if trailing {
         return Err(ONE_OBJECT);
     }
     Ok(patch)
@@ -262,7 +289,7 @@ fn unicode_escape(data: &[u8]) -> Option<u16> {
     u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
-fn field<T: DeserializeOwned>(value: &RawValue) -> Result<T, &'static str> {
+pub(super) fn field<T: DeserializeOwned>(value: &RawValue) -> Result<T, &'static str> {
     serde_json::from_str(value.get()).map_err(|_| INVALID_JSON)
 }
 
@@ -271,13 +298,11 @@ fn order<O: Default, T: Step>(
     parts: impl Fn(&mut O) -> (&mut String, &mut GoList<T>),
 ) -> Result<Option<O>, &'static str> {
     let mut result = None;
-    let mut steps = Vec::<T>::new();
-    let mut length = None;
+    let mut steps = StructList::<T>::default();
     for value in values {
         let Some(fields) = field::<Option<Fields>>(&value)? else {
             result = None;
-            steps.clear();
-            length = None;
+            steps = StructList::default();
             continue;
         };
         let (mode, _) = parts(result.get_or_insert_with(O::default));
@@ -288,43 +313,66 @@ fn order<O: Default, T: Step>(
                         *mode = value;
                     }
                 }
-                "models" => models(&mut steps, &mut length, &value)?,
+                "models" => steps.merge(&value, |step, name, value| {
+                    let text = step.text(name).ok_or(INVALID_JSON)?;
+                    if let Some(value) = field(value)? {
+                        *text = value;
+                    }
+                    Ok(())
+                })?,
                 _ => return Err(INVALID_JSON),
             }
         }
     }
-    if let Some(order) = &mut result
-        && let Some(length) = length
-    {
-        steps.truncate(length);
-        *parts(order).1 = GoList(Some(steps));
+    if let Some(order) = &mut result {
+        *parts(order).1 = steps.finish();
     }
     Ok(result)
 }
 
-fn models<T: Step>(
-    steps: &mut Vec<T>,
-    length: &mut Option<usize>,
-    value: &RawValue,
-) -> Result<(), &'static str> {
-    let list = field::<Option<Vec<Option<Fields>>>>(value)?;
-    *length = list.as_ref().map(Vec::len);
-    if length.is_none_or(|length| length == 0) {
-        steps.clear();
-    }
-    // Go decodes a repeated nonempty array into the existing struct slice.
-    for (index, fields) in list.into_iter().flatten().enumerate() {
-        if index == steps.len() {
-            steps.push(T::default());
+pub(super) struct StructList<T> {
+    items: Vec<T>,
+    length: Option<usize>,
+}
+
+impl<T: Default> Default for StructList<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            length: None,
         }
-        for (name, value) in fields.unwrap_or_default().0 {
-            let text = steps[index].text(&name).ok_or(INVALID_JSON)?;
-            if let Some(value) = field(&value)? {
-                *text = value;
+    }
+}
+
+impl<T: Default> StructList<T> {
+    pub(super) fn merge(
+        &mut self,
+        value: &RawValue,
+        set: impl Fn(&mut T, &str, &RawValue) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let list = field::<Option<Vec<Option<Fields>>>>(value)?;
+        self.length = list.as_ref().map(Vec::len);
+        if self.length.is_none_or(|length| length == 0) {
+            self.items.clear();
+        }
+        // Go decodes a repeated nonempty array into the existing struct slice.
+        for (index, fields) in list.into_iter().flatten().enumerate() {
+            if index == self.items.len() {
+                self.items.push(T::default());
+            }
+            for (name, value) in fields.unwrap_or_default().0 {
+                set(&mut self.items[index], &name, &value)?;
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) fn finish(mut self) -> GoList<T> {
+        GoList(self.length.map(|length| {
+            self.items.truncate(length);
+            self.items
+        }))
+    }
 }
 
 trait Step: Default {
@@ -355,7 +403,7 @@ impl Step for polymux_settings::MediaStep {
 // Go matches struct field names case-insensitively and processes duplicates in
 // order. Keeping raw values also lets us validate every occurrence.
 #[derive(Default)]
-struct Fields(Vec<(String, Box<RawValue>)>);
+pub(super) struct Fields(pub(super) Vec<(String, Box<RawValue>)>);
 
 impl<'de> Deserialize<'de> for Fields {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

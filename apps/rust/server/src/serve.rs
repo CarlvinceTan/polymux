@@ -832,6 +832,15 @@ impl Http {
             }
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
+            if self.first.is_some()
+                && request.method() == Method::POST
+                && matches!(
+                    provider::Read::parse(request.uri().path()),
+                    Some(provider::Read::Providers)
+                )
+            {
+                return provider::create(self, request).await;
+            }
             return fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "bootstrap_only",
