@@ -85,24 +85,20 @@ that is dropped on open, and every validation rule (live voices, fallbacks,
 media orders, language tag, transport name, model and reasoning levels, the
 default provider lookup, and the revision bump).
 
-Its golden test replays 79 documents and step scripts — 181 records covering 132
-accepted and 49 rejected operations — against the recorded output of
-`apps/server/internal/settings`: error kind, snapshot JSON, exact stored file
-bytes and permissions. It caught four real differences while it was being
-written: serde accepts a JSON array where Go rejects one, serde errors on a
-duplicate key where Go keeps the last, and Go matches struct field names
-case-insensitively. `apps/server/internal/settings/golden_test.go` rewrites the
-golden after a settings change:
+Its golden test replays 83 documents and step scripts against the recorded
+output of `apps/server/internal/settings`: error kind, snapshot JSON, exact
+stored bytes and permissions. `apps/server/internal/settings/golden_test.go`
+rewrites the golden after a settings change:
 
 ```sh
 POLYMUX_SETTINGS_GOLDEN=1 go test -tags sqlite_fts5 -run TestGoGoldenForRust ./apps/server/internal/settings
 cd apps/rust/settings && cargo test
 ```
 
-Foreground `serve` uses the crate for the settings snapshot. Two input edge cases still differ from Go: a
-file that is not valid UTF-8 (Go replaces the bad bytes, Rust reports a load
-error), and a duplicate key *inside* a capability `choice` value, which Go keeps
-verbatim in the stored raw JSON.
+Foreground `serve` uses the crate for settings reads and writes. Unrelated
+writes preserve capability choice escapes and duplicate members. Invalid UTF-8,
+unpaired surrogate escapes, and some duplicate or case variants in settings
+and provider records still differ from Go.
 
 ### Providers
 
@@ -120,9 +116,9 @@ because Go's map order is unspecified.
 (cd apps/rust/providers && cargo test --offline)
 ```
 
-This is crate-level parity on the recorded inputs. Foreground `serve` uses it
-to check scoped speech-key availability, not to route chat. The catalogue
-uses recorded PiG metadata; live provider discovery,
+This is crate-level parity on the recorded inputs. Foreground `serve` checks
+scoped speech-key availability and supports one pinned registry chat route.
+The catalogue uses recorded PiG metadata; live provider discovery,
 OAuth login and refresh, and macOS Keychain migration are not covered.
 Credential decode error wording is not compared.
 
@@ -623,14 +619,23 @@ loopback provider: diagnostic prose is persisted, and redaction cannot
 recognize arbitrary prompt or credential fragments. Without the opt-in,
 or if the URL is overridden to a different endpoint, Rust keeps the
 generic diagnostic.
-Foreground HTTPS requires an explicit `url` in `model.json` and a matching
-worker from this checkout. `POLYMUX_MODEL_URL` cannot retarget that profile.
+Foreground HTTPS requires an explicit `url` in `model.json` or a supported
+registry route, and a matching worker from this checkout.
+`POLYMUX_MODEL_URL` cannot retarget a configured HTTPS profile.
 The worker verifies certificates and hostnames using the bundled public roots
 by default. An optional `providerCAFile` names an absolute, trusted PEM
 certificate file (owner or root, not writable by others); its certificates
 replace the public roots for that provider. Keep it in a trusted directory.
 The worker does not use a proxy or follow redirects. Provider error details
 remain private on HTTPS.
+
+`TestRustServeRegistryModel` uses a Go-persisted agent and provider registry
+without `model.json` or model overrides. The direct agent must pin an enabled
+custom OpenAI-compatible text model with reasoning and fallback off and a
+single active connection whose ID matches the provider. A Linux probe checks
+the scoped API key, headers and context on both engines before and after
+restart. macOS Keychain reads, authenticated public providers, and other
+registry selection or credential types remain unverified.
 
 `TestRustServeHTTPS` uses real Rust binaries, a disposable CA and a local
 OpenAI-compatible TLS server. It checks the authenticated stream on a
@@ -747,10 +752,19 @@ commits the text and a journal-keyed retry receipt together. The probe forces
 the pointer swap to fail once, then verifies the retry reused the same PiG
 ID and Go sent the exact ordered Rust text to the provider.
 
+`TestRustServeMultiHandback` covers a sealed batch containing both an
+imported and a Rust-born chat. The coordinator preflights each transcript
+against the PiG store, including committed WAL pages, and publishes up to 16 direct pointers in
+one transaction. The probe makes the second update affect zero rows, checks
+both pointers stay unchanged, and verifies the retry reuses the same PiG
+conversations and Go replays each chat separately.
+
 Earlier journals without provenance, Rust-only profiles without a PiG store,
 tools, images, branches, and broader runtime state are outside these probes.
 They preserve the tested model-visible text, not all runtime metadata, and
-are not wired into app or production updates.
+are not wired into app or production updates. If the coordinator exits
+ambiguously, verify the published PiG pointers before starting Go; a
+repeat after successful publication has no Octet pointers to process.
 
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.

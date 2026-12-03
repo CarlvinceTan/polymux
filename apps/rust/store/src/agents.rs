@@ -23,6 +23,23 @@ pub struct Agent {
 }
 
 impl Store {
+    pub fn agent_model(&self, id: &str) -> Result<Agent, JournalError> {
+        let data: String = self.0.query_row(
+            "SELECT data FROM agent_definitions WHERE agent_id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        #[derive(Deserialize)]
+        struct Definition {
+            agent: Agent,
+        }
+        let definition: Definition = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+        if definition.agent.id != id {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        Ok(definition.agent)
+    }
+
     pub fn agents(&self) -> Result<Vec<Agent>, JournalError> {
         let mut rows = self.0.prepare(
             "SELECT data FROM agents ORDER BY CASE id WHEN 'assistant' THEN 0 ELSE 1 END,id",
@@ -30,6 +47,21 @@ impl Store {
         rows.query_map([], |row| row.get::<_, String>(0))?
             .map(|data| serde_json::from_str(&data?).map_err(JournalError::Decode))
             .collect()
+    }
+}
+
+impl Agent {
+    /// Returns the model pinned in a Go agent definition with both policies off.
+    pub fn pinned_model(&self) -> Option<(&str, &str)> {
+        (!self.provider.is_empty()
+            && !self.model.is_empty()
+            && self.reasoning == "off"
+            && self
+                .fallback
+                .as_ref()
+                .and_then(|fallback| fallback["mode"].as_str())
+                == Some("off"))
+        .then_some((&self.provider, &self.model))
     }
 }
 

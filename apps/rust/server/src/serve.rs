@@ -310,7 +310,15 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
-        let mut runtime = Runtime::for_serve(&db, worker, crate::model::Model::load(&data)?)?;
+        let model = crate::model::Model::load(&data, || {
+            crate::model::Model::registered(
+                &data,
+                &config.data.join("provider-keys"),
+                &store,
+                &agent,
+            )
+        })?;
+        let mut runtime = Runtime::for_serve(&db, worker, model)?;
         runtime
             .check_session(&store, &agent, config.import_pig)
             .await?;
