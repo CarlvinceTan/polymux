@@ -593,6 +593,15 @@ Linux; Linux also checks connection status and redaction with scoped raw and
 chunked credentials. These routes do not migrate legacy records or secrets,
 and no external discovery or provider writes are enabled.
 
+`TestRustCreateDefinitionParity` compares the store transaction for a new
+direct bot, including its sidebar record, queued run, and hidden intro job.
+`TestRustServeQueuedIntro` runs that Go-created job in either runtime and
+checks that a restart preserves the hidden prompt and visible greeting in
+provider context. `TestRustServeQueuedIntroCrash` checks that Rust does
+not repeat a provider request after a kill. Bot creation is not wired into
+Rust HTTP; tool-based introductions, role and memory prompts, and PiG
+handback after an introduction remain outside these probes.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL

@@ -20,18 +20,24 @@ impl Store {
         )
     }
 
-    /// The foreground text worker cannot safely recover other actors, tools, or effects.
+    /// The foreground worker supports direct text and its tool-free introduction.
     pub fn check_text_worker(&self, thread: &str) -> Result<(), JournalError> {
         let supported: bool = self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND agent_id=?1)
             AND NOT EXISTS(SELECT 1 FROM jobs WHERE state!='done' AND
                 (thread_id<>?1 OR state NOT IN ('queued','running') OR
-                 COALESCE(json_extract(input,'$.trigger'),'message')<>'message' OR
+                 COALESCE(json_extract(input,'$.trigger'),'message') NOT IN('message','created') OR
                  json_extract(input,'$.parentRunID') IS NOT NULL OR
                  json_extract(input,'$.external') IS NOT NULL))
             AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN('queued','running','resuming','waiting_input','waiting_peer') AND
                 (thread_id<>?1 OR agent_id<>?1 OR status IN('waiting_input','waiting_peer') OR
-                 json_extract(data,'$.trigger') IS NOT 'message' OR
+                 (json_extract(data,'$.trigger') IS NOT 'message' AND NOT
+                    (json_extract(data,'$.trigger') IS 'created' AND job_id='created:'||?1
+                     AND json_extract(data,'$.sourceMessageID') IS NULL
+                     AND json_extract(data,'$.taskID') IS NULL
+                     AND json_extract(data,'$.parentRunID') IS NULL
+                     AND json_extract(data,'$.routineID') IS NULL
+                     AND json_extract(data,'$.external') IS NULL)) OR
                  json_extract(data,'$.toolID') IS NOT NULL OR
                  EXISTS(SELECT 1 FROM json_each(data,'$.tools'))))
             AND NOT EXISTS(SELECT 1 FROM messages WHERE status='streaming' AND thread_id<>?1)
@@ -49,6 +55,12 @@ impl Store {
         for row in jobs.query_map([], |row| row.get::<_, String>(0))? {
             let id = row?;
             let work = self.work(&id)?;
+            if work.trigger == "created" {
+                if !Self::is_direct_intro(&work, thread, &id) {
+                    return Err(rusqlite::Error::InvalidQuery.into());
+                }
+                continue;
+            }
             if work.message.id != id
                 || work.message.thread_id != thread
                 || work.message.reply_to_id.is_some()
@@ -66,6 +78,28 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Recognizes the hidden, text-only input Go queues from CreateDefinition.
+    pub fn is_direct_intro(work: &Work, thread: &str, job: &str) -> bool {
+        work.trigger == "created"
+            && job == format!("created:{thread}")
+            && work.message.id == job
+            && work.message.thread_id == thread
+            && work.message.role == "user"
+            && work.message.reply.is_none()
+            && work.message.reply_to_id.is_none()
+            && work.parent_run_id.is_none()
+            && work.routine_id.is_none()
+            && work.external.is_none()
+            && work.task_id.is_empty()
+            && work.task.is_empty()
+            && work.delivery_id.is_empty()
+            && work.device_id.is_empty()
+            && work.message.parts.as_deref().is_some_and(|parts| {
+                matches!(parts, [part] if part.kind == "text" && part.attachment.is_none()
+                    && part.text.as_ref().is_some_and(|text| !text.is_empty()))
+            })
     }
 
     /// Runs the startup recovery phases after opening and registering the store.
@@ -188,7 +222,14 @@ impl Store {
                  AND seq < (SELECT seq FROM messages WHERE id=?2)
                  AND (status NOT IN ('done','silent','error') OR id LIKE 'receipt:%'))
              AND NOT EXISTS(SELECT 1 FROM runs WHERE thread_id=?1 AND job_id<>?2
-                 AND (status NOT IN ('queued','completed','failed','cancelled','interrupted') OR json_extract(data,'$.trigger')<>'message'))
+                 AND (status NOT IN ('queued','completed','failed','cancelled','interrupted')
+                      OR (json_extract(data,'$.trigger')<>'message' AND NOT
+                         (json_extract(data,'$.trigger')='created' AND job_id='created:'||?1
+                          AND agent_id=?1 AND status IN ('completed','failed','cancelled','interrupted')
+                          AND (status<>'completed' OR json_extract(data,'$.outcome')='introduced')
+                          AND json_extract(data,'$.sourceMessageID') IS NULL
+                          AND json_extract(data,'$.toolID') IS NULL
+                          AND NOT EXISTS(SELECT 1 FROM json_each(data,'$.tools'))))))
              AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
              AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1)",
             params![agent, message],
@@ -450,7 +491,13 @@ impl Store {
         message: Message,
         run: &mut Run,
     ) -> Result<(), JournalError> {
-        if run.task_id.is_some() || run.trigger != "message" || run.conversation_id != run.agent_id
+        let intro = run.trigger == "created"
+            && run.job_id == format!("created:{}", run.agent_id)
+            && run.source_message_id.is_none()
+            && message.reply_to_id.is_none();
+        if run.task_id.is_some()
+            || !(run.trigger == "message" || intro)
+            || run.conversation_id != run.agent_id
         {
             return Err(JournalError::InvalidRun);
         }
@@ -1754,6 +1801,51 @@ mod tests {
         let events = store.event_records("a", 0, 10).unwrap();
         assert_eq!(events.len(), 6);
         assert!(events[5].contains("\"type\":\"run.start\""));
+    }
+
+    #[test]
+    fn intro_preflight_keeps_unsafe_recovery_out() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a');
+             INSERT INTO jobs(id,thread_id,request,input,state) VALUES('created:a','a','{}',
+               '{\"trigger\":\"created\",\"message\":{\"id\":\"created:a\",\"threadID\":\"a\",\"role\":\"user\",\"parts\":[{\"kind\":\"text\",\"text\":\"Introduce yourself\"}]}}',
+               'queued');",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        let mut run = store.new_run("created:a", "a", "a", "created").unwrap();
+        store.run_event(&mut run, "run.start").unwrap();
+        assert!(store.check_text_worker("a").is_ok());
+
+        store
+            .0
+            .execute(
+                "UPDATE jobs SET input=json_set(input,'$.message.parts[0].attachment',json('{}'))",
+                [],
+            )
+            .unwrap();
+        assert!(store.check_text_worker("a").is_err());
+        store.0.execute(
+            "UPDATE jobs SET input=json_remove(input,'$.message.parts[0].attachment'),state='running'",
+            [],
+        ).unwrap();
+        run.status = "running".to_owned();
+        store.run_event(&mut run, "run.update").unwrap();
+        assert!(store.check_text_worker("a").is_ok());
+        assert!(!store.check_maintenance_seal().unwrap());
+
+        run.tools.push(ToolActivity {
+            name: "ask_user".to_owned(),
+            ..Default::default()
+        });
+        store.run_event(&mut run, "run.update").unwrap();
+        assert!(store.check_text_worker("a").is_err());
+        run.tools.clear();
+        run.status = "waiting_input".to_owned();
+        store.run_event(&mut run, "run.update").unwrap();
+        assert!(store.check_text_worker("a").is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::{
     client::Clients,
     media,
 };
-use polymux_store::{ChatError, Message, MessageEvent, Part, Run, ToolActivity, Usage};
+use polymux_store::{ChatError, Message, MessageEvent, Part, Run, Store, ToolActivity, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -317,14 +317,15 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<()> {
-        let (mut run, input, reply) = {
+        let (mut run, input, reply, intro) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
+            let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
             if !matches!(run.status.as_str(), "queued" | "resuming")
-                || run.trigger != "message"
-                || work.trigger != "message"
+                || run.trigger != work.trigger
+                || !(work.trigger == "message" || intro)
                 || run.conversation_id != thread
                 || run.agent_id != thread
                 || run.task_id.is_some()
@@ -333,9 +334,7 @@ impl Runtime {
                 || work.message.id != job
                 || work.message.thread_id != thread
             {
-                return Err(
-                    "Octet fixture supports only queued or resumed direct text jobs".into(),
-                );
+                return Err("Octet supports only queued or resumed direct text work".into());
             }
             let input = self.turn_input(&store, &work, &run, clients, auth)?;
             let reply_id = format!("reply:{}", run.id);
@@ -344,7 +343,7 @@ impl Runtime {
             run.summary = "Preparing reply".to_owned();
             run.started_at = Some(store.timestamp()?);
             run.finished_at = None;
-            run.source_message_id = Some(job.to_owned());
+            run.source_message_id = (!intro).then(|| job.to_owned());
             run.message_id = Some(reply_id.clone());
             store.run_event(&mut run, "run.update")?;
             store.presence(thread, true)?;
@@ -357,7 +356,7 @@ impl Runtime {
                 created_at: store.timestamp()?,
                 agent_id: Some(thread.to_owned()),
                 run_id: Some(run.id.clone()),
-                reply_to_id: Some(job.to_owned()),
+                reply_to_id: run.source_message_id.clone(),
                 ..Default::default()
             };
             let reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
@@ -372,7 +371,7 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            (run, input, reply)
+            (run, input, reply, intro)
         };
 
         let mut buffer = ReplyBuffer {
@@ -395,14 +394,23 @@ impl Runtime {
         };
         buffer.flush(&state)?;
         let mut reply = buffer.message;
-        let event = match result
-            .and_then(|(answer, usage)| completed_text(answer, buffer.text, usage, &mut reply))
-        {
+        let event = match result.and_then(|(answer, usage)| {
+            completed_text(answer, buffer.text, usage, &mut reply, intro)
+        }) {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
                 run.status = "completed".to_owned();
                 run.summary = "Reply complete".to_owned();
-                run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
+                run.outcome = Some(
+                    if intro {
+                        "introduced"
+                    } else if silent {
+                        "silent"
+                    } else {
+                        "reply"
+                    }
+                    .to_owned(),
+                );
                 reply_event("message.done", &reply, Some(usage))
             }
             Err(error) => {
@@ -463,9 +471,17 @@ impl Runtime {
         if work.message.reply_to_id.is_some() || work.parent_run_id.is_some() {
             return Err("Octet fixture needs an unquoted direct message".into());
         }
-        let mut parts = store.direct_text_context(&work.message.thread_id, &work.message.id)?;
+        let intro = work.trigger == "created";
+        // Go omits the peer roster and open work here. Foreground Octet has no role
+        // prompt, fresh memory, or ask_user support.
+        let mut parts = if intro {
+            Vec::new()
+        } else {
+            store.direct_text_context(&work.message.thread_id, &work.message.id)?
+        };
         if let Some(context) = clients.context(&work.device_id, auth) {
-            parts.insert(1, context);
+            let position = usize::from(!intro);
+            parts.insert(position, context);
         }
         let prefix = parts.len();
         for part in work.message.parts.iter().flatten() {
@@ -982,6 +998,7 @@ fn completed_text(
     text: String,
     usage: Usage,
     reply: &mut Message,
+    intro: bool,
 ) -> Result<(bool, Usage)> {
     let final_text = if answer.is_empty() { text } else { answer };
     if final_text.len() > 64 << 10 {
@@ -990,6 +1007,9 @@ fn completed_text(
     let silent = final_text.trim() == "NO_RESPONSE";
     let parts = if silent {
         Vec::new()
+    } else if intro && !final_text.is_empty() {
+        // Introductions are unvoiced in Go and keep their original text in one part.
+        vec![text_part(final_text)]
     } else if final_text.contains("```") {
         vec![text_part(polymux_chatstyle::tidy(&final_text))]
     } else {
