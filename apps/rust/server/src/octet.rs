@@ -26,6 +26,9 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+#[cfg(unix)]
+pub(crate) mod prompt;
+
 pub(crate) struct Runtime {
     #[cfg(unix)]
     migration: Option<crate::pig::Staged>,
@@ -45,6 +48,8 @@ pub(crate) struct Runtime {
     sessions: PathBuf,
     ids: i64,
     foreground: bool,
+    #[cfg(unix)]
+    pub(crate) prompt_receipt: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -244,6 +249,8 @@ impl Runtime {
                 .join("octet"),
             ids: 0,
             foreground: false,
+            #[cfg(unix)]
+            prompt_receipt: None,
         })
     }
 
@@ -463,13 +470,22 @@ impl Runtime {
         if input.create {
             self.ids += 1;
         }
+        #[cfg(unix)]
+        let mut receipt = None;
         let result = if self.foreground && input.parts.is_none() {
             // Foreground serve supports only text. Go's durable provider records the
             // interrupted attempt and does not reissue an in-flight model request.
             Err(INTERRUPTED_PROVIDER.into())
         } else {
-            self.worker_turn(&state, &input, &mut run, &mut buffer)
-                .await
+            self.worker_turn(
+                &state,
+                &input,
+                &mut run,
+                &mut buffer,
+                #[cfg(unix)]
+                &mut receipt,
+            )
+            .await
         };
         buffer.flush(&state)?;
         let mut reply = buffer.message;
@@ -528,6 +544,16 @@ impl Runtime {
         store.finalize_direct_text(event, reply, &mut run)?;
         store.presence(thread, false)?;
         store.finish_job(job)?;
+        #[cfg(unix)]
+        if let Some(data) = &self.prompt_receipt {
+            if let Some(receipt) = receipt {
+                let committed = store.run(&run.id)?;
+                if committed.status == "completed" && committed.attempt == run.attempt {
+                    receipt.retire(data, &input.path)?;
+                }
+            }
+            prompt::require_clear(data)?;
+        }
         Ok(())
     }
 
@@ -635,6 +661,7 @@ impl Runtime {
         turn: &TurnInput,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let dir = turn
             .path
@@ -681,6 +708,12 @@ impl Runtime {
         }
         let create = turn.create;
         let session_commit = self.foreground && create;
+        #[cfg(unix)]
+        let prompt_data = self.prompt_receipt.as_ref().filter(|_| {
+            run.source_message_id.is_some() && turn.parts.is_some()
+        });
+        #[cfg(not(unix))]
+        let prompt_data: Option<&Path> = None;
         if self.foreground && hello.data["features"]["stop_on_host_eof"] != true {
             return Err(HOST_EOF_UNSUPPORTED.into());
         }
@@ -724,6 +757,12 @@ impl Runtime {
             request["stop_on_host_eof"] = json!(true);
             request["host_run_id"] = json!(run.id);
         }
+        if prompt_data.is_some() {
+            if hello.data["features"]["prompt_commit"] != true {
+                return Err("foreground worker does not support prompt checkpoints".into());
+            }
+            request["wait_for_prompt_commit"] = json!(true);
+        }
         if self.provider_https {
             if hello.data["features"]["provider_https"] != true {
                 return Err("Octet worker does not support HTTPS providers".into());
@@ -756,23 +795,51 @@ impl Runtime {
             store.save_submission(&run.id, self.ids)?;
         }
         deadline = Instant::now() + silence;
+        #[cfg(unix)]
+        let prompt_parts = prompt_data.map(|_| request["input_parts"].clone());
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
-        if session_commit {
+        if session_commit || prompt_data.is_some() {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
-            let accepted = frame(serde_json::from_str(&line)?, "run", seq)?;
+            let raw = serde_json::from_str(&line)?;
+            if prompt_data.is_some() {
+                check_session_frame(&raw, session)?;
+            }
+            let accepted = frame(raw, "run", seq)?;
+            if image_input_failure(&accepted) {
+                return Err(IMAGE_INPUT_REQUIRED.into());
+            }
             if accepted.kind != "accepted" || !fs::symlink_metadata(&turn.path)?.is_file()
                 || fs::canonicalize(&turn.path)? != turn.path {
                 return Err("Octet did not create the requested session".into());
             }
-            state.lock().unwrap().commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
-            timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
+            if session_commit {
+                state.lock().unwrap().commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
+                timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
+            }
+            seq += 1;
+        }
+        #[cfg(unix)]
+        if let (Some(data), Some(parts)) = (prompt_data, prompt_parts) {
+            let raw: Value = serde_json::from_str(&wire(timeout_at(deadline, output.next_line()).await??)?)?;
+            check_session_frame(&raw, session)?;
+            let checkpoint = frame(raw, "run", seq)?;
+            if checkpoint.kind != "prompt_checkpoint" {
+                return Err("expected persisted prompt before provider work".into());
+            }
+            *receipt = Some(prompt::Receipt::record(
+                data, &turn.path, run, serde_json::from_value(checkpoint.data)?, &parts,
+            )?);
+            timeout_at(deadline, send(&mut input, json!({"type":"prompt_commit"}))).await??;
             seq += 1;
         }
         let answer = loop {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
+            if prompt_data.is_some() {
+                check_session_frame(&raw, session)?;
+            }
             if raw["type"] == "tool_call" {
                 let result = self.dispatch_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
                 deadline = Instant::now() + silence;
@@ -814,7 +881,7 @@ impl Runtime {
                         .ok_or("missing completed output")?
                         .to_owned();
                 }
-                "final_result" if event.data["status"] == "error" && event.data["code"] == "image_input_required" => {
+                "final_result" if image_input_failure(&event) => {
                     return Err(IMAGE_INPUT_REQUIRED.into());
                 }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
@@ -823,7 +890,7 @@ impl Runtime {
                     }
                     return Err("unsupported Octet fixture event final_result".into());
                 }
-                "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
+                "prompt_checkpoint" | "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
                     return Err(format!("unsupported Octet fixture event {}", event.kind).into());
                 }
                 _ => {}
@@ -1235,6 +1302,19 @@ fn frame(raw: Value, id: &str, seq: u64) -> Result<Frame> {
         return Err("unexpected Octet frame identity".into());
     }
     Ok(frame)
+}
+
+fn check_session_frame(raw: &Value, session: &str) -> Result<()> {
+    if raw["run_id"] != "run" || raw["session_id"] != session {
+        return Err("unexpected Octet worker session identity".into());
+    }
+    Ok(())
+}
+
+fn image_input_failure(frame: &Frame) -> bool {
+    frame.kind == "final_result"
+        && frame.data["status"] == "error"
+        && frame.data["code"] == "image_input_required"
 }
 
 #[cfg(test)]

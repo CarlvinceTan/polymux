@@ -965,8 +965,12 @@ queued jobs alone, while `?queued=1` withdraws them without dispatching them.
 `TestOctetPromptFence` covers a worker-side prerequisite for Rust Stop.
 For opt-in foreground text runs, the worker syncs the submitted user
 entry and waits for host acknowledgement before dialing the provider.
-It works on new and reopened journals. Rust `serve` does not yet persist
-the checkpoint or expose the Stop route.
+It works on new and reopened journals. In a disposable single-worker profile,
+`TestRustServePromptReceipt` verifies that Rust `serve` syncs a run-bound
+checkpoint before acknowledging the worker and removes it only after normal
+settlement. If the host dies before settlement, restart refuses to listen
+while the receipt remains, even when the worker has already saved its reply.
+Rust does not yet repair the journal or expose the Stop route.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

@@ -263,9 +263,17 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     let discovery = provider::discovery::Target::configured(config.first_bot.is_some())?;
+    let prompt_receipt = env::var("POLYMUX_TEST_PROMPT_RECEIPT").as_deref() == Ok("1");
+    if prompt_receipt && config.worker.is_none() {
+        return Err("prompt checkpoint fixture requires one direct worker".into());
+    }
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    if config.first_bot.is_some() || config.multi.is_some() || bound_update.is_some() {
+    if config.first_bot.is_some()
+        || config.multi.is_some()
+        || bound_update.is_some()
+        || prompt_receipt
+    {
         first_bot::check_data(&config.data)?;
         if config
             .data
@@ -280,7 +288,11 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .mode(0o700)
         .create(&config.data)?;
     let data = config.data.canonicalize()?;
-    if config.first_bot.is_some() || config.multi.is_some() || bound_update.is_some() {
+    if config.first_bot.is_some()
+        || config.multi.is_some()
+        || bound_update.is_some()
+        || prompt_receipt
+    {
         first_bot::check_data(&data)?;
     }
     let move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
@@ -288,6 +300,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         &data.join(".server.lock"),
         "another Polymux process owns this data directory",
     )?;
+    crate::octet::prompt::require_clear(&data)?;
     // Do not open or migrate state that needs an activation protocol we cannot run.
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
@@ -376,6 +389,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             crate::model::Model::registered(&data, &settings.key_dir, &store, &agent)
         })?;
         let mut runtime = Runtime::for_serve(&db, worker, model)?;
+        runtime.prompt_receipt = prompt_receipt.then(|| data.clone());
         runtime
             .check_session(&store, &agent, config.import_pig)
             .await?;
