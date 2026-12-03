@@ -115,7 +115,7 @@ impl Job {
         if self.loaded()?.is_some() {
             return Err("the disposable host job is already loaded".into());
         }
-        let unit = self.unit()?;
+        let unit = self.unit(None)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -219,7 +219,7 @@ impl Job {
         Err("disposable host did not reach authenticated readiness".into())
     }
 
-    fn unit(&self) -> Result<String> {
+    fn unit(&self, update: Option<&str>) -> Result<String> {
         let binary = env::current_exe()?.canonicalize()?;
         let worker = worker_path()?;
         let agent = env::var("POLYMUX_HOST_OCTET_AGENT")?;
@@ -277,6 +277,9 @@ impl Job {
             && env::var("POLYMUX_TEST_HOST_FAIL_MARKER_SYNC").as_deref() == Ok("1")
         {
             put(&mut plist, "POLYMUX_TEST_HOST_FAIL_MARKER_SYNC", "1");
+        }
+        if let Some(update) = update {
+            put(&mut plist, crate::maintenance::UPDATE_ENV, update);
         }
         plist.push_str("</dict></dict></plist>");
         Ok(plist)

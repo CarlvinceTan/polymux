@@ -57,7 +57,7 @@ impl Intent {
             Err(err) => return Err(err.into()),
         }
         let intent: Self = serde_json::from_str(&read_regular(&path, 4096)?)?;
-        if intent.version != 3
+        if intent.version != 4
             || intent.id.len() != 32
             || !intent.id.bytes().all(|byte| byte.is_ascii_hexdigit())
             || (intent.phase == Phase::CandidateReady) != intent.ready.is_some()
@@ -73,14 +73,15 @@ impl Intent {
         pid: u32,
         old: &Status,
         token: &str,
+        id: String,
         unit: &str,
     ) -> Result<Self> {
         if unit.len() as u64 > MAX_PLIST {
             return Err("disposable candidate plist is too large".into());
         }
         let fresh = Self {
-            version: 3,
-            id: nonce()?,
+            version: 4,
+            id,
             pid,
             incumbent: old.build.clone(),
             instance: old.instance.clone(),
@@ -218,7 +219,7 @@ fn sync_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn nonce() -> Result<String> {
+pub(super) fn nonce() -> Result<String> {
     let mut id = [0; 16];
     SystemRandom::new()
         .fill(&mut id)

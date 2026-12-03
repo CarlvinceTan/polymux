@@ -13,8 +13,15 @@ use std::{
 };
 use tokio::sync::watch;
 
+mod receipt;
+use receipt::Receipt;
+
+pub(crate) const UPDATE_ENV: &str = "POLYMUX_FIXTURE_UPDATE_ID";
+pub(crate) const RECEIPT_FILE: &str = ".activation-receipt";
+
 pub(crate) struct Maintenance {
     marker: PathBuf,
+    receipt: Option<Receipt>,
     inner: Mutex<Admission>,
     changes: watch::Sender<Phase>,
     instance: String,
@@ -32,6 +39,7 @@ struct Admission {
     phase: Phase,
     active: u64,
     inherited: bool,
+    activation_pending: bool,
 }
 
 pub(crate) struct Permit<'a>(&'a Maintenance);
@@ -43,7 +51,7 @@ impl Drop for Permit<'_> {
 }
 
 impl Maintenance {
-    pub(crate) fn open(marker: PathBuf) -> io::Result<Self> {
+    pub(crate) fn open(marker: PathBuf, bound_update: Option<String>) -> io::Result<Self> {
         let id = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -63,6 +71,12 @@ impl Maintenance {
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err),
         };
+        let (receipt, activation_pending) = if let Some(bound) = bound_update {
+            let (receipt, pending) = Receipt::bind(&marker, bound, id.as_deref())?;
+            (Some(receipt), pending)
+        } else {
+            (None, false)
+        };
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -74,11 +88,13 @@ impl Maintenance {
         };
         Ok(Self {
             marker,
+            receipt,
             inner: Mutex::new(Admission {
                 id,
                 phase,
                 active: 0,
                 inherited: phase == Phase::Ready,
+                activation_pending,
             }),
             changes: watch::Sender::new(phase),
             instance: nonce.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -317,6 +333,13 @@ impl Maintenance {
                 }
                 return self.report(&admission, 0);
             }
+            "cancel" if admission.activation_pending => {
+                return fail(
+                    StatusCode::CONFLICT,
+                    "update_changed",
+                    "A bound candidate requires verified activation.",
+                );
+            }
             "cancel" => {}
             "activate-fixture"
                 if cfg!(target_os = "macos")
@@ -374,6 +397,16 @@ impl Maintenance {
                 "Could not remove the maintenance marker.",
             );
         }
+        if admission.activation_pending
+            && !matches!(&self.receipt, Some(receipt) if receipt.publish(&self.instance).is_ok())
+        {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "Could not persist the fixture activation receipt.",
+            );
+        }
+        admission.activation_pending = false;
         admission.id = None;
         admission.inherited = false;
         self.phase(&mut admission, Phase::Running);

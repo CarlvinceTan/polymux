@@ -490,7 +490,12 @@ commands are refused. After Rust confirms the seal, the synced journal
 also permits an activation retry on the same PID and instance, or
 retirement if that instance is already running with no marker. Ready
 admission with a missing marker remains indeterminate; the updater
-does not repair it. A retry never opens a new drain after Go cancels.
+does not repair it. The bound Rust launch unit also requires that
+update's durable activation receipt before starting without a marker.
+An unlink/sync fault leaves no receipt, so a new launchd PID cannot
+open admission. A committed receipt permits a normal Rust restart but
+does not let the updater retire a different instance's journal. A
+retry never opens a new drain after Go cancels.
 These are fixture-only tests: no release app, real profile, app move, or
 automatic rollback.
 

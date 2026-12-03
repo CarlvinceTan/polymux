@@ -125,7 +125,11 @@ impl Job {
         if std::env::var("POLYMUX_HOST_IMPORT_PIG").as_deref() != Ok("1") {
             return Err("PiG app update requires the disposable import flag".into());
         }
-        let unit = self.unit()?;
+        let id = match &pending {
+            Some(intent) => intent.id.clone(),
+            None => intent::nonce()?,
+        };
+        let unit = self.unit(Some(&id))?;
         let intent = if let Some(intent) = pending {
             intent.verify_incumbent(self, &helper, old_pid, &old, &token, &unit)?;
             match old.state.as_str() {
@@ -138,7 +142,7 @@ impl Job {
                 return Err("expected a running PiG incumbent; no update was started".into());
             }
             self.require_unsealed()?;
-            Intent::new(self, &helper, old_pid, &old, &token, &unit)?
+            Intent::new(self, &helper, old_pid, &old, &token, id, &unit)?
         };
         self.cutover(&helper, old_pid, &token, conn, &old, intent)
             .await?;
@@ -189,7 +193,7 @@ impl Job {
         if self.validate_job(&self.loaded()?.ok_or("incumbent unloaded")?, helper)? != old_pid {
             return Err("launchd incumbent changed before restart".into());
         }
-        intent.verify_incumbent(self, helper, old_pid, old, token, &self.unit()?)?;
+        intent.verify_incumbent(self, helper, old_pid, old, token, &self.unit(Some(id))?)?;
         let confirmed = status(&mut conn, id, "confirm").await?;
         if !confirmed.same(old) || !confirmed.ready() {
             return Err("disposable incumbent is no longer sealed".into());
@@ -225,7 +229,7 @@ impl Job {
         }
         self.require_unloaded(intent.pid)?;
         self.marker(id)?;
-        intent.verify_artifacts(helper, token, &self.unit()?)?;
+        intent.verify_artifacts(helper, token, &self.unit(Some(id))?)?;
         if intent.publish_plist(self)? {
             pause("renamed", "after plist rename")?;
         }
@@ -233,7 +237,7 @@ impl Job {
         self.require_unloaded(intent.pid)?;
         self.marker(id)?;
         let current = self.token()?;
-        intent.verify_artifacts(helper, &current, &self.unit()?)?;
+        intent.verify_artifacts(helper, &current, &self.unit(Some(id))?)?;
         intent.phase = Phase::Bootstrap;
         intent.persist(self)?;
         self.require_unloaded(intent.pid)?;
@@ -266,7 +270,7 @@ impl Job {
             || ready.instance.is_empty()
             || ready.instance == intent.instance
             || !ready.ready()
-            || self.validate_job(&self.loaded()?.ok_or("candidate unloaded")?, helper)?
+            || self.validate_candidate(&self.loaded()?.ok_or("candidate unloaded")?, helper, id)?
                 != candidate_pid
         {
             return Err("candidate identity or sealed readiness differs; leaving it sealed".into());
@@ -288,16 +292,16 @@ impl Job {
             .ready
             .as_ref()
             .ok_or("disposable candidate has no verified activation checkpoint")?;
-        intent.verify_artifacts(helper, token, &self.unit()?)?;
+        let id = intent.id.as_str();
+        intent.verify_artifacts(helper, token, &self.unit(Some(id))?)?;
         intent.verify_plist(self)?;
-        let (mut candidate, current) = self.bound_candidate(helper, token, ready).await?;
+        let (mut candidate, current) = self.bound_candidate(helper, token, ready, id).await?;
         if current.state == "running" {
-            return self.require_unsealed();
+            return self.verify_active(id);
         }
         if !current.ready() {
             return Err("recorded disposable candidate is neither sealed nor running".into());
         }
-        let id = intent.id.as_str();
         self.marker(id)
             .map_err(|_| "recorded disposable candidate no longer has its matching seal")?;
         let confirmed = status(&mut candidate, id, "confirm").await?;
@@ -318,7 +322,7 @@ impl Job {
             Ok(status) => status,
             Err(error) => {
                 // A lost reply isn't proof the seal survived. Observe, but never retry activation.
-                self.bound_candidate(helper, token, ready)
+                self.bound_candidate(helper, token, ready, id)
                     .await
                     .map_err(|_| format!("activation state unknown: {error}"))?
                     .1
@@ -327,7 +331,7 @@ impl Job {
         if !running.same(&current) || running.state != "running" {
             return Err("could not verify activated admission".into());
         }
-        self.require_unsealed()?;
+        self.verify_active(id)?;
         pause("activated", "after activation")?;
         Ok(())
     }
@@ -337,12 +341,14 @@ impl Job {
         helper: &Path,
         token: &str,
         ready: &Candidate,
+        id: &str,
     ) -> Result<(BoundConnection, Status)> {
-        if self.validate_job(
+        if self.validate_candidate(
             &self
                 .loaded()?
                 .ok_or("recorded disposable candidate unloaded")?,
             helper,
+            id,
         )? != ready.pid
         {
             return Err("recorded disposable candidate PID changed".into());
@@ -358,6 +364,24 @@ impl Job {
             return Err("recorded disposable candidate build or instance changed".into());
         }
         Ok((connection, current))
+    }
+
+    fn validate_candidate(&self, output: &str, helper: &Path, id: &str) -> Result<u32> {
+        if !output.lines().any(|line| {
+            line.trim_start_matches('\t').split_once(" => ")
+                == Some((crate::maintenance::UPDATE_ENV, id))
+        }) {
+            return Err("launchd candidate has the wrong update identity".into());
+        }
+        self.validate_job(output, helper)
+    }
+
+    fn verify_active(&self, id: &str) -> Result<()> {
+        self.require_unsealed()?;
+        if read_regular(&self.data.join(crate::maintenance::RECEIPT_FILE), 32)? != id {
+            return Err("disposable candidate has no matching activation receipt".into());
+        }
+        Ok(())
     }
 
     fn validate_job(&self, output: &str, helper: &Path) -> Result<u32> {

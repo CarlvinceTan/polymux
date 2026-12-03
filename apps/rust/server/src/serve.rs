@@ -248,11 +248,23 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let Some(config) = Config::parse(args)? else {
         return Ok(());
     };
+    let bound_update = match env::var(crate::maintenance::UPDATE_ENV) {
+        Err(env::VarError::NotPresent) => None,
+        result => Some(result?),
+    };
+    if bound_update.is_some()
+        && (!cfg!(target_os = "macos")
+            || config.worker.is_none()
+            || !config.import_pig
+            || env::var("POLYMUX_RUST_HOST_FIXTURE").as_deref() != Ok("1"))
+    {
+        return Err("a bound activation requires the disposable macOS app updater".into());
+    }
     #[cfg(target_os = "linux")]
     let discovery = provider::discovery::Target::configured(config.first_bot.is_some())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    if config.first_bot.is_some() || config.multi.is_some() {
+    if config.first_bot.is_some() || config.multi.is_some() || bound_update.is_some() {
         first_bot::check_data(&config.data)?;
         if config
             .data
@@ -267,7 +279,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .mode(0o700)
         .create(&config.data)?;
     let data = config.data.canonicalize()?;
-    if config.first_bot.is_some() || config.multi.is_some() {
+    if config.first_bot.is_some() || config.multi.is_some() || bound_update.is_some() {
         first_bot::check_data(&data)?;
     }
     let move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
@@ -303,7 +315,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     }
     let maintenance = if octet {
-        Some(Maintenance::open(maintenance_marker)?)
+        Some(Maintenance::open(maintenance_marker, bound_update)?)
     } else {
         None
     };

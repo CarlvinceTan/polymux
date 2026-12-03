@@ -40,6 +40,7 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 		{"renamed", "renamed", "fixture update paused after plist rename"},
 		{"candidate", "candidate", "fixture update paused with sealed candidate"},
 		{"activated", "activated", "fixture update paused after activation"},
+		{"receipt-restart", "activated", "fixture update paused after activation"},
 		{"marker-sync", "", ""},
 		{"cancelled", "sealed", "fixture update paused before bootout"},
 	} {
@@ -121,6 +122,7 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		t.Fatal(err)
 	}
 	marker := filepath.Join(data, "maintenance")
+	receipt := filepath.Join(data, ".activation-receipt")
 	pause := func(name, line string) *exec.Cmd {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
@@ -157,9 +159,9 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	case "sealed", "cancelled":
 		live = incumbent
 		live.State = "ready"
-	case "candidate", "activated", "marker-sync":
+	case "candidate", "activated", "receipt-restart", "marker-sync":
 		wantState := "ready"
-		if scenario == "activated" {
+		if checkpoint == "activated" {
 			wantState = "running"
 		}
 		live, err = readStatus()
@@ -167,6 +169,12 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		if err != nil || live.pid == oldPID || live.Instance == "" || live.Instance == incumbent.Instance ||
 			live.Build != build || live.State != wantState || live.Active != 0 || live.Blocked != 0 {
 			t.Fatalf("Rust candidate did not reach %s: %+v (%v), want build %q", wantState, live, err, build)
+		}
+	}
+	checkReceipt := func() {
+		t.Helper()
+		if got := readResumeFile(t, receipt); string(got) != seal {
+			t.Fatalf("activation receipt = %q, want exact maintenance identity %q", got, seal)
 		}
 	}
 	checkQuiet := func() {
@@ -191,10 +199,13 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		} else {
 			checkHostUnloaded(t, target, oldPID)
 		}
-		if scenario == "activated" || scenario == "marker-sync" {
+		if checkpoint == "activated" || scenario == "marker-sync" {
 			checkResumeAbsent(t, marker)
 		} else if got := readResumeFile(t, marker); string(got) != seal {
 			t.Fatalf("maintenance marker changed: got %q, want %q", got, seal)
+		}
+		if scenario == "receipt-restart" {
+			checkReceipt()
 		}
 		checkQuiet()
 	}
@@ -207,6 +218,20 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	if live.State == "ready" {
 		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 503).Body.Close()
 	}
+	sendReply := func() {
+		t.Helper()
+		file := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=ro&_busy_timeout=500"}).String()
+		db, err := sql.Open("sqlite3", file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 202).Body.Close()
+		turn := awaitServeTurn(t, db, "host-resume-chat", "completed", "done")
+		if err := provider.Done(); err != nil || turn.text != reply || turn.reply != "done" || turn.attempt != 1 || provider.Count() != 1 {
+			t.Fatalf("Rust did not complete one ordinary turn: %+v, provider calls=%d (%v)", turn, provider.Count(), err)
+		}
+	}
 	checkIntentRetained := func() {
 		t.Helper()
 		if got := readResumeFile(t, intent); !bytes.Equal(got, journalBytes) {
@@ -214,6 +239,12 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		}
 	}
 	switch scenario {
+	case "candidate":
+		body := `{"id":"` + seal + `","action":"cancel"}`
+		serveRequest(t, client, "POST", endpoint+"/maintenance", owner, body, http.StatusConflict).Body.Close()
+		checkCheckpoint()
+		checkIntentRetained()
+		checkResumeAbsent(t, receipt)
 	case "marker-sync":
 		if out, err := run("update", 8*time.Second); !hostUpdateRefused(err) {
 			t.Fatalf("retry accepted ready admission without a marker: %v: %s", err, out)
@@ -221,7 +252,15 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		checkCheckpoint()
 		checkIntentRetained()
 		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 503).Body.Close()
+		checkResumeAbsent(t, receipt)
+		priorLog := readResumeFile(t, log)
+		killHostCandidate(t, live.pid)
+		checkMissingReceiptRestart(t, address, log, priorLog)
+		checkResumeAbsent(t, receipt)
+		checkResumeAbsent(t, marker)
+		checkIntentRetained()
 		checkQuiet()
+		t.Logf("after candidate PID %d was killed, its launchd replacement refused startup without an activation receipt", live.pid)
 		return
 	case "cancelled":
 		retry := pause("retry", "fixture update paused before resealing Go")
@@ -262,6 +301,28 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	if oldDigest == newDigest ||
 		journal.OldPlist != hex.EncodeToString(oldDigest[:]) || journal.NewPlist != hex.EncodeToString(newDigest[:]) {
 		t.Fatalf("journal does not bind maintenance %s to original and candidate plist digests: %+v", seal, journal)
+	}
+	if scenario == "receipt-restart" {
+		killHostCandidate(t, live.pid)
+		restarted := awaitReceiptRestart(t, readStatus, live)
+		checkServe(t, client, endpoint, owner, serveBinary{file: rust, runtime: "Octet"})
+		checkReceipt()
+		checkResumeAbsent(t, marker)
+		checkQuiet()
+		if out, err := run("update", 8*time.Second); !hostUpdateRefused(err) ||
+			!strings.Contains(string(out), "recorded disposable candidate PID changed") {
+			t.Fatalf("coordinator did not refuse the changed candidate PID: %v: %s", err, out)
+		}
+		if got, err := readStatus(); err != nil || got != restarted {
+			t.Fatalf("refused retry changed the restarted candidate: got %+v (%v), want %+v", got, err, restarted)
+		}
+		checkIntentRetained()
+		checkReceipt()
+		checkQuiet()
+		sendReply()
+		checkIntentRetained()
+		t.Logf("receipt for %s reopened Rust as PID %d; journal for PID %d retained", seal, restarted.pid, live.pid)
+		return
 	}
 	if !resumingCandidate {
 		hostCommand(t, "/usr/bin/plutil", "-replace", "ThrottleInterval", "-integer", "11", candidate)
@@ -304,17 +365,7 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	checkQuiet()
 	t.Logf("maintenance %s: coordinator killed at %s; retry finished with Rust PID %d", seal, checkpoint, updated.pid)
 
-	file := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=ro&_busy_timeout=500"}).String()
-	db, err := sql.Open("sqlite3", file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 202).Body.Close()
-	turn := awaitServeTurn(t, db, "host-resume-chat", "completed", "done")
-	if err := provider.Done(); err != nil || turn.text != reply || turn.reply != "done" || turn.attempt != 1 || provider.Count() != 1 {
-		t.Fatalf("Rust did not complete one ordinary turn: %+v, provider calls=%d (%v)", turn, provider.Count(), err)
-	}
+	sendReply()
 	if out, err := run("update", 8*time.Second); err != nil {
 		t.Fatalf("same-build update failed: %v: %s", err, out)
 	}
@@ -354,6 +405,57 @@ func checkHostSeal(t *testing.T, client *http.Client, endpoint, owner, seal stri
 		confirmed.activationStatus != ready.activationStatus || confirmed.Build != ready.Build {
 		t.Fatalf("instance did not confirm maintenance identity %s: %+v (%v)", seal, confirmed, err)
 	}
+}
+
+func killHostCandidate(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill launchd candidate PID %d: %v", pid, err)
+	}
+	awaitJobExit(t, pid, time.Now().Add(5*time.Second))
+}
+
+func checkMissingReceiptRestart(t *testing.T, address, log string, priorLog []byte) {
+	t.Helper()
+	var newLog []byte
+	for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		logged := readResumeFile(t, log)
+		if !bytes.HasPrefix(logged, priorLog) {
+			t.Fatal("launchd log changed before the restart")
+		}
+		newLog = logged[len(priorLog):]
+		if !bytes.Contains(newLog, []byte("fixture activation receipt is missing")) {
+			continue
+		}
+		if launchdReady.Match(newLog) {
+			t.Fatalf("candidate restarted a listener without a receipt:\n%s", newLog)
+		}
+		conn, err := net.DialTimeout("tcp4", address, time.Second)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("the API listener accepted a connection without a receipt:\n%s", newLog)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("could not confirm the API listener is absent: %v", err)
+		}
+		return
+	}
+	t.Fatalf("launchd did not report refusing a restart without a receipt:\n%s", newLog)
+}
+
+func awaitReceiptRestart(t *testing.T, readStatus func() (appUpdateStatus, error), previous appUpdateStatus) appUpdateStatus {
+	t.Helper()
+	var status appUpdateStatus
+	var err error
+	for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		status, err = readStatus()
+		if err == nil && status.pid != previous.pid && status.Instance != "" && status.Instance != previous.Instance &&
+			status.Build == previous.Build && status.State == "running" && status.Active == 0 && status.Blocked == 0 {
+			return status
+		}
+	}
+	t.Fatalf("launchd did not restart the activated candidate: before %+v, after %+v (%v)", previous, status, err)
+	return appUpdateStatus{}
 }
 
 func checkHostUnloaded(t *testing.T, target string, oldPID int) {
