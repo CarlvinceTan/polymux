@@ -239,7 +239,7 @@ fn json_space(byte: u8) -> bool {
 
 // Go substitutes U+FFFD for each invalid UTF-8 byte and unpaired surrogate
 // in a JSON string. Leave other malformed JSON for the decoder to reject.
-fn json_text(data: &[u8]) -> Cow<'_, [u8]> {
+pub(super) fn json_text(data: &[u8]) -> Cow<'_, [u8]> {
     let replacement = "�".as_bytes();
     let mut bytes = Cow::Borrowed(data);
     if std::str::from_utf8(data).is_err() {

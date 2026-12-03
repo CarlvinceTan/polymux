@@ -40,6 +40,7 @@ use tokio::{
 };
 
 mod attachment;
+mod draft;
 mod first_bot;
 mod multi_bot;
 mod provider;
@@ -399,6 +400,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
+        drafts: draft::Files::new(&data)?,
         settings,
         auth,
         owner_id,
@@ -668,6 +670,7 @@ fn open_log(dir: &Path) -> Result<File> {
 struct Http {
     state: State,
     attachments: attachment::Files,
+    drafts: draft::Files,
     settings: settings::Settings,
     auth: Auth,
     owner_id: String,
@@ -763,6 +766,14 @@ impl Http {
         }
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();
+        }
+        if (self.maintenance.is_some() || matches!(*request.method(), Method::GET | Method::HEAD))
+            && let Some(id) = draft::target(request.uri().path())
+        {
+            return self
+                .drafts
+                .request(&self.state, id.into_owned(), request)
+                .await;
         }
         if let Some(first) = &self.first
             && request.method() == Method::POST

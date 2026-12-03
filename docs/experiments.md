@@ -642,6 +642,13 @@ Its requeue variant constructs the durable state left by a second crash
 before dispatch and checks that the worker closes the terminal job without
 another request or blocking the other bot.
 
+`TestRustServeDraft` passes direct and group drafts from Go to Rust and
+back. It checks revision conflicts, write-ID retries, UTF-16 mention
+ranges, concurrent writes, and clears that preserve the revision. Reads
+work while sealed; writes and linked draft files are refused. The fixture
+preserves Go's bodyless `HEAD` conflict on a saved draft and does not
+permit a read to rewrite an invalid draft.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL
