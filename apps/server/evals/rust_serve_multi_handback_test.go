@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -213,6 +214,149 @@ func TestRustServeMultiHandback(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("Go replayed both histories in order with no messages from the other chat")
+}
+
+func TestRustServeIntroHandback(t *testing.T) {
+	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if goBin == "" || rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST")
+	}
+	goBin, rustBin, worker = absoluteOctetPath(t, goBin), absoluteOctetPath(t, rustBin), absoluteOctetPath(t, worker)
+	home := absoluteOctetPath(t, t.TempDir())
+	data := filepath.Join(home, "data")
+	const (
+		job      = "created:" + agentID
+		update   = "intro-handback-eval"
+		greeting = "Hello from the fresh journal!\n\nWhat can I help with?"
+		nextID   = "after-intro-handback"
+		nextText = "What was your greeting?"
+		answer   = "I asked what I could help with."
+	)
+	provider := StartEmulator([]Step{Fixed(nil, TextReply(greeting)), Fixed(nil, TextReply(answer))})
+	t.Cleanup(provider.Close)
+	env := []string{"POLYMUX_MODEL_URL=" + provider.URL, "POLYMUX_MODEL=" + evalModel, "POLYMUX_MODEL_KEY=" + evalKey}
+	goServer := serveBinary{file: goBin, runtime: "PiG", env: env,
+		flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}}
+	rustServer := serveBinary{file: rustBin, runtime: "Octet", env: env,
+		flags: []string{"--octet-worker", worker, "--octet-agent", agentID}}
+
+	// Initialize the PiG database before queuing the intro, so Rust owns the first run.
+	incumbent := startServe(t, goServer, home, data)
+	incumbent.stop(t)
+	before := multiHandbackConversations(t, data)
+	_, hidden := seedQueuedIntro(t, home)
+	location := url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=rw&_busy_timeout=500"}
+	db, err := sql.Open("sqlite3", location.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sessions WHERE agent_id=?", agentID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("intro agent must start without a session: count=%d (%v)", count, err)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	rust := startServe(t, rustServer, home, data)
+	owner := serveOwner(t, data)
+	intro := awaitServeTurn(t, db, job, "completed", "done")
+	if intro.text != greeting || intro.reply != "done" || intro.attempt != 1 {
+		t.Fatalf("Rust did not complete the queued introduction: %+v", intro)
+	}
+	original := checkServeIntro(t, client, rust, owner, db, intro, hidden)
+	wantJournal := "octet:" + filepath.Join(data, "octet", "sess-"+strings.TrimPrefix(intro.id, "run:")+".jsonl")
+	if original != wantJournal {
+		t.Fatalf("introduction did not start the fresh Octet journal: got %q, want %q", original, wantJournal)
+	}
+	wantIntro := introHistory{"user", []string{"<clock>", hidden}}
+	requests := provider.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("Rust made %d provider requests for the introduction, want one", len(requests))
+	}
+	if got := serveIntroHistory(requests[0].Messages); !reflect.DeepEqual(got, []introHistory{wantIntro}) {
+		t.Fatalf("Rust did not send the exact queued introduction: %+v", got)
+	}
+	drain := func(binary string, server serveProcess, options ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		args := []string{"drain", "--url", server.url, "--token-file", filepath.Join(data, "devices", "local-token"), "--id", update}
+		if out, err := exec.CommandContext(ctx, binary, append(args, options...)...).CombinedOutput(); err != nil {
+			t.Fatalf("drain %v: %v: %s", options, err, out)
+		}
+	}
+	drain(rustBin, rust)
+	rust.stop(t)
+	handback := func() ([]byte, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, goBin, "handback-fixture", data, worker, update)
+		cmd.Env = []string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "POLYMUX_RUST_HANDBACK_FIXTURE=1"}
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("offline fixture timed out: %s", out)
+		}
+		return out, err
+	}
+	setReplyStatus := func(status string) {
+		t.Helper()
+		result, err := db.ExecContext(t.Context(), "UPDATE messages SET status=? WHERE id=?", status, intro.replyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+			t.Fatalf("expected to change just the introduction reply: rows=%d (%v)", rows, err)
+		}
+	}
+
+	// The journal, completed run and done job are intact; only the visible reply is incomplete.
+	setReplyStatus("error")
+	if out, err := handback(); err == nil || !strings.Contains(string(out), "without a committed Polymux reply") {
+		t.Fatalf("expected handback to reject the incomplete reply: %v: %s", err, out)
+	}
+	var pointer string
+	if err := db.QueryRowContext(t.Context(), "SELECT path FROM sessions WHERE agent_id=?", agentID).Scan(&pointer); err != nil || pointer != original {
+		t.Fatalf("refused handback changed the Octet pointer: %q → %q (%v)", original, pointer, err)
+	}
+	if got := multiHandbackConversations(t, data); !slices.Equal(got, before) {
+		t.Fatalf("refused handback changed the PiG conversation list: %v → %v", before, got)
+	}
+	setReplyStatus("done")
+	if out, err := handback(); err != nil {
+		t.Fatalf("offline handback of the completed introduction: %v: %s", err, out)
+	}
+
+	resumed := startServe(t, goServer, home, data)
+	drain(goBin, resumed, "--cancel")
+	pointer = checkServeIntro(t, client, resumed, owner, db, intro, hidden)
+	if !strings.HasPrefix(pointer, "durable:") {
+		t.Fatalf("handback did not publish a PiG session: %q", pointer)
+	}
+	body, err := json.Marshal(contract.SendRequest{ID: nextID, Text: nextText, AttachmentIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveRequest(t, client, "POST", resumed.url+"/threads/"+agentID+"/messages", owner, string(body), 202).Body.Close()
+	next := awaitServeTurn(t, db, nextID, "completed", "done")
+	if next.text != answer || next.reply != "done" || next.attempt != 1 {
+		t.Fatalf("restored Go turn did not complete: %+v", next)
+	}
+	checkServeEvents(t, client, resumed, owner, intro, next)
+	resumed.stop(t)
+	if err := provider.Done(); err != nil || provider.Count() != 2 {
+		t.Fatalf("unexpected provider calls across handback: %d (%v)", provider.Count(), err)
+	}
+	req := provider.Requests()[1]
+	history := serveIntroHistory(req.Messages)
+	wantReply := introHistory{"assistant", []string{greeting}}
+	if len(history) != 3 || !reflect.DeepEqual(history[:2], []introHistory{wantIntro, wantReply}) ||
+		history[2].role != "user" || !strings.HasSuffix(strings.Join(history[2].parts, "\n"), nextText) {
+		t.Fatalf("restored Go did not send the exact introduction, greeting, then next turn: %+v", history)
+	}
+	if text := requestText(req); strings.Count(text, hidden) != 1 || strings.Count(text, greeting) != 1 {
+		t.Fatalf("restored Go repeated the introduction or greeting: %+v", history)
+	}
 }
 
 func checkMultiHandbackContext(req *ChatRequest, history, other []string) error {
