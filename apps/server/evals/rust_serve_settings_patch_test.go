@@ -48,7 +48,7 @@ func TestRustServeSettingsPatch(t *testing.T) {
 		}
 		// Use a current provider record so the Go registry has no legacy
 		// connection migration to perform during startup.
-		const saved = `{"capabilities":{"text":{"choice":"auto","fallback":true}},
+		const saved = `{"capabilities":{"text":{"choice":{"provider":"local","model":"openai\/enabled","model":"enabled"},"fallback":true}},
 			"providers":[{"id":"local","type":"openai-compatible","name":"Fixture","enabled":true,
 				"connections":[{"id":"local","enabled":true}],
 				"models":[{"id":"enabled","enabled":true,"tags":["text"]},{"id":"image","enabled":true,"tags":["image-gen"]}]}],

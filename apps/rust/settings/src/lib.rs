@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -797,55 +797,44 @@ fn valid_capabilities(values: &GoMap<String, Capability>) -> bool {
 
 /// A choice of `"auto"` defers to the provider list.
 fn choice_auto(choice: &RawJson) -> bool {
-    matches!(
-        serde_json::from_str::<serde_json::Value>(&choice.0),
-        Ok(serde_json::Value::String(text)) if text == "auto"
-    )
+    serde_json::from_str::<String>(&choice.0).is_ok_and(|text| text == "auto")
 }
 
 /// Otherwise the choice names a provider and a model, and nothing else. Go's
 /// decoder matches field names case-insensitively, keeps the last duplicate,
 /// leaves a `null` field untouched and rejects anything else.
 fn choice_model(choice: &RawJson) -> bool {
-    let entries = match serde_json::from_str::<Entries>(&choice.0) {
-        Ok(entries) => entries.0,
-        Err(_) => return false,
+    let Ok(Some(Entries(entries))) = serde_json::from_str(&choice.0) else {
+        return false;
     };
     let mut provider = String::new();
     let mut model = String::new();
     for (key, value) in entries {
-        let name = key.to_lowercase();
-        match name.as_str() {
-            "provider" => {
-                if let serde_json::Value::String(text) = value {
-                    provider = text;
-                }
-            }
-            "model" => {
-                if let serde_json::Value::String(text) = value {
-                    model = text;
-                }
-            }
+        let field = match key.to_ascii_lowercase().as_str() {
+            "provider" => &mut provider,
+            "model" => &mut model,
             _ => return false,
+        };
+        match serde_json::from_str::<Option<String>>(value.get()) {
+            Ok(Some(text)) => *field = text,
+            Ok(None) => {}
+            Err(_) => return false,
         }
     }
     !provider.trim().is_empty() && !model.trim().is_empty()
 }
 
 /// Map entries in document order, which Go's decoder keeps and `Value` does not.
-struct Entries(Vec<(String, serde_json::Value)>);
+struct Entries<'a>(Vec<(String, &'a RawValue)>);
 
 struct EntriesVisitor;
 
 impl<'de> serde::de::Visitor<'de> for EntriesVisitor {
-    type Value = Entries;
+    type Value = Entries<'de>;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a JSON object")
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Entries, E> {
-        Ok(Entries(vec![]))
-    }
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut entries = vec![];
         while let Some(key) = map.next_key::<String>()? {
             entries.push((key, map.next_value()?));
@@ -854,10 +843,66 @@ impl<'de> serde::de::Visitor<'de> for EntriesVisitor {
     }
 }
 
-impl<'de> serde::de::Deserialize<'de> for Entries {
+impl<'de> Deserialize<'de> for Entries<'de> {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         de.deserialize_map(EntriesVisitor)
     }
+}
+
+/// Go's case folding for field names with ASCII JSON tags.
+fn field_matches(name: &str, tag: &str) -> bool {
+    name.chars()
+        .map(|c| match c {
+            'ſ' => 's',
+            'K' => 'k',
+            _ => c.to_ascii_lowercase(),
+        })
+        .eq(tag.chars())
+}
+
+fn load_capability(raw: &RawValue) -> serde_json::Result<Capability> {
+    let mut capability = Capability::default();
+    if let Some(Entries(fields)) = serde_json::from_str(raw.get())? {
+        for (name, value) in fields {
+            if field_matches(&name, "choice") {
+                capability.choice = serde_json::from_str(value.get())?;
+            } else if field_matches(&name, "fallback") {
+                if let Some(fallback) = serde_json::from_str(value.get())? {
+                    capability.fallback = fallback;
+                }
+            }
+        }
+    }
+    Ok(capability)
+}
+
+fn load_document(text: &str) -> serde_json::Result<(Document, bool)> {
+    let mut fields = serde_json::Map::new();
+    let mut capabilities = None;
+    if let Some(Entries(entries)) = serde_json::from_str(text)? {
+        for (name, raw) in entries {
+            if !field_matches(&name, "capabilities") {
+                // Leave non-capability fields on the existing typed decode path.
+                fields.insert(name, serde_json::from_str(raw.get())?);
+                continue;
+            }
+            // Go merges repeated maps, replaces their individual entries, and
+            // clears the map on null. The keys inside the map are case-sensitive.
+            match serde_json::from_str(raw.get())? {
+                Some(Entries(items)) => {
+                    let capabilities = capabilities.get_or_insert_with(BTreeMap::new);
+                    for (name, value) in items {
+                        capabilities.insert(name, load_capability(value)?);
+                    }
+                }
+                None => capabilities = None,
+            }
+        }
+    }
+    let stale_key = fields.contains_key("geminiKey");
+    let mut document: Document = map_only(serde_json::Value::Object(fields))?;
+    document.capabilities = GoMap(capabilities);
+    Ok((document, stale_key))
 }
 
 /// Settings saved before fallbacks existed get the auto policy.
@@ -921,11 +966,8 @@ impl Store {
             Err(_) => return Err(Error::Io),
             Ok(bytes) => bytes,
         };
-        let text = String::from_utf8(bytes.clone()).map_err(|_| Error::Load)?;
-        // Go's decoder folds duplicate keys to the last value and keeps document
-        // order, which is what a stored capability choice is replayed from.
-        let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| Error::Load)?;
-        let mut data: Document = map_only(value).map_err(|_| Error::Load)?;
+        let text = String::from_utf8(bytes).map_err(|_| Error::Load)?;
+        let (mut data, stale_key) = load_document(&text).map_err(|_| Error::Load)?;
         fill_fallback(&mut data.settings);
         if !valid(&data.settings)
             || data.settings.revision < 1
@@ -939,10 +981,6 @@ impl Store {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
         }
         // Voice keys now come from the Keychain; rewriting drops the old plaintext one.
-        let stale_key = serde_json::from_str::<Option<HashMap<String, serde_json::Value>>>(&text)
-            .ok()
-            .flatten()
-            .is_some_and(|raw| raw.contains_key("geminiKey"));
         let store = Store {
             path: path.to_owned(),
             data: Mutex::new(data.clone()),
@@ -1194,6 +1232,17 @@ mod tests {
         );
         assert_eq!(compact(r#"["a b"]"#), Some(r#"["a b"]"#.to_owned()));
         assert_eq!(compact(r#""unterminated"#), None);
+    }
+
+    #[test]
+    fn raw_json_preserves_number_spelling() {
+        let input = " \t\n { \"z\" : [ -0 , 1.2500e+03, 9007199254740993, 1E-999, 1e+999 ], \
+                     \"a\" : \"openai\\/gpt-5\", \"z\": 2.00 } \r\n";
+        let raw: RawJson = serde_json::from_str(input).unwrap();
+        // Output from Go's json.Marshal(json.RawMessage(input)).
+        let want =
+            r#"{"z":[-0,1.2500e+03,9007199254740993,1E-999,1e+999],"a":"openai\/gpt-5","z":2.00}"#;
+        assert_eq!(to_json(&raw).as_deref(), Some(want));
     }
 
     #[test]

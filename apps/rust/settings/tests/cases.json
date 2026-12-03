@@ -1243,6 +1243,37 @@ null,
 ]
 },
 {
+"name": "choice-raw-round-trip",
+"file": "{\n  \"capabilities\": {\"stt\": {\"choice\": \"\\u0061uto\"}, \"text\": {\"choice\": \n\t { \"model\" : \"first\", \"provider\" : \"p<&>\", \"model\" : \"openai\\/gpt-5\", \"MODEL\" : null }, \"fallback\": true}},\n  \"settings\": {\"revision\": 3, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"m\", \"liveVoice\": \"Kore\", \"voicePrompt\": \"p\"}\n}\n",
+"steps": [
+{"update": {"appearance": "dark"}},
+{"reopen": true},
+{"getCapabilities": true},
+{"update": {"appearance": "light"}}
+]
+},
+{
+"name": "choice-envelope-duplicate-keys",
+"file": "{\"capabilities\":{\"stt\":{\"choice\":\"auto\"},\"text\":{\"choice\":{\"provider\":\"old\",\"model\":\"old\"}}},\"CAPABILITIEſ\":{\"text\":{\"choice\":\"auto\",\"Choice\":{\"provider\":\"p\",\"model\":\"openai\\/gpt-5\"},\"FallbacK\":true,\"fallback\":null}},\"settings\":{\"revision\":3,\"appearance\":\"system\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\"}}",
+"steps": [
+{"update": {"appearance": "dark"}},
+{"getCapabilities": true}
+]
+},
+{
+"name": "choice-rewrite-after-map-reset",
+"file": "{\"capabilities\":{\"stt\":{\"choice\":\"auto\"}},\"capabilities\":null,\"capabilities\":{\"text\":{\"choice\":{\"provider\":\"p\",\"model\":\"openai\\/gpt-5\"}}},\"geminiKey\":\"old\",\"settings\":{\"revision\":3,\"appearance\":\"system\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\"}}",
+"steps": [
+{"reopen": true},
+{"update": {"appearance": "dark"}}
+]
+},
+{
+"name": "choice-invalid-number",
+"file": "{\"capabilities\":{\"text\":{\"choice\":{\"provider\":\"p\",\"model\":1e+999,\"model\":\"m\"}}},\"settings\":{\"revision\":3,\"appearance\":\"system\",\"liveProvider\":\"gemini\",\"liveModel\":\"m\",\"liveVoice\":\"Kore\",\"voicePrompt\":\"p\"}}",
+"steps": []
+},
+{
 "name": "unknown-fields",
 "file": "{\"capabilities\": {\"text\": {\"choice\": \"auto\", \"fallback\": false}, \"vision\": {\"choice\": \"auto\", \"fallback\": false}, \"image-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"video-gen\": {\"choice\": \"auto\", \"fallback\": false}, \"stt\": {\"choice\": \"auto\", \"fallback\": false}, \"tts\": {\"choice\": \"auto\", \"fallback\": false}, \"live\": {\"choice\": \"auto\", \"fallback\": false}, \"embed\": {\"choice\": \"auto\", \"fallback\": false}}, \"settings\": {\"revision\": 7, \"appearance\": \"system\", \"liveProvider\": \"gemini\", \"liveModel\": \"gemini-3.8-live\", \"liveVoice\": \"Aoede\", \"voicePrompt\": \"Speak briefly.\", \"voiceLanguage\": \"\", \"liveFallback\": {\"mode\": \"auto\", \"models\": []}, \"imageOrder\": {\"mode\": \"auto\", \"models\": []}, \"videoOrder\": {\"mode\": \"auto\", \"models\": []}, \"speechKeys\": [], \"defaultProvider\": \"\", \"defaultModel\": \"\", \"defaultReasoning\": \"\", \"updateChannel\": \"nightly\"}, \"extra\": {\"a\": 1}}",
 "steps": [
