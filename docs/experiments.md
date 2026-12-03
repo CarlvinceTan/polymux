@@ -583,8 +583,12 @@ sends, and cross-origin WebView preflight remain unported.
 and Octet mode, including persisted preferences and paired/peer access.
 Startup opens `settings.json` with Go's defaults and legacy plaintext
 cleanup. Reads check only credentials scoped to that profile; they never
-move unscoped Keychain items. Settings writes, legacy provider migration,
-and positive macOS Keychain lookup remain unverified.
+move unscoped Keychain items. `TestRustServeSettingsPatch` compares native
+PATCH responses, persisted settings, failed-save rollback and cross-engine
+restart on profiles with current provider records. Rust refuses pairing
+transport changes; it stores speech, media and default-agent preferences
+without applying those integrations. Legacy provider migration and positive
+macOS Keychain lookup remain unverified.
 
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting

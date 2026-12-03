@@ -721,6 +721,22 @@ impl Http {
                 return route(self.state.clone(), request).await;
             }
         }
+        if request
+            .uri()
+            .path()
+            .strip_prefix('/')
+            .is_some_and(|segment| {
+                percent_encoding::percent_decode_str(segment).eq(b"settings".iter().copied())
+            })
+        {
+            match *request.method() {
+                Method::GET | Method::HEAD => return self.settings.reply().await,
+                Method::PATCH if self.agent.is_some() => {
+                    return self.settings.patch(request).await;
+                }
+                _ => {}
+            }
+        }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             return fail(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -741,16 +757,6 @@ impl Http {
                 "application/json",
                 full(format!("{data}\n")),
             );
-        }
-        if request
-            .uri()
-            .path()
-            .strip_prefix('/')
-            .is_some_and(|segment| {
-                percent_encoding::percent_decode_str(segment).eq(b"settings".iter().copied())
-            })
-        {
-            return self.settings.reply().await;
         }
         if let Some(item) = attachment::Item::parse(request.uri().path()) {
             return self.attachments.serve(&self.state, item, &request).await;
