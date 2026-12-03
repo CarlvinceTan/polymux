@@ -308,6 +308,11 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
 }
 
 async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
+    if matches!(*req.method(), Method::GET | Method::HEAD)
+        && let Some(id) = read::profile_id(req.uri().path())
+    {
+        return read::profile(&state, id);
+    }
     if matches!(req.uri().path(), "/agents" | "/threads" | "/sidebar") {
         if req.method() != Method::GET && req.method() != Method::HEAD {
             let mut reply = response(

@@ -1,8 +1,55 @@
 use crate::{Body, State, fail, full, response};
-use http_body_util::BodyExt;
-use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
+use http_body_util::{BodyExt, StreamBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Frame, Incoming},
+    header,
+};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 use serde_json::value::RawValue;
+
+// Mirrored from agentruntime.DefaultPrompt; TestRustServeAgentProfile compares the full value.
+const DEFAULT_PROMPT: &str = include_str!("default_prompt.txt");
+
+pub(crate) fn profile_id(path: &str) -> Option<&str> {
+    let (agents, id) = path.strip_prefix('/')?.split_once('/')?;
+    if id.is_empty()
+        || id.contains('/')
+        || !percent_encoding::percent_decode_str(agents).eq(b"agents".iter().copied())
+    {
+        return None;
+    }
+    Some(id)
+}
+
+pub(crate) fn profile(state: &State, id: &str) -> Response<Body> {
+    let missing = || fail(StatusCode::NOT_FOUND, "not_found", "Agent not found.");
+    let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
+        return missing();
+    };
+    let mut profile = match state.lock().unwrap().profile(&id) {
+        Ok(Some(profile)) => profile,
+        Ok(None) => return missing(),
+        Err(_) => return server_error(),
+    };
+    if profile.prompt.is_empty() {
+        profile.prompt = DEFAULT_PROMPT.trim_end_matches('\n').to_owned();
+    }
+    let Some(json) = polymux_settings::to_json(&profile) else {
+        return server_error();
+    };
+    let text = format!("{json}\n");
+    // net/http only supplies a length for replies that fit its 2 KiB buffer.
+    let body = if text.len() <= 2048 {
+        full(text)
+    } else {
+        StreamBody::new(async_stream::stream! {
+            yield Ok(Frame::data(text.into()));
+        })
+        .boxed_unsync()
+    };
+    response(StatusCode::OK, "application/json", body)
+}
 
 pub(crate) async fn acknowledge(state: State, id: &str, req: Request<Incoming>) -> Response<Body> {
     if req.method() != Method::POST {

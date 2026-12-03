@@ -1,7 +1,7 @@
 use crate::{JournalError, Message, Part, Run, Store, Work, clock, journal, runs};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Value, value::RawValue};
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -12,15 +12,72 @@ pub struct Agent {
     model: String,
     active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    avatar: Option<Value>,
+    avatar: Option<Avatar>,
     #[serde(skip_serializing_if = "String::is_empty")]
     provider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     reasoning: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    fallback: Option<Value>,
+    fallback: Option<Fallback>,
     #[serde(skip_serializing_if = "String::is_empty")]
     created_by: String,
+}
+
+#[derive(Serialize)]
+pub struct AgentProfile {
+    pub agent: Agent,
+    pub prompt: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Avatar {
+    shape: String,
+    color: String,
+    expression: String,
+    follow_cursor: bool,
+    animates: bool,
+    play_sequence: bool,
+    blocks: Option<Vec<AnimationBlock>>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct AnimationBlock {
+    id: String,
+    state: String,
+    #[serde(serialize_with = "duration_json")]
+    duration: f64,
+}
+
+fn duration_json<S: Serializer>(duration: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    // Go's JSON encoder uses fixed notation in this range and trims a whole number's fraction.
+    let magnitude = duration.abs();
+    let number = if magnitude >= 1e21 {
+        format!("{duration:e}").replace('e', "e+")
+    } else if magnitude == 0.0 || magnitude >= 1e-6 {
+        duration.to_string()
+    } else {
+        format!("{duration:e}")
+    };
+    RawValue::from_string(number)
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Fallback {
+    mode: String,
+    models: Option<Vec<FallbackModel>>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct FallbackModel {
+    provider: String,
+    model: String,
+    reasoning: String,
 }
 
 impl Store {
@@ -156,6 +213,23 @@ impl Store {
         rows.query_map([], |row| row.get::<_, String>(0))?
             .map(|data| serde_json::from_str(&data?).map_err(JournalError::Decode))
             .collect()
+    }
+
+    pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {
+        let Some((data, prompt)) = self
+            .0
+            .query_row(
+                "SELECT a.data, json_extract(d.data, '$.prompt')
+                 FROM agents a JOIN agent_definitions d ON d.agent_id=a.id WHERE a.id=?",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let agent = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+        Ok(Some(AgentProfile { agent, prompt }))
     }
 }
 
@@ -372,7 +446,7 @@ fn publish_placement(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError>
     Ok(())
 }
 
-fn profile_avatar(definition: &str) -> Option<Value> {
+fn profile_avatar(definition: &str) -> Option<Avatar> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Profile {
@@ -404,16 +478,14 @@ fn profile_avatar(definition: &str) -> Option<Value> {
         "gray" => Some("gris"),
         _ => None,
     };
-    (shape.is_some() || color.is_some()).then(|| {
-        json!({
-            "shape": shape.unwrap_or("cercle"),
-            "color": color.unwrap_or("encre"),
-            "expression": "neutre",
-            "followCursor": true,
-            "animates": true,
-            "playSequence": false,
-            "blocks": [],
-        })
+    (shape.is_some() || color.is_some()).then(|| Avatar {
+        shape: shape.unwrap_or("cercle").into(),
+        color: color.unwrap_or("encre").into(),
+        expression: "neutre".into(),
+        follow_cursor: true,
+        animates: true,
+        play_sequence: false,
+        blocks: Some(Vec::new()),
     })
 }
 
@@ -426,7 +498,7 @@ impl Agent {
             && self
                 .fallback
                 .as_ref()
-                .and_then(|fallback| fallback["mode"].as_str())
+                .map(|fallback| fallback.mode.as_str())
                 == Some("off"))
         .then_some((&self.provider, &self.model))
     }

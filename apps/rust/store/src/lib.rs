@@ -22,7 +22,7 @@ mod threads;
 mod transcripts;
 mod vector;
 mod wake;
-pub use agents::Agent;
+pub use agents::{Agent, AgentProfile};
 pub use attachments::{Attachment, AttachmentError};
 pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
