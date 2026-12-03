@@ -66,23 +66,24 @@ pub(super) async fn prepare(
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(err) => return Err(err.into()),
         };
-        if import_pig
-            && pointer
-                .as_deref()
-                .is_some_and(|p| p.starts_with("durable:"))
+        if let Some(source) = pointer
+            .as_ref()
+            .filter(|p| import_pig && p.starts_with("durable:"))
         {
             let info = data.join("durable.db").symlink_metadata()?;
             if !info.is_file() || info.nlink() != 1 {
                 return Err("multi-bot mode refuses a linked PiG database".into());
             }
-        }
-        if let Some(path) = pointer
+            runtime
+                .stage_direct_import(store, source.clone(), id)
+                .await?;
+        } else if let Some(path) = pointer
             .as_deref()
             .and_then(|p| p.strip_prefix("octet-pending:"))
         {
             pending.push((id, path.to_owned()));
         } else {
-            runtime.check_session(store, id, import_pig).await?;
+            runtime.check_session(store, id, false).await?;
         }
         workers.push((runtime, Arc::from(id.as_str())));
     }

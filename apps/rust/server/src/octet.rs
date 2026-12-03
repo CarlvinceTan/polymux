@@ -321,17 +321,7 @@ impl Runtime {
                     if !store.check_maintenance_seal()? {
                         return Err("cannot import a PiG transcript with unfinished work".into());
                     }
-                    self.migration = Some(
-                        crate::pig::Staged::open(
-                            &self.worker,
-                            &self.sessions,
-                            saved,
-                            thread,
-                            self.image_input,
-                        )
-                        .await?,
-                    );
-                    return Ok(());
+                    return self.stage_pig(saved, thread).await;
                 }
                 self.saved_path(&saved)?;
                 Ok(())
@@ -339,6 +329,34 @@ impl Runtime {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()),
             Err(err) => Err(err.into()),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn stage_direct_import(
+        &mut self,
+        store: &Store,
+        source: String,
+        thread: &str,
+    ) -> Result<()> {
+        if !store.direct_import_ready(thread)? {
+            return Err("cannot import a PiG transcript with unfinished work in its chat".into());
+        }
+        self.stage_pig(source, thread).await
+    }
+
+    #[cfg(unix)]
+    async fn stage_pig(&mut self, source: String, thread: &str) -> Result<()> {
+        self.migration = Some(
+            crate::pig::Staged::open(
+                &self.worker,
+                &self.sessions,
+                source,
+                thread,
+                self.image_input,
+            )
+            .await?,
+        );
+        Ok(())
     }
 
     #[cfg(unix)]

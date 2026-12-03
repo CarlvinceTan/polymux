@@ -25,6 +25,19 @@ impl Store {
         )
     }
 
+    /// Checks a PiG import target before recovery can settle unfinished work.
+    pub fn direct_import_ready(&self, thread: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE thread_id=?1 AND state='running')
+                AND NOT EXISTS(SELECT 1 FROM runs WHERE (thread_id=?1 OR agent_id=?1)
+                    AND status IN ('running','resuming','waiting_input','waiting_peer'))
+                AND NOT EXISTS(SELECT 1 FROM messages
+                    WHERE thread_id=?1 AND status='streaming')",
+            [thread],
+            |row| row.get(0),
+        )
+    }
+
     /// The foreground worker supports direct text and its tool-free introduction.
     pub fn check_text_worker(&self, thread: &str) -> Result<(), JournalError> {
         self.check_text_threads(&[thread], false)
@@ -2036,6 +2049,9 @@ mod tests {
         let mut store = text_profile();
         let threads = ["b".to_owned(), "a".to_owned()];
         store.check_text_workers(&threads).unwrap();
+        assert!(!store.check_maintenance_seal().unwrap());
+        assert!(!store.direct_import_ready("a").unwrap());
+        assert!(store.direct_import_ready("b").unwrap());
         assert!(store.check_text_worker("a").is_err());
         assert!(store.check_text_workers(&threads[..1]).is_err());
         assert!(store.check_text_workers(&threads[1..]).is_err());
@@ -2067,6 +2083,43 @@ mod tests {
         assert_eq!(reply.status, "error");
         assert_eq!(store.job("b").unwrap(), "second");
         assert!(store.job("a").is_err());
+    }
+
+    #[test]
+    fn direct_import_waits_for_each_execution_record() {
+        for (job, run, reply) in [
+            ("running", "queued", "done"),
+            ("done", "running", "done"),
+            ("done", "resuming", "done"),
+            ("done", "waiting_input", "done"),
+            ("done", "waiting_peer", "done"),
+            ("done", "completed", "streaming"),
+        ] {
+            let store = text_profile();
+            store
+                .0
+                .execute("UPDATE jobs SET state=? WHERE id='first'", [job])
+                .unwrap();
+            store
+                .0
+                .execute("UPDATE runs SET status=? WHERE job_id='first'", [run])
+                .unwrap();
+            store
+                .0
+                .execute(
+                    "UPDATE messages SET status=? WHERE role='assistant'",
+                    [reply],
+                )
+                .unwrap();
+            assert!(
+                !store.direct_import_ready("a").unwrap(),
+                "{job}/{run}/{reply}"
+            );
+            assert!(
+                store.direct_import_ready("b").unwrap(),
+                "{job}/{run}/{reply}"
+            );
+        }
     }
 
     #[test]

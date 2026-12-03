@@ -625,10 +625,16 @@ provider. Startup refuses unsupported or unlisted unfinished work. With
 `--import-pig`, all selected imports are staged before readiness and each
 pointer is published under maintenance admission before its first claim.
 A crash may leave a mixture of Go and Octet pointers; this is not an atomic
-profile cutover. Startup still refuses to stage an import when another turn
-was in flight. On Linux, `TestRustServeMultiBot` verifies both pointers stay
-in Go while sealed, one bot finishes while the other provider is held, and
-both resume with their own histories and provider credentials after restart.
+profile cutover. An unsealed restart can stage a PiG chat even if a
+different, already-migrated chat was interrupted. The PiG target must have
+no running work of its own, and an inherited seal still requires the
+whole profile to be settled. On Linux, `TestRustServeMultiBot` verifies
+both pointers stay in Go while sealed, one bot finishes while the other
+provider is held, and both resume with their own histories and provider
+credentials after restart.
+`TestRustServeMixedRestart` kills the server during an Octet turn and
+verifies the interrupted run settles without a model retry while a
+different bot imports its PiG history and runs its queued turn.
 
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
