@@ -1,4 +1,5 @@
 use crate::Store;
+use crate::sections::{Placement, Section};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -6,32 +7,6 @@ pub struct SidebarSnapshot {
     cursor: i64,
     sections: Vec<Section>,
     placements: Vec<Placement>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Section {
-    id: String,
-    name: String,
-    order: f64,
-    collapsed: bool,
-    created_at: String,
-    updated_at: String,
-    chat_count: i64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Placement {
-    #[serde(rename = "threadID")]
-    thread_id: String,
-    pinned: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pin_order: Option<f64>,
-    #[serde(rename = "sectionID", skip_serializing_if = "Option::is_none")]
-    section_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    section_order: Option<f64>,
 }
 
 impl Store {

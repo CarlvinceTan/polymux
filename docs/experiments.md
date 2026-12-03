@@ -997,6 +997,17 @@ would abort a running group; Rust serve does not run groups), and a non-POST
 method 405 with `Allow: POST`. The next turn then continues from the settled
 journal with the stopped prompt as its only new history.
 
+`TestRustServeSidebarSections` brings the sidebar route group to parity:
+`GET/POST /sections`, `PATCH/DELETE /sections/{id}`,
+`PATCH /threads/{id}/placement`, `POST /sidebar/reorder`,
+`GET /sidebar/events` and the `GET /sidebar/stream` event stream. Fifty-two
+steps run against both servers on disposable profiles and compare every
+status, header, body and stream frame after masking random section IDs; the
+section events, cursors and `changedThreadIDs` diffs match. `DELETE` ignores
+`?chats=1` for now: chats return to Unassigned instead of being deleted,
+because agent deletion is not ported. `POST /sidebar/import` and
+`GET /sidebar/sources/{source}` are not routed yet.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

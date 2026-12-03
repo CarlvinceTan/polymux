@@ -48,6 +48,7 @@ mod multi_bot;
 mod provider;
 mod reaction;
 mod settings;
+mod sidebar;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
@@ -911,6 +912,13 @@ impl Http {
                 }
                 _ => {}
             }
+        }
+        if let Some(route) = sidebar::parse(request.uri().path()) {
+            let reply = sidebar::reply(&self.state, route, request).await;
+            return self
+                .auth
+                .clone()
+                .guard_stream(reply, device, Some(self.admission.clone()));
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {

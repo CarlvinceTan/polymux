@@ -1,0 +1,884 @@
+use crate::Store;
+use crate::clock;
+use crate::journal;
+use crate::wake::Wake;
+use rusqlite::{Transaction, params};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
+
+pub(crate) const UNASSIGNED: &str = "__unassigned__";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) order: f64,
+    pub(crate) collapsed: bool,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
+    pub(crate) chat_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    #[serde(rename = "threadID")]
+    pub(crate) thread_id: String,
+    pub(crate) pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pin_order: Option<f64>,
+    #[serde(rename = "sectionID", skip_serializing_if = "Option::is_none")]
+    pub(crate) section_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) section_order: Option<f64>,
+}
+
+/// A sidebar change rejected by the same rules as the Go server.
+#[derive(Debug)]
+pub enum SidebarError {
+    Missing,
+    Fixed,
+    Name,
+    Taken,
+    Limit,
+    SectionMissing,
+    ChatPinned,
+    Placement,
+    Anchor,
+    PinLimit,
+    Encode,
+    Db(rusqlite::Error),
+}
+
+impl fmt::Display for SidebarError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SidebarError::Missing => f.write_str("sidebar item not found"),
+            SidebarError::Fixed => f.write_str("unassigned is fixed"),
+            SidebarError::Name => f.write_str("invalid section name"),
+            SidebarError::Taken => f.write_str("section name already exists"),
+            SidebarError::Limit => f.write_str("section limit reached"),
+            SidebarError::SectionMissing => f.write_str("section not found"),
+            SidebarError::ChatPinned => f.write_str("chat is pinned"),
+            SidebarError::Placement => f.write_str("invalid chat placement"),
+            SidebarError::Anchor => f.write_str("invalid sidebar anchor"),
+            SidebarError::PinLimit => f.write_str("pin limit reached"),
+            SidebarError::Encode => f.write_str("sidebar event could not be encoded"),
+            SidebarError::Db(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl Error for SidebarError {}
+
+impl From<rusqlite::Error> for SidebarError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::QueryReturnedNoRows => SidebarError::Missing,
+            error => SidebarError::Db(error),
+        }
+    }
+}
+
+/// Where `PATCH /threads/{id}/placement` asks a chat to be placed.
+pub struct PlacementRequest<'a> {
+    pub pinned: Option<bool>,
+    pub section_id: Option<&'a str>,
+    pub section_set: bool,
+    pub before_id: Option<&'a str>,
+    pub after_id: Option<&'a str>,
+}
+
+/// One move within a sidebar list, as `POST /sidebar/reorder` names it.
+#[derive(Default)]
+pub struct SidebarOrder<'a> {
+    pub kind: &'a str,
+    pub id: &'a str,
+    pub section_id: Option<&'a str>,
+    pub before_id: Option<&'a str>,
+    pub after_id: Option<&'a str>,
+}
+
+struct Snapshot {
+    sections: Vec<Section>,
+    placements: Vec<Placement>,
+}
+
+const SECTION_SELECT: &str = "SELECT s.id,s.name,s.position,s.collapsed,s.created_at,s.updated_at,\
+     (SELECT count(*) FROM threads t WHERE t.pinned=0 \
+      AND (t.section_id=s.id OR (s.id='__unassigned__' AND t.section_id IS NULL))) FROM sections s";
+
+fn scan_section(row: &rusqlite::Row<'_>) -> rusqlite::Result<Section> {
+    Ok(Section {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        order: row.get(2)?,
+        collapsed: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+        chat_count: row.get(6)?,
+    })
+}
+
+fn snapshot(tx: &Transaction<'_>) -> rusqlite::Result<Snapshot> {
+    let sections = {
+        let mut query = tx.prepare(&format!("{SECTION_SELECT} ORDER BY s.position,s.id"))?;
+        query
+            .query_map([], scan_section)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let placements = {
+        let mut query = tx.prepare(
+            "SELECT id,pinned,pin_order,section_id,section_order FROM threads \
+             WHERE id NOT IN(SELECT thread_id FROM task_threads) ORDER BY id",
+        )?;
+        query
+            .query_map([], |row| {
+                Ok(Placement {
+                    thread_id: row.get(0)?,
+                    pinned: row.get(1)?,
+                    pin_order: row.get(2)?,
+                    section_id: row.get(3)?,
+                    section_order: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    Ok(Snapshot {
+        sections,
+        placements,
+    })
+}
+
+fn one_section(tx: &Transaction<'_>, id: &str) -> Result<Section, SidebarError> {
+    Ok(tx.query_row(
+        &format!("{SECTION_SELECT} WHERE s.id=?"),
+        [id],
+        scan_section,
+    )?)
+}
+
+fn encoded(value: &impl Serialize) -> Result<String, SidebarError> {
+    journal::encoded(value).map_err(|_| SidebarError::Encode)
+}
+
+fn section_name(name: &str) -> Result<String, SidebarError> {
+    let name = name.trim();
+    let length = name.chars().count();
+    if length < 1 || length > 40 || name.contains(['\r', '\n', '\0']) {
+        return Err(SidebarError::Name);
+    }
+    Ok(name.to_owned())
+}
+
+fn same_sections(before: &[Section], after: &[Section]) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(left, right)| {
+            left.id == right.id
+                && left.name == right.name
+                && left.order == right.order
+                && left.collapsed == right.collapsed
+                && left.chat_count == right.chat_count
+        })
+}
+
+/// Appends the diff of one sidebar mutation as a `sidebar.updated` event. The caller wakes the
+/// changed threads and commits after this returns.
+fn sidebar_commit(
+    tx: &Transaction<'_>,
+    before: Snapshot,
+    deleted: Option<&Section>,
+    returned: &[String],
+) -> Result<Vec<String>, SidebarError> {
+    let after = snapshot(tx)?;
+    if same_sections(&before.sections, &after.sections) && before.placements == after.placements {
+        return Ok(Vec::new());
+    }
+    let mut changed: Vec<String> = Vec::new();
+    let mut placements: Vec<&Placement> = Vec::new();
+    let mut previous: HashMap<String, &Placement> = before
+        .placements
+        .iter()
+        .map(|placement| (placement.thread_id.clone(), placement))
+        .collect();
+    for placement in &after.placements {
+        match previous.remove(&placement.thread_id) {
+            Some(old) => {
+                if old != placement {
+                    changed.push(placement.thread_id.clone());
+                    placements.push(placement);
+                }
+            }
+            None => {
+                changed.push(placement.thread_id.clone());
+                placements.push(placement);
+            }
+        }
+    }
+    changed.extend(previous.keys().cloned());
+    changed.sort();
+    let at = clock::millis();
+    let seq = tx.query_row(
+        "INSERT INTO sidebar_events(actor_id,at,data) VALUES('',?,'') RETURNING seq",
+        [at],
+        |row| row.get::<_, i64>(0),
+    )?;
+    let created_at = clock::utc(tx)?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Event<'a> {
+        seq: i64,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        sections: Vec<Section>,
+        #[serde(rename = "changedThreadIDs")]
+        changed_thread_ids: Vec<String>,
+        placements: Vec<&'a Placement>,
+        created_at: String,
+    }
+    let event = Event {
+        seq,
+        kind: "sidebar.updated",
+        sections: after.sections,
+        changed_thread_ids: changed.clone(),
+        placements,
+        created_at: created_at.clone(),
+    };
+    tx.execute(
+        "UPDATE sidebar_events SET data=? WHERE seq=?",
+        params![encoded(&event)?, seq],
+    )?;
+    if let Some(section) = deleted {
+        tx.execute(
+            "INSERT INTO sidebar_audit(seq,actor_id,section,returned_ids,created_at) \
+             VALUES(?,'',?,?,?)",
+            params![
+                seq,
+                encoded(section)?,
+                encoded(&returned.to_vec())?,
+                created_at
+            ],
+        )?;
+    }
+    Ok(changed)
+}
+
+fn reorder_tx(tx: &Transaction<'_>, request: &SidebarOrder<'_>) -> Result<(), SidebarError> {
+    let section = request.section_id.filter(|id| *id != UNASSIGNED);
+    if request.before_id.is_some() && request.after_id.is_some() {
+        return Err(SidebarError::Anchor);
+    }
+    let ids: Vec<String> = match request.kind {
+        "sections" => {
+            if section.is_some() {
+                return Err(SidebarError::Anchor);
+            }
+            let mut query = tx.prepare("SELECT id FROM sections ORDER BY position,id")?;
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        }
+        "pins" => {
+            if section.is_some() {
+                return Err(SidebarError::Anchor);
+            }
+            let mut query =
+                tx.prepare("SELECT id FROM threads WHERE pinned=1 ORDER BY pin_order,id")?;
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        }
+        "chats" => {
+            let mut query = tx.prepare(
+                "SELECT id FROM threads WHERE pinned=0 AND section_id IS ? \
+                 ORDER BY section_order,CASE id WHEN 'assistant' THEN 0 ELSE 1 END,id",
+            )?;
+            query
+                .query_map([section], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        }
+        _ => return Err(SidebarError::Anchor),
+    };
+    let own = ids
+        .iter()
+        .position(|id| id == request.id)
+        .ok_or(SidebarError::Missing)?;
+    let mut next = ids.clone();
+    next.remove(own);
+    let mut target = next.len();
+    if let Some(anchor) = request.before_id {
+        target = next
+            .iter()
+            .position(|id| id == anchor)
+            .ok_or(SidebarError::Anchor)?;
+    }
+    if let Some(anchor) = request.after_id {
+        target = next
+            .iter()
+            .position(|id| id == anchor)
+            .ok_or(SidebarError::Anchor)?
+            + 1;
+    }
+    next.insert(target, request.id.to_owned());
+    if next == ids {
+        return Ok(());
+    }
+    for (position, id) in next.iter().enumerate() {
+        match request.kind {
+            "sections" => tx.execute(
+                "UPDATE sections SET position=?,updated_at=? WHERE id=?",
+                params![position as f64, clock::utc(tx)?, id],
+            )?,
+            "pins" => tx.execute(
+                "UPDATE threads SET pin_order=? WHERE id=?",
+                params![position as f64, id],
+            )?,
+            _ => tx.execute(
+                "UPDATE threads SET section_order=? WHERE id=?",
+                params![position as f64, id],
+            )?,
+        };
+    }
+    Ok(())
+}
+
+fn update_pin(
+    tx: &Transaction<'_>,
+    id: &str,
+    pinned: Option<bool>,
+    order: Option<f64>,
+) -> Result<(), SidebarError> {
+    if pinned.is_none() && order.is_none() {
+        return Ok(());
+    }
+    let (current, mut position): (bool, Option<f64>) = tx.query_row(
+        "SELECT pinned,pin_order FROM threads WHERE id=?",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let next = pinned.unwrap_or(current);
+    if order.is_some_and(|value| !next || !value.is_finite() || value < 0.0) {
+        return Err(SidebarError::Db(rusqlite::Error::IntegralValueOutOfRange(
+            0, 0,
+        )));
+    }
+    if next && !current {
+        let count =
+            tx.query_row::<i64, _, _>("SELECT count(*) FROM threads WHERE pinned=1", [], |row| {
+                row.get(0)
+            })?;
+        if count >= 12 {
+            return Err(SidebarError::PinLimit);
+        }
+        position = Some(tx.query_row(
+            "SELECT COALESCE(max(pin_order)+1,0) FROM threads WHERE pinned=1",
+            [],
+            |row| row.get::<_, f64>(0),
+        )?);
+    }
+    if order.is_some() {
+        position = order;
+    }
+    if !next {
+        position = None;
+    }
+    if next {
+        tx.execute(
+            "UPDATE threads SET section_id=NULL,section_order=NULL WHERE id=?",
+            [id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE threads SET pinned=?,pin_order=? WHERE id=?",
+        params![next, position, id],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    pub fn sections(&self) -> rusqlite::Result<Vec<Section>> {
+        let mut query = self
+            .0
+            .prepare(&format!("{SECTION_SELECT} ORDER BY s.position,s.id"))?;
+        query.query_map([], scan_section)?.collect()
+    }
+
+    pub fn sidebar_changed(&self) -> Wake {
+        self.2.events.watch("")
+    }
+
+    pub fn sidebar_events(&self, after: i64, limit: i64) -> rusqlite::Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT data FROM sidebar_events WHERE seq>? ORDER BY seq LIMIT ?")?;
+        query
+            .query_map(params![after, limit.clamp(1, 500)], |row| row.get(0))?
+            .collect()
+    }
+
+    pub fn create_section(
+        &mut self,
+        id: &str,
+        name: &str,
+        after: Option<&str>,
+    ) -> Result<(Section, bool), SidebarError> {
+        if id == UNASSIGNED {
+            return Err(SidebarError::Fixed);
+        }
+        let name = section_name(name)?;
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        match tx.query_row(
+            &format!("{SECTION_SELECT} WHERE s.id<>? AND s.name=? COLLATE NOCASE"),
+            params![UNASSIGNED, name],
+            scan_section,
+        ) {
+            Ok(section) => return Ok((section, false)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let count = tx.query_row::<i64, _, _>(
+            "SELECT count(*) FROM sections WHERE id<>?",
+            [UNASSIGNED],
+            |row| row.get(0),
+        )?;
+        if count >= 30 {
+            return Err(SidebarError::Limit);
+        }
+        let now = clock::utc(&tx)?;
+        tx.execute(
+            "INSERT INTO sections(id,name,position,created_at,updated_at) \
+             VALUES(?,?,(SELECT COALESCE(max(position)+1,0) FROM sections),?,?)",
+            params![id, name, now, now],
+        )?;
+        if let Some(anchor) = after {
+            reorder_tx(
+                &tx,
+                &SidebarOrder {
+                    kind: "sections",
+                    id,
+                    after_id: Some(anchor),
+                    ..Default::default()
+                },
+            )?;
+        }
+        let section = one_section(&tx, id)?;
+        let changed = sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok((section, true))
+    }
+
+    pub fn update_section(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        collapsed: Option<bool>,
+    ) -> Result<Section, SidebarError> {
+        if id == UNASSIGNED && name.is_some() {
+            return Err(SidebarError::Fixed);
+        }
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        let mut section = one_section(&tx, id)?;
+        let (old_name, old_collapsed) = (section.name.clone(), section.collapsed);
+        if let Some(name) = name {
+            section.name = section_name(name)?;
+            let count = tx.query_row::<i64, _, _>(
+                "SELECT count(*) FROM sections WHERE id<>? AND id<>? AND name=? COLLATE NOCASE",
+                params![id, UNASSIGNED, section.name],
+                |row| row.get(0),
+            )?;
+            if count != 0 {
+                return Err(SidebarError::Taken);
+            }
+        }
+        if let Some(collapsed) = collapsed {
+            section.collapsed = collapsed;
+        }
+        if old_name == section.name && old_collapsed == section.collapsed {
+            return Ok(section);
+        }
+        section.updated_at = clock::utc(&tx)?;
+        tx.execute(
+            "UPDATE sections SET name=?,collapsed=?,updated_at=? WHERE id=?",
+            params![section.name, section.collapsed, section.updated_at, id],
+        )?;
+        let changed = sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(section)
+    }
+
+    pub fn delete_section(&mut self, id: &str) -> Result<Vec<String>, SidebarError> {
+        if id == UNASSIGNED {
+            return Err(SidebarError::Fixed);
+        }
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        let section = one_section(&tx, id)?;
+        let returned = {
+            let mut query =
+                tx.prepare("SELECT id FROM threads WHERE section_id=? ORDER BY section_order,id")?;
+            query
+                .query_map([id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        tx.execute(
+            "UPDATE threads SET section_id=NULL,section_order=NULL WHERE section_id=?",
+            [id],
+        )?;
+        tx.execute("DELETE FROM sections WHERE id=?", [id])?;
+        let changed = sidebar_commit(&tx, before, Some(&section), &returned)?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(returned)
+    }
+
+    pub fn place_thread(
+        &mut self,
+        id: &str,
+        request: &PlacementRequest<'_>,
+    ) -> Result<(), SidebarError> {
+        let section_id = request.section_id.filter(|id| *id != UNASSIGNED);
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        let (mut pinned, mut section): (bool, Option<String>) = tx.query_row(
+            "SELECT pinned,section_id FROM threads WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if request.section_set && pinned && request.pinned.unwrap_or(true) {
+            return Err(SidebarError::ChatPinned);
+        }
+        if request.section_set && section_id.is_some() {
+            if request.pinned == Some(true) {
+                return Err(SidebarError::Placement);
+            }
+            let exists = tx.query_row::<i64, _, _>(
+                "SELECT count(*) FROM sections WHERE id=?",
+                [section_id.unwrap()],
+                |row| row.get(0),
+            )?;
+            if exists == 0 {
+                return Err(SidebarError::SectionMissing);
+            }
+        }
+        update_pin(&tx, id, request.pinned, None)?;
+        if let Some(value) = request.pinned {
+            pinned = value;
+        }
+        let moved = (section.is_none()) != (section_id.is_none())
+            || section
+                .as_deref()
+                .zip(section_id)
+                .is_some_and(|(current, next)| current != next);
+        if request.section_set && !pinned && moved {
+            section = section_id.map(str::to_owned);
+            tx.execute(
+                "UPDATE threads SET section_id=?,\
+                 section_order=(SELECT COALESCE(max(section_order)+1,0) FROM threads WHERE section_id IS ?) \
+                 WHERE id=?",
+                params![&section, &section, id],
+            )?;
+        }
+        if request.before_id.is_some() || request.after_id.is_some() {
+            let (kind, anchor_section) = if pinned {
+                ("pins", None)
+            } else {
+                ("chats", section.as_deref())
+            };
+            reorder_tx(
+                &tx,
+                &SidebarOrder {
+                    kind,
+                    id,
+                    section_id: anchor_section,
+                    before_id: request.before_id,
+                    after_id: request.after_id,
+                },
+            )?;
+        }
+        let changed = sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(())
+    }
+
+    pub fn reorder_sidebar(&mut self, request: &SidebarOrder<'_>) -> Result<f64, SidebarError> {
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        reorder_tx(&tx, request)?;
+        let order = match request.kind {
+            "sections" => tx.query_row(
+                "SELECT position FROM sections WHERE id=?",
+                [request.id],
+                |row| row.get::<_, f64>(0),
+            )?,
+            "pins" => tx.query_row(
+                "SELECT pin_order FROM threads WHERE id=?",
+                [request.id],
+                |row| row.get::<_, f64>(0),
+            )?,
+            _ => tx.query_row(
+                "SELECT COALESCE(section_order,0) FROM threads WHERE id=?",
+                [request.id],
+                |row| row.get::<_, f64>(0),
+            )?,
+        };
+        let changed = sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(order)
+    }
+
+    fn wake_sidebar(&self, changed: &[String]) {
+        self.2.events.notify("");
+        for thread in changed {
+            self.2.events.notify(thread);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn fresh() -> Store {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('assistant','{\"id\":\"assistant\",\"name\":\"Polly\"}');
+             INSERT INTO threads(id,agent_id) VALUES('assistant','assistant');
+             INSERT INTO threads(id,agent_id) VALUES('work','assistant');",
+        )
+        .unwrap();
+        Store::new(db)
+    }
+
+    fn place<'a>(
+        pinned: Option<bool>,
+        section: Option<&'a str>,
+        before: Option<&'a str>,
+        after: Option<&'a str>,
+    ) -> PlacementRequest<'a> {
+        PlacementRequest {
+            pinned,
+            section_id: section,
+            section_set: section.is_some(),
+            before_id: before,
+            after_id: after,
+        }
+    }
+
+    #[test]
+    fn create_reuses_case_insensitive_names_and_validates_them() {
+        let mut store = fresh();
+        let initial = store.sections().unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].id, UNASSIGNED);
+
+        let (alpha, created) = store.create_section("s1", " Alpha ", None).unwrap();
+        assert!(created);
+        assert_eq!((alpha.name.as_str(), alpha.order), ("Alpha", 1.0));
+        let (reuse, created) = store.create_section("s2", "alpha", None).unwrap();
+        assert!(!created);
+        assert_eq!(reuse.id, "s1");
+        assert_eq!(store.sidebar_events(0, 10).unwrap().len(), 1);
+
+        let long = "x".repeat(41);
+        for name in ["", "  ", &long, "a\nb"] {
+            assert!(matches!(
+                store.create_section("s3", name, None),
+                Err(SidebarError::Name)
+            ));
+        }
+        assert!(matches!(
+            store.create_section(UNASSIGNED, "Fixed", None),
+            Err(SidebarError::Fixed)
+        ));
+
+        let (beta, created) = store.create_section("s2", "Beta", None).unwrap();
+        assert!(created);
+        assert_eq!(beta.order, 2.0);
+
+        // An unchanged rename returns the section without another event.
+        let same = store.update_section("s1", Some("Alpha"), None).unwrap();
+        assert_eq!(same.id, "s1");
+        assert_eq!(store.sidebar_events(0, 10).unwrap().len(), 2);
+
+        assert!(matches!(
+            store.update_section("s1", Some("BETA"), None),
+            Err(SidebarError::Taken)
+        ));
+        assert!(matches!(
+            store.update_section(UNASSIGNED, Some("x"), None),
+            Err(SidebarError::Fixed)
+        ));
+        assert_eq!(
+            store
+                .update_section(UNASSIGNED, None, Some(true))
+                .unwrap()
+                .collapsed,
+            true
+        );
+        assert_eq!(
+            store
+                .update_section("s1", Some("Alpha2"), None)
+                .unwrap()
+                .name,
+            "Alpha2"
+        );
+        let events: Vec<serde_json::Value> = store
+            .sidebar_events(0, 10)
+            .unwrap()
+            .iter()
+            .map(|raw| serde_json::from_str(raw).unwrap())
+            .collect();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["changedThreadIDs"], serde_json::json!([]));
+        let names: Vec<&str> = events[3]["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|section| section["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Unassigned", "Alpha2", "Beta"]);
+    }
+
+    #[test]
+    fn placement_pinning_and_reorder_emit_one_diff_event_each() {
+        let mut store = fresh();
+        store.create_section("s1", "Work", None).unwrap();
+        store
+            .place_thread("work", &place(None, Some("s1"), None, None))
+            .unwrap();
+        let last: serde_json::Value =
+            serde_json::from_str(store.sidebar_events(0, 10).unwrap().last().unwrap()).unwrap();
+        assert_eq!(last["changedThreadIDs"], serde_json::json!(["work"]));
+        assert_eq!(last["placements"][0]["threadID"], "work");
+        assert_eq!(last["placements"][0]["sectionID"], "s1");
+        assert_eq!(last["placements"][0]["sectionOrder"].as_f64(), Some(0.0));
+
+        // A missing thread, section or anchor answers with its own rejection.
+        assert!(matches!(
+            store.place_thread("ghost", &place(None, Some("s1"), None, None)),
+            Err(SidebarError::Missing)
+        ));
+        assert!(matches!(
+            store.place_thread("work", &place(None, Some("nope"), None, None)),
+            Err(SidebarError::SectionMissing)
+        ));
+
+        // A chat cannot be pinned and moved at once, or moved into one while pinned.
+        assert!(matches!(
+            store.place_thread("work", &place(Some(true), Some("s1"), None, None)),
+            Err(SidebarError::Placement)
+        ));
+        store
+            .place_thread("work", &place(Some(true), None, None, None))
+            .unwrap();
+        assert!(matches!(
+            store.place_thread("work", &place(None, Some("s1"), None, None)),
+            Err(SidebarError::ChatPinned)
+        ));
+        store
+            .place_thread("work", &place(Some(false), None, None, None))
+            .unwrap();
+
+        let order = store
+            .reorder_sidebar(&SidebarOrder {
+                kind: "chats",
+                id: "assistant",
+                section_id: None,
+                after_id: Some("work"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(order, 1.0);
+        // Anchoring within the wrong list or against a missing item fails closed.
+        assert!(matches!(
+            store.reorder_sidebar(&SidebarOrder {
+                kind: "chats",
+                id: "assistant",
+                section_id: Some("s1"),
+                after_id: Some("work"),
+                ..Default::default()
+            }),
+            Err(SidebarError::Missing)
+        ));
+        assert!(matches!(
+            store.reorder_sidebar(&SidebarOrder {
+                kind: "sections",
+                id: "s1",
+                after_id: Some("ghost"),
+                ..Default::default()
+            }),
+            Err(SidebarError::Anchor)
+        ));
+        assert!(matches!(
+            store.reorder_sidebar(&SidebarOrder {
+                kind: "sections",
+                id: "s1",
+                before_id: Some(UNASSIGNED),
+                after_id: Some(UNASSIGNED),
+                ..Default::default()
+            }),
+            Err(SidebarError::Anchor)
+        ));
+        let moved = store
+            .reorder_sidebar(&SidebarOrder {
+                kind: "sections",
+                id: "s1",
+                after_id: Some(UNASSIGNED),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(moved, 1.0);
+    }
+
+    #[test]
+    fn delete_returns_chats_and_records_an_audit_row() {
+        let mut store = fresh();
+        store.create_section("s1", "Work", None).unwrap();
+        store
+            .place_thread("work", &place(None, Some("s1"), None, None))
+            .unwrap();
+        assert!(matches!(
+            store.delete_section(UNASSIGNED),
+            Err(SidebarError::Fixed)
+        ));
+        assert!(matches!(
+            store.delete_section("ghost"),
+            Err(SidebarError::Missing)
+        ));
+        let returned = store.delete_section("s1").unwrap();
+        assert_eq!(returned, ["work"]);
+        let audit: i64 = store
+            .0
+            .query_row("SELECT count(*) FROM sidebar_audit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(audit, 1);
+        let section: String = store
+            .0
+            .query_row("SELECT section FROM sidebar_audit", [], |row| row.get(0))
+            .unwrap();
+        assert!(section.contains(r#""name":"Work""#));
+        let last: serde_json::Value =
+            serde_json::from_str(store.sidebar_events(0, 10).unwrap().last().unwrap()).unwrap();
+        assert_eq!(last["changedThreadIDs"], serde_json::json!(["work"]));
+        assert!(last["placements"][0]["sectionID"].is_null());
+        let remaining = store
+            .0
+            .query_row::<String, _, _>(
+                "SELECT COALESCE(section_id,'') FROM threads WHERE id='work'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, "");
+    }
+}

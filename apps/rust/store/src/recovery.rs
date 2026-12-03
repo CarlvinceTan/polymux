@@ -2357,7 +2357,9 @@ mod tests {
         assert!(store.stop_direct("a", false).unwrap());
         assert_eq!(store.run(&run.id).unwrap().status, "cancelled");
         assert_eq!(job_state(&store, "first"), "done");
-        store.admit_text("a", "third", "third", None, None, false).unwrap();
+        store
+            .admit_text("a", "third", "third", None, None, false)
+            .unwrap();
         assert_eq!(job_state(&store, "third"), "queued");
         assert!(!store.stop_direct("a", false).unwrap());
         assert_eq!(job_state(&store, "third"), "queued");

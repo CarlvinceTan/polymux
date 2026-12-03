@@ -18,7 +18,7 @@ impl Turns {
 
     fn halt(&self, thread: &str) {
         let active = self.0.lock().unwrap();
-        for (id, pid) in active.iter().filter(|(id, _)| id == thread) {
+        for (_, pid) in active.iter().filter(|(id, _)| id == thread) {
             // The owning task reaps this child; the kernel releases its writer lock at death.
             unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
         }
