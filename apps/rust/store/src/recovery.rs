@@ -97,6 +97,10 @@ impl Store {
                     json_extract(r.data,'$.parentRunID') IS NOT NULL OR
                     json_extract(r.data,'$.routineID') IS NOT NULL OR
                     json_extract(r.data,'$.external') IS NOT NULL OR
+                    EXISTS(SELECT 1 FROM messages m
+                        WHERE m.id=json_extract(r.data,'$.messageID') AND m.status='streaming'
+                        AND (m.thread_id IS NOT r.thread_id OR
+                            json_extract(m.data,'$.runID') IS NOT r.id)) OR
                     (json_extract(r.data,'$.sourceMessageID') IS NOT NULL AND
                         json_extract(r.data,'$.sourceMessageID') IS NOT r.job_id))
                 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.status='streaming' AND
@@ -2097,6 +2101,11 @@ mod tests {
             (
                 "crossed run payload",
                 "UPDATE runs SET data=json_set(data,'$.conversationID','a') WHERE job_id='second'",
+            ),
+            (
+                "queued run points at another bot's streaming reply",
+                "UPDATE runs SET data=json_set(data,'$.messageID',
+                    (SELECT id FROM messages WHERE status='streaming')) WHERE job_id='second'",
             ),
             (
                 "crossed reply agent",

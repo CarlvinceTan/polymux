@@ -110,6 +110,15 @@ impl Store {
     }
 
     pub fn agent_model(&self, id: &str) -> Result<Agent, JournalError> {
+        self.read_agent(id, false)
+    }
+
+    /// Restricts foreground multi-bot workers to uncustomized, text-only definitions.
+    pub fn text_agent(&self, id: &str) -> Result<Agent, JournalError> {
+        self.read_agent(id, true)
+    }
+
+    fn read_agent(&self, id: &str, text_only: bool) -> Result<Agent, JournalError> {
         let data: String = self.0.query_row(
             "SELECT data FROM agent_definitions WHERE agent_id=?",
             [id],
@@ -118,6 +127,24 @@ impl Store {
         let agent = definition_agent(&data)?;
         if agent.id != id {
             return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        if text_only {
+            let value: Value = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+            if !agent.role.is_empty()
+                || !value.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(key, value)| match key.as_str() {
+                        "agent" => true,
+                        "prompt" | "workspace" => value.is_null() || value.as_str() == Some(""),
+                        "tools" | "skills" | "mcp" | "devices" => {
+                            value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                        }
+                        "delegationDisabled" | "workspaceSet" => value.is_boolean(),
+                        _ => false,
+                    })
+                })
+            {
+                return Err(rusqlite::Error::InvalidQuery.into());
+            }
         }
         Ok(agent)
     }

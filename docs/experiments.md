@@ -611,6 +611,19 @@ adopting other saved agents. The fixture requires reasoning off and saves
 fallback off explicitly. It does not implement provider setup, arbitrary
 profiles, multiple bots or full native onboarding.
 
+The separate `--octet-agents ID,ID` mode runs explicitly listed direct
+bots in one loopback-only disposable server. Each bot needs a saved,
+tool-free definition and its own pinned registry route with reasoning and
+fallback off; sessions and histories stay separate even when bots share a
+provider. Startup refuses unsupported or unlisted unfinished work. With
+`--import-pig`, all selected imports are staged before readiness and each
+pointer is published under maintenance admission before its first claim.
+A crash may leave a mixture of Go and Octet pointers; this is not an atomic
+profile cutover. Startup still refuses to stage an import when another turn
+was in flight. On Linux, `TestRustServeMultiBot` verifies both pointers stay
+in Go while sealed, one bot finishes while the other provider is held, and
+both resume with their own histories and provider credentials after restart.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL

@@ -41,6 +41,7 @@ use tokio::{
 
 mod attachment;
 mod first_bot;
+mod multi_bot;
 mod provider;
 mod settings;
 
@@ -49,7 +50,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH (--octet-agent ID [--import-pig] | --octet-first-bot)) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH (--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot)) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -60,6 +61,7 @@ struct Config {
     public: Option<SocketAddr>,
     tunnel: Option<PathBuf>,
     worker: Option<(OsString, String)>,
+    multi: Option<(OsString, Vec<String>)>,
     first_bot: Option<OsString>,
     import_pig: bool,
 }
@@ -76,6 +78,7 @@ impl Config {
         let mut import_pig = false;
         let mut worker = None;
         let mut agent = None;
+        let mut agents = None;
         let mut tunnel = None;
         let mut no_mdns = env::var("POLYMUX_NO_MDNS").as_deref() == Ok("1");
         let mut no_tunnel = env::var("POLYMUX_TUNNEL").as_deref() == Ok("0");
@@ -97,7 +100,7 @@ impl Config {
                     return Ok(None);
                 }
                 "listen" | "device-listen" | "public-listen" | "data" | "log-dir"
-                | "octet-worker" | "octet-agent" | "tunnel-sidecar" => {
+                | "octet-worker" | "octet-agent" | "octet-agents" | "tunnel-sidecar" => {
                     let value = if arg.contains('=') {
                         OsString::from(value)
                     } else {
@@ -120,6 +123,14 @@ impl Config {
                         "tunnel-sidecar" => tunnel = Some(PathBuf::from(value)),
                         "octet-agent" => {
                             agent = Some(value.into_string().map_err(|_| "invalid Octet agent")?)
+                        }
+                        "octet-agents" => {
+                            if agents.is_some() {
+                                return Err("specify --octet-agents once".into());
+                            }
+                            agents = Some(multi_bot::parse_ids(
+                                value.to_str().ok_or("invalid Octet agent list")?,
+                            )?);
                         }
                         _ => log = value,
                     }
@@ -145,15 +156,20 @@ impl Config {
         if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
-        let (worker, first_bot) = match (bootstrap, first_bot, worker, agent) {
-            (true, false, None, None) => (None, None),
-            (false, false, Some(worker), Some(agent))
+        let (worker, first_bot, multi) = match (bootstrap, first_bot, worker, agent, agents) {
+            (true, false, None, None, None) => (None, None, None),
+            (false, false, Some(worker), Some(agent), None)
                 if !agent.is_empty() && !agent.contains(['/', '\\', '.']) =>
             {
-                (Some((worker, agent)), None)
+                (Some((worker, agent)), None, None)
             }
-            (false, true, Some(worker), None) if !import_pig && device.is_empty() => {
-                (None, Some(worker))
+            (false, true, Some(worker), None, None) if !import_pig && device.is_empty() => {
+                (None, Some(worker), None)
+            }
+            (false, false, Some(worker), None, Some(agents))
+                if device.is_empty() && public.is_empty() && no_tunnel =>
+            {
+                (None, None, Some((worker, agents)))
             }
             _ => return Err(USAGE.into()),
         };
@@ -212,6 +228,7 @@ impl Config {
             public,
             tunnel,
             worker,
+            multi,
             first_bot,
             import_pig,
         }))
@@ -232,14 +249,14 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    if config.first_bot.is_some() {
+    if config.first_bot.is_some() || config.multi.is_some() {
         first_bot::check_data(&config.data)?;
         if config
             .data
             .symlink_metadata()
             .is_ok_and(|info| info.is_symlink())
         {
-            return Err("first-bot mode refuses a linked profile".into());
+            return Err("disposable Octet mode refuses a linked profile".into());
         }
     }
     DirBuilder::new()
@@ -247,7 +264,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .mode(0o700)
         .create(&config.data)?;
     let data = config.data.canonicalize()?;
-    if config.first_bot.is_some() {
+    if config.first_bot.is_some() || config.multi.is_some() {
         first_bot::check_data(&data)?;
     }
     let move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
@@ -259,7 +276,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
     let maintenance_marker = data.join("maintenance");
-    let octet = config.worker.is_some() || config.first_bot.is_some();
+    let octet = config.worker.is_some() || config.first_bot.is_some() || config.multi.is_some();
     let unsupported = (!octet).then_some(maintenance_marker.clone());
     for marker in [
         data.join(".move-unknown"),
@@ -330,7 +347,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
         None => None,
     };
-    let runtime = if let Some((worker, agent)) = config.worker {
+    let runtimes = if let Some((worker, agent)) = config.worker {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
@@ -348,9 +365,19 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             .await?;
         store.reset_presence(&agent)?;
         store.recover()?;
-        Some((runtime, Arc::<str>::from(agent)))
+        vec![(runtime, Arc::<str>::from(agent))]
+    } else if let Some((worker, agents)) = config.multi {
+        multi_bot::prepare(
+            &db,
+            &mut store,
+            &settings,
+            worker,
+            agents,
+            config.import_pig,
+        )
+        .await?
     } else {
-        None
+        Vec::new()
     };
     let devices = data.join("devices");
     let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
@@ -368,7 +395,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
-    let agent = runtime.as_ref().map(|(_, agent)| agent.clone());
+    let agents = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -377,7 +404,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         owner_id,
         key: proof_key,
         port: address.port(),
-        agent,
+        agents,
         first,
         clients: Clients::default(),
         admission: stop.clone(),
@@ -391,7 +418,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             .transpose()?
             .map(|address| format!("http://{address}")),
     });
-    if let Some((runtime, agent)) = runtime {
+    for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
     }
     if http.first.is_some() {
@@ -646,7 +673,7 @@ struct Http {
     owner_id: String,
     key: hmac::Key,
     port: u16,
-    agent: Option<Arc<str>>,
+    agents: Vec<Arc<str>>,
     first: Option<first_bot::FirstBot>,
     clients: Clients,
     admission: watch::Receiver<bool>,
@@ -658,10 +685,8 @@ struct Http {
 }
 
 impl Http {
-    fn agent(&self) -> Option<Arc<str>> {
-        self.agent
-            .clone()
-            .or_else(|| self.first.as_ref().and_then(first_bot::FirstBot::agent))
+    fn first_agent(&self) -> Option<Arc<str>> {
+        self.first.as_ref().and_then(first_bot::FirstBot::agent)
     }
 
     async fn request(&self, request: Request<Incoming>, lane: Lane) -> Response<Body> {
@@ -752,7 +777,8 @@ impl Http {
             }
             return first.create(self, request).await;
         }
-        if let Some(agent) = self.agent() {
+        let first_agent = self.first_agent();
+        if !self.agents.is_empty() || first_agent.is_some() {
             if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
                 return self
                     .attachments
@@ -760,9 +786,21 @@ impl Http {
                     .await;
             }
             if admit::matches(&request) {
+                let Some(id) = admit::target(&request) else {
+                    return admit::missing();
+                };
+                if first_agent.as_deref() != Some(id.as_ref())
+                    && !self
+                        .agents
+                        .iter()
+                        .any(|agent| agent.as_ref() == id.as_ref())
+                {
+                    return admit::missing();
+                }
+                let id = id.into_owned();
                 return admit::post(
                     self.state.clone(),
-                    &agent,
+                    &id,
                     request,
                     Some(&device),
                     &self.clients,

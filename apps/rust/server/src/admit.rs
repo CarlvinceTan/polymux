@@ -21,6 +21,10 @@ pub(crate) fn matches(req: &Request<Incoming>) -> bool {
     req.method() == Method::POST && thread(req).is_some()
 }
 
+pub(crate) fn target(req: &Request<Incoming>) -> Option<std::borrow::Cow<'_, str>> {
+    thread(req).and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok())
+}
+
 fn thread(req: &Request<Incoming>) -> Option<&str> {
     let ["", "threads", id, "messages"] = req.uri().path().split('/').collect::<Vec<_>>()[..]
     else {
@@ -37,8 +41,7 @@ pub(crate) async fn post(
     clients: &crate::client::Clients,
     shutdown: Option<&tokio::sync::watch::Receiver<bool>>,
 ) -> Response<Body> {
-    let id =
-        thread(&req).and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
+    let id = self::target(&req);
     if id.as_deref() != Some(target) {
         return missing();
     }
@@ -149,7 +152,7 @@ fn invalid(message: &str) -> Response<Body> {
     fail(StatusCode::BAD_REQUEST, "invalid_request", message)
 }
 
-fn missing() -> Response<Body> {
+pub(crate) fn missing() -> Response<Body> {
     fail(
         StatusCode::NOT_FOUND,
         "not_found",

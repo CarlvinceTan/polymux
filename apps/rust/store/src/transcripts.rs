@@ -8,6 +8,14 @@ pub struct Cleanup {
 }
 
 impl Store {
+    pub fn octet_pointers(&self) -> Result<Vec<String>> {
+        let mut pointers = self.0.prepare(
+            "SELECT path FROM (SELECT path FROM sessions UNION ALL SELECT path FROM group_sessions)
+             WHERE path GLOB 'octet:*' OR path GLOB 'octet-pending:*'",
+        )?;
+        pointers.query_map([], |row| row.get(0))?.collect()
+    }
+
     pub fn session(&self, agent: &str) -> Result<String> {
         self.0.query_row(
             "SELECT path FROM sessions WHERE agent_id=?",
