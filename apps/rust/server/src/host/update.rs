@@ -1,12 +1,11 @@
 use super::{BoundConnection, Job, Method, Result, checked, field, launch, pid, text};
 use crate::serve::BUILD;
 use hyper::{StatusCode, body::Bytes};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     time::Duration,
@@ -42,15 +41,19 @@ pub(super) struct Health {
     build: String,
 }
 
-struct Staged<'a> {
-    id: &'a str,
-    plist: &'a Path,
-}
+mod intent;
+use intent::Intent;
 
 impl Job {
     pub(super) async fn update(&self) -> Result<()> {
+        let pending = Intent::load(self)?;
+        if pending.as_ref().is_some_and(|intent| intent.armed) {
+            return Err(
+                "disposable update may have entered bootout; refusing automatic replay".into(),
+            );
+        }
         let Some(loaded) = self.loaded()? else {
-            if fs::symlink_metadata(&self.plist).is_ok() {
+            if pending.is_some() || fs::symlink_metadata(&self.plist).is_ok() {
                 return Err("disposable app job is not running; refusing to restart it".into());
             }
             return Ok(());
@@ -73,13 +76,22 @@ impl Job {
         }
         let token = self.token()?;
         let mut conn = BoundConnection::connect(self.address, old_pid, &token).await?;
-        let incumbent = health(&mut conn).await?;
+        let incumbent = inspect_health(&mut conn).await?;
         let old = status(&mut conn, "", "").await?;
+        if incumbent.status != "ok"
+            && !(pending.is_some()
+                && incumbent.runtime == "PiG"
+                && incumbent.status == "updating"
+                && old.ready())
+        {
+            return Err("disposable server is not healthy".into());
+        }
         if old.instance.is_empty() || incumbent.build != old.build {
             return Err("incumbent build or instance could not be identified".into());
         }
         if incumbent.runtime == "Octet" && old.build == BUILD {
-            if old.state != "running"
+            if pending.is_some()
+                || old.state != "running"
                 || !matches!(fs::symlink_metadata(self.data.join("maintenance")), Err(err) if err.kind() == io::ErrorKind::NotFound)
             {
                 return Err(
@@ -88,43 +100,31 @@ impl Job {
             }
             return Ok(());
         }
-        if incumbent.runtime != "PiG" || old.state != "running" {
-            return Err("expected a running PiG incumbent; no update was started".into());
+        if incumbent.runtime != "PiG" {
+            return Err("expected a PiG incumbent; no update was started".into());
         }
         if std::env::var("POLYMUX_HOST_IMPORT_PIG").as_deref() != Ok("1") {
             return Err("PiG app update requires the disposable import flag".into());
         }
         let unit = self.unit()?;
-        let mut nonce = [0u8; 16];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .map_err(|_| "could not generate update identity")?;
-        let id: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-        let staged = self.plist.with_extension(format!("{id}.staged"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staged)?;
-        let result = async {
-            file.write_all(unit.as_bytes())?;
-            file.sync_all()?;
-            self.cutover(
-                &helper,
-                old_pid,
-                &token,
-                conn,
-                &old,
-                Staged {
-                    id: &id,
-                    plist: &staged,
-                },
-            )
-            .await
-        }
-        .await;
-        let _ = fs::remove_file(&staged);
-        result
+        let intent = if let Some(intent) = pending {
+            intent.verify(self, &helper, old_pid, &old, &unit)?;
+            match old.state.as_str() {
+                "running" => self.require_unsealed()?,
+                "draining" | "ready" => self.marker(&intent.id)?,
+                _ => return Err("invalid incumbent admission state during retry".into()),
+            }
+            intent
+        } else {
+            if old.state != "running" {
+                return Err("expected a running PiG incumbent; no update was started".into());
+            }
+            self.require_unsealed()?;
+            Intent::new(self, &helper, old_pid, &old, &unit)?
+        };
+        self.cutover(&helper, old_pid, &token, conn, &old, intent)
+            .await?;
+        Intent::complete(self)
     }
 
     async fn cutover(
@@ -134,9 +134,9 @@ impl Job {
         token: &str,
         mut conn: BoundConnection,
         old: &Status,
-        staged: Staged<'_>,
+        mut intent: Intent,
     ) -> Result<()> {
-        let id = staged.id;
+        let id = intent.id.as_str();
         if !status(&mut conn, id, "begin").await?.same(old) {
             return Err("incumbent changed during drain".into());
         }
@@ -163,9 +163,27 @@ impl Job {
         }
         file.sync_all()?;
         File::open(&self.data)?.sync_all()?;
+        if cfg!(debug_assertions)
+            && std::env::var("POLYMUX_TEST_HOST_PAUSE").as_deref() == Ok("sealed")
+        {
+            eprintln!("fixture update paused before bootout");
+            if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
         if self.validate_job(&self.loaded()?.ok_or("incumbent unloaded")?, helper)? != old_pid {
             return Err("launchd incumbent changed before restart".into());
         }
+        intent.verify(self, helper, old_pid, old, &self.unit()?)?;
+        let confirmed = status(&mut conn, id, "confirm").await?;
+        if !confirmed.same(old) || !confirmed.ready() {
+            return Err("disposable incumbent is no longer sealed".into());
+        }
+        self.marker(id)?;
+        // launchctl may outlive this coordinator. Never retry an armed bootout.
+        intent.armed = true;
+        intent.persist(self)?;
+        self.marker(id)?;
         checked(launch(&["bootout", &self.target()])?)?;
         drop(conn);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -179,7 +197,7 @@ impl Job {
             sleep(Duration::from_millis(100)).await;
         }
         self.marker(id)?;
-        fs::rename(staged.plist, &self.plist)?;
+        fs::rename(intent.staged(self), &self.plist)?;
         File::open(self.plist.parent().ok_or("invalid plist path")?)?.sync_all()?;
         let mut attempts = 0;
         loop {
@@ -303,6 +321,13 @@ impl Job {
         }
         Ok(())
     }
+
+    fn require_unsealed(&self) -> Result<()> {
+        match self.data.join("maintenance").symlink_metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => Err("running PiG incumbent has an unexpected maintenance marker".into()),
+        }
+    }
 }
 
 fn exited(pid: u32) -> io::Result<bool> {
@@ -338,11 +363,15 @@ fn read_identity(file: &File, limit: u64) -> Result<String> {
 }
 
 pub(super) async fn health(conn: &mut BoundConnection) -> Result<Health> {
-    let value: Health = call(conn, Method::GET, "/health", Bytes::new()).await?;
+    let value = inspect_health(conn).await?;
     if value.status != "ok" {
         return Err("disposable server is not healthy".into());
     }
     Ok(value)
+}
+
+async fn inspect_health(conn: &mut BoundConnection) -> Result<Health> {
+    call(conn, Method::GET, "/health", Bytes::new()).await
 }
 
 async fn status(conn: &mut BoundConnection, id: &str, action: &str) -> Result<Status> {

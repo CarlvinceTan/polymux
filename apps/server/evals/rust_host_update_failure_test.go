@@ -90,5 +90,11 @@ func TestRustHostUpdateLeavesFailedCandidateSealed(t *testing.T) {
 	if err != nil || !strings.Contains(string(logBytes), "requires a registered direct agent") {
 		t.Fatalf("candidate did not reject the injected startup error: %v: %s", err, logBytes)
 	}
+	if out, err := run(helper, "update"); err == nil || !strings.Contains(string(out), "refusing automatic replay") {
+		t.Fatalf("update retried an armed bootout: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != string(id) {
+		t.Fatalf("refusal changed the update identity: %v: %q", err, got)
+	}
 	t.Log("Unbundled update left Go running; embedded update sealed Go and the failed Rust candidate left the marker and owner intact.")
 }

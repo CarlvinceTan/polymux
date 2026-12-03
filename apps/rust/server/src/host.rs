@@ -37,6 +37,16 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
     {
         return Err("disposable host operation already in progress".into());
     }
+    if matches!(action.to_str(), Some("install" | "remove")) {
+        match job.intent_path().symlink_metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(
+                    "disposable update intent is pending; refusing install or remove".into(),
+                );
+            }
+        }
+    }
     match action.to_str() {
         Some("install") => job.install().await,
         Some("remove") => job.remove().await,
@@ -55,6 +65,10 @@ struct Job {
 }
 
 impl Job {
+    fn intent_path(&self) -> PathBuf {
+        self.plist.with_extension("update")
+    }
+
     fn open() -> Result<Self> {
         if env::var("POLYMUX_RUST_HOST_FIXTURE").as_deref() != Ok("1") {
             return Err("Rust host requires an explicit disposable app fixture".into());

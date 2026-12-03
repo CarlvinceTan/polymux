@@ -480,8 +480,12 @@ keeps the marker until a different PID and instance report the expected
 Octet build and confirm the same seal. The app test checks the retained
 owner, PiG conversation continuation, and stable PID on same-build relaunch.
 `TestRustHostUpdateLeavesFailedCandidateSealed` covers unbundled refusal
-and a candidate that cannot start after the seal. These are fixture-only
-tests: no release app, real profile, app move, or automatic rollback.
+and a candidate that cannot start after the seal. `TestRustHostUpdateResumesSealedIncumbent`
+kills the coordinator before `bootout`, then resumes against the same
+sealed PID using the synced intent. The retry refuses a changed staged
+plist. Once a bootout may have started, the updater fails closed instead
+of replaying a launchd command. These are fixture-only tests: no release
+app, real profile, app move, or automatic rollback.
 
 `TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
 layout with ad-hoc-signed binaries and disposable launchd jobs. The Rust
