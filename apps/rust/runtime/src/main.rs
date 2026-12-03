@@ -69,6 +69,10 @@ struct Turn {
     #[serde(default)]
     provider_diagnostics: bool,
     #[serde(default)]
+    provider_https: bool,
+    #[serde(default)]
+    provider_ca: Option<String>,
+    #[serde(default)]
     image_input: bool,
 }
 
@@ -245,21 +249,57 @@ impl Turn {
                 "invalid or duplicate tool"
             );
         }
+        let local_http = self.base_url.scheme() == "http"
+            && match self.base_url.host() {
+                Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            }
+            && self.base_url.port().is_some()
+            && !self.provider_https
+            && self.provider_ca.is_none();
+        let https = self.provider_https
+            && self.stop_on_host_eof
+            && self.base_url.scheme() == "https"
+            && self.base_url.host().is_some()
+            && !self.provider_diagnostics
+            && !self
+                .headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("host"));
         ensure!(
-            self.base_url.scheme() == "http"
-                && match self.base_url.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    _ => false,
-                }
-                && self.base_url.port().is_some()
+            (local_http || https)
                 && self.base_url.username().is_empty()
                 && self.base_url.password().is_none()
                 && self.base_url.query().is_none()
                 && self.base_url.fragment().is_none(),
-            "only a literal loopback HTTP fixture is supported"
+            "expected literal loopback HTTP or a configured foreground HTTPS provider"
         );
         Ok(())
+    }
+
+    fn http_client(&self) -> Result<octet_ai::AiClient> {
+        let Some(pem) = &self.provider_ca else {
+            return Ok(octet_ai::AiClient::try_with_proxy_environment(
+                Default::default(),
+            )?);
+        };
+        ensure!(
+            self.provider_https && pem.len() <= 16 << 10,
+            "invalid provider CA"
+        );
+        let roots = reqwest::Certificate::from_pem_bundle(pem.as_bytes())?;
+        ensure!(!roots.is_empty(), "provider CA contains no certificates");
+        let mut client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .tls_built_in_root_certs(false);
+        for root in roots {
+            client = client.add_root_certificate(root);
+        }
+        Ok(octet_ai::AiClient::with_http_client(client.build()?))
     }
 
     fn model(&self) -> Result<Model> {
@@ -549,7 +589,7 @@ async fn run_turn(
         EffectPolicy::UnsafeHost
     };
     let rejection = Arc::new(std::sync::Mutex::new(None));
-    let mut client = octet_ai::AiClient::new();
+    let mut client = turn.http_client()?;
     if turn.provider_diagnostics {
         client = client.capture_polymux_rejection(rejection.clone());
     }
@@ -732,7 +772,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
-                "historical_images": true,
+                "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "session_commit": true, "stop_on_host_eof": true
             }}

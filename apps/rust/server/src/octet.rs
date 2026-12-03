@@ -37,6 +37,8 @@ pub(crate) struct Runtime {
     session_header: String,
     context_window: u64,
     provider_diagnostics: bool,
+    provider_https: bool,
+    provider_ca: Option<String>,
     image_input: bool,
     request: RequestProfile,
     approval: Option<GateClient>,
@@ -109,7 +111,7 @@ struct TurnInput {
 
 impl Runtime {
     pub(crate) fn new(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let worker = fs::canonicalize(args.next().ok_or("expected Octet worker")?)?;
+        let worker = args.next().ok_or("expected Octet worker")?;
         let provider: hyper::Uri = args
             .next()
             .and_then(|arg| arg.into_string().ok())
@@ -133,6 +135,17 @@ impl Runtime {
             .map(|file| -> Result<RequestProfile> { Ok(serde_json::from_slice(&fs::read(file)?)?) })
             .transpose()?
             .unwrap_or_default();
+        Self::build(db, worker, provider, model, request)
+    }
+
+    fn build(
+        db: &Path,
+        worker: OsString,
+        provider: hyper::Uri,
+        model: String,
+        request: RequestProfile,
+    ) -> Result<Self> {
+        let worker = fs::canonicalize(worker)?;
         if request.fixture_effect_ledger && !request.fixture_effect
             || request.fixture_effect_pause && !request.fixture_effect_ledger
         {
@@ -172,6 +185,8 @@ impl Runtime {
             session_header: String::new(),
             context_window: 131072,
             provider_diagnostics: false,
+            provider_https: false,
+            provider_ca: None,
             image_input: false,
             request,
             approval,
@@ -190,15 +205,44 @@ impl Runtime {
         worker: OsString,
         config: crate::model::Model,
     ) -> Result<Self> {
+        let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
+        let has_host = provider.authority().is_some_and(|authority| {
+            !authority.host().is_empty() && !authority.as_str().contains('@')
+        });
+        let https = config.configured_https && provider.scheme_str() == Some("https");
+        let local = provider.scheme_str() == Some("http")
+            && provider.host() == Some("127.0.0.1")
+            && provider.port_u16().is_some();
+        if !has_host || !(https || local) || provider.query().is_some() || config.url.contains('#')
+        {
+            return Err(
+                "serve provider requires a model.json HTTPS URL or literal loopback HTTP".into(),
+            );
+        }
+        if https
+            && (config
+                .headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("host"))
+                || config.session_header.eq_ignore_ascii_case("host"))
+        {
+            return Err("HTTPS provider cannot override the Host header".into());
+        }
+        let ca = config.provider_ca()?;
         let key = config.key()?;
-        let mut runtime = Self::new(
+        let mut runtime = Self::build(
             db,
-            [worker, config.url.into(), config.model.into()].into_iter(),
+            worker,
+            provider,
+            config.model,
+            RequestProfile::default(),
         )?;
         runtime.api_key = key;
         runtime.headers = config.headers;
         runtime.session_header = config.session_header;
-        runtime.provider_diagnostics = config.provider_diagnostics;
+        runtime.provider_diagnostics = !https && config.provider_diagnostics;
+        runtime.provider_https = https;
+        runtime.provider_ca = ca;
         runtime.image_input = config.image_input;
         if config.context_window > 0 {
             runtime.context_window = config.context_window;
@@ -571,6 +615,15 @@ impl Runtime {
         }
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);
+        }
+        if self.provider_https {
+            if hello.data["features"]["provider_https"] != true {
+                return Err("Octet worker does not support HTTPS providers".into());
+            }
+            request["provider_https"] = json!(true);
+            if let Some(ca) = &self.provider_ca {
+                request["provider_ca"] = json!(ca);
+            }
         }
         let request_diagnostics = self.provider_diagnostics && hello.data["features"]["provider_http_400"] == true;
         if request_diagnostics {

@@ -418,9 +418,10 @@ extend process exit beyond that window.
 Use an explicit disposable data directory and disable Bonjour and tunnels.
 `--bootstrap-only` still serves reads without job admission. To admit plain
 direct text for one pre-registered agent, use `--octet-worker PATH --octet-agent ID`
-instead, with `POLYMUX_MODEL_URL` set to a literal loopback HTTP provider and
-`POLYMUX_MODEL` and `POLYMUX_MODEL_KEY` set. Overlapping sends queue rather than
-steer. Health identifies the running engine as `Octet`.
+instead. Configure a literal loopback HTTP provider with
+`POLYMUX_MODEL_URL`, `POLYMUX_MODEL`, and `POLYMUX_MODEL_KEY`, or configure an
+HTTPS provider in `model.json`. Overlapping sends queue rather than steer.
+Health identifies the running engine as `Octet`.
 
 The real-binary test compares persisted replies and recovery after a whole-runtime
 kill during a tool-free provider request. The same run and reply settle as
@@ -579,8 +580,24 @@ loopback provider: diagnostic prose is persisted, and redaction cannot
 recognize arbitrary prompt or credential fragments. Without the opt-in,
 or if the URL is overridden to a different endpoint, Rust keeps the
 generic diagnostic.
-This does not verify live HTTPS, registry-backed accounts or model selection,
-context compaction, or usage across multiple provider steps.
+Foreground HTTPS requires an explicit `url` in `model.json` and a matching
+worker from this checkout. `POLYMUX_MODEL_URL` cannot retarget that profile.
+The worker verifies certificates and hostnames using the bundled public roots
+by default. An optional `providerCAFile` names an absolute, trusted PEM
+certificate file (owner or root, not writable by others); its certificates
+replace the public roots for that provider. Keep it in a trusted directory.
+The worker does not use a proxy or follow redirects. Provider error details
+remain private on HTTPS.
+
+`TestRustServeHTTPS` uses real Rust binaries, a disposable CA and a local
+OpenAI-compatible TLS server. It checks the authenticated stream on a
+nested base path, unknown-root and wrong-hostname refusals before any HTTP
+request, no redirected request, and no persisted provider rejection detail.
+`TestRustHTTPSRequiresConfiguredURL` checks refusal before credential lookup.
+A separate worker smoke test reached `api.openai.com` using bundled public
+roots and received HTTP 401 with a disposable invalid credential. Authenticated
+public-provider chat, registry-backed accounts and model selection, context
+compaction, and usage across multiple provider steps remain unverified.
 
 ```sh
 scratch="$(mktemp -d)"
@@ -592,6 +609,10 @@ POLYMUX_OCTET_HOST="$(sh apps/rust/runtime/build.sh "$scratch/octet")" \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
     -run '^Test(RustServe(Lifecycle|Listeners|Turn|ProviderConfig|FirstTranscript|WorkerDiesWithHost)|OctetSessionCommitEOF)$'
 ```
+
+For the TLS provider checks, use
+`-run '^TestRust(ServeHTTPS|HTTPSRequiresConfiguredURL)$'` with the Rust
+server and worker from the command above.
 
 For the launchd comparison, add `POLYMUX_TEST_LAUNCHD=1` to the command
 above and use `-run '^TestRustServeLaunchd(Activation|Rollback)?$'`. Run it on a Mac with a GUI
