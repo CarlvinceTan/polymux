@@ -638,6 +638,9 @@ credentials after restart.
 `TestRustServeMixedRestart` kills the server during an Octet turn and
 verifies the interrupted run settles without a model retry while a
 different bot imports its PiG history and runs its queued turn.
+Its requeue variant constructs the durable state left by a second crash
+before dispatch and checks that the worker closes the terminal job without
+another request or blocking the other bot.
 
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting

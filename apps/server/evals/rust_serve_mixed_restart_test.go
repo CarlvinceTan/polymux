@@ -21,6 +21,12 @@ import (
 )
 
 func TestRustServeMixedRestart(t *testing.T) {
+	t.Run("first_crash", func(t *testing.T) { mixedRestart(t, false) })
+	t.Run("after_requeue", func(t *testing.T) { mixedRestart(t, true) })
+}
+
+func mixedRestart(t *testing.T, requeued bool) {
+	t.Helper()
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
 		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST to native binaries")
@@ -147,10 +153,17 @@ func TestRustServeMixedRestart(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
+	wantRun, wantCode := "failed", "provider"
+	if requeued {
+		// Materialize the exact durable boundary after the first recovery
+		// requeues A, but before a worker claims it for a second attempt.
+		storeRequeuedTurn(t, dbFile, running, a.job(1))
+		wantRun, wantCode = "interrupted", "interrupted"
+	}
 	restarted := startServe(t, multi, home, data)
-	failed := awaitServeTurn(t, db, a.job(1), "failed", "done")
-	if failed.reply != "error" || failed.code != "provider" ||
-		!strings.Contains(failed.detail, "The host stopped while the model was answering") ||
+	failed := awaitServeTurn(t, db, a.job(1), wantRun, "done")
+	if failed.reply != "error" || failed.code != wantCode ||
+		(!requeued && !strings.Contains(failed.detail, "The host stopped while the model was answering")) ||
 		failed.attempt != running.attempt+1 || failed.id != running.id || failed.replyID != running.replyID {
 		t.Fatalf("restart did not settle A's original interrupted turn: before=%+v after=%+v", running, failed)
 	}
@@ -162,7 +175,7 @@ func TestRustServeMixedRestart(t *testing.T) {
 	if got := pointer(b, "octet:"); got == octetA {
 		t.Fatalf("B imported into A's Octet session: %q", got)
 	}
-	if got := awaitServeTurn(t, db, a.job(1), "failed", "done"); got != failed {
+	if got := awaitServeTurn(t, db, a.job(1), wantRun, "done"); got != failed {
 		t.Fatalf("retry changed A's settled turn: %+v → %+v", failed, got)
 	}
 	if got := finish(a, 0); got != firstA {
@@ -179,6 +192,28 @@ func TestRustServeMixedRestart(t *testing.T) {
 		}
 	}
 	t.Log("A settled once without replay; B imported its own history and answered its queued turn with its own provider credentials")
+}
+
+func storeRequeuedTurn(t *testing.T, file string, turn serveTurn, job string) {
+	t.Helper()
+	s, err := store.Open(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run, err := s.Run(t.Context(), turn.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status, run.Activity, run.Summary = "resuming", "", "Resuming from the saved tool result"
+	run.Attempt++
+	run.Error, run.FinishedAt = nil, nil
+	if err := s.RunEvent(t.Context(), "run.update", &run, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(t.Context(), "UPDATE jobs SET state='queued' WHERE id=?", job); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func queueMixedRestartTurn(t *testing.T, dbFile, agent string, req contract.SendRequest) {

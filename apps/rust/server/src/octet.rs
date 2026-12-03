@@ -389,7 +389,7 @@ impl Runtime {
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
             let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
-            if !matches!(run.status.as_str(), "queued" | "resuming")
+            if run.job_id != job
                 || run.trigger != work.trigger
                 || !(work.trigger == "message" || intro)
                 || run.conversation_id != thread
@@ -400,6 +400,19 @@ impl Runtime {
                 || work.message.id != job
                 || work.message.thread_id != thread
             {
+                return Err("Octet supports only queued or resumed direct text work".into());
+            }
+            if self.foreground
+                && matches!(
+                    run.status.as_str(),
+                    "completed" | "failed" | "cancelled" | "interrupted"
+                )
+            {
+                // Recovery can settle a run whose job was already requeued.
+                store.finish_job(job)?;
+                return Ok(());
+            }
+            if !matches!(run.status.as_str(), "queued" | "resuming") {
                 return Err("Octet supports only queued or resumed direct text work".into());
             }
             let input = self.turn_input(&store, &work, &run, clients, auth)?;
