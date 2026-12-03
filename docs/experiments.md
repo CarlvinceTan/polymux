@@ -547,6 +547,11 @@ issuer pin and paired credentials. The test also checks shutdown with open
 public SSE and an unfinished device TLS handshake. LAN binds, Bonjour, and
 live tunnels are outside this slice.
 
+`TestRustServeMessagePages` compares authenticated message history on real Go
+and Rust binaries reading the same disposable store. It covers newest-first
+selection with chronological output, exclusive `before` cursors, hidden
+silent replies, empty pages, errors, and `HEAD`.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL

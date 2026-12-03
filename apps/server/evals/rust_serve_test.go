@@ -29,6 +29,96 @@ import (
 	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
 )
 
+func TestRustServeMessagePages(t *testing.T) {
+	goBin, rustBin := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER")
+	if goBin == "" || rustBin == "" {
+		t.Skip("set POLYMUX_GO_SERVER and POLYMUX_RUST_SERVER to locally built binaries")
+	}
+	home := t.TempDir()
+	data := filepath.Join(home, "data")
+	seedServeStream(t, data)
+	db, err := store.Open(t.Context(), filepath.Join(data, "polymux.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"first", "silent", "third", "fourth"} {
+		msg := contract.Message{
+			ID: id, ThreadID: "hello", Seq: int64(i + 1), Role: contract.MessageRoleAssistant,
+			Status: contract.MessageStatusDone, Parts: []contract.Part{{Kind: "text", Text: &id}},
+			CreatedAt: "2026-01-01T00:00:00Z",
+		}
+		if id == "silent" {
+			msg.Status = contract.MessageStatusSilent
+		}
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.DB.ExecContext(t.Context(),
+			`INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES(?,?,?,?,?,?)`,
+			msg.ID, msg.ThreadID, msg.Seq, msg.Role, msg.Status, string(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, method, path string
+		status             int
+	}{
+		{"newest page", "GET", "/threads/hello/messages?limit=2", 200},
+		{"exclusive cursor", "GET", "/threads/hello/messages?before=3", 200},
+		{"empty page", "GET", "/threads/hello/messages?before=1", 200},
+		{"default limit", "GET", "/threads/hello/messages?limit=-1", 200},
+		{"malformed cursor", "GET", "/threads/hello/messages?before=-1", 400},
+		{"missing chat", "GET", "/threads/missing/messages", 404},
+		{"head", "HEAD", "/threads/hello/messages", 200},
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	read := func(t *testing.T, endpoint, owner string, i int) any {
+		t.Helper()
+		c := cases[i]
+		reply := serveRequest(t, client, c.method, endpoint+c.path, owner, "", c.status)
+		defer reply.Body.Close()
+		if got := reply.Header.Get("Content-Type"); got != "application/json" {
+			t.Fatalf("%s: content type = %q", c.name, got)
+		}
+		if c.method == "HEAD" {
+			if body, err := io.ReadAll(reply.Body); err != nil || len(body) != 0 {
+				t.Fatalf("HEAD returned %d bytes: %v", len(body), err)
+			}
+			return nil
+		}
+		var result any
+		if err := json.NewDecoder(reply.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	goServer := startServe(t, serveBinary{file: absoluteOctetPath(t, goBin), runtime: "PiG",
+		flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}}, home, data)
+	owner := serveOwner(t, data)
+	want := make([]any, len(cases))
+	for i := range cases {
+		want[i] = read(t, goServer.url, owner, i)
+	}
+	goServer.stop(t)
+	rust := startServe(t, serveBinary{file: absoluteOctetPath(t, rustBin), runtime: "bootstrap",
+		flags: []string{"--bootstrap-only"}}, home, data)
+	serveRequest(t, client, "GET", rust.url+cases[0].path, "", "", 401).Body.Close()
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := read(t, rust.url, owner, i); !reflect.DeepEqual(got, want[i]) {
+				t.Fatalf("Rust message page = %#v, Go = %#v", got, want[i])
+			}
+		})
+	}
+	rust.stop(t)
+}
+
 func TestRustServeLifecycle(t *testing.T) {
 	goBin, rustBin := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER")
 	if goBin == "" || rustBin == "" {

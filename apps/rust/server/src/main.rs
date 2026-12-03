@@ -362,7 +362,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         "",
         "threads",
         id,
-        action @ ("events" | "stream" | "tool-runs" | "read"),
+        action @ ("events" | "stream" | "messages" | "tool-runs" | "read"),
     ] = parts.as_slice()
     else {
         return fail(
@@ -377,7 +377,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             "text/plain; charset=utf-8",
             full("Method Not Allowed\n"),
         );
-        if *action == "tool-runs" {
+        if matches!(*action, "messages" | "tool-runs") {
             reply.headers_mut().insert(
                 hyper::header::ALLOW,
                 hyper::header::HeaderValue::from_static("GET, HEAD"),
@@ -419,7 +419,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value)
     };
-    let key = if *action == "tool-runs" {
+    let key = if matches!(*action, "messages" | "tool-runs") {
         "before"
     } else {
         "after"
@@ -428,10 +428,23 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
         Some(value) => value,
         None => return fail(StatusCode::BAD_REQUEST, "cursor", "Invalid cursor."),
     };
-    if *action == "tool-runs" {
+    if matches!(*action, "messages" | "tool-runs") {
         let limit = param("limit").map_or(100, |value| page_limit(&value));
-        let runs = state.lock().unwrap().page_runs(&id, after, limit);
-        return match runs.ok().and_then(|runs| polymux_settings::to_json(&runs)) {
+        let json = {
+            let store = state.lock().unwrap();
+            if *action == "messages" {
+                store
+                    .messages(&id, after, limit)
+                    .ok()
+                    .and_then(|messages| polymux_settings::to_json(&messages))
+            } else {
+                store
+                    .page_runs(&id, after, limit)
+                    .ok()
+                    .and_then(|runs| polymux_settings::to_json(&runs))
+            }
+        };
+        return match json {
             Some(json) => response(
                 StatusCode::OK,
                 "application/json",
