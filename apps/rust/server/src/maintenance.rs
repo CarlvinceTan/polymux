@@ -356,7 +356,17 @@ impl Maintenance {
                 );
             }
         }
-        let removed = fs::remove_file(&self.marker).and_then(|_| self.sync_parent());
+        let removed = fs::remove_file(&self.marker).and_then(|_| {
+            if cfg!(debug_assertions)
+                && action == "activate-fixture"
+                && std::env::var("POLYMUX_TEST_HOST_FAIL_MARKER_SYNC").as_deref() == Ok("1")
+            {
+                return Err(io::Error::other(
+                    "injected fixture marker directory sync failure",
+                ));
+            }
+            self.sync_parent()
+        });
         if removed.is_err() {
             return fail(
                 StatusCode::INTERNAL_SERVER_ERROR,

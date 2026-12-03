@@ -486,9 +486,13 @@ sealed PID using the synced intent. It also kills the coordinator after
 confirmed unload and after the plist rename, before its sync. A retry at
 either offline checkpoint verifies the seal, owner, and exact plist
 before starting Rust. Changed plists and uncertain in-flight launchd
-commands are refused; the updater does not replay them. These are
-fixture-only tests: no release app, real profile, app move, or automatic
-rollback.
+commands are refused. After Rust confirms the seal, the synced journal
+also permits an activation retry on the same PID and instance, or
+retirement if that instance is already running with no marker. Ready
+admission with a missing marker remains indeterminate; the updater
+does not repair it. A retry never opens a new drain after Go cancels.
+These are fixture-only tests: no release app, real profile, app move, or
+automatic rollback.
 
 `TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
 layout with ad-hoc-signed binaries and disposable launchd jobs. The Rust

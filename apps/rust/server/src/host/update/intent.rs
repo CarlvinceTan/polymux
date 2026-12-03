@@ -20,6 +20,14 @@ pub(super) enum Phase {
     Bootout,
     Unloaded,
     Bootstrap,
+    CandidateReady,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Candidate {
+    pub(super) pid: u32,
+    pub(super) instance: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,6 +45,7 @@ pub(super) struct Intent {
     old_plist: String,
     new_plist: String,
     pub(super) phase: Phase,
+    pub(super) ready: Option<Candidate>,
 }
 
 impl Intent {
@@ -48,9 +57,10 @@ impl Intent {
             Err(err) => return Err(err.into()),
         }
         let intent: Self = serde_json::from_str(&read_regular(&path, 4096)?)?;
-        if intent.version != 2
+        if intent.version != 3
             || intent.id.len() != 32
             || !intent.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || (intent.phase == Phase::CandidateReady) != intent.ready.is_some()
         {
             return Err("invalid disposable update intent".into());
         }
@@ -69,7 +79,7 @@ impl Intent {
             return Err("disposable candidate plist is too large".into());
         }
         let fresh = Self {
-            version: 2,
+            version: 3,
             id: nonce()?,
             pid,
             incumbent: old.build.clone(),
@@ -81,6 +91,7 @@ impl Intent {
             old_plist: hash(read_regular(&job.plist, MAX_PLIST)?.as_bytes()),
             new_plist: hash(unit.as_bytes()),
             phase: Phase::Sealing,
+            ready: None,
         };
         if fresh.old_plist == fresh.new_plist {
             return Err("expected distinct incumbent and candidate plists".into());
@@ -153,6 +164,10 @@ impl Intent {
         self.check_installed(job, &hash(read_identity(&file, MAX_PLIST)?.as_bytes()))?;
         file.sync_all()?;
         sync_dir(&job.plist)
+    }
+
+    pub(super) fn verify_plist(&self, job: &Job) -> Result<()> {
+        self.check_installed(job, &hash(read_regular(&job.plist, MAX_PLIST)?.as_bytes()))
     }
 
     fn check_installed(&self, job: &Job, installed: &str) -> Result<()> {

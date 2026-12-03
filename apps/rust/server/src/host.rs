@@ -273,6 +273,11 @@ impl Job {
         ] {
             put(&mut plist, key, value);
         }
+        if cfg!(debug_assertions)
+            && env::var("POLYMUX_TEST_HOST_FAIL_MARKER_SYNC").as_deref() == Ok("1")
+        {
+            put(&mut plist, "POLYMUX_TEST_HOST_FAIL_MARKER_SYNC", "1");
+        }
         plist.push_str("</dict></dict></plist>");
         Ok(plist)
     }

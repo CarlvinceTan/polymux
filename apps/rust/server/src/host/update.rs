@@ -42,7 +42,7 @@ pub(super) struct Health {
 }
 
 mod intent;
-use intent::{Intent, Phase};
+use intent::{Candidate, Intent, Phase};
 
 impl Job {
     pub(super) async fn update(&self) -> Result<()> {
@@ -81,6 +81,13 @@ impl Job {
             return Err("update requires an explicit candidate build stamp".into());
         }
         let token = self.token()?;
+        if let Some(intent) = pending
+            .as_ref()
+            .filter(|intent| intent.phase == Phase::CandidateReady)
+        {
+            self.activate_candidate(&helper, &token, intent).await?;
+            return Intent::complete(self);
+        }
         if resume_unloaded {
             self.start_candidate(&helper, &token, pending.expect("unloaded intent"))
                 .await?;
@@ -148,8 +155,12 @@ impl Job {
         mut intent: Intent,
     ) -> Result<()> {
         let id = intent.id.as_str();
-        if !status(&mut conn, id, "begin").await?.same(old) {
-            return Err("incumbent changed during drain".into());
+        if old.state == "running" {
+            if !status(&mut conn, id, "begin").await?.same(old) {
+                return Err("incumbent changed during drain".into());
+            }
+        } else {
+            pause("retry", "before resealing Go")?;
         }
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -261,6 +272,39 @@ impl Job {
             return Err("candidate identity or sealed readiness differs; leaving it sealed".into());
         }
         self.marker(id)?;
+        intent.phase = Phase::CandidateReady;
+        intent.ready = Some(Candidate {
+            pid: candidate_pid,
+            instance: ready.instance,
+        });
+        intent.persist(self)?;
+        drop(candidate);
+        pause("candidate", "with sealed candidate")?;
+        self.activate_candidate(helper, token, &intent).await
+    }
+
+    async fn activate_candidate(&self, helper: &Path, token: &str, intent: &Intent) -> Result<()> {
+        let ready = intent
+            .ready
+            .as_ref()
+            .ok_or("disposable candidate has no verified activation checkpoint")?;
+        intent.verify_artifacts(helper, token, &self.unit()?)?;
+        intent.verify_plist(self)?;
+        let (mut candidate, current) = self.bound_candidate(helper, token, ready).await?;
+        if current.state == "running" {
+            return self.require_unsealed();
+        }
+        if !current.ready() {
+            return Err("recorded disposable candidate is neither sealed nor running".into());
+        }
+        let id = intent.id.as_str();
+        self.marker(id)
+            .map_err(|_| "recorded disposable candidate no longer has its matching seal")?;
+        let confirmed = status(&mut candidate, id, "confirm").await?;
+        if !confirmed.same(&current) || !confirmed.ready() {
+            return Err("recorded disposable candidate no longer confirms its seal".into());
+        }
+        self.marker(id)?;
         let activated: Result<Status> = call(
             &mut candidate,
             Method::POST,
@@ -274,21 +318,46 @@ impl Job {
             Ok(status) => status,
             Err(error) => {
                 // A lost reply isn't proof the seal survived. Observe, but never retry activation.
-                let mut same = BoundConnection::connect(self.address, candidate_pid, token)
-                    .await
-                    .map_err(|_| format!("activation state unknown: {error}"))?;
-                status(&mut same, "", "")
+                self.bound_candidate(helper, token, ready)
                     .await
                     .map_err(|_| format!("activation state unknown: {error}"))?
+                    .1
             }
         };
-        if !running.same(&ready)
-            || running.state != "running"
-            || !matches!(fs::symlink_metadata(self.data.join("maintenance")), Err(err) if err.kind() == io::ErrorKind::NotFound)
-        {
+        if !running.same(&current) || running.state != "running" {
             return Err("could not verify activated admission".into());
         }
+        self.require_unsealed()?;
+        pause("activated", "after activation")?;
         Ok(())
+    }
+
+    async fn bound_candidate(
+        &self,
+        helper: &Path,
+        token: &str,
+        ready: &Candidate,
+    ) -> Result<(BoundConnection, Status)> {
+        if self.validate_job(
+            &self
+                .loaded()?
+                .ok_or("recorded disposable candidate unloaded")?,
+            helper,
+        )? != ready.pid
+        {
+            return Err("recorded disposable candidate PID changed".into());
+        }
+        let mut connection = BoundConnection::connect(self.address, ready.pid, token).await?;
+        let health = health(&mut connection).await?;
+        let current = status(&mut connection, "", "").await?;
+        if health.runtime != "Octet"
+            || health.build != BUILD
+            || current.build != BUILD
+            || current.instance != ready.instance
+        {
+            return Err("recorded disposable candidate build or instance changed".into());
+        }
+        Ok((connection, current))
     }
 
     fn validate_job(&self, output: &str, helper: &Path) -> Result<u32> {
@@ -342,7 +411,7 @@ impl Job {
     fn require_unsealed(&self) -> Result<()> {
         match self.data.join("maintenance").symlink_metadata() {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            _ => Err("running PiG incumbent has an unexpected maintenance marker".into()),
+            _ => Err("running fixture has an unexpected maintenance marker".into()),
         }
     }
 
