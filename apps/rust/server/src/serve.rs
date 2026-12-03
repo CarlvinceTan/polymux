@@ -340,8 +340,13 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             "maintenance marker has unfinished running work; refusing sealed startup".into(),
         );
     }
-    // Keychain accounts use the configured path, while serve locks the resolved directory.
-    let settings = settings::Settings::open(&data, config.data.join("provider-keys"))
+    // Keychain accounts use the configured path; Linux opens files in the locked profile.
+    let key_root = if cfg!(target_os = "linux") {
+        &data
+    } else {
+        &config.data
+    };
+    let settings = settings::Settings::open(&data, key_root.join("provider-keys"))
         .map_err(|err| err.to_string())?;
     let first = match config.first_bot {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
@@ -352,12 +357,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
         let model = crate::model::Model::load(&data, || {
-            crate::model::Model::registered(
-                &data,
-                &config.data.join("provider-keys"),
-                &store,
-                &agent,
-            )
+            crate::model::Model::registered(&data, &settings.key_dir, &store, &agent)
         })?;
         let mut runtime = Runtime::for_serve(&db, worker, model)?;
         runtime

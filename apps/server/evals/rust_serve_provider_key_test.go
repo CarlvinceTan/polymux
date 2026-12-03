@@ -86,8 +86,21 @@ func TestRustServeProviderKey(t *testing.T) {
 		t.Run(bin.runtime, func(t *testing.T) {
 			home := t.TempDir()
 			data := filepath.Join(home, "data")
+			configured := data
+			if bin.runtime == "Octet" {
+				nested := filepath.Join(home, "profile", "nested")
+				if err := os.MkdirAll(nested, 0700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(home, "profile-link")
+				if err := os.Symlink(nested, link); err != nil {
+					t.Fatal(err)
+				}
+				data = filepath.Join(home, "profile", "data")
+				configured = link + "/../data"
+			}
 			app, peer := providerReaders(t, data)
-			process := startServe(t, bin, home, data)
+			process := startServe(t, bin, home, configured)
 			owner := serveOwner(t, data)
 			tokens := map[string]string{"app": app, "peer": peer, "owner": owner}
 			create := fmt.Sprintf(`{"id":%q,"type":"custom","name":"Key fixture","baseURL":%q,
@@ -152,7 +165,7 @@ func TestRustServeProviderKey(t *testing.T) {
 				t.Fatalf("scoped key file is not owner-only: %v (%v)", info, err)
 			}
 			process.stop(t)
-			process = startServe(t, bin, home, data)
+			process = startServe(t, bin, home, configured)
 			if got := read(); got != old {
 				t.Fatalf("restarted provider projection = %+v, want %+v", got, old)
 			}
@@ -167,7 +180,7 @@ func TestRustServeProviderKey(t *testing.T) {
 				bootstrap := startServe(t, serveBinary{file: rust.file, runtime: "bootstrap", flags: []string{"--bootstrap-only"}}, home, data)
 				checkKeyRefusal(t, client, bootstrap, path, owner, 503, "bootstrap_only")
 				bootstrap.stop(t)
-				process = startServe(t, bin, home, data)
+				process = startServe(t, bin, home, configured)
 
 				const maintenance = "disposable-provider-key"
 				for _, action := range []string{"begin", "seal"} {
