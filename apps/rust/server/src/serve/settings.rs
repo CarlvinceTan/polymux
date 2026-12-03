@@ -57,7 +57,7 @@ impl Settings {
         // Pairing runs here, so refuse changes its invite route can't apply.
         if patch.transport.is_some() {
             return no_store(fail(
-                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "unsupported_settings",
                 "Rust serve does not support changing the pairing transport.",
             ));

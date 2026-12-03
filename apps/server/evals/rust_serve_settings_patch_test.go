@@ -244,9 +244,14 @@ func TestRustServeSettingsPatch(t *testing.T) {
 					}
 				} else {
 					before := settingsFile(t, file)
-					patchSettings(t, client, process.url, owner, body, "", 503, "unsupported_settings")
+					patchSettings(t, client, process.url, owner, body, "", 422, "unsupported_settings")
 					if got := settingsFile(t, file); !bytes.Equal(got, before) {
 						t.Fatal("unsupported transport update changed persisted bytes")
+					}
+					got, _ := patchSettings(t, client, process.url, owner, `{"appearance":"light"}`, "", 200, "")
+					var v contract.Settings
+					if err := json.Unmarshal([]byte(got.body), &v); err != nil || v.Appearance != "light" || v.Transport == "iroh" {
+						t.Fatalf("independent edit did not save after transport refusal: %+v (%v)", v, err)
 					}
 				}
 				process.stop(t)
