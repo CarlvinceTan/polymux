@@ -29,12 +29,14 @@ func TestRustServePromptReceipt(t *testing.T) {
 	rust, worker := reactionBinaries(t)
 	rust, worker = absoluteOctetPath(t, rust), absoluteOctetPath(t, worker)
 	for _, tc := range []struct {
-		name  string
-		crash bool
-		late  bool
+		name    string
+		crash   bool
+		late    bool
+		partial bool
 	}{
 		{name: "completed turn clears receipt"},
 		{name: "server kill preserves receipt and blocks restart", crash: true},
+		{name: "server kill preserves partial assistant frames", crash: true, partial: true},
 		{name: "server kill after a withheld final result leaves the journal intact", crash: true, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,6 +53,7 @@ func TestRustServePromptReceipt(t *testing.T) {
 			const job = "prompt-receipt-send"
 			const prompt = "Keep this ordinary prompt exactly once."
 			const answer = "The provider ran after the prompt checkpoint."
+			const partialText = "Unfinished assistant text."
 			const nextJob = "prompt-receipt-next"
 			const nextPrompt = "Continue from the same journal."
 			const nextAnswer = "The reopened journal continued."
@@ -71,6 +74,9 @@ func TestRustServePromptReceipt(t *testing.T) {
 			}, func() { close(closed) })
 			if tc.crash && !tc.late {
 				reply.Release = nil
+				if tc.partial {
+					reply.Chunks = []string{partialText}
+				}
 			} else {
 				reply.Chunks = []string{answer}
 			}
@@ -133,6 +139,20 @@ func TestRustServePromptReceipt(t *testing.T) {
 				snapshot.receipt.Run, snapshot.receipt.Entry, snapshot.receipt.Bytes, snapshot.receipt.SHA256)
 			snapshot.requireUnchanged(t, receiptPath)
 			if tc.crash {
+				var partial []byte
+				partialPath := snapshot.journalPath + ".partial-assistant-frames"
+				if tc.partial {
+					for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+						raw, err := os.ReadFile(partialPath)
+						if err == nil && bytes.Contains(raw, []byte(partialText)) {
+							partial = raw
+							break
+						}
+						if (err != nil && !errors.Is(err, os.ErrNotExist)) || time.Now().After(deadline) {
+							t.Fatalf("partial assistant frames were not written before crash: %v\n%s", err, raw)
+						}
+					}
+				}
 				if tc.late {
 					finish()
 					waitServeSignal(t, closed, "provider did not finish the late-result turn")
@@ -205,6 +225,12 @@ func TestRustServePromptReceipt(t *testing.T) {
 				snapshot.requireUnchanged(t, receiptPath)
 				requireUnsettledReceipt(t, db, snapshot.receipt)
 				t.Log("restart without opt-in refused before listening and left the receipt and journal intact")
+				if tc.partial {
+					if raw, err := os.ReadFile(partialPath); err != nil || !bytes.Equal(raw, partial) {
+						t.Fatalf("partial assistant frames changed across the handoff: %v\n%s", err, raw)
+					}
+					t.Log("the writer lock stayed held through restart refusal and the persisted partial frames were unchanged")
+				}
 			} else {
 				finish()
 				awaitPromptReceiptRemoval(t, receiptPath)
