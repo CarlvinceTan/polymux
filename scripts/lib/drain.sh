@@ -104,7 +104,7 @@ confirm_rollback_transcripts() (
       1) echo 'Cannot restore the previous binary over Octet transcripts; leave admission paused and recover with Rust.' >&2; exit 1 ;;
     esac
   fi
-  echo 'Cannot verify transcript compatibility; leave admission paused.' >&2
+  echo "Cannot verify transcript compatibility in $db; do not replace the binary." >&2
   exit 1
 )
 
@@ -118,12 +118,12 @@ rollback_server() (
   target="$DOMAIN/$LABEL"
   if job=$(launchctl print "$target" 2>&1); then
     candidate_pid=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
-    [ -n "$candidate_pid" ] || return 1
-    confirm_rollback_seal "$POLYMUX_TOKEN_FILE" || return 1
+    [ -n "$candidate_pid" ] || { echo 'Cannot identify the running server; rollback did not stop it.' >&2; return 1; }
+    confirm_rollback_seal "$POLYMUX_TOKEN_FILE" || { echo 'Cannot confirm the rollback seal; the server was not stopped.' >&2; return 1; }
     confirm_rollback_transcripts "$data" || return 1
     job=$(launchctl print "$target") || return 1
     current=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
-    [ "$candidate_pid" = "$current" ] || return 1
+    [ "$candidate_pid" = "$current" ] || { echo 'Server process changed; rollback did not stop it.' >&2; return 1; }
     launchctl bootout "$target" || return 1
     attempts=0
     while job=$(launchctl print "$target" 2>&1); do
@@ -140,6 +140,10 @@ rollback_server() (
   fi
   case "$job" in *"Could not find service"*) ;; *) return 1 ;; esac
   confirm_rollback_transcripts "$data" || return 1
+  if ! current_id=$(cat "$data/maintenance" 2>/dev/null) || [ "$current_id" != "$DRAIN_ID" ]; then
+    echo 'Rollback seal changed; the previous binary was not installed. Recover using the current binary.' >&2
+    return 1
+  fi
   install -S -m 0755 "$previous" "$installed" || return 1
   launchctl bootstrap "$DOMAIN" "$PLIST" || return 1
   verify_server && resume_drain

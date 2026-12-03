@@ -147,7 +147,12 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(sour
         printf '{"instance":"live","state":"ready","active":0,"blocked":0}\\n200' ''')
         self.tool("launchctl", '''echo "launchctl $*" >> "$TEST_LOG"
         case "$1" in
-          bootout) touch "$HOME/unloaded" ;;
+          bootout)
+            touch "$HOME/unloaded"
+            case "${LATE_CHANGE:-}" in
+              seal) rm "$HOME/.polymux/data/maintenance" ;;
+              transcript) /usr/bin/sqlite3 "$HOME/.polymux/data/polymux.db" "INSERT INTO sessions VALUES('octet:late')" ;;
+            esac ;;
           bootstrap) touch "$HOME/restored" ;;
           print)
             if [ ! -f "$HOME/restored" ] && { [ "${ABSENT:-0}" = 1 ] || [ -f "$HOME/unloaded" ]; }; then
@@ -192,6 +197,23 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(sour
         self.assertNotIn("launchctl bootstrap", calls)
         self.assertNotIn("--cancel", calls)
         self.assertIn("manual recovery required", result.stdout)
+
+    def check_late_change(self, change, diagnostic):
+        self.rollback_fixture()
+        result = self.deploy(INSTALL_RESULT="1", LATE_CHANGE=change)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(diagnostic, result.stderr)
+        self.assertEqual((self.bin / "polymux").read_text(), "candidate\n")
+        calls = (self.home / "calls").read_text()
+        self.assertIn("launchctl bootout", calls)
+        self.assertNotIn("launchctl bootstrap", calls)
+        self.assertNotIn("--cancel", calls)
+
+    def test_rollback_refuses_when_the_seal_disappears_during_stop(self):
+        self.check_late_change("seal", "Rollback seal changed")
+
+    def test_rollback_refuses_an_octet_pointer_published_during_stop(self):
+        self.check_late_change("transcript", "Octet transcripts")
 
     def test_failure_never_forces_rollback_without_a_drain(self):
         result = self.deploy(INSTALL_RESULT="1")
