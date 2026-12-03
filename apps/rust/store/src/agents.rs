@@ -283,8 +283,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {
-        let Some((data, prompt)) = self
+    pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {        let Some((data, prompt)) = self
             .0
             .query_row(
                 "SELECT a.data, json_extract(d.data, '$.prompt')
@@ -298,6 +297,65 @@ impl Store {
         };
         let agent = serde_json::from_str(&data).map_err(JournalError::Decode)?;
         Ok(Some(AgentProfile { agent, prompt }))
+    }
+
+    pub fn definition_data(&self, id: &str) -> Result<Option<String>, JournalError> {
+        Ok(self
+            .0
+            .query_row("SELECT data FROM agent_definitions WHERE agent_id=?", [id], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn proactivity_data(&self, id: &str) -> Result<Option<String>, JournalError> {
+        Ok(self
+            .0
+            .query_row("SELECT data FROM proactivity WHERE agent_id=?", [id], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn routines_data(&self, id: &str) -> Result<Vec<String>, JournalError> {
+        let mut rows = self.0.prepare(
+            "SELECT data FROM routines WHERE agent_id=?
+             ORDER BY json_extract(data,'$.status') IN('active','pending','paused') DESC,rowid DESC LIMIT 64",
+        )?;
+        Ok(rows.query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    pub fn runs_data(&self, agent: &str, routine: &str) -> Result<Vec<String>, JournalError> {
+        let mut rows = self.0.prepare(
+            "SELECT data FROM runs WHERE agent_id=? AND json_extract(data,'$.routineID')=?
+             ORDER BY json_extract(data,'$.createdAt') DESC LIMIT 20",
+        )?;
+        Ok(rows
+            .query_map(params![agent, routine], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    // Mirrors Store.CancelRoutine; false means the routine belongs to no row.
+    pub fn cancel_routine(&mut self, agent: &str, routine: &str) -> Result<bool, JournalError> {
+        let tx = self.0.transaction()?;
+        let cancelled: usize = tx.execute(
+            "UPDATE routines SET next_at=NULL,data=json_set(data,'$.status','cancelled','$.nextAt',NULL) WHERE agent_id=?1 AND id=?2",
+            params![agent, routine],
+        )?;
+        tx.commit()?;
+        Ok(cancelled != 0)
+    }
+
+    pub fn mcp_servers(&self) -> Result<Vec<String>, JournalError> {
+        Ok(self
+            .0
+            .prepare("SELECT name FROM mcp_servers ORDER BY name")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    pub fn mcp_bindings(&self, id: &str) -> Result<Vec<(String, bool, bool)>, JournalError> {
+        Ok(self
+            .0
+            .prepare("SELECT name,enabled,hidden FROM mcp_bindings WHERE agent_id=? ORDER BY name")?
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(String, bool, bool)>>>()?)
     }
 }
 

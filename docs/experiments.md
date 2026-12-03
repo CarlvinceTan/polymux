@@ -1037,6 +1037,27 @@ transcripts, while another engine's transcript pointers stay inert on both
 servers. Twenty-seven steps match on every status, body, file presence and
 database table after a clean shutdown.
 
+`TestRustServeAgentProfile` and `TestRustServeAgentsList` compare full bodies,
+backed by a startup reconcile that mirrors Go: stored agent definitions are
+adopted into the store, their `agents` rows written, and the built-in default
+avatar applied to the running agent while the stored definition keeps its null
+avatar.
+
+Requests the Rust serve has not reached yet answer with Go's `ServeMux`
+semantics instead of a blanket fallback: the full Go route table decides
+`405 Method Not Allowed` with the same sorted `Allow` list (HEAD matches GET,
+OPTIONS is always allowed) and the same plain `404 page not found` for paths no
+pattern registers.
+
+`TestRustServeAgentsState` brings the stored-agent read family to parity:
+`/agents/{id}/configuration` and the MCP connection list gate on the stored
+definition the way Go gates on the live actor, proactivity, routines, runs,
+routine cancellation and peer history gate on the profile, and routine rows are
+re-emitted through Go's struct fields. Peer history answers empty because the
+Rust serve has no delivery writer yet, and MCP status reports every enabled
+connection as disconnected with no tools — the shape Go produces when a probe
+fails — until the runtime slice can run the handshake.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

@@ -41,6 +41,7 @@ use tokio::{
     task::JoinSet,
 };
 
+mod agents_api;
 mod attachment;
 mod delete;
 mod draft;
@@ -977,6 +978,9 @@ impl Http {
                 &self.sweep_wake,
                 target,
             );
+        }
+        if let Some(route) = agents_api::parse(request.method(), request.uri().path()) {
+            return agents_api::Route::reply(&self.state, request.uri().query(), route);
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {
