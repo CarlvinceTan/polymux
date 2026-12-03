@@ -1,4 +1,5 @@
 use crate::{JournalError, Message, Run, Store};
+use rusqlite::OptionalExtension;
 use rusqlite::Row;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -68,8 +69,7 @@ fn scan_thread(row: &Row<'_>) -> Result<Thread, JournalError> {
 }
 
 impl Store {
-    pub fn thread(&self, id: &str) -> Result<Option<Thread>, JournalError> {
-        let mut thread = {
+    pub fn thread(&self, id: &str) -> Result<Option<Thread>, JournalError> {        let mut thread = {
             let mut query = self.0.prepare_cached(&format!(
                 "SELECT {THREAD_COLUMNS} FROM threads t JOIN agents a ON a.id=t.agent_id WHERE t.id=?"
             ))?;
@@ -82,6 +82,28 @@ impl Store {
         thread.runs = self.runs(id)?;
         thread.task = self.task_infos(id)?.remove(id);
         Ok(Some(thread))
+    }
+
+    // Mirrors Store.Events: the data JSON of the first event after a sequence.
+    pub fn event_after(&self, thread: &str, after: i64) -> Result<Option<String>, JournalError> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT data FROM events WHERE thread_id=? AND seq>? ORDER BY seq LIMIT 1",
+                (thread, after),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    // Mirrors Store.ChildMessages: the data JSON of a run's messages, in order.
+    pub fn child_messages(&self, run: &str) -> Result<Vec<String>, JournalError> {
+        let mut query = self.0.prepare(
+            "SELECT data FROM messages WHERE json_extract(data,'$.runID')=? ORDER BY seq LIMIT 1000",
+        )?;
+        Ok(query
+            .query_map([run], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     pub fn chats(&self) -> Result<Vec<Thread>, JournalError> {

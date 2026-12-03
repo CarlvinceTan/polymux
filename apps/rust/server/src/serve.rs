@@ -46,6 +46,7 @@ mod attachment;
 mod delete;
 mod draft;
 mod first_bot;
+mod misc_api;
 mod multi_bot;
 mod mux;
 mod notices;
@@ -981,6 +982,17 @@ impl Http {
         }
         if let Some(route) = agents_api::parse(request.method(), request.uri().path()) {
             return agents_api::Route::reply(&self.state, request.uri().query(), route);
+        }
+        if let Some(reply) = misc_api::reply(
+            request.method(),
+            request.headers(),
+            request.uri(),
+            &self.state,
+            &self.settings.store,
+            &self.settings.key_dir,
+            &self.data,
+        ) {
+            return reply;
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {

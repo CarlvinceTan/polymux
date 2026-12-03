@@ -1058,6 +1058,15 @@ Rust serve has no delivery writer yet, and MCP status reports every enabled
 connection as disconnected with no tools — the shape Go produces when a probe
 fails — until the runtime slice can run the handshake.
 
+`TestRustServeReads` takes the remaining standalone reads: `activity/{seq}`
+renders Go's exact cursor, memory, skill-file (including the 64 KiB ceiling),
+subagent-transcript and error states, thread search gates on the conversation
+and answers empty until the index slice lands, `/speech/live` answers
+`missing_key` from the same provider-keychain lookup Go makes, `/vault` reports
+the vault file and host protection, and `/network/invite` issues grants through
+the already-ported pairing store. Live audio relaying and vault opening wait
+for their own slices.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
