@@ -79,6 +79,7 @@ func nonblankHandback(text string) bool {
 	}) != ""
 }
 
+// A zero id checks the store before a fresh handback with no source conversation.
 func checkHandbackStore(ctx context.Context, dir string, id durable.ConversationId) (err error) {
 	file, err := filepath.Abs(filepath.Join(dir, "durable.db"))
 	if err != nil {
@@ -116,7 +117,7 @@ func checkHandbackStore(ctx context.Context, dir string, id durable.Conversation
 	if err != nil {
 		return err
 	}
-	if !source {
+	if id != 0 && !source {
 		return errors.New("missing or unsupported PiG source conversation")
 	}
 	if live || unfinished {

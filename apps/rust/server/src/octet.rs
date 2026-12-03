@@ -616,6 +616,14 @@ impl Runtime {
         }
         if session_commit {
             request["wait_for_session_commit"] = json!(true);
+            if hello.data["features"]["fresh_handback"] != true {
+                return Err("Octet worker does not support fresh session provenance".into());
+            }
+            use ring::rand::{SecureRandom, SystemRandom};
+            let mut id = [0u8; 16];
+            SystemRandom::new().fill(&mut id).map_err(|_| "Rust journal randomness unavailable")?;
+            let journal: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            request["fresh_origin"] = json!({"agent":run.agent_id,"journal":journal});
         }
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);

@@ -83,6 +83,10 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
 	})
+	t.Run("RustHandbackFreshText", func(t *testing.T) {
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, false,
+			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
+	})
 	t.Run("RustRefuseUnacceptedHandback", func(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext, dropResult: true})
@@ -221,15 +225,18 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	installed := filepath.Join(home, "polymux")
 	hostCommand(t, "/usr/bin/install", "-m", "0755", previous, installed)
 	const beforeReply = "From the packaged incumbent."
-	const afterReply = "Admission reopened after the update."
 	const beforeText = "Check persisted history across the update."
-	const afterText = "Check the verified executable."
 	const resumeText = "Continue after refusing the unsafe rollback."
 	const resumeReply = "The complete conversation is still available."
 	const resumeID = "after-rollback-refusal"
 	const handbackID = "release-handback-queued-turn"
 	refuseRollback := history != nil && history.refuseRollback
 	handback := history != nil && history.handbackCLI != ""
+	freshHandback := handback && !migrate
+	afterText, afterReply := "Check the verified executable.", "Admission reopened after the update."
+	if freshHandback {
+		afterText, afterReply = "Keep  both spaces.\n雪", "Both spaces stay.  Café ☕"
+	}
 	dropResult := history != nil && history.dropResult
 	queuedHandback := handback && !dropResult
 	if dropResult {
@@ -287,6 +294,22 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		steps = append(steps, Fixed(func(req *ChatRequest) error {
 			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 				return fmt.Errorf("provider called before Go reopened admission: %v", err)
+			}
+			if freshHandback {
+				var assists []string
+				for _, msg := range req.Messages {
+					text := contentText(msg.Content)
+					if strings.Contains(text, beforeText) || strings.Contains(text, beforeReply) {
+						return errors.New("fresh Rust handback borrowed the unrelated Go session")
+					}
+					if msg.Role == "assistant" {
+						assists = append(assists, text)
+					}
+				}
+				if !reflect.DeepEqual(assists, []string{afterReply}) {
+					return fmt.Errorf("fresh Rust assistant context changed: %q", assists)
+				}
+				return checkReleaseText(req, afterText, afterReply, resumeText)
 			}
 			return checkReleaseText(req, beforeText, beforeReply, afterText, afterReply, resumeText)
 		}, TextReply(resumeReply)))
@@ -608,7 +631,11 @@ resume_drain
 		if err != nil || len(seal) == 0 {
 			t.Fatalf("second drain did not persist a seal: %v", err)
 		}
-		checkHandbackExport(t, worker, path, pigPath, beforeText, beforeReply, afterText, afterReply)
+		if freshHandback {
+			checkHandbackExport(t, worker, path, "", afterText, afterReply)
+		} else {
+			checkHandbackExport(t, worker, path, pigPath, beforeText, beforeReply, afterText, afterReply)
+		}
 		out, err := run(restore)
 		if err == nil || !strings.Contains(string(out), "Octet transcripts") {
 			t.Fatalf("rollback over an active Octet transcript was not refused: %v: %s", err, out)
@@ -656,14 +683,29 @@ resume_drain
 				BEGIN SELECT RAISE(ABORT, 'handback publication failpoint'); END`); err != nil {
 				t.Fatal(err)
 			}
+			var conversations []int64
+			if freshHandback {
+				conversations = releaseConversations(t, data)
+			}
 			if out, err := migrateBack(); err == nil || !strings.Contains(string(out), "handback publication failpoint") || session() != path {
 				t.Fatalf("handback did not leave the old pointer on publication failure: %v: %s", err, out)
+			}
+			if freshHandback {
+				created := releaseConversations(t, data)
+				if len(created) != len(conversations)+1 || !reflect.DeepEqual(created[:len(conversations)], conversations) {
+					t.Fatalf("first handback did not commit exactly one new PiG conversation: %v → %v", conversations, created)
+				}
+				conversations = created
+				pigPath = fmt.Sprintf("durable:%d", created[len(created)-1])
 			}
 			if _, err := offline.ExecContext(t.Context(), `DROP TRIGGER handback_fail`); err != nil {
 				t.Fatal(err)
 			}
 			if out, err := migrateBack(); err != nil {
 				t.Fatalf("offline text handback failed: %v: %s", err, out)
+			}
+			if freshHandback && !reflect.DeepEqual(releaseConversations(t, data), conversations) {
+				t.Fatal("fresh handback retry allocated another PiG conversation")
 			}
 			if session() != pigPath || serveOwner(t, data) != owner {
 				t.Fatal("handback did not publish the original PiG pointer and preserve the owner")
@@ -714,7 +756,11 @@ resume_drain
 			if !reflect.DeepEqual(recorded, replayed) {
 				t.Fatal("Go changed the ordered model-visible blocks from the Rust turn")
 			}
-			t.Log("Go replayed the original Go and Rust turns, completed the queued turn on attempt one, and deduplicated its retry.")
+			if freshHandback {
+				t.Log("Go replayed the fresh Rust turn from one allocated PiG conversation, completed the queued turn once, and deduplicated its retry.")
+			} else {
+				t.Log("Go replayed the original Go and Rust turns, completed the queued turn on attempt one, and deduplicated its retry.")
+			}
 		} else {
 			t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
 		}
@@ -755,6 +801,33 @@ func releaseUserContent(t *testing.T, request *ChatRequest, text string) any {
 	return nil
 }
 
+func releaseConversations(t *testing.T, data string) []int64 {
+	t.Helper()
+	location := url.URL{Scheme: "file", Path: filepath.Join(data, "durable.db"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", location.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(t.Context(), "SELECT id FROM conversations ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
 func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...string) {
 	t.Helper()
 	journal, ok := strings.CutPrefix(pointer, "octet:")
@@ -782,6 +855,7 @@ func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...
 	}
 	var exported struct {
 		Source   string
+		Journal  string
 		Agent    string
 		Imported int
 		Messages []struct {
@@ -792,7 +866,12 @@ func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...
 	if err := json.Unmarshal(out, &exported); err != nil {
 		t.Fatalf("decode handback export: %v", err)
 	}
-	if exported.Source != source || exported.Agent != agentID || exported.Imported != 2 || len(exported.Messages) != len(texts) {
+	imported := 2
+	if source == "" {
+		imported = 0
+	}
+	if exported.Source != source || (source == "") != (len(exported.Journal) == 32) ||
+		exported.Agent != agentID || exported.Imported != imported || len(exported.Messages) != len(texts) {
 		t.Fatalf("unexpected source or transcript length: source=%q imported=%d messages=%d",
 			exported.Source, exported.Imported, len(exported.Messages))
 	}
@@ -816,7 +895,7 @@ func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...
 	if _, err := export(torn); err == nil {
 		t.Fatal("handback accepted a torn journal tail")
 	}
-	t.Log("handback exported the original PiG identity and exact text parts without changing the Octet file; torn tail refused")
+	t.Log("handback exported provenance and exact text parts without changing the Octet file; torn tail refused")
 }
 
 func checkReleaseText(req *ChatRequest, texts ...string) error {

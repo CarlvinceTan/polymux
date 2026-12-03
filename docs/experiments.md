@@ -706,7 +706,7 @@ so test cleanup can unload the temporary jobs and remove their data.
 Do not run the installer, point the trial at your real data, or
 try to restore Go over data Rust has already written. The installed app's
 `host update` and general rollback after Rust activation are not supported
-by this rehearsal.
+by this release rehearsal.
 
 `-run '^TestRustReleaseUpgradeGate$/^RustRefuseRollbackAfterTurn$'` exercises
 the rollback guard after Rust completes a turn on a migrated Go conversation.
@@ -729,10 +729,18 @@ retry is deduplicated. The worker refuses torn or unrecognized journals, and
 the offline command requires a committed Polymux reply for every exported
 Rust turn. `RustRefuseUnacceptedHandback` drops the worker's result after it
 has written the transcript and verifies that the host-failed turn is refused.
-Earlier journals without provenance,
-fresh Rust chats, tools, images, branches, and broader runtime state are not
-supported. This preserves the tested model-visible text, not all runtime
-metadata, and is not wired into app or production updates.
+
+`RustHandbackFreshText` exercises a text chat created on Rust, in a disposable
+profile that already has a PiG database. Octet records a distinct journal
+identity before its first publish. PiG allocates the new conversation and
+commits the text and a journal-keyed retry receipt together. The probe forces
+the pointer swap to fail once, then verifies the retry reused the same PiG
+ID and Go sent the exact ordered Rust text to the provider.
+
+Earlier journals without provenance, Rust-only profiles without a PiG store,
+tools, images, branches, and broader runtime state are outside these probes.
+They preserve the tested model-visible text, not all runtime metadata, and
+are not wired into app or production updates.
 
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.
@@ -742,7 +750,7 @@ to the two binaries. With the same worker and opt-in, run
 `-run '^TestRustReleaseDrain$'`.
 To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 `Polymux.app` from `scripts/check.sh macos` and use
-`-run '^TestRustServeApp(Host|Pairing)$'`.
+`-run '^TestRustServeApp(Host|Pairing|Update)$'`.
 For live Iroh also set `POLYMUX_DUMBPIPE` to the pinned `dumbpipe` v0.40.0
 executable and use `-run '^TestRustServeAppTunnelPairing$'`.
 

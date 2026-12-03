@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,6 +123,7 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 	}
 	var export struct {
 		Source   string                 `json:"source"`
+		Journal  string                 `json:"journal"`
 		Agent    string                 `json:"agent"`
 		Imported int                    `json:"imported"`
 		Messages []core.HandbackMessage `json:"messages"`
@@ -154,9 +156,21 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 	if err := decoder.Decode(new(any)); err != io.EOF || export.Agent != agent {
 		return errors.New("Octet handback does not match the original agent")
 	}
-	if export.Imported < 2 || export.Imported > len(export.Messages) ||
+	fresh := export.Imported == 0
+	if export.Imported < 0 || export.Imported%2 != 0 || export.Imported > len(export.Messages) ||
 		len(export.Messages)-export.Imported != 2*len(export.Runs) {
 		return errors.New("Octet handback does not account for each new turn")
+	}
+	if fresh {
+		_, err := hex.DecodeString(export.Journal)
+		if export.Source != "" || len(export.Journal) != 32 || err != nil ||
+			export.Journal != strings.ToLower(export.Journal) || len(export.Runs) == 0 ||
+			!strings.HasPrefix(export.Runs[0], "run:") ||
+			filepath.Base(path) != "sess-"+strings.TrimPrefix(export.Runs[0], "run:")+".jsonl" {
+			return errors.New("invalid provenance for a fresh Octet transcript")
+		}
+	} else if export.Source == "" || export.Journal != "" {
+		return errors.New("invalid PiG provenance for an imported Octet transcript")
 	}
 	seen := make(map[string]bool, len(export.Runs))
 	for _, run := range export.Runs {
@@ -176,23 +190,40 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 			return errors.New("Octet handback contains a run without a committed Polymux reply")
 		}
 	}
-	var reused bool
-	err = db.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM sessions WHERE path=?1 UNION ALL
-		SELECT 1 FROM group_sessions WHERE path=?1)`, export.Source).Scan(&reused)
-	if err != nil {
-		return err
+	unused := func(path string) error {
+		var reused bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM sessions WHERE path=?1 UNION ALL
+			SELECT 1 FROM group_sessions WHERE path=?1)`, path).Scan(&reused)
+		if err != nil {
+			return err
+		}
+		if reused {
+			return errors.New("PiG handback destination belongs to another active session")
+		}
+		return nil
 	}
-	if reused {
-		return errors.New("PiG handback source belongs to another active session")
-	}
-	if err := core.RestoreTextTranscript(ctx, data, export.Source, export.Imported, export.Messages); err != nil {
-		return err
+	destination := export.Source
+	if fresh {
+		destination, err = core.CreateTextTranscript(ctx, data, export.Journal, export.Messages)
+		if err != nil {
+			return err
+		}
+		if err := unused(destination); err != nil {
+			return err
+		}
+	} else {
+		if err := unused(destination); err != nil {
+			return err
+		}
+		if err := core.RestoreTextTranscript(ctx, data, destination, export.Imported, export.Messages); err != nil {
+			return err
+		}
 	}
 	if err := checkSeal(); err != nil {
 		return err
 	}
-	changed, err := db.ExecContext(ctx, `UPDATE sessions SET path=? WHERE agent_id=? AND path=?`, export.Source, agent, pointer)
+	changed, err := db.ExecContext(ctx, `UPDATE sessions SET path=? WHERE agent_id=? AND path=?`, destination, agent, pointer)
 	if err != nil {
 		return err
 	}

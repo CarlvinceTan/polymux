@@ -43,6 +43,8 @@ struct Turn {
     run_id: String,
     #[serde(default)]
     host_run_id: Option<String>,
+    #[serde(default)]
+    fresh_origin: Option<FreshOrigin>,
     session_id: String,
     dir: PathBuf,
     #[serde(default)]
@@ -219,6 +221,15 @@ impl Turn {
             !self.wait_for_session_commit || self.create,
             "session commit requires a new session"
         );
+        if let Some(origin) = &self.fresh_origin {
+            ensure!(
+                self.wait_for_session_commit
+                    && self.stop_on_host_eof
+                    && self.host_run_id.as_deref().is_some_and(valid_host_run),
+                "Rust provenance requires a new foreground session"
+            );
+            origin.validate()?;
+        }
         ensure!(
             if self.resume_without_input {
                 self.input_parts.is_empty()
@@ -408,12 +419,37 @@ struct PigOrigin {
     imported: usize,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FreshOrigin {
+    journal: String,
+    agent: String,
+}
+
+impl FreshOrigin {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.journal.len() == 32
+                && self
+                    .journal
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "invalid Rust journal identity"
+        );
+        validate_agent(&self.agent)
+    }
+}
+
 fn validate_pig_source(source: &str, agent: &str) -> Result<()> {
     let id = source
         .strip_prefix("durable:")
         .context("invalid PiG source")?;
     let number: i64 = id.parse().context("invalid PiG source")?;
     ensure!(number > 0 && number.to_string() == id, "invalid PiG source");
+    validate_agent(agent)
+}
+
+fn validate_agent(agent: &str) -> Result<()> {
     ensure!(
         !agent.is_empty() && agent.len() <= 256 && !agent.chars().any(char::is_control),
         "invalid PiG agent"
@@ -452,6 +488,23 @@ fn pig_origin(session: &Session) -> Result<PigOrigin> {
         origin.imported >= 2 && origin.imported <= 1024,
         "invalid PiG boundary"
     );
+    Ok(origin)
+}
+
+fn fresh_origin(session: &Session) -> Result<FreshOrigin> {
+    let root = session
+        .entries()
+        .first()
+        .context("empty Octet transcript")?;
+    let origin = session
+        .extension_entry(&root.id, PIG_HANDOFF)
+        .context("missing Rust provenance")?;
+    ensure!(
+        origin.entry_type == "fresh-v1",
+        "unsupported Rust provenance"
+    );
+    let origin: FreshOrigin = serde_json::from_value(origin.data)?;
+    origin.validate()?;
     Ok(origin)
 }
 
@@ -739,13 +792,20 @@ fn export_handback(path: &Path) -> Result<()> {
     check_journal(&raw)?;
     file.seek(SeekFrom::Start(0))?;
     let session = Session::open_read_only_with_file(path, file)?;
-    let origin = pig_origin(&session)?;
-    let (messages, runs) = handback_messages(&session, origin.imported)?;
-    let receipt = json!({
-        "source": origin.source, "agent": origin.agent, "imported": origin.imported,
+    if let Ok(origin) = pig_origin(&session) {
+        let (messages, runs) = handback_messages(&session, origin.imported)?;
+        return write(&json!({
+            "source": origin.source, "agent": origin.agent, "imported": origin.imported,
+            "messages": messages, "runs": runs,
+        }));
+    }
+    let origin = fresh_origin(&session)?;
+    let (messages, runs) = handback_messages(&session, 0)?;
+    ensure!(!runs.is_empty(), "fresh handback requires a completed turn");
+    write(&json!({
+        "journal": origin.journal, "agent": origin.agent, "imported": 0,
         "messages": messages, "runs": runs,
-    });
-    write(&receipt)
+    }))
 }
 
 async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
@@ -817,7 +877,18 @@ async fn run_turn(
     if turn.provider_diagnostics {
         client = client.capture_polymux_rejection(rejection.clone());
     }
-    let session = open_session(&path, turn)?;
+    let mut session = open_session(&path, turn)?;
+    if let Some(origin) = &turn.fresh_origin {
+        session.append_extension_entry(
+            PIG_HANDOFF,
+            None,
+            "fresh-v1",
+            serde_json::to_value(origin)?,
+        )?;
+        octet_agent::secure_fs::open_regular_file_for_append(&path)?.sync_all()?;
+        fs::File::open(&dir)?.sync_all()?;
+        fs::File::open(dir.parent().context("missing Octet parent directory")?)?.sync_all()?;
+    }
     if !turn.create
         && !turn.image_input
         && session.context_ref()?.iter().any(|message| {
@@ -952,7 +1023,7 @@ async fn run_turn(
                 }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 drop(active);
-                if pig_origin(agent.session()).is_ok() {
+                if pig_origin(agent.session()).is_ok() || fresh_origin(agent.session()).is_ok() {
                     let id = turn
                         .host_run_id
                         .as_deref()
@@ -1036,7 +1107,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "session_commit": true, "stop_on_host_eof": true
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
