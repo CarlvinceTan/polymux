@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,6 +83,10 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
 	})
+	t.Run("RustRefuseUnacceptedHandback", func(t *testing.T) {
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+			&releaseHistory{refuseRollback: true, handbackCLI: goNext, dropResult: true})
+	})
 }
 
 type releaseHistory struct {
@@ -89,6 +94,7 @@ type releaseHistory struct {
 	image          *imageHistory
 	refuseRollback bool
 	handbackCLI    string
+	dropResult     bool
 }
 
 type toolHistory struct {
@@ -220,7 +226,22 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	const afterText = "Check the verified executable."
 	const resumeText = "Continue after refusing the unsafe rollback."
 	const resumeReply = "The complete conversation is still available."
+	const resumeID = "after-rollback-refusal"
+	const handbackID = "release-handback-queued-turn"
 	refuseRollback := history != nil && history.refuseRollback
+	handback := history != nil && history.handbackCLI != ""
+	dropResult := history != nil && history.dropResult
+	queuedHandback := handback && !dropResult
+	if dropResult {
+		wrapper := filepath.Join(home, "drop-final-result")
+		worker = "'" + strings.ReplaceAll(absoluteOctetPath(t, worker), "'", "'\\''") + "'"
+		body := "#!/bin/sh\ncase \"${1:-}\" in\n  --import-pig|--export-handback) exec " + worker + " \"$@\" ;;\nesac\n" +
+			worker + " \"$@\" | /usr/bin/sed -l '/\"type\":\"final_result\"/d'\n"
+		if err := os.WriteFile(wrapper, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		worker = wrapper
+	}
 	marker := filepath.Join(data, "maintenance")
 	var steps []Step
 	var verify func(*ChatRequest) error
@@ -244,6 +265,12 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	}
 	steps = append(steps, Fixed(verify, TextReply(beforeReply)))
 	beforeCalls := len(steps)
+	afterResponse := TextReply(afterReply)
+	opened, release := make(chan struct{}), make(chan struct{})
+	releaseTurn := sync.OnceFunc(func() { close(release) })
+	if queuedHandback {
+		afterResponse = HoldReply(afterReply, release, func() { close(opened) }, nil)
+	}
 	steps = append(steps, Fixed(func(req *ChatRequest) error {
 		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 			return fmt.Errorf("provider contacted before admission reopened: %v", err)
@@ -255,14 +282,18 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 			return checkReleaseText(req, beforeText, beforeReply, afterText)
 		}
 		return nil
-	}, TextReply(afterReply)))
+	}, afterResponse))
 	if refuseRollback {
 		steps = append(steps, Fixed(func(req *ChatRequest) error {
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				return fmt.Errorf("provider called before Go reopened admission: %v", err)
+			}
 			return checkReleaseText(req, beforeText, beforeReply, afterText, afterReply, resumeText)
 		}, TextReply(resumeReply)))
 	}
 	provider := StartEmulator(steps)
 	t.Cleanup(provider.Close)
+	t.Cleanup(releaseTurn)
 	if image != nil {
 		image.configure(t, data, provider.URL)
 	}
@@ -304,10 +335,14 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		}
 		return count
 	}
-	send := func(agent, id, text string, attachments ...string) serveTurn {
+	post := func(agent, id, text string, status int, attachments ...string) {
 		t.Helper()
 		body, _ := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: append([]string{}, attachments...)})
-		serveRequest(t, client, "POST", endpoint+"/threads/"+agent+"/messages", owner, string(body), 202).Body.Close()
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agent+"/messages", owner, string(body), status).Body.Close()
+	}
+	send := func(agent, id, text string, attachments ...string) serveTurn {
+		t.Helper()
+		post(agent, id, text, 202, attachments...)
 		return awaitServeTurn(t, db, id, "completed", "done")
 	}
 	script := absoluteOctetPath(t, "../../../scripts/lib/drain.sh")
@@ -461,12 +496,38 @@ resume_drain
 	if got := awaitServeTurn(t, db, incumbentTurn, "completed", "done"); got != first {
 		t.Fatalf("upgrade changed incumbent history: got %+v, want %+v", got, first)
 	}
-	got := send(agentID, "after-release-update", afterText)
+	const afterID = "after-release-update"
+	var got serveTurn
+	if queuedHandback {
+		post(agentID, afterID, afterText, 202)
+		select {
+		case <-opened:
+		case <-time.After(8 * time.Second):
+			t.Fatal("Rust did not reach the held provider turn")
+		}
+		serveRequest(t, client, "POST", endpoint+"/maintenance", owner,
+			`{"id":"`+handbackID+`","action":"begin"}`, 200).Body.Close()
+		post(agentID, resumeID, resumeText, 202)
+		var queue string
+		if err := db.QueryRowContext(t.Context(), `SELECT state FROM jobs WHERE id=?`, resumeID).Scan(&queue); err != nil || queue != "queued" {
+			t.Fatalf("next turn was not queued during drain: %q (%v)", queue, err)
+		}
+		releaseTurn()
+		got = awaitServeTurn(t, db, afterID, "completed", "done")
+	} else if dropResult {
+		post(agentID, afterID, afterText, 202)
+		got = awaitServeTurn(t, db, afterID, "failed", "done")
+		if got.reply != "error" {
+			t.Fatalf("host did not record the lost final result as a failed reply: %+v", got)
+		}
+	} else {
+		got = send(agentID, afterID, afterText)
+	}
 	providerErr := provider.Done()
 	if refuseRollback {
 		providerErr = provider.DoneAllowExtra()
 	}
-	if got.text != afterReply || provider.Count() != beforeCalls+1 || providerErr != nil {
+	if (!dropResult && got.text != afterReply) || provider.Count() != beforeCalls+1 || providerErr != nil {
 		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d: %v", got, provider.Count(), providerErr)
 	}
 	if tool != nil {
@@ -536,7 +597,11 @@ resume_drain
 		}
 		beforePID := current()
 		path := session()
-		if out, err := run(gate + `trap - EXIT`); err != nil {
+		sealCommand := gate + `trap - EXIT`
+		if queuedHandback {
+			sealCommand = `"$candidate" drain --url "$endpoint" --id "$(cat "$data/maintenance")"`
+		}
+		if out, err := run(sealCommand); err != nil {
 			t.Fatalf("seal the active Rust release: %v: %s", err, out)
 		}
 		seal, err := os.ReadFile(marker)
@@ -557,7 +622,7 @@ resume_drain
 		}
 		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
 			`{"id":"after-refusal-still-sealed","text":"Do not admit this.","attachmentIDs":[]}`, 503).Body.Close()
-		if history.handbackCLI != "" {
+		if handback {
 			migrateBack := func() ([]byte, error) {
 				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 				defer cancel()
@@ -570,6 +635,15 @@ resume_drain
 				t.Fatalf("handback did not refuse a live owner: %v: %s", err, out)
 			}
 			removeServeJob(t, target)
+			if dropResult {
+				out, err := migrateBack()
+				if err == nil || !strings.Contains(string(out), "without a committed Polymux reply") ||
+					session() != path || sourceDigest() != beforeDigest {
+					t.Fatalf("handoff accepted or changed the source after a lost final result: %v: %s", err, out)
+				}
+				t.Log("Octet had durable completed text, but Go refused handback because Polymux never accepted the reply.")
+				return
+			}
 			// Model a failed pointer publication after the PiG transaction commits.
 			// The retry must verify what is already present, not append a second copy.
 			writeURL := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=rw"}).String()
@@ -601,21 +675,46 @@ resume_drain
 				t.Fatalf("restore the original Go binary after handback: %v: %s", err, out)
 			}
 			hostCommand(t, "/usr/bin/cmp", installed, previous)
-			checkServe(t, client, endpoint, owner, serveBinary{file: previous, runtime: "PiG"})
 		} else if out, err := run(activate); err != nil {
 			t.Fatalf("resume Rust after rollback refusal: %v: %s", err, out)
 		}
-		if resumed := send(agentID, "after-rollback-refusal", resumeText); resumed.text != resumeReply ||
+		var resumed serveTurn
+		if handback {
+			resumed = awaitServeTurn(t, db, resumeID, "completed", "done")
+			post(agentID, resumeID, resumeText, 200)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+				reply := serveRequest(t, client, "GET", endpoint+"/maintenance", owner, "", 200)
+				var phase activationStatus
+				err := json.NewDecoder(reply.Body).Decode(&phase)
+				reply.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if phase.State == "running" && phase.Active == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("Go did not return to idle after the queued turn: %+v", phase)
+				}
+			}
+			checkServe(t, client, endpoint, owner, serveBinary{file: previous, runtime: "PiG"})
+			if resumed.attempt != 1 {
+				t.Fatalf("queued turn ran more than once: %+v", resumed)
+			}
+		} else {
+			resumed = send(agentID, resumeID, resumeText)
+		}
+		if resumed.text != resumeReply ||
 			provider.Count() != beforeCalls+2 || provider.Done() != nil {
 			t.Fatalf("resumed server did not continue the same transcript: %+v, calls=%d: %v", resumed, provider.Count(), provider.Done())
 		}
-		if history.handbackCLI != "" {
+		if handback {
 			recorded := releaseUserContent(t, provider.Requests()[beforeCalls], afterText)
 			replayed := releaseUserContent(t, provider.Requests()[beforeCalls+1], afterText)
 			if !reflect.DeepEqual(recorded, replayed) {
 				t.Fatal("Go changed the ordered model-visible blocks from the Rust turn")
 			}
-			t.Log("Go reopened the original PiG conversation and replayed both Go and Rust turns exactly once, in order.")
+			t.Log("Go replayed the original Go and Rust turns, completed the queued turn on attempt one, and deduplicated its retry.")
 		} else {
 			t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
 		}

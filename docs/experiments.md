@@ -705,8 +705,12 @@ stopped temporary store and holds the shared server lock through export,
 PiG commit, reopen verification and pointer swap. The probe forces pointer
 publication to fail after the PiG commit, retries, then restores the original
 Go binary and verifies the next provider request contains both turns exactly
-once. The worker refuses torn or unrecognized journals and Rust turns without
-durable successful completion marks. Earlier journals without provenance,
+once. A message queued during the drain runs on Go on its first attempt; a
+retry is deduplicated. The worker refuses torn or unrecognized journals, and
+the offline command requires a committed Polymux reply for every exported
+Rust turn. `RustRefuseUnacceptedHandback` drops the worker's result after it
+has written the transcript and verifies that the host-failed turn is refused.
+Earlier journals without provenance,
 fresh Rust chats, tools, images, branches, and broader runtime state are not
 supported. This preserves the tested model-visible text, not all runtime
 metadata, and is not wired into app or production updates.

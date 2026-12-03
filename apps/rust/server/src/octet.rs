@@ -619,6 +619,7 @@ impl Runtime {
         }
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);
+            request["host_run_id"] = json!(run.id);
         }
         if self.provider_https {
             if hello.data["features"]["provider_https"] != true {

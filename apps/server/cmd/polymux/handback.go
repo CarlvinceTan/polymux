@@ -125,6 +125,7 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 		Agent    string                 `json:"agent"`
 		Imported int                    `json:"imported"`
 		Messages []core.HandbackMessage `json:"messages"`
+		Runs     []string               `json:"runs"`
 	}
 	cmd := exec.CommandContext(ctx, worker, "--export-handback", filepath.Base(path))
 	cmd.Dir, cmd.Env = filepath.Dir(path), []string{}
@@ -152,6 +153,28 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF || export.Agent != agent {
 		return errors.New("Octet handback does not match the original agent")
+	}
+	if export.Imported < 2 || export.Imported > len(export.Messages) ||
+		len(export.Messages)-export.Imported != 2*len(export.Runs) {
+		return errors.New("Octet handback does not account for each new turn")
+	}
+	seen := make(map[string]bool, len(export.Runs))
+	for _, run := range export.Runs {
+		if seen[run] {
+			return errors.New("Octet handback repeats a run")
+		}
+		seen[run] = true
+		var successful bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN jobs j ON j.id=r.job_id
+			WHERE r.id=?1 AND r.thread_id=?2 AND r.agent_id=?2 AND j.thread_id=?2
+			AND r.status='completed' AND json_extract(r.data,'$.outcome')='reply' AND j.state='done')`,
+			run, agent).Scan(&successful)
+		if err != nil {
+			return err
+		}
+		if !successful {
+			return errors.New("Octet handback contains a run without a committed Polymux reply")
+		}
 	}
 	var reused bool
 	err = db.QueryRowContext(ctx, `SELECT EXISTS(

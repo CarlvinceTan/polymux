@@ -9,8 +9,8 @@ use anyhow::{ensure, Context, Result};
 use octet_agent::{
     Agent, AgentConfig, AgentError, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy,
     EntryValue, ExtensionHost, FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig,
-    Session, SessionRecord, SessionRunOutcome, SessionRunOutcomeStatus, Tool, ToolContext,
-    ToolEffect, ToolError, ToolOutput, UsageRecordKind, UserInput,
+    Session, SessionRecord, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, UsageRecordKind,
+    UserInput,
 };
 use octet_ai::{
     Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
@@ -41,6 +41,8 @@ struct Turn {
     command: String,
     request_id: String,
     run_id: String,
+    #[serde(default)]
+    host_run_id: Option<String>,
     session_id: String,
     dir: PathBuf,
     #[serde(default)]
@@ -390,7 +392,13 @@ fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
     Ok(Session::open_with_file(path, file)?)
 }
 
-const PIG_ORIGIN: &str = "polymux.pig-import";
+const PIG_HANDOFF: &str = "polymux.pig-import";
+
+fn valid_host_run(id: &str) -> bool {
+    id.strip_prefix("run:").is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -432,7 +440,7 @@ fn pig_origin(session: &Session) -> Result<PigOrigin> {
         .first()
         .context("empty Octet transcript")?;
     let origin = session
-        .extension_entry(&root.id, PIG_ORIGIN)
+        .extension_entry(&root.id, PIG_HANDOFF)
         .context("missing PiG provenance")?;
     ensure!(
         origin.entry_type == "origin-v1",
@@ -562,7 +570,7 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     let imported = messages.len();
     let mut session = Session::create(&path)?;
     session.append_extension_entry(
-        PIG_ORIGIN,
+        PIG_HANDOFF,
         None,
         "origin-v1",
         serde_json::to_value(PigOrigin {
@@ -639,14 +647,17 @@ fn noop_config(entry: &octet_agent::Entry) -> bool {
     )
 }
 
-fn handback_messages(session: &Session, imported: usize) -> Result<Vec<HandbackMessage<'_>>> {
+fn handback_messages(
+    session: &Session,
+    imported: usize,
+) -> Result<(Vec<HandbackMessage<'_>>, Vec<String>)> {
     const UNSUPPORTED: &str = "handback requires complete linear text turns";
     ensure!(imported % 2 == 0, UNSUPPORTED);
     let (root, rest) = session.entries().split_first().context(UNSUPPORTED)?;
     ensure!(noop_config(root), UNSUPPORTED);
     let mut entries = rest.iter();
     let mut messages = Vec::new();
-    let mut verified_turns = 0;
+    let mut runs = Vec::new();
     while let Some(user) = entries.next() {
         ensure!(messages.len() < 1024, UNSUPPORTED);
         let assistant = entries.next().context(UNSUPPORTED)?;
@@ -676,10 +687,15 @@ fn handback_messages(session: &Session, imported: usize) -> Result<Vec<HandbackM
         ensure!(!parts.is_empty(), UNSUPPORTED);
         if messages.len() >= imported {
             let outcome = entries.next().context(UNSUPPORTED)?;
+            ensure!(noop_config(outcome), UNSUPPORTED);
+            let receipt = session
+                .extension_entry(&outcome.id, PIG_HANDOFF)
+                .context(UNSUPPORTED)?;
+            let run = receipt.data.as_str().context(UNSUPPORTED)?;
             ensure!(
-                noop_config(outcome)
-                    && outcome.metadata.as_ref().and_then(|m| m.run_outcome.as_ref())
-                        .is_some_and(|outcome| outcome.status == SessionRunOutcomeStatus::Completed),
+                receipt.entry_type == "completed-run-v1"
+                    && valid_host_run(run)
+                    && !runs.iter().any(|existing| existing == run),
                 UNSUPPORTED
             );
             let mut usage = session.usage_records().iter().filter(|usage| matches!(
@@ -692,7 +708,7 @@ fn handback_messages(session: &Session, imported: usize) -> Result<Vec<HandbackM
                     && usage.next().is_none(),
                 "assistant turn has no unique natural-stop receipt"
             );
-            verified_turns += 1;
+            runs.push(run.to_owned());
         }
         messages.push(HandbackMessage {
             role: "user",
@@ -706,10 +722,10 @@ fn handback_messages(session: &Session, imported: usize) -> Result<Vec<HandbackM
         });
     }
     ensure!(
-        messages.len() >= imported && session.usage_records().len() == verified_turns,
+        messages.len() >= imported && session.usage_records().len() == runs.len(),
         UNSUPPORTED
     );
-    Ok(messages)
+    Ok((messages, runs))
 }
 
 // The caller must hold the shared server lock. Export adds no entries and repairs nothing.
@@ -724,10 +740,10 @@ fn export_handback(path: &Path) -> Result<()> {
     file.seek(SeekFrom::Start(0))?;
     let session = Session::open_read_only_with_file(path, file)?;
     let origin = pig_origin(&session)?;
-    let messages = handback_messages(&session, origin.imported)?;
+    let (messages, runs) = handback_messages(&session, origin.imported)?;
     let receipt = json!({
         "source": origin.source, "agent": origin.agent, "imported": origin.imported,
-        "messages": messages,
+        "messages": messages, "runs": runs,
     });
     write(&receipt)
 }
@@ -937,10 +953,25 @@ async fn run_turn(
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 drop(active);
                 if pig_origin(agent.session()).is_ok() {
-                    agent.record_run_outcome(SessionRunOutcome {
-                        status: SessionRunOutcomeStatus::Completed,
-                        message: None,
-                    })?;
+                    let id = turn
+                        .host_run_id
+                        .as_deref()
+                        .filter(|id| valid_host_run(id))
+                        .context("missing Polymux run identity")?;
+                    let head = agent.session().head();
+                    drop(agent);
+                    let file = octet_agent::secure_fs::open_regular_file_for_append(&path)?;
+                    let mut session = Session::open_with_file(&path, file)?;
+                    ensure!(
+                        head == session.head(),
+                        "Octet head changed during settlement"
+                    );
+                    session.append_extension_entry(
+                        PIG_HANDOFF,
+                        None,
+                        "completed-run-v1",
+                        json!(id),
+                    )?;
                 }
                 return events.emit(
                     "final_result",
