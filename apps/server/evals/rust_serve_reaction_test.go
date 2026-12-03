@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,25 @@ func TestRustServeUserReaction(t *testing.T) {
 			put := func(route, token, body string, want contract.Message, reactions ...contract.Reaction) {
 				t.Helper()
 				want.Reactions = reactions
-				got := reactionJSON[contract.Message](t, client, "PUT", process.url+route, token, body, 200)
+				resp := serveRequest(t, client, "PUT", process.url+route, token, body, 200)
+				defer resp.Body.Close()
+				raw, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				length, transfer := strconv.Itoa(len(raw)), ""
+				if len(raw) > 2048 {
+					length, transfer = "", "chunked"
+				}
+				if resp.Proto != "HTTP/1.1" || resp.Header.Get("Content-Type") != "application/json" ||
+					resp.Header.Get("Content-Length") != length || strings.Join(resp.TransferEncoding, ",") != transfer {
+					t.Errorf("%s reaction body (%d bytes): Content-Type=%q Content-Length=%q Transfer-Encoding=%v, want JSON with length=%q transfer=%q",
+						resp.Proto, len(raw), resp.Header.Get("Content-Type"), resp.Header.Get("Content-Length"), resp.TransferEncoding, length, transfer)
+				}
+				var got contract.Message
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatal(err)
+				}
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("message = %+v, want %+v", got, want)
 				}
@@ -143,6 +162,38 @@ func TestRustServeUserReaction(t *testing.T) {
 				}
 				event.CreatedAt = ""
 			}
+			t.Run("corrupt thread", func(t *testing.T) {
+				// The disposable database retains a valid message but cannot scan the full thread.
+				db := stopOracleDB(t, "sqlite3", filepath.Join(data, "polymux.db"), "mode=rw")
+				if _, err := db.ExecContext(t.Context(), `UPDATE threads SET pin_order='invalid' WHERE id=?`, group); err != nil {
+					t.Fatal(err)
+				}
+				for _, tc := range []struct{ name, input string }{
+					{"before decode", "!"},
+					{"before write", `{"emoji":"👍"}`},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						got := reactionJSON[contract.Error](t, client, "PUT", process.url+path, owner, tc.input, 500)
+						if got.Code != "server" || got.Message != "The server could not complete this request." {
+							t.Fatalf("error = %+v", got)
+						}
+					})
+				}
+				var seq int64
+				var raw string
+				if err := db.QueryRowContext(t.Context(), `
+					SELECT t.last_seq, m.data FROM threads t
+					JOIN messages m ON m.thread_id=t.id WHERE t.id=? AND m.id=?`, group, target.ID).Scan(&seq, &raw); err != nil {
+					t.Fatal(err)
+				}
+				var got contract.Message
+				if err := json.Unmarshal([]byte(raw), &got); err != nil {
+					t.Fatal(err)
+				}
+				if seq != events[len(events)-1].Seq || !reflect.DeepEqual(got, target) {
+					t.Fatalf("corrupt thread reaction changed journal: seq=%d message=%+v", seq, got)
+				}
+			})
 			process.stop(t)
 			if bin.runtime == "PiG" {
 				oracle = events
@@ -187,6 +238,9 @@ func seedUserReaction(t *testing.T, data string) (string, contract.Message, cont
 		m := &messages[i]
 		m.ThreadID, m.CreatedAt = group, "2026-01-01T00:00:00Z"
 		m.Parts = []contract.Part{{Kind: "text", Text: new(m.ID)}}
+		if m.ID == "bot/error" {
+			m.Parts[0].Text = new(strings.Repeat("x", 2048))
+		}
 		if _, err := db.Append(ctx, contract.Event{ConversationID: group, Type: "message.done"}, m); err != nil {
 			t.Fatal(err)
 		}

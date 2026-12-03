@@ -1,5 +1,5 @@
 use super::settings::{INVALID_JSON, ONE_OBJECT, field, object};
-use crate::{Body, State, fail, full, response};
+use crate::{Body, State, fail, full, read::json_reply, response};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
 use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
@@ -47,10 +47,9 @@ impl Target {
         let Some(thread) = self.thread else {
             return missing_thread();
         };
-        let exists = state.lock().unwrap().has_thread(&thread);
-        match exists {
-            Ok(true) => {}
-            Ok(false) => return missing_thread(),
+        match state.lock().unwrap().thread(&thread) {
+            Ok(Some(_)) => {}
+            Ok(None) => return missing_thread(),
             Err(err) => return server_error(err),
         }
         let input = match decode(request.into_body()).await {
@@ -67,11 +66,7 @@ impl Target {
                 .react_as_user(&thread, &message, &input.emoji, input.remove);
         match result {
             Ok(Some(message)) => match polymux_settings::to_json(&message) {
-                Some(json) => response(
-                    StatusCode::OK,
-                    "application/json",
-                    full(format!("{json}\n")),
-                ),
+                Some(json) => json_reply(json),
                 None => server_error("message could not be encoded"),
             },
             Ok(None) => unavailable(),

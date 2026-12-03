@@ -38,6 +38,10 @@ pub(crate) fn profile(state: &State, id: &str) -> Response<Body> {
     let Some(json) = polymux_settings::to_json(&profile) else {
         return server_error();
     };
+    json_reply(json)
+}
+
+pub(crate) fn json_reply(json: String) -> Response<Body> {
     let text = format!("{json}\n");
     // net/http only supplies a length for replies that fit its 2 KiB buffer.
     let body = if text.len() <= 2048 {
