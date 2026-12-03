@@ -40,6 +40,7 @@ use tokio::{
 };
 
 mod attachment;
+mod first_bot;
 mod provider;
 mod settings;
 
@@ -48,7 +49,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH --octet-agent ID [--import-pig]) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH (--octet-agent ID [--import-pig] | --octet-first-bot)) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -59,6 +60,7 @@ struct Config {
     public: Option<SocketAddr>,
     tunnel: Option<PathBuf>,
     worker: Option<(OsString, String)>,
+    first_bot: Option<OsString>,
     import_pig: bool,
 }
 
@@ -70,6 +72,7 @@ impl Config {
         let mut data = env::var_os("POLYMUX_DATA_DIR").unwrap_or_default();
         let mut log = env::var_os("POLYMUX_LOG_DIR").unwrap_or_default();
         let mut bootstrap = false;
+        let mut first_bot = false;
         let mut import_pig = false;
         let mut worker = None;
         let mut agent = None;
@@ -121,7 +124,7 @@ impl Config {
                         _ => log = value,
                     }
                 }
-                "bootstrap-only" | "no-mdns" | "no-tunnel" | "import-pig" => {
+                "bootstrap-only" | "octet-first-bot" | "no-mdns" | "no-tunnel" | "import-pig" => {
                     let enabled = match value {
                         "" if !arg.contains('=') => true,
                         "true" | "1" => true,
@@ -130,6 +133,7 @@ impl Config {
                     };
                     match flag {
                         "bootstrap-only" => bootstrap = enabled,
+                        "octet-first-bot" => first_bot = enabled,
                         "no-mdns" => no_mdns = enabled,
                         "import-pig" => import_pig = enabled,
                         _ => no_tunnel = enabled,
@@ -141,12 +145,15 @@ impl Config {
         if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
-        let worker = match (bootstrap, worker, agent) {
-            (true, None, None) => None,
-            (false, Some(worker), Some(agent))
+        let (worker, first_bot) = match (bootstrap, first_bot, worker, agent) {
+            (true, false, None, None) => (None, None),
+            (false, false, Some(worker), Some(agent))
                 if !agent.is_empty() && !agent.contains(['/', '\\', '.']) =>
             {
-                Some((worker, agent))
+                (Some((worker, agent)), None)
+            }
+            (false, true, Some(worker), None) if !import_pig && device.is_empty() => {
+                (None, Some(worker))
             }
             _ => return Err(USAGE.into()),
         };
@@ -205,6 +212,7 @@ impl Config {
             public,
             tunnel,
             worker,
+            first_bot,
             import_pig,
         }))
     }
@@ -224,11 +232,24 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    if config.first_bot.is_some() {
+        first_bot::check_data(&config.data)?;
+        if config
+            .data
+            .symlink_metadata()
+            .is_ok_and(|info| info.is_symlink())
+        {
+            return Err("first-bot mode refuses a linked profile".into());
+        }
+    }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&config.data)?;
     let data = config.data.canonicalize()?;
+    if config.first_bot.is_some() {
+        first_bot::check_data(&data)?;
+    }
     let move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
     let _server_lock = lock(
         &data.join(".server.lock"),
@@ -238,10 +259,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
     let maintenance_marker = data.join("maintenance");
-    let unsupported = config
-        .worker
-        .is_none()
-        .then_some(maintenance_marker.clone());
+    let octet = config.worker.is_some() || config.first_bot.is_some();
+    let unsupported = (!octet).then_some(maintenance_marker.clone());
     for marker in [
         data.join(".move-unknown"),
         data.join(".ready"),
@@ -263,7 +282,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Err(err) => return Err(err.into()),
         }
     }
-    let maintenance = if config.worker.is_some() {
+    let maintenance = if octet {
         Some(Maintenance::open(maintenance_marker)?)
     } else {
         None
@@ -307,6 +326,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     // Keychain accounts use the configured path, while serve locks the resolved directory.
     let settings = settings::Settings::open(&data, config.data.join("provider-keys"))
         .map_err(|err| err.to_string())?;
+    let first = match config.first_bot {
+        Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
+        None => None,
+    };
     let runtime = if let Some((worker, agent)) = config.worker {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
@@ -355,6 +378,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         key: proof_key,
         port: address.port(),
         agent,
+        first,
         clients: Clients::default(),
         admission: stop.clone(),
         maintenance,
@@ -370,6 +394,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     if let Some((runtime, agent)) = runtime {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
     }
+    if http.first.is_some() {
+        workers.spawn(first_bot::FirstBot::run(http.clone(), stop.clone()));
+    }
     if let Some(sidecar) = sidecar {
         let stop = stop.clone();
         workers.spawn(async move {
@@ -377,11 +404,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Ok(())
         });
     }
-    let mode = if http.agent.is_some() {
-        "octet"
-    } else {
-        "bootstrap"
-    };
+    let mode = if octet { "octet" } else { "bootstrap" };
     let message = format!(
         "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
     );
@@ -436,7 +459,11 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     drop(listener);
     drop(device);
-    let _ = shutdown.send(true);
+    if let Some(first) = &http.first {
+        first.stop(&shutdown);
+    } else {
+        shutdown.send_replace(true);
+    }
     match tokio::time::timeout(GRACE, async {
         tokio::join!(
             async { while connections.join_next().await.is_some() {} },
@@ -620,6 +647,7 @@ struct Http {
     key: hmac::Key,
     port: u16,
     agent: Option<Arc<str>>,
+    first: Option<first_bot::FirstBot>,
     clients: Clients,
     admission: watch::Receiver<bool>,
     maintenance: Option<Maintenance>,
@@ -630,6 +658,12 @@ struct Http {
 }
 
 impl Http {
+    fn agent(&self) -> Option<Arc<str>> {
+        self.agent
+            .clone()
+            .or_else(|| self.first.as_ref().and_then(first_bot::FirstBot::agent))
+    }
+
     async fn request(&self, request: Request<Incoming>, lane: Lane) -> Response<Body> {
         if lane == Lane::Device {
             let permit = self.maintenance.as_ref().map(Maintenance::write);
@@ -705,7 +739,20 @@ impl Http {
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();
         }
-        if let Some(agent) = self.agent.as_deref() {
+        if let Some(first) = &self.first
+            && request.method() == Method::POST
+            && request.uri().path() == "/agents"
+        {
+            if lane != Lane::Local || device != self.owner_id {
+                return fail(
+                    StatusCode::FORBIDDEN,
+                    "owner_required",
+                    "Only the local owner can create the first bot.",
+                );
+            }
+            return first.create(self, request).await;
+        }
+        if let Some(agent) = self.agent() {
             if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
                 return self
                     .attachments
@@ -715,7 +762,7 @@ impl Http {
             if admit::matches(&request) {
                 return admit::post(
                     self.state.clone(),
-                    agent,
+                    &agent,
                     request,
                     Some(&device),
                     &self.clients,
@@ -740,7 +787,7 @@ impl Http {
         {
             match *request.method() {
                 Method::GET | Method::HEAD => return self.settings.reply().await,
-                Method::PATCH if self.agent.is_some() => {
+                Method::PATCH if self.maintenance.is_some() => {
                     return self.settings.patch(request).await;
                 }
                 _ => {}
@@ -758,7 +805,7 @@ impl Http {
         }
         if request.uri().path() == "/health" {
             let data = json!({
-                "status": "ok", "runtime": if self.agent.is_some() { "Octet" } else { "bootstrap" }, "buildSHA": BUILD, "semanticSearch": false,
+                "status": "ok", "runtime": if self.maintenance.is_some() { "Octet" } else { "bootstrap" }, "buildSHA": BUILD, "semanticSearch": false,
                 "maintenance": self.maintenance.as_ref().map_or_else(
                     || json!({"state": "running", "active": 0, "blocked": 0}),
                     Maintenance::status,

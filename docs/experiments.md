@@ -600,8 +600,16 @@ checks that a restart preserves the hidden prompt and visible greeting in
 provider context. `TestRustServeQueuedIntroCrash` checks that Rust does
 not repeat a provider request after a kill. `TestRustServeIntroHandback`
 verifies Go can replay that pair and refuses handback without the committed
-greeting. Bot creation is not wired into Rust HTTP; tool-based introductions
-and role and memory prompts remain outside these probes.
+greeting. Tool-based introductions and role and memory prompts remain
+outside these probes.
+
+`TestRustServeFirstBot` uses `--octet-first-bot` with the pinned worker, a
+disposable empty store and a preconfigured provider. The local owner can
+create one bot with the default avatar and model; the store commits its
+owner ID and queued intro together. Restart restores that ID instead of
+adopting other saved agents. The fixture requires reasoning off and saves
+fallback off explicitly. It does not implement provider setup, arbitrary
+profiles, multiple bots or full native onboarding.
 
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting

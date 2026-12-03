@@ -116,6 +116,11 @@ impl Maintenance {
         Some(Permit(self))
     }
 
+    pub(crate) fn while_running<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
+        let admission = self.inner.lock().unwrap();
+        (admission.phase == Phase::Running).then(write)
+    }
+
     pub(crate) fn status(&self) -> Value {
         self.inner.lock().unwrap().status(0)
     }

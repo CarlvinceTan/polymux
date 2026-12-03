@@ -110,6 +110,54 @@ struct TurnInput {
 }
 
 impl Runtime {
+    #[cfg(unix)]
+    pub(crate) async fn check_worker(worker: &Path, data: &Path) -> Result<()> {
+        let mut child = Command::new(worker)
+            .current_dir(data)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().ok_or(HELLO_EOF)?;
+        let mut output = BufReader::new(child.stdout.take().ok_or(HELLO_EOF)?).lines();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        timeout_at(
+            deadline,
+            send(
+                &mut input,
+                json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
+            ),
+        )
+        .await??;
+        let line = timeout_at(deadline, output.next_line()).await??;
+        let hello = frame(
+            serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?,
+            "hello",
+            1,
+        )?;
+        drop(input);
+        timeout_at(deadline, child.wait()).await??;
+        if hello.kind != "hello"
+            || hello.data["sdk_version"] != "0.10.7"
+            || [
+                "streaming",
+                "polymux_wire",
+                "session_commit",
+                "stop_on_host_eof",
+                "fresh_handback",
+                "provider_headers",
+                "provider_https",
+            ]
+            .iter()
+            .any(|name| hello.data["features"][*name] != true)
+        {
+            return Err(WRONG_WORKER.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let worker = args.next().ok_or("expected Octet worker")?;
         let provider: hyper::Uri = args

@@ -67,6 +67,30 @@ impl Model {
             }
             Err(err) => return Err(err.into()),
         };
+        config.validate_profile()?;
+        if config.registry_key.is_some() {
+            return Ok(config);
+        }
+        if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
+            if config.configured_https && url != config.url {
+                return Err("POLYMUX_MODEL_URL cannot override a configured HTTPS provider".into());
+            }
+            config.provider_diagnostics &= url == config.url;
+            config.image_input &= url == config.url;
+            config.url = url;
+        }
+        if let Some(model) = nonempty_env("POLYMUX_MODEL") {
+            config.image_input &= model == config.model;
+            config.model = model;
+        }
+        if config.model.is_empty() {
+            config.model = "openai/gpt-6.1-sol".into();
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn validate_profile(&mut self) -> Result<()> {
+        let config = self;
         if !config.key_env.is_empty()
             && !config
                 .key_env
@@ -100,25 +124,7 @@ impl Model {
             })?;
             config.configured_https = url.scheme_str() == Some("https");
         }
-        if config.registry_key.is_some() {
-            return Ok(config);
-        }
-        if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
-            if config.configured_https && url != config.url {
-                return Err("POLYMUX_MODEL_URL cannot override a configured HTTPS provider".into());
-            }
-            config.provider_diagnostics &= url == config.url;
-            config.image_input &= url == config.url;
-            config.url = url;
-        }
-        if let Some(model) = nonempty_env("POLYMUX_MODEL") {
-            config.image_input &= model == config.model;
-            config.model = model;
-        }
-        if config.model.is_empty() {
-            config.model = "openai/gpt-6.1-sol".into();
-        }
-        Ok(config)
+        Ok(())
     }
 
     pub(crate) fn registered(
@@ -130,11 +136,18 @@ impl Model {
         let definition = store
             .agent_model(agent)
             .map_err(|_| "serve registry model requires a persisted Go agent definition")?;
+        let settings = polymux_settings::Store::open(&data.join("settings.json"))?;
+        Self::registered_agent(key_dir, &definition, &settings.providers())
+    }
+
+    pub(crate) fn registered_agent(
+        key_dir: &Path,
+        definition: &polymux_store::Agent,
+        providers: &[polymux_settings::Provider],
+    ) -> Result<Self> {
         let (provider_id, model_id) = definition
             .pinned_model()
             .ok_or("serve registry model requires a pinned provider and model with reasoning and fallback off")?;
-        let settings = polymux_settings::Store::open(&data.join("settings.json"))?;
-        let providers = settings.providers();
         let mut matching = providers
             .iter()
             .filter(|provider| provider.id == provider_id);

@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 pub(super) struct Settings {
     pub(super) store: Store,
     pub(super) key_dir: PathBuf,
+    pub(super) writes: std::sync::Mutex<()>,
     cached: Mutex<Option<VoiceKeys>>,
 }
 
@@ -30,6 +31,7 @@ impl Settings {
         Ok(Self {
             store: Store::open(&data.join("settings.json"))?,
             key_dir,
+            writes: std::sync::Mutex::new(()),
             cached: Mutex::new(None),
         })
     }
@@ -64,7 +66,10 @@ impl Settings {
         }
         // Store::update syncs to disk. Keep the write in the request's
         // maintenance permit even if the client disconnects during the sync.
-        match tokio::task::block_in_place(|| self.store.update(&patch)) {
+        match tokio::task::block_in_place(|| {
+            let _write = self.writes.lock().unwrap();
+            self.store.update(&patch)
+        }) {
             Ok(saved) => self.snapshot(saved).await,
             Err(Error::Invalid) => no_store(fail(
                 StatusCode::BAD_REQUEST,
