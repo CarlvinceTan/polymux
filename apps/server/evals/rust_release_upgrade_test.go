@@ -84,6 +84,10 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
 	})
+	t.Run("RustHandbackPiGImage", func(t *testing.T) {
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+			&releaseHistory{image: newImageHistory(t), refuseRollback: true, handbackCLI: goNext})
+	})
 	t.Run("RustHandbackFreshText", func(t *testing.T) {
 		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, false,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
@@ -420,7 +424,7 @@ trap cancel_drain EXIT
 		t.Fatalf("incumbent did not dispatch exactly %d tools", toolCount)
 	}
 	if image != nil {
-		image.check(t, provider.Requests()[0], beforeText, "", "", "PiG")
+		image.check(t, provider.Requests()[0], "PiG", beforeText)
 	}
 	var pigPath string
 	if migrate {
@@ -596,7 +600,7 @@ resume_drain
 		}
 	}
 	if image != nil {
-		image.check(t, provider.Requests()[beforeCalls], beforeText, beforeReply, afterText, expected.runtime)
+		image.check(t, provider.Requests()[beforeCalls], expected.runtime, beforeText, beforeReply, afterText)
 	}
 	if migrate {
 		path := session()
@@ -616,9 +620,17 @@ resume_drain
 		t.Logf("%s CLI activated the same sealed release candidate; original history and a fresh authenticated turn verified", candidate.runtime)
 	}
 	if refuseRollback {
-		current := func() string {
+		current := func() int {
 			t.Helper()
-			return launchdPID.FindString(hostCommand(t, "/bin/launchctl", "print", target))
+			match := launchdPID.FindStringSubmatch(hostCommand(t, "/bin/launchctl", "print", target))
+			if len(match) != 2 {
+				t.Fatal("release job does not have a PID")
+			}
+			pid, err := strconv.Atoi(match[1])
+			if err != nil || pid <= 0 {
+				t.Fatalf("release job has an invalid PID: %q", match[1])
+			}
+			return pid
 		}
 		beforePID := current()
 		path := session()
@@ -633,17 +645,21 @@ resume_drain
 		if err != nil || len(seal) == 0 {
 			t.Fatalf("second drain did not persist a seal: %v", err)
 		}
+		var original []releaseEntry
+		if image != nil {
+			original = imageEntries(t, data, pigPath)
+		}
 		if freshHandback {
-			checkHandbackExport(t, worker, path, "", afterText, afterReply)
+			checkHandbackExport(t, worker, path, "", nil, nil, afterText, afterReply)
 		} else {
-			checkHandbackExport(t, worker, path, pigPath, beforeText, beforeReply, afterText, afterReply)
+			checkHandbackExport(t, worker, path, pigPath, image, original, beforeText, beforeReply, afterText, afterReply)
 		}
 		out, err := run(restore)
 		if err == nil || !strings.Contains(string(out), "Octet transcripts") {
 			t.Fatalf("rollback over an active Octet transcript was not refused: %v: %s", err, out)
 		}
-		if actual := current(); beforePID == "" || actual != beforePID {
-			t.Fatalf("refusal replaced the active Rust process: %q, want %q", actual, beforePID)
+		if actual := current(); actual != beforePID {
+			t.Fatalf("refusal replaced the active Rust process: %d, want %d", actual, beforePID)
 		}
 		hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
 		if actual, err := os.ReadFile(marker); err != nil || string(actual) != string(seal) || session() != path {
@@ -664,6 +680,7 @@ resume_drain
 				t.Fatalf("handback did not refuse a live owner: %v: %s", err, out)
 			}
 			removeServeJob(t, target)
+			awaitJobExit(t, beforePID, time.Now().Add(5*time.Second))
 			if dropResult {
 				out, err := migrateBack()
 				if err == nil || !strings.Contains(string(out), "without a committed Polymux reply") ||
@@ -695,6 +712,19 @@ resume_drain
 					t.Fatal(err)
 				}
 			}
+			var restored []releaseEntry
+			if image != nil {
+				image.withChangedPNG(t, data, pigPath, func() {
+					out, err := migrateBack()
+					if err == nil || !strings.Contains(string(out), "PiG history diverges at message 1") ||
+						session() != path || provider.Count() != beforeCalls+1 {
+						t.Fatalf("handback did not refuse the changed PNG before publication or dispatch: %v: %s", err, out)
+					}
+					if value, err := os.ReadFile(marker); err != nil || string(value) != string(seal) {
+						t.Fatalf("refusing the changed PNG altered the maintenance seal: %v", err)
+					}
+				})
+			}
 			if _, err := offline.ExecContext(t.Context(), `CREATE TRIGGER handback_fail BEFORE UPDATE OF path ON sessions
 				BEGIN SELECT RAISE(ABORT, 'handback publication failpoint'); END`); err != nil {
 				t.Fatal(err)
@@ -705,6 +735,12 @@ resume_drain
 			}
 			if out, err := migrateBack(); err == nil || !strings.Contains(string(out), "handback publication failpoint") || session() != path {
 				t.Fatalf("handback did not leave the old pointer on publication failure: %v: %s", err, out)
+			}
+			if image != nil {
+				restored = imageEntries(t, data, pigPath)
+				if len(restored) != len(original)+2 || !reflect.DeepEqual(restored[:len(original)], original) {
+					t.Fatal("handback changed original PiG rows or appended more than one Rust text turn")
+				}
 			}
 			if freshHandback {
 				created := releaseConversations(t, data)
@@ -719,6 +755,9 @@ resume_drain
 			}
 			if out, err := migrateBack(); err != nil {
 				t.Fatalf("offline text handback failed: %v: %s", err, out)
+			}
+			if image != nil && !reflect.DeepEqual(imageEntries(t, data, pigPath), restored) {
+				t.Fatal("handback retry rewrote PiG entries")
 			}
 			if freshHandback && !reflect.DeepEqual(releaseConversations(t, data), conversations) {
 				t.Fatal("fresh handback retry allocated another PiG conversation")
@@ -773,6 +812,9 @@ resume_drain
 			if !reflect.DeepEqual(recorded, replayed) {
 				t.Fatal("Go changed the ordered model-visible blocks from the Rust turn")
 			}
+			if image != nil {
+				image.check(t, provider.Requests()[beforeCalls+1], "PiG", beforeText, beforeReply, afterText, afterReply, resumeText)
+			}
 			if freshHandback {
 				t.Log("Go replayed the fresh Rust turn from one allocated PiG conversation, completed the queued turn once, and deduplicated its retry.")
 			} else {
@@ -782,7 +824,7 @@ resume_drain
 			t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
 		}
 	}
-	if image != nil && expected.runtime == "Octet" {
+	if image != nil && expected.runtime == "Octet" && !handback {
 		previousSession := session()
 		removeServeJob(t, target)
 		hostCommand(t, "/usr/bin/plutil", "-replace", "EnvironmentVariables.POLYMUX_MODEL", "-string", "not-vision", candidatePlist)
@@ -814,7 +856,7 @@ func releaseUserContent(t *testing.T, request *ChatRequest, text string) any {
 			return blocks
 		}
 	}
-	t.Fatal("model request omitted the Rust user message")
+	t.Fatalf("model request omitted user content ending in %q", text)
 	return nil
 }
 
@@ -845,7 +887,7 @@ func releaseConversations(t *testing.T, data string) []int64 {
 	return ids
 }
 
-func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...string) {
+func checkHandbackExport(t *testing.T, worker, pointer, source string, image *imageHistory, sourceRows []releaseEntry, texts ...string) {
 	t.Helper()
 	journal, ok := strings.CutPrefix(pointer, "octet:")
 	if !ok {
@@ -878,6 +920,10 @@ func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...
 		Messages []struct {
 			Role  string
 			Parts []string
+			PNG   *struct {
+				Index *int
+				Data  []byte
+			}
 		}
 	}
 	if err := json.Unmarshal(out, &exported); err != nil {
@@ -894,6 +940,20 @@ func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...
 	}
 	for i, expected := range texts {
 		msg := exported.Messages[i]
+		if image != nil {
+			if i == 0 {
+				slot, parts := image.originalParts(t, sourceRows)
+				if msg.Role != "user" || msg.PNG == nil || msg.PNG.Index == nil || *msg.PNG.Index != slot ||
+					!reflect.DeepEqual(msg.PNG.Data, image.data) || !reflect.DeepEqual(msg.Parts, parts) {
+					t.Fatalf("handback changed the PNG or user blocks: expected image at %d and %d text blocks, got %+v",
+						slot, len(parts), msg)
+				}
+				continue
+			}
+			if msg.PNG != nil {
+				t.Fatalf("handback exported an unexpected PNG on message %d", i)
+			}
+		}
 		if i%2 == 0 {
 			if msg.Role != "user" || len(msg.Parts) == 0 || !strings.HasSuffix(msg.Parts[len(msg.Parts)-1], expected) {
 				t.Fatalf("handback changed user message %d", i)

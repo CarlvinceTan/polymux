@@ -687,6 +687,14 @@ struct HandbackMessage<'a> {
     parts: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    png: Option<HandbackPng>,
+}
+
+#[derive(Serialize)]
+struct HandbackPng {
+    index: usize,
+    data: Value,
 }
 
 fn noop_config(entry: &octet_agent::Entry) -> bool {
@@ -704,13 +712,15 @@ fn handback_messages(
     session: &Session,
     imported: usize,
 ) -> Result<(Vec<HandbackMessage<'_>>, Vec<String>)> {
-    const UNSUPPORTED: &str = "handback requires complete linear text turns";
+    const UNSUPPORTED: &str =
+        "handback requires complete linear text turns with at most one imported PNG";
     ensure!(imported % 2 == 0, UNSUPPORTED);
     let (root, rest) = session.entries().split_first().context(UNSUPPORTED)?;
     ensure!(noop_config(root), UNSUPPORTED);
     let mut entries = rest.iter();
     let mut messages = Vec::new();
     let mut runs = Vec::new();
+    let mut seen_png = false;
     while let Some(user) = entries.next() {
         ensure!(messages.len() < 1024, UNSUPPORTED);
         let assistant = entries.next().context(UNSUPPORTED)?;
@@ -729,15 +739,41 @@ fn handback_messages(
                 && reply.protocol == Protocol::OpenAiChat,
             UNSUPPORTED
         );
-        let parts = user
-            .content
-            .iter()
-            .map(|part| match part {
-                octet_ai::UserPart::Text(text) if !text.is_empty() => Ok(text.as_str()),
-                _ => Err(anyhow::anyhow!(UNSUPPORTED)),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(!parts.is_empty(), UNSUPPORTED);
+        let mut parts = Vec::new();
+        let mut png = None;
+        for (index, part) in user.content.iter().enumerate() {
+            match part {
+                octet_ai::UserPart::Text(text) if !text.is_empty() => parts.push(text.as_str()),
+                octet_ai::UserPart::Media(octet_ai::Media::Image(image))
+                    if messages.len() < imported
+                        && !seen_png
+                        && image.detail.is_none()
+                        && image
+                            .media_type
+                            .as_ref()
+                            .is_some_and(|kind| kind.as_ref() == "image/png") =>
+                {
+                    let octet_ai::ImageSource::Inline(bytes) = &image.source else {
+                        anyhow::bail!(UNSUPPORTED);
+                    };
+                    ensure!(
+                        bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() <= 128 << 10,
+                        UNSUPPORTED
+                    );
+                    let Value::Object(mut encoded) = serde_json::to_value(&image.source)? else {
+                        anyhow::bail!(UNSUPPORTED);
+                    };
+                    let data = encoded
+                        .remove("Inline")
+                        .filter(Value::is_string)
+                        .context(UNSUPPORTED)?;
+                    png = Some(HandbackPng { index, data });
+                    seen_png = true;
+                }
+                _ => anyhow::bail!(UNSUPPORTED),
+            }
+        }
+        ensure!(!parts.is_empty() || png.is_some(), UNSUPPORTED);
         if messages.len() >= imported {
             let outcome = entries.next().context(UNSUPPORTED)?;
             ensure!(noop_config(outcome), UNSUPPORTED);
@@ -767,11 +803,13 @@ fn handback_messages(
             role: "user",
             parts,
             model: None,
+            png,
         });
         messages.push(HandbackMessage {
             role: "assistant",
             parts: vec![text],
             model: Some(&reply.model.0),
+            png: None,
         });
     }
     ensure!(

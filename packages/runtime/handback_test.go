@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,64 @@ import (
 	"github.com/MichaelKinsy/PiG/durable"
 	"github.com/MichaelKinsy/PiG/durable/harness"
 )
+
+func TestHandbackImportedPNG(t *testing.T) {
+	t.Parallel()
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnVEAAAAASUVORK5CYII="
+	index := 1
+	image := HandbackMessage{Role: "user", Parts: []string{"before", "after"}, PNG: &HandbackPNG{Index: &index, Data: png}}
+	answer := HandbackMessage{Role: "assistant", Parts: []string{"answer"}, Model: "model"}
+	stored := ai.UserMessage{Content: ai.UserContentBlocks{
+		ai.TextContent{Text: "before"},
+		ai.ImageContent{MimeType: "image/png", Data: png},
+		ai.TextContent{Text: "after"},
+	}}
+	if _, err := handbackSource("durable:1", 2, []HandbackMessage{image, answer}); err != nil ||
+		!matchesHandback(stored, image) {
+		t.Fatalf("original imported PNG was refused: %v", err)
+	}
+	other := image
+	zero := 0
+	other.PNG = &HandbackPNG{Index: &zero, Data: png}
+	if matchesHandback(stored, other) {
+		t.Fatal("accepted an image in a different slot")
+	}
+	if matchesHandback(stored, HandbackMessage{Role: "user", Parts: image.Parts, PNG: &HandbackPNG{Data: png}}) {
+		t.Fatal("accepted an image without a slot")
+	}
+	encoded, err := base64.StdEncoding.DecodeString(png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded[len(encoded)-1] ^= 1
+	other.PNG = &HandbackPNG{Index: &index, Data: base64.StdEncoding.EncodeToString(encoded)}
+	if matchesHandback(stored, other) {
+		t.Fatal("accepted changed original PNG bytes")
+	}
+	only := HandbackMessage{Role: "user", PNG: &HandbackPNG{Index: &zero, Data: png}}
+	if _, err := handbackSource("durable:1", 2, []HandbackMessage{only, answer}); err != nil ||
+		!matchesHandback(ai.UserMessage{Content: ai.UserContentBlocks{ai.ImageContent{MimeType: "image/png", Data: png}}}, only) {
+		t.Fatalf("image-only imported user message was refused: %v", err)
+	}
+	text := HandbackMessage{Role: "user", Parts: []string{"before"}}
+	for _, tc := range []struct {
+		name     string
+		imported int
+		history  []HandbackMessage
+	}{
+		{"duplicate", 4, []HandbackMessage{image, answer, image, answer}},
+		{"suffix", 2, []HandbackMessage{text, answer, image, answer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := handbackSource("durable:1", tc.imported, tc.history); err == nil {
+				t.Fatal("accepted PNG outside the single imported image slot")
+			}
+		})
+	}
+	if validHandback(only, true) {
+		t.Fatal("accepted PNG in a fresh Rust transcript")
+	}
+}
 
 func TestRestoreTextTranscript(t *testing.T) {
 	t.Parallel()

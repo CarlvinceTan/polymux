@@ -1,8 +1,10 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -19,11 +21,18 @@ import (
 	"github.com/MichaelKinsy/PiG/durable/storage/sqlite"
 )
 
-// HandbackMessage holds the ordered text blocks of one Rust transcript message.
+// HandbackMessage holds one transcript message. An imported user PNG is matched, never appended.
 type HandbackMessage struct {
-	Role  string   `json:"role"`
-	Parts []string `json:"parts"`
-	Model string   `json:"model"`
+	Role  string       `json:"role"`
+	Parts []string     `json:"parts"`
+	Model string       `json:"model"`
+	PNG   *HandbackPNG `json:"png,omitempty"`
+}
+
+// HandbackPNG identifies one original PNG and its slot among the user content blocks.
+type HandbackPNG struct {
+	Index *int   `json:"index"`
+	Data  string `json:"data"`
 }
 
 // RestoreTextTranscript appends completed Rust turns to their original PiG conversation.
@@ -57,7 +66,19 @@ func handbackSource(source string, imported int, messages []HandbackMessage) (du
 	if imported <= 0 || imported > len(messages) || imported%2 != 0 || len(messages)%2 != 0 {
 		return 0, errors.New("invalid PiG handback turn boundary")
 	}
+	image := false
 	for i, message := range messages {
+		if message.PNG != nil {
+			if image || i >= imported || i%2 != 0 || !message.validPNG() {
+				return 0, fmt.Errorf("unsupported handback PNG in message %d", i+1)
+			}
+			image = true
+			// The image is not in Parts, but can be the only user block.
+			if message.Role == "user" && message.Model == "" && len(message.Parts) == 0 {
+				continue
+			}
+			message.PNG = nil
+		}
 		if !validHandback(message, i%2 == 0) {
 			return 0, fmt.Errorf("unsupported handback message %d", i+1)
 		}
@@ -66,6 +87,9 @@ func handbackSource(source string, imported int, messages []HandbackMessage) (du
 }
 
 func validHandback(message HandbackMessage, user bool) bool {
+	if message.PNG != nil {
+		return false
+	}
 	if !user {
 		return message.Role == "assistant" && len(message.Parts) == 1 &&
 			nonblankHandback(message.Parts[0]) && nonblankHandback(message.Model)
@@ -79,6 +103,24 @@ func validHandback(message HandbackMessage, user bool) bool {
 		}
 	}
 	return true
+}
+
+func (message HandbackMessage) validPNG() bool {
+	png := message.PNG
+	if png.Index == nil || *png.Index < 0 || *png.Index > len(message.Parts) {
+		return false
+	}
+	data, ok := decodeHandbackPNG(png.Data)
+	return ok && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n"))
+}
+
+func decodeHandbackPNG(value string) ([]byte, bool) {
+	const max = 128 << 10
+	if len(value) > base64.StdEncoding.EncodedLen(max) {
+		return nil, false
+	}
+	data, err := base64.StdEncoding.DecodeString(value)
+	return data, err == nil && len(data) <= max
 }
 
 func nonblankHandback(text string) bool {
@@ -254,14 +296,35 @@ func matchesHandback(message ai.Message, expected HandbackMessage) bool {
 	switch message := message.(type) {
 	case ai.UserMessage:
 		content, blocks := message.Content.(ai.UserContentBlocks)
-		if expected.Role != "user" || !blocks || len(content) != len(expected.Parts) {
-			return false
-		}
-		for i, block := range content {
-			text, ok := block.(ai.TextContent)
-			if !ok || text.TextSignature != "" || text.Text != expected.Parts[i] {
+		total := len(expected.Parts)
+		if expected.PNG != nil {
+			if !expected.validPNG() {
 				return false
 			}
+			total++
+		}
+		if expected.Role != "user" || !blocks || len(content) != total {
+			return false
+		}
+		next := 0
+		for i, block := range content {
+			if expected.PNG != nil && i == *expected.PNG.Index {
+				image, ok := block.(ai.ImageContent)
+				if !ok || image.MimeType != "image/png" {
+					return false
+				}
+				stored, ok := decodeHandbackPNG(image.Data)
+				want, valid := decodeHandbackPNG(expected.PNG.Data)
+				if !ok || !valid || !bytes.Equal(stored, want) {
+					return false
+				}
+				continue
+			}
+			text, ok := block.(ai.TextContent)
+			if !ok || text.TextSignature != "" || text.Text != expected.Parts[next] {
+				return false
+			}
+			next++
 		}
 		return true
 	case ai.AssistantMessage:
@@ -280,6 +343,9 @@ func matchesHandback(message ai.Message, expected HandbackMessage) bool {
 }
 
 func appendHandback(tx durable.Tx, id durable.ConversationId, message HandbackMessage, timestamp int64) error {
+	if message.PNG != nil {
+		return errors.New("handback cannot append PNG content to PiG")
+	}
 	if message.Role == "user" {
 		blocks := make(ai.UserContentBlocks, len(message.Parts))
 		for i, part := range message.Parts {

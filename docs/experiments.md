@@ -823,6 +823,8 @@ that every Rust-written state without a pointer is Go-compatible.
 
 `-run '^TestRustReleaseUpgradeGate$/^RustHandbackText$'` rehearses a data
 handback for one completed direct text conversation imported from PiG.
+Build `POLYMUX_GO_SERVER` from this checkout for the offline coordinator;
+the earlier Go binary only serves as the incumbent and rollback target.
 The matching worker records the original PiG identity before publishing the
 Octet journal. The offline `handback-fixture` command requires a sealed,
 stopped temporary store and holds the shared server lock through export,
@@ -834,6 +836,13 @@ retry is deduplicated. The worker refuses torn or unrecognized journals, and
 the offline command requires a committed Polymux reply for every exported
 Rust turn. `RustRefuseUnacceptedHandback` drops the worker's result after it
 has written the transcript and verifies that the host-failed turn is refused.
+
+`RustHandbackPiGImage` extends that rehearsal to text turns written after a
+Go chat with one inline PNG. Handback checks the original PNG bytes, MIME
+and block order against the existing PiG history and appends only Rust
+text. A changed PNG is refused before writing; retry after a failed pointer
+publication keeps one copy of each turn. New images and tool-batch histories
+remain outside handback.
 
 `RustHandbackFreshText` exercises a text chat created on Rust, in a disposable
 profile that already has a PiG database. Octet records a distinct journal
@@ -935,6 +944,11 @@ It also sends another turn through the same handle after an interrupted first
 turn, which must reopen the session the host already created.
 The fixture refuses PiG conversation IDs, ephemeral definitions and empty
 input rather than silently changing their behavior.
+
+`TestPiGServeStopHistory` captures the real Go server's Stop contract:
+the run settles as cancelled, the stopped user prompt stays in provider
+history after restart, and the aborted assistant partial stays out. The
+foreground Rust server does not yet implement that Stop path.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
