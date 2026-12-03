@@ -2,7 +2,9 @@ use crate::{
     ChatError, JournalError, Message, MessageEvent, Part, Run, Store, ToolActivity, Work, clock,
     journal, runs, sqlite,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -310,6 +312,31 @@ impl Store {
         finish_peer(&tx, job)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Withdraws queued direct work if requested, even when the active `(run ID, attempt)` is absent or stale.
+    /// Returns true only when this transaction committed `cancelled` / `stopped` for that attempt.
+    pub fn stop_direct_run(
+        &mut self,
+        thread: &str,
+        active: Option<(&str, i64)>,
+        withdraw: bool,
+    ) -> Result<bool, JournalError> {
+        let tx = RecoveryTx {
+            sql: self
+                .0
+                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            wakes: &self.2,
+        };
+        if withdraw {
+            withdraw_direct_jobs(&tx, thread)?;
+        }
+        let stopped = match active {
+            Some((id, attempt)) => stop_direct_attempt(&tx, thread, id, attempt)?,
+            None => false,
+        };
+        tx.commit()?;
+        Ok(stopped)
     }
 
     pub fn timestamp(&self) -> rusqlite::Result<String> {
@@ -1158,6 +1185,91 @@ fn job_work(db: &Connection, job: &str) -> Result<Work, JournalError> {
         .map(decode)
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+fn withdraw_direct_jobs(tx: &RecoveryTx<'_>, thread: &str) -> Result<(), JournalError> {
+    let jobs = {
+        // Withdrawal must not enter finish_runs' transcript-based resume path.
+        let mut query = tx.prepare(
+            "UPDATE jobs SET state='done' WHERE thread_id=?1 AND state='queued'
+              AND EXISTS(SELECT 1 FROM threads WHERE id=?1 AND agent_id=?1)
+              AND (COALESCE(json_extract(input,'$.trigger'),'message')='message'
+                OR (json_extract(input,'$.trigger')='created' AND id='created:'||?1))
+              AND json_extract(input,'$.parentRunID') IS NULL
+              AND json_extract(input,'$.routineID') IS NULL
+              AND json_extract(input,'$.external') IS NULL
+              AND COALESCE(json_extract(input,'$.taskID'),'')=''
+              AND COALESCE(json_extract(input,'$.deliveryID'),'')=''
+              AND NOT EXISTS(SELECT 1 FROM runs WHERE job_id=jobs.id
+                  AND (status='running' OR (status='queued' AND json_extract(data,'$.status') IS NOT 'queued')))
+              RETURNING id",
+        )?;
+        query
+            .query_map([thread], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for job in jobs {
+        finish_runs(tx, &job)?;
+    }
+    Ok(())
+}
+
+fn stop_direct_attempt(
+    tx: &RecoveryTx<'_>,
+    thread: &str,
+    id: &str,
+    attempt: i64,
+) -> Result<bool, JournalError> {
+    let saved = tx
+        .query_row(
+            "SELECT r.data,j.id FROM runs r JOIN jobs j ON j.id=r.job_id
+              JOIN threads t ON t.id=r.thread_id
+             WHERE r.id=?2 AND t.id=?1 AND t.agent_id=?1 AND r.agent_id=?1
+               AND r.status='running' AND j.thread_id=?1 AND j.state='running'
+               AND json_extract(r.data,'$.attempt')=?3",
+            params![thread, id, attempt],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((data, job)) = saved else {
+        return Ok(false);
+    };
+    let mut run: Run = decode(&data)?;
+    let intro = run.trigger == "created"
+        && job == format!("created:{thread}")
+        && run.source_message_id.is_none();
+    let message = run.trigger == "message" && run.source_message_id.as_deref() == Some(&job);
+    let work = job_work(tx, &job)?;
+    if run.id != id
+        || run.attempt != attempt
+        || run.job_id != job
+        || run.conversation_id != thread
+        || run.agent_id != thread
+        || run.status != "running"
+        || !(message || intro)
+        || work.trigger != run.trigger
+        || work.message.id != job
+        || work.message.thread_id != thread
+        || work.parent_run_id.is_some()
+        || work.routine_id.is_some()
+        || !work.task_id.is_empty()
+        || !work.delivery_id.is_empty()
+        || work.external.is_some()
+        || run.task_id.is_some()
+        || run.routine_id.is_some()
+        || run.parent_run_id.is_some()
+        || run.external.is_some()
+        || run.tool_id.is_some()
+        || !run.tools.is_empty()
+    {
+        return Err(JournalError::InvalidRun);
+    }
+    run.status = "cancelled".to_owned();
+    run.summary = "Reply stopped".to_owned();
+    run.error = Some(recovery_error("stopped", "Reply stopped."));
+    end_run(tx, &mut run)?;
+    tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&job])?;
+    Ok(true)
 }
 
 fn finish_runs(tx: &RecoveryTx<'_>, job: &str) -> Result<(), JournalError> {
@@ -2018,6 +2130,7 @@ mod tests {
         let run = store.new_run("first", "a", "a", "message").unwrap();
         let mut run = store.run(&run.id).unwrap();
         run.status = "running".to_owned();
+        run.source_message_id = Some("first".to_owned());
         let reply = Message {
             id: format!("reply:{}", run.id),
             thread_id: "a".to_owned(),
@@ -2042,6 +2155,218 @@ mod tests {
             )
             .unwrap();
         store
+    }
+
+    fn first_run(store: &Store) -> Run {
+        let id = store.new_run("first", "a", "a", "message").unwrap().id;
+        store.run(&id).unwrap()
+    }
+
+    fn job_state(store: &Store, id: &str) -> String {
+        store
+            .0
+            .query_row("SELECT state FROM jobs WHERE id=?", [id], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn stop_direct_run_preserves_or_withdraws_the_queue() {
+        for withdraw in [false, true] {
+            let mut store = text_profile();
+            let run = first_run(&store);
+            store
+                .admit_text("a", "next", "Next", None, None, true)
+                .unwrap();
+            let next = store.new_run("next", "a", "a", "message").unwrap().id;
+            let reply = run.message_id.as_deref().unwrap();
+            let before = store.event_records("a", 0, 100).unwrap().len();
+
+            assert!(
+                store
+                    .stop_direct_run("a", Some((&run.id, run.attempt)), withdraw)
+                    .unwrap()
+            );
+            let result = store.run(&run.id).unwrap();
+            assert_eq!(result.attempt, run.attempt);
+            assert_eq!(result.status, "cancelled");
+            assert_eq!(result.summary, "Reply stopped");
+            assert!(result.activity.is_empty());
+            assert!(result.finished_at.is_some());
+            let error = result.error.unwrap();
+            assert_eq!(
+                (error.code.as_str(), error.message.as_str()),
+                ("stopped", "Reply stopped.")
+            );
+            assert_eq!(
+                store.saved_message("a", reply).unwrap().unwrap().status,
+                "error"
+            );
+            assert_eq!(job_state(&store, "first"), "done");
+            assert_eq!(job_state(&store, "second"), "queued");
+            let events = store.event_records("a", 0, 100).unwrap();
+            let tail: Vec<serde_json::Value> = events[before..]
+                .iter()
+                .map(|raw| serde_json::from_str(raw).unwrap())
+                .collect();
+            assert_eq!(tail.len(), if withdraw { 3 } else { 2 });
+            if withdraw {
+                let queued = store.run(&next).unwrap();
+                assert_eq!(queued.status, "cancelled");
+                assert_eq!(queued.summary, "Not dispatched");
+                assert!(queued.finished_at.is_some());
+                assert!(queued.error.is_none());
+                assert_eq!(job_state(&store, "next"), "done");
+                assert_eq!(tail[0]["type"], "run.done");
+                assert_eq!(tail[0]["runID"], next);
+            } else {
+                assert_eq!(store.run(&next).unwrap().status, "queued");
+                assert_eq!(job_state(&store, "next"), "queued");
+            }
+            assert_eq!(tail[tail.len() - 2]["type"], "message.error");
+            assert_eq!(tail[tail.len() - 2]["error"]["code"], "stopped");
+            assert_eq!(tail[tail.len() - 1]["type"], "run.done");
+            assert_eq!(tail[tail.len() - 1]["runID"], run.id);
+        }
+    }
+
+    #[test]
+    fn stop_direct_run_requires_the_current_attempt_and_running_job() {
+        let mut store = text_profile();
+        let mut run = first_run(&store);
+        run.attempt += 1;
+        store.run_event(&mut run, "run.update").unwrap();
+        let events = store.event_records("a", 0, 100).unwrap();
+        for (thread, active) in [
+            ("a", None),
+            ("b", Some((run.id.as_str(), run.attempt))),
+            ("a", Some(("missing", run.attempt))),
+            ("a", Some((run.id.as_str(), run.attempt - 1))),
+        ] {
+            assert!(!store.stop_direct_run(thread, active, false).unwrap());
+        }
+        assert_eq!(store.event_records("a", 0, 100).unwrap(), events);
+        assert_eq!(first_run(&store).status, "running");
+        assert_eq!(job_state(&store, "first"), "running");
+
+        // With no active receipt, queued withdrawal still applies.
+        assert!(!store.stop_direct_run("b", None, true).unwrap());
+        assert_eq!(job_state(&store, "second"), "done");
+        assert_eq!(first_run(&store).status, "running");
+
+        store
+            .0
+            .execute("UPDATE jobs SET state='done' WHERE id='first'", [])
+            .unwrap();
+        assert!(
+            !store
+                .stop_direct_run("a", Some((&run.id, run.attempt)), false)
+                .unwrap()
+        );
+        assert_eq!(store.event_records("a", 0, 100).unwrap(), events);
+        assert_eq!(first_run(&store).status, "running");
+    }
+
+    #[test]
+    fn stop_and_completion_do_not_overwrite_each_other() {
+        for stop_first in [false, true] {
+            let mut store = text_profile();
+            let mut run = first_run(&store);
+            let reply_id = run.message_id.clone().unwrap();
+            let mut reply = store.saved_message("a", &reply_id).unwrap().unwrap();
+            reply.parts = Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some("partial".to_owned()),
+                ..Default::default()
+            }]);
+            reply = store
+                .append_message(
+                    MessageEvent {
+                        conversation_id: "a".to_owned(),
+                        kind: "message.delta".to_owned(),
+                        message_id: Some(reply_id.clone()),
+                        run_id: Some(run.id.clone()),
+                        ..Default::default()
+                    },
+                    reply,
+                )
+                .unwrap();
+            let before = store.event_records("a", 0, 100).unwrap().len();
+            if stop_first {
+                assert!(
+                    store
+                        .stop_direct_run("a", Some((&run.id, run.attempt)), false)
+                        .unwrap()
+                );
+            }
+            run.status = "completed".to_owned();
+            reply.status = "done".to_owned();
+            reply.parts.as_mut().unwrap()[0].text = Some("complete".to_owned());
+            store
+                .finalize_direct_text(
+                    MessageEvent {
+                        conversation_id: "a".to_owned(),
+                        kind: "message.done".to_owned(),
+                        message_id: Some(reply_id.clone()),
+                        run_id: Some(run.id.clone()),
+                        ..Default::default()
+                    },
+                    reply,
+                    &mut run,
+                )
+                .unwrap();
+            assert!(
+                !store
+                    .stop_direct_run("a", Some((&run.id, run.attempt)), false)
+                    .unwrap()
+            );
+            let status = if stop_first { "cancelled" } else { "completed" };
+            assert_eq!(store.run(&run.id).unwrap().status, status);
+            let reply = store.saved_message("a", &reply_id).unwrap().unwrap();
+            assert_eq!(reply.status, if stop_first { "error" } else { "done" });
+            assert_eq!(
+                reply.parts.unwrap()[0].text.as_deref(),
+                Some(if stop_first { "partial" } else { "complete" })
+            );
+            assert_eq!(store.event_records("a", 0, 100).unwrap().len(), before + 2);
+            assert_eq!(
+                job_state(&store, "first"),
+                if stop_first { "done" } else { "running" }
+            );
+        }
+    }
+
+    #[test]
+    fn stop_direct_run_rolls_back_withdrawal_and_reply_on_event_failure() {
+        let mut store = text_profile();
+        let run = first_run(&store);
+        store
+            .admit_text("a", "next", "Next", None, None, true)
+            .unwrap();
+        let next = store.new_run("next", "a", "a", "message").unwrap().id;
+        let events = store.event_records("a", 0, 100).unwrap();
+        store
+            .0
+            .execute_batch(
+                "CREATE TRIGGER reject_stopped_run BEFORE INSERT ON events
+                 WHEN json_extract(NEW.data,'$.type')='run.done'
+                   AND json_extract(NEW.data,'$.run.error.code')='stopped'
+                 BEGIN SELECT RAISE(ABORT,'cannot journal Stop'); END;",
+            )
+            .unwrap();
+        let error = store
+            .stop_direct_run("a", Some((&run.id, run.attempt)), true)
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot journal Stop"));
+        assert_eq!(store.event_records("a", 0, 100).unwrap(), events);
+        assert_eq!(store.run(&next).unwrap().status, "queued");
+        assert_eq!(job_state(&store, "next"), "queued");
+        assert_eq!(store.run(&run.id).unwrap().status, "running");
+        assert_eq!(job_state(&store, "first"), "running");
+        let reply = store
+            .saved_message("a", run.message_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status, "streaming");
     }
 
     #[test]
