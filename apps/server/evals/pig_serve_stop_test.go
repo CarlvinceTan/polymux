@@ -6,11 +6,13 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func TestPiGServeStopHistory(t *testing.T) {
 		restartReply  = "Reply after restart."
 	)
 	fixture := startStopFixture(t, goBin, TextReply(nextStopReply), TextReply(restartReply))
-	settled := fixture.stopReply(t)
+	settled := fixture.stopReply(t, "", nil)
 	fixture.complete(t, "stop-next", nextStopPrompt, nextStopReply)
 	fixture.process.stop(t)
 
@@ -66,6 +68,86 @@ func TestPiGServeStopHistory(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(t.ArtifactDir(), "provider-requests.json"), body, 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPiGServeStopQueue(t *testing.T) {
+	goBin := os.Getenv("POLYMUX_GO_SERVER")
+	if goBin == "" {
+		t.Skip("set POLYMUX_GO_SERVER to the native Go server")
+	}
+	const (
+		queuedID = "stop-queued"
+		probeID  = "stop-probe"
+	)
+	for _, tc := range []struct {
+		name, query string
+	}{
+		{name: "plain"},
+		{name: "withdraw", query: "?queued=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := []Response{TextReply("Probe reply.")}
+			if tc.query == "" {
+				replies = append([]Response{TextReply(nextStopReply)}, replies...)
+			}
+			f := startStopFixture(t, goBin, replies...)
+			thread := f.process.url + "/threads/" + agentID
+			cursor := f.cursor(t)
+			checkStopResponse(t, f.client, thread+"/stop", f.owner, 200, `{"stopped":true}`)
+			checkStopResponse(t, f.client, f.process.url+"/threads/no-such-thread/stop", f.owner, 404,
+				`{"code":"not_found","message":"Conversation not found."}`)
+			if f.cursor(t) != cursor {
+				t.Fatal("idle or nonexistent Stop appended a thread event")
+			}
+
+			drain := func(action string) {
+				t.Helper()
+				body := `{"id":"stop-queue-eval-id","action":"` + action + `"}`
+				serveRequest(t, f.client, "POST", f.process.url+"/maintenance", f.owner, body, 200).Body.Close()
+			}
+			var queued contract.Run
+			stopped := f.stopReply(t, tc.query, func() {
+				// Draining leaves the held reply active and forces the next send to
+				// queue instead of steering it. Keep the dispatcher paused for readback.
+				drain("begin")
+				f.send(t, queuedID, nextStopPrompt)
+				queued = f.checkQueueRun(t, queuedID, "queued", "queued")
+				if queued.ParentRunID != nil || queued.MessageID != nil || queued.StartedAt != nil || queued.Attempt != 1 {
+					t.Fatalf("expected independent, undispatched work: %+v", queued)
+				}
+			})
+			var withdrawn contract.Run
+			if tc.query == "" {
+				if got := f.checkQueueRun(t, queuedID, "queued", "queued"); !reflect.DeepEqual(got, queued) {
+					t.Fatalf("plain Stop changed the queued run: before=%+v after=%+v", queued, got)
+				}
+			} else {
+				withdrawn = f.checkQueueRun(t, queuedID, "done", "cancelled")
+				if withdrawn.ID != queued.ID || withdrawn.Attempt != queued.Attempt || withdrawn.Summary != "Not dispatched" ||
+					withdrawn.Error != nil || withdrawn.MessageID != nil || withdrawn.StartedAt != nil || withdrawn.FinishedAt == nil {
+					t.Fatalf("unexpected withdrawn run: %+v", withdrawn)
+				}
+			}
+
+			// Repeated no-body Stop must not emit another terminal event.
+			checkStopResponse(t, f.client, thread+"/stop"+tc.query, f.owner, 200, `{"stopped":true}`)
+			f.post(t, "stop-target", stopPrompt, 200)
+			f.post(t, queuedID, nextStopPrompt, 200)
+			drain("cancel")
+			if tc.query == "" {
+				got := awaitServeTurn(t, f.db, queuedID, "completed", "done")
+				if got.id != queued.ID || got.attempt != int(queued.Attempt) || got.reply != "done" || got.text != nextStopReply {
+					t.Fatalf("plain Stop did not let the original queued run complete: %+v", got)
+				}
+				checkServeEvents(t, f.client, f.process, f.owner, got)
+			}
+			f.complete(t, probeID, "Probe after repeated Stop and duplicate sends.", "Probe reply.")
+			f.checkStopReplay(t, stopped, queued, withdrawn)
+			f.process.stop(t)
+			f.requests(t, 2+len(replies))
+			t.Logf("%s Stop had exact terminal replay and %d provider dispatches", tc.name, 2+len(replies))
+		})
 	}
 }
 
@@ -102,7 +184,7 @@ func TestRustServeImportStoppedPiG(t *testing.T) {
 				followups = append([]Response{TextReply(nextStopReply)}, followups...)
 			}
 			fixture := startStopFixture(t, goBin, followups...)
-			settled := fixture.stopReply(t)
+			settled := fixture.stopReply(t, "", nil)
 			want := []string{"user:" + firstStopPrompt, "assistant:" + firstStopReply, "user:" + stopPrompt}
 			if scenario.laterComplete {
 				fixture.complete(t, "stop-next", nextStopPrompt, nextStopReply)
@@ -200,11 +282,16 @@ func (f *stopFixture) modelEnv() []string {
 
 func (f *stopFixture) send(t *testing.T, id, text string) {
 	t.Helper()
+	f.post(t, id, text, 202)
+}
+
+func (f *stopFixture) post(t *testing.T, id, text string, status int) {
+	t.Helper()
 	body, err := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	serveRequest(t, f.client, "POST", f.process.url+"/threads/"+agentID+"/messages", f.owner, string(body), 202).Body.Close()
+	serveRequest(t, f.client, "POST", f.process.url+"/threads/"+agentID+"/messages", f.owner, string(body), status).Body.Close()
 }
 
 func (f *stopFixture) complete(t *testing.T, id, prompt, reply string) {
@@ -216,14 +303,19 @@ func (f *stopFixture) complete(t *testing.T, id, prompt, reply string) {
 	}
 }
 
-func (f *stopFixture) stopReply(t *testing.T) serveTurn {
+func (f *stopFixture) cursor(t *testing.T) string {
 	t.Helper()
 	var cursor string
 	if err := f.db.QueryRowContext(t.Context(), `SELECT last_seq FROM threads WHERE id=?`, agentID).Scan(&cursor); err != nil {
 		t.Fatal(err)
 	}
+	return cursor
+}
+
+func (f *stopFixture) stopReply(t *testing.T, query string, beforeStop func()) serveTurn {
+	t.Helper()
 	thread := f.process.url + "/threads/" + agentID
-	stream := serveRequest(t, f.client, "GET", thread+"/stream?after="+cursor, f.owner, "", 200)
+	stream := serveRequest(t, f.client, "GET", thread+"/stream?after="+f.cursor(t), f.owner, "", 200)
 	defer stream.Body.Close()
 	scan := bufio.NewScanner(stream.Body)
 	f.send(t, "stop-target", stopPrompt)
@@ -245,25 +337,31 @@ func (f *stopFixture) stopReply(t *testing.T) serveTurn {
 			t.Fatal("PiG did not checkpoint the provider's partial reply before stop")
 		}
 	}
-	response := serveRequest(t, f.client, "POST", thread+"/stop", f.owner, `{}`, 200)
-	var stopped struct{ Stopped bool }
-	if err := json.NewDecoder(response.Body).Decode(&stopped); err != nil || !stopped.Stopped {
-		t.Fatalf("stop response = %+v (%v)", stopped, err)
+	if beforeStop != nil {
+		beforeStop()
 	}
-	response.Body.Close()
+	checkStopResponse(t, f.client, thread+"/stop"+query, f.owner, 200, `{"stopped":true}`)
 	waitServeSignal(t, f.closed, "stop did not close the provider stream")
 	settled := awaitServeTurn(t, f.db, "stop-target", "cancelled", "done")
 	if settled.id != running.id || settled.replyID != running.replyID || settled.attempt != running.attempt ||
 		settled.reply != "error" || settled.code != "stopped" || settled.text != "" {
 		t.Fatalf("stop settled the wrong state: before=%+v after=%+v", running, settled)
 	}
-	message := readProviderEvent(t, scan, "message.delta", "message.error", "message.done", "run.done")
+	next := func() contract.Event {
+		for {
+			event := readProviderEvent(t, scan, "message.delta", "message.error", "message.done", "run.done")
+			if event.RunID != nil && *event.RunID == running.id {
+				return event
+			}
+		}
+	}
+	message := next()
 	if message.Type != "message.error" || message.Message == nil || message.Message.ID != settled.replyID ||
 		message.Message.Status != "error" || len(message.Message.Parts) != 0 || message.Error == nil ||
 		message.Error.Code != "stopped" || message.Error.Message != "Reply stopped." {
 		t.Fatalf("unexpected stop message event: %+v", message)
 	}
-	run := readProviderEvent(t, scan, "message.delta", "message.error", "message.done", "run.done")
+	run := next()
 	if run.Type != "run.done" || run.Seq <= message.Seq || run.Run == nil || run.Run.ID != settled.id ||
 		run.Run.Status != "cancelled" || run.Run.Summary != "Reply stopped" || run.Run.Error == nil ||
 		*run.Run.Error != *message.Error {
@@ -279,6 +377,76 @@ func (f *stopFixture) stopReply(t *testing.T) serveTurn {
 	t.Logf("stop: HTTP 200; SSE %d message.error then %d run.done (stopped); DB user=done, reply=error/empty, run=cancelled, job=done",
 		message.Seq, run.Seq)
 	return settled
+}
+
+func checkStopResponse(t *testing.T, client *http.Client, endpoint, owner string, status int, want string) {
+	t.Helper()
+	response := serveRequest(t, client, "POST", endpoint, owner, "", status)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || strings.TrimSpace(string(body)) != want {
+		t.Fatalf("Stop %s response = %q (%v), want %s", endpoint, body, err, want)
+	}
+}
+
+func (f *stopFixture) checkQueueRun(t *testing.T, id, job, status string) contract.Run {
+	t.Helper()
+	var state string
+	var body []byte
+	err := f.db.QueryRowContext(t.Context(), `SELECT j.state, r.data FROM jobs j
+		JOIN runs r ON r.job_id=j.id WHERE j.id=?`, id).Scan(&state, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run contract.Run
+	if err := json.Unmarshal(body, &run); err != nil {
+		t.Fatal(err)
+	}
+	if state != job || run.Status != status || run.SourceMessageID == nil || *run.SourceMessageID != id {
+		t.Fatalf("queued work %s has job=%s run=%+v, want %s/%s", id, state, run, job, status)
+	}
+	return run
+}
+
+func (f *stopFixture) checkStopReplay(t *testing.T, stopped serveTurn, queued, withdrawn contract.Run) {
+	t.Helper()
+	resp := serveRequest(t, f.client, "GET", f.process.url+"/threads/"+agentID+"/events?limit=100", f.owner, "", 200)
+	defer resp.Body.Close()
+	var events []contract.Event
+	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
+		t.Fatal(err)
+	}
+	var terminal, queueEvents []string
+	for _, event := range events {
+		if event.RunID == nil {
+			continue
+		}
+		switch *event.RunID {
+		case stopped.id:
+			switch event.Type {
+			case "message.error", "message.done", "run.done":
+				terminal = append(terminal, event.Type)
+			}
+		case queued.ID:
+			queueEvents = append(queueEvents, event.Type)
+			if event.Type == "run.done" {
+				terminal = append(terminal, "queued run.done")
+				if withdrawn.ID != "" && !reflect.DeepEqual(event.Run, &withdrawn) {
+					t.Fatalf("withdrawal replay disagrees with the stored run: %+v", event.Run)
+				}
+			}
+		}
+	}
+	want := []string{"message.error", "run.done", "queued run.done"}
+	if withdrawn.ID != "" {
+		want = []string{"queued run.done", "message.error", "run.done"}
+	}
+	if !slices.Equal(terminal, want) {
+		t.Fatalf("Stop terminal replay = %v, want %v", terminal, want)
+	}
+	if withdrawn.ID != "" && !slices.Equal(queueEvents, []string{"run.start", "run.done"}) {
+		t.Fatalf("undispatched run replay = %v", queueEvents)
+	}
 }
 
 func (f *stopFixture) checkStopped(t *testing.T, settled serveTurn) {
