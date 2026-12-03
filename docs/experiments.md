@@ -1008,6 +1008,18 @@ section events, cursors and `changedThreadIDs` diffs match. `DELETE` ignores
 because agent deletion is not ported. `POST /sidebar/import` and
 `GET /sidebar/sources/{source}` are not routed yet.
 
+`TestRustServeNotifications` adds the notification feed and registration:
+`GET /notifications` pages by sequence (cursor mode reports the newest
+sequence), and `PUT /notifications/device` refuses browser origins, validates
+the installation the same way, upserts it and binds the calling device. An
+hourly janitor prunes stale feed entries and settled delivery rows, first at
+startup, like the Go scheduler loop does. Both servers report
+`available:false` and never enable a device because Apple push delivery is
+not ported; the claim-and-send loop, revoke-on-unpair and provider retries
+arrive with the APNs adapter. `GET /privacy`, plugin routes, search, speech,
+routine and proactivity endpoints, and agent MCP, avatar and history routes
+also remain unported.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

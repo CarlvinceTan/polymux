@@ -11,6 +11,7 @@ mod inbox;
 mod journal;
 mod merge;
 mod migrate;
+mod notices;
 mod reactions;
 mod recovery;
 mod repair;
@@ -35,6 +36,7 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
+pub use notices::{DeviceError, Notice, NoticeError, NoticePage, PushDevice};
 pub use recovery::PromptSettlement;
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use secrets::{

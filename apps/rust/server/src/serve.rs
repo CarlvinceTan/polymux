@@ -45,6 +45,7 @@ mod attachment;
 mod draft;
 mod first_bot;
 mod multi_bot;
+mod notices;
 mod provider;
 mod reaction;
 mod settings;
@@ -483,6 +484,22 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Ok(())
         });
     }
+    {
+        // Go prunes settled and stale notification rows hourly, first at startup.
+        let state = http.state.clone();
+        let mut stop = stop.clone();
+        workers.spawn(async move {
+            let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+            hourly.tick().await;
+            loop {
+                let _ = state.lock().unwrap().prune_notices();
+                tokio::select! {
+                    _ = stop.wait_for(|stopped| *stopped) => return Ok(()),
+                    _ = hourly.tick() => {}
+                }
+            }
+        });
+    }
     let mode = if octet { "octet" } else { "bootstrap" };
     let message = format!(
         "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
@@ -919,6 +936,9 @@ impl Http {
                 .auth
                 .clone()
                 .guard_stream(reply, device, Some(self.admission.clone()));
+        }
+        if let Some(route) = notices::parse(request.uri().path()) {
+            return notices::reply(&self.state, device, route, request).await;
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {
