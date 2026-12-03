@@ -947,7 +947,15 @@ impl Http {
             }
         }
         if let Some(route) = sidebar::parse(request.uri().path()) {
-            let reply = sidebar::reply(&self.state, route, request).await;
+            let reply = sidebar::reply(
+                &self.state,
+                &self.turns,
+                &self.data,
+                &self.sweep_wake,
+                route,
+                request,
+            )
+            .await;
             return self
                 .auth
                 .clone()

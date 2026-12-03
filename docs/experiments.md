@@ -1003,9 +1003,10 @@ journal with the stopped prompt as its only new history.
 `GET /sidebar/events` and the `GET /sidebar/stream` event stream. Fifty-two
 steps run against both servers on disposable profiles and compare every
 status, header, body and stream frame after masking random section IDs; the
-section events, cursors and `changedThreadIDs` diffs match. `DELETE` ignores
-`?chats=1` for now: chats return to Unassigned instead of being deleted, even
-though the deletion primitives below are in place. `POST /sidebar/import` and
+section events, cursors and `changedThreadIDs` diffs match. `DELETE` with
+`?chats=1` first erases the section's chats, a bot's profile chat as a bot and
+a group as a group, and reports them in `deletedChatIDs`; other `chats` values
+return the chats to Unassigned instead. `POST /sidebar/import` and
 `GET /sidebar/sources/{source}` are not routed yet.
 
 `TestRustServeNotifications` adds the notification feed and registration:

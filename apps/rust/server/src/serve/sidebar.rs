@@ -1,14 +1,18 @@
+use crate::serve::delete;
+use crate::stop::Turns;
 use crate::{Body, State, fail, full, response};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, body::Bytes, body::Frame, header};
 use percent_encoding::percent_decode_str;
-use polymux_store::{PlacementRequest, SidebarError, SidebarOrder};
+use polymux_store::{PlacementRequest, SidebarError, SidebarOrder, UNASSIGNED};
 use serde::{Deserialize, Serialize};
 use serde_json::de::Deserializer;
 use serde_json::value::RawValue;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, interval_at};
 
 /// One sidebar route the server answers, matched over its decoded path.
@@ -65,10 +69,14 @@ pub(crate) fn parse(path: &str) -> Option<Route> {
 
 pub(crate) async fn reply(
     state: &State,
+    turns: &Turns,
+    data: &Path,
+    wake: &mpsc::Sender<()>,
     route: Route,
     request: Request<Incoming>,
 ) -> Response<Body> {
     let method = request.method().clone();
+    let query = request.uri().query().unwrap_or_default().to_owned();
     match route {
         Route::List => match method {
             Method::GET | Method::HEAD => list(state),
@@ -77,7 +85,7 @@ pub(crate) async fn reply(
         },
         Route::Item(id) => match method {
             Method::PATCH => update(state, id, request).await,
-            Method::DELETE => delete(state, id),
+            Method::DELETE => delete_chats(state, turns, data, wake, id, &query),
             _ => mismatch("DELETE, PATCH"),
         },
         Route::Placement(id) => match method {
@@ -358,12 +366,51 @@ async fn update(state: &State, id: String, request: Request<Incoming>) -> Respon
     }
 }
 
-fn delete(state: &State, id: String) -> Response<Body> {
+fn delete_chats(
+    state: &State,
+    turns: &Turns,
+    data: &Path,
+    wake: &mpsc::Sender<()>,
+    id: String,
+    query: &str,
+) -> Response<Body> {
+    let mut deleted_chat_ids = Vec::new();
+    let chats =
+        form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "chats" && value == "1");
+    if chats {
+        if id == UNASSIGNED {
+            return failed(SidebarError::Fixed);
+        }
+        let listed = {
+            let store = state.lock().unwrap();
+            match store.has_section(&id) {
+                Ok(false) => return failed(SidebarError::SectionMissing),
+                Ok(true) => store.section_chats(&id),
+                Err(_) => return server_error(),
+            }
+        };
+        let chats = match listed {
+            Ok(chats) => chats,
+            Err(_) => return server_error(),
+        };
+        for (thread, profile) in chats {
+            // A deletion that started can still refuse midway: earlier chats stay gone, as in Go.
+            let erased = if profile {
+                delete::erase_agent(state, turns, data, wake, &thread)
+            } else {
+                delete::erase_group(state, turns, data, wake, &thread)
+            };
+            if let Err(status) = erased {
+                return delete::refused(status);
+            }
+            deleted_chat_ids.push(thread);
+        }
+    }
     match state.lock().unwrap().delete_section(&id) {
         Ok(returned) => {
             let reply = Deleted {
                 deleted: id,
-                deleted_chat_ids: Vec::new(),
+                deleted_chat_ids,
                 returned_chat_ids: returned,
             };
             match polymux_settings::to_json(&reply) {

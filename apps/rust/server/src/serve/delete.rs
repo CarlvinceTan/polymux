@@ -35,35 +35,46 @@ pub(crate) fn reply(
     target: Target,
 ) -> Response<Body> {
     let result = match &target {
-        Target::Group(id) => delete_group(state.clone(), turns, id),
-        Target::Agent(id) => delete_agent(state.clone(), turns, id),
+        Target::Group(id) => erase_group(&state, turns, data, wake, id),
+        Target::Agent(id) => erase_agent(&state, turns, data, wake, id),
     };
     match result {
-        Ok(()) => {
-            settle(&state, data, wake);
-            response(
-                StatusCode::OK,
-                "application/json",
-                full("{\"deleted\":true}\n"),
-            )
-        }
-        Err(Status::Gone) => fail(StatusCode::NOT_FOUND, "not_found", "Agent not found."),
-        Err(Status::NotGroup) => fail(
-            StatusCode::CONFLICT,
-            "not_group",
-            "Delete this bot from its profile instead.",
+        Ok(()) => response(
+            StatusCode::OK,
+            "application/json",
+            full("{\"deleted\":true}\n"),
         ),
-        Err(Status::Failed) => server_error(),
+        Err(status) => refused(status),
     }
 }
 
-enum Status {
+pub(crate) enum Status {
     Gone,
     NotGroup,
     Failed,
 }
 
-fn delete_group(state: State, turns: &Turns, id: &str) -> Result<(), Status> {
+/// The answer to a deletion this server refused.
+pub(crate) fn refused(status: Status) -> Response<Body> {
+    match status {
+        Status::Gone => fail(StatusCode::NOT_FOUND, "not_found", "Agent not found."),
+        Status::NotGroup => fail(
+            StatusCode::CONFLICT,
+            "not_group",
+            "Delete this bot from its profile instead.",
+        ),
+        Status::Failed => server_error(),
+    }
+}
+
+/// Stops a group chat's runs, forgets it, and finishes its file cleanups.
+pub(crate) fn erase_group(
+    state: &State,
+    turns: &Turns,
+    data: &Path,
+    wake: &mpsc::Sender<()>,
+    id: &str,
+) -> Result<(), Status> {
     {
         let store = state.lock().unwrap();
         if !store.has_thread(id).map_err(|_| Status::Failed)? {
@@ -74,16 +85,27 @@ fn delete_group(state: State, turns: &Turns, id: &str) -> Result<(), Status> {
         }
     }
     turns.halt(id);
-    match state.lock().unwrap().delete_group(id) {
-        Ok(()) => Ok(()),
+    let result = state.lock().unwrap().delete_group(id);
+    match result {
+        Ok(()) => {
+            settle(state, data, wake);
+            Ok(())
+        }
         Err(DeleteError::NotFound) => Err(Status::Gone),
         Err(DeleteError::NotGroup) => Err(Status::NotGroup),
         Err(_) => Err(Status::Failed),
     }
 }
 
-fn delete_agent(state: State, turns: &Turns, id: &str) -> Result<(), Status> {
-    // Octet workers hold no state between turns: killing the live ones is the whole halt.
+/// Forgets a bot and everything it touched, then finishes the file cleanups.
+pub(crate) fn erase_agent(
+    state: &State,
+    turns: &Turns,
+    data: &Path,
+    wake: &mpsc::Sender<()>,
+    id: &str,
+) -> Result<(), Status> {
+    // Octet workers hold no state between turns: killing the live turns is the whole halt.
     let threads = state
         .lock()
         .unwrap()
@@ -92,11 +114,14 @@ fn delete_agent(state: State, turns: &Turns, id: &str) -> Result<(), Status> {
     for thread in threads {
         turns.halt(&thread);
     }
-    state
-        .lock()
-        .unwrap()
-        .delete_agent(id)
-        .map_err(|_| Status::Failed)
+    let result = state.lock().unwrap().delete_agent(id);
+    match result {
+        Ok(()) => {
+            settle(state, data, wake);
+            Ok(())
+        }
+        Err(_) => Err(Status::Failed),
+    }
 }
 
 // Try the cleanups this deletion just committed; leave any that fail to the sweeper.

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
-pub(crate) const UNASSIGNED: &str = "__unassigned__";
+pub const UNASSIGNED: &str = "__unassigned__";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -511,6 +511,28 @@ impl Store {
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(section)
+    }
+
+    /// Whether a section row exists, as checking a delete's target does.
+    pub fn has_section(&self, id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    /// A section's chats in the order the server lists threads, each with whether
+    /// it is the bot's own profile chat.
+    pub fn section_chats(&self, id: &str) -> rusqlite::Result<Vec<(String, bool)>> {
+        let mut query = self.0.prepare(
+            "SELECT t.id,t.id=t.agent_id FROM threads t JOIN agents a ON a.id=t.agent_id
+             WHERE t.section_id=?
+             ORDER BY t.pinned DESC,t.pin_order,CASE t.id WHEN 'assistant' THEN 0 ELSE 1 END,t.id",
+        )?;
+        query
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
     }
 
     pub fn delete_section(&mut self, id: &str) -> Result<Vec<String>, SidebarError> {

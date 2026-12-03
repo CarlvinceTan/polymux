@@ -38,7 +38,11 @@ func TestRustServeSidebarSections(t *testing.T) {
 			}
 			_, err = db.DB.ExecContext(t.Context(),
 				`INSERT INTO threads(id,agent_id) VALUES('work',?);
-				 INSERT INTO thread_members(thread_id,agent_id,position) VALUES('work',?,0)`, agentID, agentID)
+				 INSERT INTO thread_members(thread_id,agent_id,position) VALUES('work',?,0);
+				 INSERT INTO agents(id,data) VALUES('pal','{"id":"pal","name":"Pal","model":"`+evalModel+`"}');
+				 INSERT INTO agent_definitions(agent_id,data) VALUES('pal','{"agent":{"id":"pal","name":"Pal","model":"`+evalModel+`"},"prompt":"pal","tools":[]}');
+				 INSERT INTO threads(id,agent_id) VALUES('pal','pal');
+				 INSERT INTO thread_members(thread_id,agent_id,position) VALUES('pal','pal',0)`, agentID, agentID)
 			_ = db.Close()
 			if err != nil {
 				t.Fatal(err)
@@ -198,7 +202,14 @@ func (s *sidebarScript) run() {
 	s.call("ghost-item", "POST", "/sidebar/reorder", `{"kind":"sections","id":"ghost","afterID":"{S1}"}`, 404)
 	s.call("wrong-list", "POST", "/sidebar/reorder", `{"kind":"chats","id":"{S2}"}`, 404)
 	s.call("chat-order", "POST", "/sidebar/reorder", `{"kind":"chats","id":"assistant","afterID":"work"}`, 200)
-	s.call("move-back", "PATCH", "/threads/work/placement", `{"sectionID":"{S2}"}`, 200)
+	s.create("S4", `{"name":"Trips"}`, 201)
+	s.call("move-pal", "PATCH", "/threads/pal/placement", `{"sectionID":"{S4}"}`, 200)
+	s.call("chats-missing", "DELETE", "/sections/ghost?chats=1", "", 404)
+	s.call("chats-unassigned", "DELETE", "/sections/__unassigned__?chats=1", "", 400)
+	s.call("chats-go", "DELETE", "/sections/{S4}?chats=1", "", 200)
+	s.call("gone-trips", "DELETE", "/sections/{S4}", "", 404)
+	s.call("move-home", "PATCH", "/threads/assistant/placement", `{"sectionID":"{S1}"}`, 200)
+	s.call("chats-off", "DELETE", "/sections/{S1}?chats=no", "", 200)
 	s.call("threads", "GET", "/threads", "", 200)
 
 	s.call("delete", "DELETE", "/sections/{S2}", "", 200)

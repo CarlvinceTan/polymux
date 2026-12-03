@@ -50,7 +50,7 @@ pub(crate) async fn run(
             timer = None;
         }
         tokio::select! {
-            stopped = stop.wait_for(|stopped| *stopped) => return,
+            _ = stop.wait_for(|stopped| *stopped) => return,
             _ = wake.recv() => {}
             _ = async {
                 match timer.as_mut() {

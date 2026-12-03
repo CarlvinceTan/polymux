@@ -44,7 +44,7 @@ pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
-pub use sections::{Placement, PlacementRequest, Section, SidebarError, SidebarOrder};
+pub use sections::{Placement, PlacementRequest, Section, SidebarError, SidebarOrder, UNASSIGNED};
 pub use transcripts::Cleanup;
 pub use wake::Wake;
 
