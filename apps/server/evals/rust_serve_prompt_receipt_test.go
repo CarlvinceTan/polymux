@@ -175,7 +175,22 @@ func TestRustServePromptReceipt(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("server did not exit after SIGKILL")
 				}
+				lock, err := snapshot.openWriterLock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+					if err == nil {
+						break
+					}
+					if err != syscall.EWOULDBLOCK || time.Now().After(deadline) {
+						t.Fatalf("could not reacquire the receipt's writer lock: %v", err)
+					}
+				}
 				snapshot.requireUnchanged(t, receiptPath)
+				t.Log("reacquired the exact writer lock after host death without changing the journal")
 
 				// The original command also works without the opt-in; a pending receipt must refuse it.
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -277,6 +292,7 @@ func requireUnsettledReceipt(t *testing.T, db *sql.DB, r promptReceipt) {
 }
 
 type promptReceipt struct {
+	Version uint8  `json:"version"`
 	Run     string `json:"run"`
 	Job     string `json:"job"`
 	Attempt int    `json:"attempt"`
@@ -286,6 +302,8 @@ type promptReceipt struct {
 	Device  uint64 `json:"device"`
 	Inode   uint64 `json:"inode"`
 	SHA256  string `json:"sha256"`
+	LockDev uint64 `json:"writer_lock_dev"`
+	LockIno uint64 `json:"writer_lock_ino"`
 }
 
 type receiptSnapshot struct {
@@ -293,6 +311,25 @@ type receiptSnapshot struct {
 	receiptRaw, journalRaw   []byte
 	receiptInfo, journalInfo os.FileInfo
 	journalPath              string
+}
+
+func (s receiptSnapshot) openWriterLock() (*os.File, error) {
+	lock, err := os.OpenFile(s.journalPath+".writer.lock", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open pinned writer lock: %w", err)
+	}
+	info, err := lock.Stat()
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 ||
+		uint64(stat.Dev) != s.receipt.LockDev || uint64(stat.Ino) != s.receipt.LockIno {
+		lock.Close()
+		return nil, fmt.Errorf("receipt does not bind the private writer lock: %+v", s.receipt)
+	}
+	return lock, nil
 }
 
 func (s receiptSnapshot) completedJournal(t *testing.T, answer string) []byte {
@@ -324,11 +361,19 @@ func inspectPromptReceipt(ctx context.Context, db *sql.DB, data, job, prompt str
 		return got, fmt.Errorf("decode receipt: %w", err)
 	}
 	r := got.receipt
-	if r.Run == "" || r.Job != job || r.Attempt != 1 || r.Entry == "" || r.Bytes <= 0 ||
+	if r.Version != 2 || r.Run == "" || r.Job != job || r.Attempt != 1 || r.Entry == "" || r.Bytes <= 0 ||
 		r.Journal != filepath.Base(r.Journal) || filepath.Ext(r.Journal) != ".jsonl" {
 		return got, fmt.Errorf("invalid receipt for %q: %+v", job, r)
 	}
 	got.journalPath = filepath.Join(data, "octet", r.Journal)
+	lock, err := got.openWriterLock()
+	if err != nil {
+		return got, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != syscall.EWOULDBLOCK {
+		return got, fmt.Errorf("worker does not hold the pinned writer lock: %v", err)
+	}
 	var run, pointer, runState, jobState string
 	var attempt int
 	err = db.QueryRowContext(ctx, `SELECT r.id,r.status,j.state,json_extract(r.data,'$.attempt'),s.path

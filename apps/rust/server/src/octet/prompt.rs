@@ -2,7 +2,7 @@ use super::{Result, Run, Value, json};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{ErrorKind, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
@@ -17,11 +17,14 @@ pub(super) struct Checkpoint {
     bytes: u64,
     entry: String,
     host_run_id: String,
+    writer_lock_dev: u64,
+    writer_lock_ino: u64,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
+    version: u8,
     run: String,
     job: String,
     attempt: i64,
@@ -31,6 +34,8 @@ pub(super) struct Receipt {
     device: u64,
     inode: u64,
     sha256: String,
+    writer_lock_dev: u64,
+    writer_lock_ino: u64,
 }
 
 pub(crate) fn require_clear(data: &Path) -> Result<()> {
@@ -54,6 +59,27 @@ impl Receipt {
     ) -> Result<Self> {
         if checkpoint.host_run_id != run.id || !(1..=LIMIT).contains(&checkpoint.bytes) {
             return Err("worker prompt checkpoint does not bind this run".into());
+        }
+        let lock = open(&journal.with_extension("jsonl.writer.lock"))?;
+        let lock_info = lock.metadata()?;
+        if lock_info.uid() != unsafe { libc::geteuid() }
+            || lock_info.mode() & 0o077 != 0
+            || lock_info.nlink() != 1
+            || lock_info.dev() != checkpoint.writer_lock_dev
+            || lock_info.ino() != checkpoint.writer_lock_ino
+            || !matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
+        {
+            return Err("prompt checkpoint requires the worker-held journal lock".into());
+        }
+        match journal
+            .with_extension("jsonl.partial-assistant-frames")
+            .symlink_metadata()
+        {
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+            Ok(_) => {
+                return Err("partial assistant frames already exist at prompt checkpoint".into());
+            }
         }
         let file = open(journal)?;
         let info = file.metadata()?;
@@ -87,6 +113,7 @@ impl Receipt {
             return Err("journal head does not match submitted prompt".into());
         }
         let receipt = Self {
+            version: 2,
             run: run.id.clone(),
             job: run.job_id.clone(),
             attempt: run.attempt,
@@ -100,7 +127,10 @@ impl Receipt {
             device: info.dev(),
             inode: info.ino(),
             sha256: sha256(&raw),
+            writer_lock_dev: lock_info.dev(),
+            writer_lock_ino: lock_info.ino(),
         };
+        File::open(journal.parent().ok_or("missing journal directory")?)?.sync_all()?;
         receipt.publish(data)?;
         Ok(receipt)
     }
@@ -204,6 +234,13 @@ mod tests {
             "{\"type\":\"head\",\"id\":\"001\"}\n"
         );
         fs::write(&journal, raw).unwrap();
+        let lock = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(journal.with_extension("jsonl.writer.lock"))
+            .unwrap();
+        let info = lock.metadata().unwrap();
         let run = Run {
             id: "run:one".into(),
             job_id: "job".into(),
@@ -214,8 +251,16 @@ mod tests {
             bytes: raw.len() as u64,
             entry: "001".into(),
             host_run_id: run.id.clone(),
+            writer_lock_dev: info.dev(),
+            writer_lock_ino: info.ino(),
         };
         let parts = json!(["prompt"]);
+        assert!(Receipt::record(&data.0, &journal, &run, checkpoint(), &parts).is_err());
+        lock.try_lock().unwrap();
+        let alias = data.0.join("lock-alias");
+        fs::hard_link(journal.with_extension("jsonl.writer.lock"), &alias).unwrap();
+        assert!(Receipt::record(&data.0, &journal, &run, checkpoint(), &parts).is_err());
+        fs::remove_file(alias).unwrap();
         for bad in [
             Checkpoint {
                 bytes: checkpoint().bytes - 1,
@@ -229,13 +274,23 @@ mod tests {
                 host_run_id: "run:other".into(),
                 ..checkpoint()
             },
+            Checkpoint {
+                writer_lock_ino: 0,
+                ..checkpoint()
+            },
         ] {
             assert!(Receipt::record(&data.0, &journal, &run, bad, &parts).is_err());
         }
         assert!(Receipt::record(&data.0, &journal, &run, checkpoint(), &json!(["other"])).is_err());
         let linked = data.0.join("linked.jsonl");
-        symlink(&journal, &linked).unwrap();
-        assert!(Receipt::record(&data.0, &linked, &run, checkpoint(), &parts).is_err());
+        fs::rename(&journal, &linked).unwrap();
+        symlink(&linked, &journal).unwrap();
+        assert!(Receipt::record(&data.0, &journal, &run, checkpoint(), &parts).is_err());
+        fs::rename(&linked, &journal).unwrap();
+        let partial = journal.with_extension("jsonl.partial-assistant-frames");
+        fs::write(&partial, b"stale frames").unwrap();
+        assert!(Receipt::record(&data.0, &journal, &run, checkpoint(), &parts).is_err());
+        fs::remove_file(partial).unwrap();
         require_clear(&data.0).unwrap();
 
         let receipt = Receipt::record(&data.0, &journal, &run, checkpoint(), &parts).unwrap();

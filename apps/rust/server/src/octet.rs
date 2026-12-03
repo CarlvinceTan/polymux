@@ -758,8 +758,9 @@ impl Runtime {
             request["host_run_id"] = json!(run.id);
         }
         if prompt_data.is_some() {
-            if hello.data["features"]["prompt_commit"] != true {
-                return Err("foreground worker does not support prompt checkpoints".into());
+            if hello.data["features"]["prompt_commit"] != true
+                || hello.data["features"]["prompt_writer_lock_v1"] != true {
+                return Err("foreground worker does not support writer-locked prompt checkpoints".into());
             }
             request["wait_for_prompt_commit"] = json!(true);
         }
