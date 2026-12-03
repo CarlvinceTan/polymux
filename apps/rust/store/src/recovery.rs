@@ -4,7 +4,12 @@ use crate::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
 
 impl Store {
     pub fn check_maintenance_seal(&self) -> rusqlite::Result<bool> {
@@ -22,41 +27,118 @@ impl Store {
 
     /// The foreground worker supports direct text and its tool-free introduction.
     pub fn check_text_worker(&self, thread: &str) -> Result<(), JournalError> {
+        self.check_text_threads(&[thread], false)
+    }
+
+    /// Checks one profile snapshot for supported live work and exclusive transcript ownership.
+    /// The caller must hold the profile lock and bind transcript paths on disk.
+    pub fn check_text_workers(&self, threads: &[String]) -> Result<(), JournalError> {
+        let threads: Vec<_> = threads.iter().map(String::as_str).collect();
+        let admitted: BTreeSet<_> = threads.iter().copied().collect();
+        if admitted.is_empty() || admitted.contains("") || admitted.len() != threads.len() {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        let snapshot = self.0.unchecked_transaction()?;
+        self.check_text_threads(&threads, true)?;
+        self.check_text_sessions(&admitted)?;
+        snapshot.commit()?;
+        Ok(())
+    }
+
+    fn check_text_threads(&self, threads: &[&str], strict: bool) -> Result<(), JournalError> {
         let supported: bool = self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND agent_id=?1)
+            "WITH admitted(id) AS (SELECT value FROM json_each(?1)),
+                  active AS (SELECT * FROM runs WHERE status IN
+                    ('queued','running','resuming','waiting_input','waiting_peer'))
+             SELECT NOT EXISTS(SELECT 1 FROM admitted a WHERE NOT EXISTS(
+                        SELECT 1 FROM threads WHERE id=a.id AND agent_id=a.id))
             AND NOT EXISTS(SELECT 1 FROM jobs WHERE state!='done' AND
-                (thread_id<>?1 OR state NOT IN ('queued','running') OR
+                (thread_id NOT IN admitted OR state NOT IN ('queued','running') OR
                  COALESCE(json_extract(input,'$.trigger'),'message') NOT IN('message','created') OR
                  json_extract(input,'$.parentRunID') IS NOT NULL OR
                  json_extract(input,'$.external') IS NOT NULL))
-            AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN('queued','running','resuming','waiting_input','waiting_peer') AND
-                (thread_id<>?1 OR agent_id<>?1 OR status IN('waiting_input','waiting_peer') OR
+            AND NOT EXISTS(SELECT 1 FROM active WHERE
+                (thread_id NOT IN admitted OR agent_id<>thread_id OR status IN('waiting_input','waiting_peer') OR
                  (json_extract(data,'$.trigger') IS NOT 'message' AND NOT
-                    (json_extract(data,'$.trigger') IS 'created' AND job_id='created:'||?1
-                     AND json_extract(data,'$.sourceMessageID') IS NULL
-                     AND json_extract(data,'$.taskID') IS NULL
-                     AND json_extract(data,'$.parentRunID') IS NULL
-                     AND json_extract(data,'$.routineID') IS NULL
-                     AND json_extract(data,'$.external') IS NULL)) OR
+                    (json_extract(data,'$.trigger') IS 'created' AND job_id='created:'||thread_id
+                       AND json_extract(data,'$.sourceMessageID') IS NULL
+                       AND json_extract(data,'$.taskID') IS NULL
+                       AND json_extract(data,'$.parentRunID') IS NULL
+                       AND json_extract(data,'$.routineID') IS NULL
+                       AND json_extract(data,'$.external') IS NULL)) OR
                  json_extract(data,'$.toolID') IS NOT NULL OR
                  EXISTS(SELECT 1 FROM json_each(data,'$.tools'))))
-            AND NOT EXISTS(SELECT 1 FROM messages WHERE status='streaming' AND thread_id<>?1)
-            AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id=?1)
-            AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1 OR status='running')
+            AND NOT EXISTS(SELECT 1 FROM messages WHERE status='streaming' AND thread_id NOT IN admitted)
+            AND NOT EXISTS(SELECT 1 FROM open_work WHERE thread_id IN admitted)
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE thread_id IN admitted OR status='running')
             AND NOT EXISTS(SELECT 1 FROM effects WHERE status='started')
             AND NOT EXISTS(SELECT 1 FROM push_queue WHERE state='sending')
-            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.status')='queued')",
-            [thread], |row| row.get(0),
+            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE json_extract(data,'$.status')='queued')
+            AND (NOT ?2 OR (
+                NOT EXISTS(SELECT 1 FROM thread_members WHERE thread_id IN admitted AND agent_id<>thread_id)
+                AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.state!='done'
+                    AND COALESCE(json_extract(j.input,'$.trigger'),'message')='message'
+                    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=j.id AND m.thread_id=j.thread_id
+                        AND m.role='user' AND m.status='done'
+                        AND json_extract(m.data,'$.id') IS m.id
+                        AND json_extract(m.data,'$.threadID') IS m.thread_id
+                        AND json_extract(m.data,'$.role') IS m.role
+                        AND json_extract(m.data,'$.status') IS m.status
+                        AND json_extract(m.data,'$.agentID') IS NULL))
+                AND NOT EXISTS(SELECT 1 FROM active r LEFT JOIN jobs j ON j.id=r.job_id WHERE
+                    json_extract(r.data,'$.id') IS NOT r.id OR
+                    json_extract(r.data,'$.jobID') IS NOT r.job_id OR
+                    json_extract(r.data,'$.conversationID') IS NOT r.thread_id OR
+                    json_extract(r.data,'$.agentID') IS NOT r.agent_id OR
+                    json_extract(r.data,'$.status') IS NOT r.status OR
+                    j.thread_id IS NOT r.thread_id OR j.state='done' OR
+                    json_extract(r.data,'$.trigger') IS NOT COALESCE(json_extract(j.input,'$.trigger'),'message') OR
+                    json_extract(r.data,'$.taskID') IS NOT NULL OR
+                    json_extract(r.data,'$.parentRunID') IS NOT NULL OR
+                    json_extract(r.data,'$.routineID') IS NOT NULL OR
+                    json_extract(r.data,'$.external') IS NOT NULL OR
+                    (json_extract(r.data,'$.sourceMessageID') IS NOT NULL AND
+                        json_extract(r.data,'$.sourceMessageID') IS NOT r.job_id))
+                AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.status='streaming' AND
+                    (m.role<>'assistant' OR json_extract(m.data,'$.id') IS NOT m.id OR
+                    json_extract(m.data,'$.threadID') IS NOT m.thread_id OR
+                    json_extract(m.data,'$.role') IS NOT m.role OR
+                    json_extract(m.data,'$.status') IS NOT m.status OR
+                    json_extract(m.data,'$.agentID') IS NOT m.thread_id OR
+                    NOT EXISTS(SELECT 1 FROM active r
+                        WHERE r.id=json_extract(m.data,'$.runID') AND r.thread_id=m.thread_id
+                        AND COALESCE(json_extract(r.data,'$.messageID'),'reply:'||r.id)=m.id
+                        AND json_extract(m.data,'$.replyToID') IS CASE json_extract(r.data,'$.trigger')
+                            WHEN 'message' THEN r.job_id ELSE NULL END)))
+            ))",
+            params![journal::encoded(&threads)?, strict], |row| row.get(0),
         )?;
         if !supported {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
-        let mut jobs = self.0.prepare("SELECT id FROM jobs WHERE state!='done'")?;
-        for row in jobs.query_map([], |row| row.get::<_, String>(0))? {
-            let id = row?;
+        let mut jobs = self
+            .0
+            .prepare("SELECT id,thread_id FROM jobs WHERE state!='done'")?;
+        for row in jobs.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (id, thread) = row?;
             let work = self.work(&id)?;
+            if strict
+                && (work
+                    .targets
+                    .as_ref()
+                    .is_some_and(|targets| targets.iter().any(|target| target != &thread))
+                    || !matches!(work.trigger.as_str(), "message" | "created")
+                    || work.message.agent_id.is_some()
+                    || work.message.role != "user"
+                    || work.routine_id.is_some()
+                    || !work.task.is_empty())
+            {
+                return Err(rusqlite::Error::InvalidQuery.into());
+            }
             if work.trigger == "created" {
-                if !Self::is_direct_intro(&work, thread, &id) {
+                if !Self::is_direct_intro(&work, &thread, &id) {
                     return Err(rusqlite::Error::InvalidQuery.into());
                 }
                 continue;
@@ -71,9 +153,32 @@ impl Store {
                         && parts.iter().all(|part| {
                             part.kind == "text"
                                 && part.text.as_ref().is_some_and(|text| !text.is_empty())
+                                && (!strict || part.attachment.is_none())
                         })
                 })
             {
+                return Err(rusqlite::Error::InvalidQuery.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_text_sessions(&self, admitted: &BTreeSet<&str>) -> Result<(), JournalError> {
+        let mut sessions = self.0.prepare(
+            "SELECT agent_id,path,1 FROM sessions UNION ALL SELECT agent_id,path,0 FROM group_sessions",
+        )?;
+        let mut owners = BTreeMap::new();
+        for row in sessions.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })? {
+            let (agent, path, direct) = row?;
+            let selected = direct && admitted.contains(agent.as_str());
+            let previous = owners.insert(transcript_key(&path), selected);
+            if previous.is_some_and(|other| other || selected) {
                 return Err(rusqlite::Error::InvalidQuery.into());
             }
         }
@@ -688,6 +793,34 @@ impl Store {
             .map(|run| run.id)
             .collect())
     }
+}
+
+fn transcript_key(path: &str) -> (bool, PathBuf) {
+    if let Some(id) = path
+        .strip_prefix("durable:")
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        return (true, id.to_string().into());
+    }
+    let file = path
+        .strip_prefix("octet:")
+        .or_else(|| path.strip_prefix("octet-pending:"))
+        .unwrap_or(path);
+    // Compare spellings only; the caller binds transcript files on disk.
+    let mut key = PathBuf::new();
+    for part in Path::new(file).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(key.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                key.pop();
+            }
+            Component::ParentDir if key.has_root() => {}
+            _ => key.push(part),
+        }
+    }
+    (false, key)
 }
 
 struct RecoveryTx<'a> {
@@ -1818,6 +1951,7 @@ mod tests {
         let mut run = store.new_run("created:a", "a", "a", "created").unwrap();
         store.run_event(&mut run, "run.start").unwrap();
         assert!(store.check_text_worker("a").is_ok());
+        assert!(store.check_text_workers(&["a".to_owned()]).is_ok());
 
         store
             .0
@@ -1827,6 +1961,7 @@ mod tests {
             )
             .unwrap();
         assert!(store.check_text_worker("a").is_err());
+        assert!(store.check_text_workers(&["a".to_owned()]).is_err());
         store.0.execute(
             "UPDATE jobs SET input=json_remove(input,'$.message.parts[0].attachment'),state='running'",
             [],
@@ -1846,6 +1981,197 @@ mod tests {
         run.status = "waiting_input".to_owned();
         store.run_event(&mut run, "run.update").unwrap();
         assert!(store.check_text_worker("a").is_err());
+    }
+
+    fn text_profile() -> Store {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}'),('b','{}'),('idle','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a'),('b','b'),('idle','idle'),('group','a');
+             INSERT INTO thread_members(thread_id,agent_id,position) VALUES('group','a',0),('group','b',1);",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        for (thread, job) in [("a", "first"), ("b", "second")] {
+            store
+                .admit_text(thread, job, job, None, None, false)
+                .unwrap();
+        }
+        assert_eq!(store.job("a").unwrap(), "first");
+        let run = store.new_run("first", "a", "a", "message").unwrap();
+        let mut run = store.run(&run.id).unwrap();
+        run.status = "running".to_owned();
+        let reply = Message {
+            id: format!("reply:{}", run.id),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            agent_id: Some("a".to_owned()),
+            run_id: Some(run.id.clone()),
+            reply_to_id: Some("first".to_owned()),
+            ..Default::default()
+        };
+        run.message_id = Some(reply.id.clone());
+        store.run_event(&mut run, "run.update").unwrap();
+        store
+            .append_message(
+                MessageEvent {
+                    conversation_id: "a".to_owned(),
+                    kind: "message.start".to_owned(),
+                    message_id: Some(reply.id.clone()),
+                    ..Default::default()
+                },
+                reply,
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn text_workers_preflight_admits_the_whole_live_set() {
+        let mut store = text_profile();
+        let threads = ["b".to_owned(), "a".to_owned()];
+        store.check_text_workers(&threads).unwrap();
+        assert!(store.check_text_worker("a").is_err());
+        assert!(store.check_text_workers(&threads[..1]).is_err());
+        assert!(store.check_text_workers(&threads[1..]).is_err());
+        for invalid in [
+            vec![],
+            vec![""],
+            vec!["a", "b", "a"],
+            vec!["a", "b", "group"],
+        ] {
+            let invalid: Vec<_> = invalid.into_iter().map(str::to_owned).collect();
+            assert!(store.check_text_workers(&invalid).is_err(), "{invalid:?}");
+        }
+        let run = store.new_run("first", "a", "a", "message").unwrap();
+        // Go can save message.start before the run update that includes messageID.
+        store
+            .0
+            .execute(
+                "UPDATE runs SET data=json_remove(data,'$.messageID') WHERE id=?",
+                [&run.id],
+            )
+            .unwrap();
+        store.check_text_workers(&threads).unwrap();
+        store.recover().unwrap();
+        assert_eq!(store.run(&run.id).unwrap().status, "interrupted");
+        let reply = store
+            .saved_message("a", &format!("reply:{}", run.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status, "error");
+        assert_eq!(store.job("b").unwrap(), "second");
+        assert!(store.job("a").is_err());
+    }
+
+    #[test]
+    fn text_workers_preflight_refuses_crossed_or_unsupported_work() {
+        let threads = ["a".to_owned(), "b".to_owned()];
+        for (state, change) in [
+            (
+                "unlisted job",
+                "UPDATE jobs SET thread_id='idle' WHERE id='second'",
+            ),
+            (
+                "unlisted run",
+                "UPDATE runs SET thread_id='idle',agent_id='idle' WHERE job_id='second'",
+            ),
+            (
+                "unlisted reply",
+                "UPDATE messages SET thread_id='idle' WHERE status='streaming'",
+            ),
+            (
+                "crossed run agent",
+                "UPDATE runs SET agent_id='a' WHERE job_id='second'",
+            ),
+            (
+                "crossed job thread",
+                "UPDATE jobs SET thread_id='a',enqueued_seq=2 WHERE id='second'",
+            ),
+            ("missing job", "DELETE FROM jobs WHERE id='second'"),
+            (
+                "wrong job role",
+                "UPDATE jobs SET input=json_set(input,'$.message.role','assistant') WHERE id='second'",
+            ),
+            (
+                "crossed run payload",
+                "UPDATE runs SET data=json_set(data,'$.conversationID','a') WHERE job_id='second'",
+            ),
+            (
+                "crossed reply agent",
+                "UPDATE messages SET data=json_set(data,'$.agentID','b') WHERE status='streaming'",
+            ),
+            (
+                "crossed reply source",
+                "UPDATE messages SET data=json_set(data,'$.replyToID','second') WHERE status='streaming'",
+            ),
+            ("steer", "UPDATE jobs SET state='steer' WHERE id='second'"),
+            (
+                "tool",
+                "UPDATE runs SET data=json_set(data,'$.toolID','call') WHERE job_id='second'",
+            ),
+            (
+                "non-text",
+                "UPDATE jobs SET input=json_set(input,'$.message.parts[0].kind','image') WHERE id='second'",
+            ),
+            (
+                "started effect",
+                "INSERT INTO effects SELECT id,'call','tool','digest','started' FROM runs WHERE job_id='first'",
+            ),
+            (
+                "queued delivery",
+                "INSERT INTO deliveries(id,source_agent,target_agent,thread_id,data,input)
+                 VALUES('delivery','idle','b','idle','{\"status\":\"queued\"}','{}')",
+            ),
+            (
+                "open work",
+                "INSERT INTO open_work(id,agent_id,thread_id,data) VALUES('open','b','b','{}')",
+            ),
+            (
+                "unlisted running task",
+                "INSERT INTO tasks(id,agent_id,thread_id,status,data) VALUES('task','idle','idle','running','{}')",
+            ),
+            (
+                "sending push",
+                "INSERT INTO push_devices(id,token,environment,server,enabled) VALUES('device','token','test','test',1);
+                 INSERT INTO notices(seq,thread_id,notice_key,data) VALUES(500,'idle','push','{}');
+                 INSERT INTO push_queue(notice_seq,device_id,state) VALUES(500,'device','sending')",
+            ),
+        ] {
+            let store = text_profile();
+            store.0.execute_batch(change).unwrap_or_else(|err| panic!("{state}: {err}"));
+            assert!(
+                matches!(
+                    store.check_text_workers(&threads),
+                    Err(JournalError::Database(rusqlite::Error::InvalidQuery))
+                ),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_workers_preflight_refuses_shared_transcripts() {
+        let threads = ["a".to_owned(), "b".to_owned()];
+        let store = text_profile();
+        store.save_session("a", "octet:/data/a.jsonl").unwrap();
+        store.save_session("b", "octet:/data/b.jsonl").unwrap();
+        store.check_text_workers(&threads).unwrap();
+        for alias in [
+            "octet:/data/a.jsonl",
+            "octet-pending:/data/./tmp/../a.jsonl",
+        ] {
+            store.save_session("b", alias).unwrap();
+            assert!(store.check_text_workers(&threads).is_err(), "{alias}");
+        }
+        store.save_session("a", "durable:1").unwrap();
+        store.save_session("b", "durable:01").unwrap();
+        assert!(store.check_text_workers(&threads).is_err());
+        store.save_session("b", "durable:2").unwrap();
+        store.check_text_workers(&threads).unwrap();
+        store.save_group_session("group", "b", "durable:2").unwrap();
+        assert!(store.check_text_workers(&threads).is_err());
     }
 
     #[test]
