@@ -1,7 +1,5 @@
-use ring::{
-    hmac,
-    rand::{SecureRandom, SystemRandom},
-};
+use crate::drain::bound::BoundConnection;
+use hyper::Method;
 use std::{
     env,
     error::Error,
@@ -9,29 +7,42 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Output},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::{Instant, sleep, timeout},
-};
+use tokio::time::{Instant, sleep};
+
+mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let action = args.next().ok_or("expected host install or remove")?;
-    if args.next().is_some() || !matches!(action.to_str(), Some("install" | "remove")) {
-        return Err("expected host install or remove".into());
+    const USAGE: &str = "expected host install, remove, or update";
+    let action = args.next().ok_or(USAGE)?;
+    if args.next().is_some() {
+        return Err(USAGE.into());
     }
     let job = Job::open()?;
-    if action == "remove" {
-        return job.remove().await;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(job.plist.with_extension("lock"))?;
+    if !lock.metadata()?.is_file()
+        || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+    {
+        return Err("disposable host operation already in progress".into());
     }
-    job.install().await
+    match action.to_str() {
+        Some("install") => job.install().await,
+        Some("remove") => job.remove().await,
+        Some("update") => job.update().await,
+        _ => Err(USAGE.into()),
+    }
 }
 
 struct Job {
@@ -133,15 +144,10 @@ impl Job {
         format!("{}/{}", self.domain, self.label)
     }
 
-    fn loaded(&self) -> Result<Option<PathBuf>> {
+    fn loaded(&self) -> Result<Option<String>> {
         let result = launch(&["print", &self.target()])?;
         if result.status.success() {
-            let output = String::from_utf8(result.stdout)?;
-            let path = output
-                .lines()
-                .find_map(|line| line.trim_start().strip_prefix("path = "))
-                .ok_or("launchd job did not report its source plist")?;
-            return Ok(Some(PathBuf::from(path)));
+            return Ok(Some(String::from_utf8(result.stdout)?));
         }
         if String::from_utf8_lossy(&result.stderr).contains("Could not find service") {
             return Ok(None);
@@ -153,25 +159,44 @@ impl Job {
     fn owned(&self) -> Result<bool> {
         match self.loaded()? {
             None => Ok(false),
-            Some(path) if path == self.plist => Ok(true),
+            Some(output) if self.owns(&output) => Ok(true),
             Some(_) => Err("launchd label belongs to another fixture".into()),
         }
+    }
+
+    fn owns(&self, output: &str) -> bool {
+        field(output, "path").is_some_and(|path| Path::new(path) == self.plist)
+    }
+
+    fn token(&self) -> Result<zeroize::Zeroizing<String>> {
+        let token = zeroize::Zeroizing::new(update::read_regular(
+            &self.data.join("devices/local-token"),
+            43,
+        )?);
+        if token.len() != 43
+            || !token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return Err("invalid disposable owner token".into());
+        }
+        Ok(token)
     }
 
     async fn ready(&self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
-            if !self.owned()? {
+            let Some(job) = self.loaded()? else {
                 return Err("disposable host job unloaded before readiness".into());
+            };
+            if !self.owns(&job) {
+                return Err("launchd label belongs to another fixture".into());
             }
-            if let Ok(token) = fs::read_to_string(self.data.join("devices/local-token"))
-                && token.len() == 43
-                && token
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-                && timeout(Duration::from_secs(1), healthy(self.address, &token))
-                    .await
-                    .is_ok_and(|result| result.unwrap_or(false))
+            if let Some(pid) = pid(&job)
+                && let Ok(token) = self.token()
+                && let Ok(mut conn) = BoundConnection::connect(self.address, pid, &token).await
+                && let Ok(health) = update::health(&mut conn).await
+                && health.runtime == "Octet"
             {
                 return Ok(());
             }
@@ -214,6 +239,9 @@ impl Job {
         ] {
             string(&mut plist, arg);
         }
+        if env::var("POLYMUX_HOST_IMPORT_PIG").as_deref() == Ok("1") {
+            string(&mut plist, "--import-pig");
+        }
         plist.push_str("</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>");
         put(&mut plist, "StandardOutPath", text(&log)?);
         put(&mut plist, "StandardErrorPath", text(&log)?);
@@ -224,6 +252,7 @@ impl Job {
             ("POLYMUX_LISTEN", &self.address.to_string()),
             ("POLYMUX_NO_MDNS", "1"),
             ("POLYMUX_TUNNEL", "0"),
+            ("POLYMUX_RUST_HOST_FIXTURE", "1"),
             ("POLYMUX_MODEL_URL", &provider),
             ("POLYMUX_MODEL", &model),
             ("POLYMUX_MODEL_KEY", "test-key"),
@@ -233,6 +262,17 @@ impl Job {
         plist.push_str("</dict></dict></plist>");
         Ok(plist)
     }
+}
+
+fn field<'a>(output: &'a str, key: &str) -> Option<&'a str> {
+    output.lines().find_map(|line| {
+        let (name, value) = line.trim_start_matches('\t').split_once(" = ")?;
+        (name == key).then_some(value)
+    })
+}
+
+fn pid(output: &str) -> Option<u32> {
+    field(output, "pid")?.parse().ok().filter(|pid| *pid != 0)
 }
 
 fn fixture_dir(base: &Path, name: &str, variable: &str) -> Result<PathBuf> {
@@ -282,87 +322,4 @@ fn string(xml: &mut String, value: &str) {
         }
     }
     xml.push_str("</string>");
-}
-
-async fn http(address: SocketAddr, request: &str) -> io::Result<Option<serde_json::Value>> {
-    let mut connection = TcpStream::connect(address).await?;
-    connection.write_all(request.as_bytes()).await?;
-    let mut reply = String::new();
-    connection.take(4096).read_to_string(&mut reply).await?;
-    Ok(reply
-        .strip_prefix("HTTP/1.1 200 ")
-        .and_then(|response| response.split_once("\r\n\r\n"))
-        .and_then(|(_, body)| serde_json::from_str(body).ok()))
-}
-
-async fn healthy(address: SocketAddr, token: &str) -> Result<bool> {
-    let mut random = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut random)
-        .map_err(|_| "could not generate local proof nonce")?;
-    let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let body = format!(r#"{{"nonce":"{nonce}"}}"#);
-    let request = format!(
-        "POST /local/proof HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len(),
-    );
-    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
-    let message = format!("polymux-local-proof:{}:{nonce}", address.port());
-    let signed = hmac::sign(&key, message.as_bytes());
-    let proof: String = signed
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if !http(address, &request)
-        .await?
-        .is_some_and(|reply| reply["proof"] == proof)
-    {
-        return Ok(false);
-    }
-    let request = format!(
-        "GET /health HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-    );
-    Ok(http(address, &request)
-        .await?
-        .is_some_and(|reply| reply["status"] == "ok" && reply["runtime"] == "Octet"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::net::TcpListener;
-
-    #[tokio::test]
-    async fn unrelated_listener_never_gets_owner_bearer() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let decoy = async {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                request.push(socket.read_u8().await.unwrap());
-            }
-            let request = String::from_utf8(request).unwrap();
-            assert!(request.starts_with("POST /local/proof "));
-            assert!(!request.to_ascii_lowercase().contains("authorization:"));
-            let length: usize = request
-                .lines()
-                .find_map(|line| line.strip_prefix("Content-Length: "))
-                .unwrap()
-                .parse()
-                .unwrap();
-            socket.read_exact(&mut vec![0; length]).await.unwrap();
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
-                .await
-                .unwrap();
-        };
-        let (ready, ()) = timeout(Duration::from_secs(2), async {
-            tokio::join!(healthy(address, "fixture owner token"), decoy)
-        })
-        .await
-        .unwrap();
-        assert!(!ready.unwrap());
-    }
 }

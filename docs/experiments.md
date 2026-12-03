@@ -99,7 +99,7 @@ POLYMUX_SETTINGS_GOLDEN=1 go test -tags sqlite_fts5 -run TestGoGoldenForRust ./a
 cd apps/rust/settings && cargo test
 ```
 
-Nothing consumes the crate yet. Two input edge cases still differ from Go: a
+Foreground `serve` uses the crate for the settings snapshot. Two input edge cases still differ from Go: a
 file that is not valid UTF-8 (Go replaces the bad bytes, Rust reports a load
 error), and a duplicate key *inside* a capability `choice` value, which Go keeps
 verbatim in the stored raw JSON.
@@ -120,8 +120,9 @@ because Go's map order is unspecified.
 (cd apps/rust/providers && cargo test --offline)
 ```
 
-This is crate-level parity on the recorded inputs. Nothing consumes the crate
-yet. The catalogue uses recorded PiG metadata; live provider discovery,
+This is crate-level parity on the recorded inputs. Foreground `serve` uses it
+to check scoped speech-key availability, not to route chat. The catalogue
+uses recorded PiG metadata; live provider discovery,
 OAuth login and refresh, and macOS Keychain migration are not covered.
 Credential decode error wording is not compared.
 
@@ -475,6 +476,17 @@ chat turn. The Rust host commands require an explicit fixture opt-in and
 isolated temp paths. Release app installation and production provider parity
 remain unverified.
 
+`TestRustServeAppUpdate` starts with embedded Go, swaps in build-stamped
+Rust at the same helper path, and relaunches the same disposable Debug app.
+The updater checks the loaded job and binds the owner proof and maintenance
+requests to one accepted socket owned by the launchd PID. It drains Go and
+keeps the marker until a different PID and instance report the expected
+Octet build and confirm the same seal. The app test checks the retained
+owner, PiG conversation continuation, and stable PID on same-build relaunch.
+`TestRustHostUpdateLeavesFailedCandidateSealed` covers unbundled refusal
+and a candidate that cannot start after the seal. These are fixture-only
+tests: no release app, real profile, app move, or automatic rollback.
+
 `TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
 layout with ad-hoc-signed binaries and disposable launchd jobs. The Rust
 candidate's `drain` CLI seals the running Go server over loopback HTTP.
@@ -484,7 +496,7 @@ through the production rollback helper, restoring the original signed Go
 bytes, history and owner. A packaged Go candidate provides both controls.
 Both binaries run directly from the installed path; Rust uses its
 own fixture plist. This does not run the full installer or verify Developer ID
-signing, notarization, or the release app's `host update`.
+signing, notarization, or a production `host update`.
 
 With `serve --import-pig`, Rust stages one completed, linear PiG
 OpenAI-compatible direct conversation from `durable.db`, opened

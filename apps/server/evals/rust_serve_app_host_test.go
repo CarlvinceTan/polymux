@@ -150,6 +150,22 @@ func TestRustServeAppHost(t *testing.T) {
 	if provider.Count() != 0 {
 		t.Fatal("sealed server reached the provider")
 	}
+	status := serveRequest(t, client, "GET", endpoint+"/maintenance", owner, "", 200)
+	var sealed activationStatus
+	err = json.NewDecoder(status.Body).Decode(&sealed)
+	status.Body.Close()
+	if err != nil || sealed.Instance == "" {
+		t.Fatalf("could not read sealed instance: %v", err)
+	}
+	for _, probe := range []string{
+		`{"id":"` + update + `","action":"activate-fixture","instance":"wrong"}`,
+		`{"id":"wrong-update-identity","action":"activate-fixture","instance":"` + sealed.Instance + `"}`,
+	} {
+		serveRequest(t, client, "POST", endpoint+"/maintenance", owner, probe, 409).Body.Close()
+		if seal, err := os.ReadFile(marker); err != nil || string(seal) != update {
+			t.Fatalf("mismatched activation changed the seal: %v", err)
+		}
+	}
 	hostCommand(t, goBin, "drain", "--url", endpoint, "--token-file", filepath.Join(data, "devices", "local-token"), "--id", update, "--cancel")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("activation did not clear the seal: %v", err)

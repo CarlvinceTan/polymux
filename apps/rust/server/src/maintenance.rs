@@ -210,6 +210,8 @@ impl Maintenance {
                 id: String,
                 #[serde(default)]
                 action: String,
+                #[serde(default)]
+                instance: Option<String>,
             }
             let input = Limited::new(request.into_body(), 1 << 20)
                 .collect()
@@ -227,7 +229,9 @@ impl Maintenance {
                     "invalid_request",
                     "Supply a bounded update identity.",
                 ),
-                Some(input) => self.update(&input.id, &input.action, store),
+                Some(input) => {
+                    self.update(&input.id, &input.action, input.instance.as_deref(), store)
+                }
             }
         };
         let mut reply = reply;
@@ -238,7 +242,13 @@ impl Maintenance {
         reply
     }
 
-    fn update(&self, id: &str, action: &str, store: &State) -> Response<Body> {
+    fn update(
+        &self,
+        id: &str,
+        action: &str,
+        instance: Option<&str>,
+        store: &State,
+    ) -> Response<Body> {
         let mut admission = self.inner.lock().unwrap();
         if admission.id.is_none() {
             match action {
@@ -303,6 +313,36 @@ impl Maintenance {
                 return self.report(&admission, 0);
             }
             "cancel" => {}
+            "activate-fixture"
+                if cfg!(target_os = "macos")
+                    && std::env::var("POLYMUX_RUST_HOST_FIXTURE").as_deref() == Ok("1") =>
+            {
+                if instance != Some(&self.instance)
+                    || !admission.inherited
+                    || admission.phase != Phase::Ready
+                    || admission.active != 0
+                    || !matches!(store.lock().unwrap().maintenance_blocked(), Ok(0))
+                    || !OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                        .open(&self.marker)
+                        .and_then(|file| {
+                            if !file.metadata()?.is_file() {
+                                return Ok(false);
+                            }
+                            let mut bytes = Vec::new();
+                            file.take(129).read_to_end(&mut bytes)?;
+                            Ok(bytes == id.as_bytes())
+                        })
+                        .unwrap_or(false)
+                {
+                    return fail(
+                        StatusCode::CONFLICT,
+                        "update_changed",
+                        "The candidate is not sealed for this instance and update.",
+                    );
+                }
+            }
             _ => {
                 return fail(
                     StatusCode::BAD_REQUEST,

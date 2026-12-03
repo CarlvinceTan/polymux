@@ -1,0 +1,360 @@
+use super::{BoundConnection, Job, Method, Result, checked, field, launch, pid, text};
+use crate::serve::BUILD;
+use hyper::{StatusCode, body::Bytes};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::json;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    time::Duration,
+};
+use tokio::time::{Instant, sleep};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    state: String,
+    active: u64,
+    blocked: u64,
+    instance: String,
+    #[serde(rename = "buildSHA")]
+    build: String,
+}
+
+impl Status {
+    fn ready(&self) -> bool {
+        self.state == "ready" && self.active == 0 && self.blocked == 0
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.instance == other.instance && self.build == other.build
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Health {
+    status: String,
+    pub(super) runtime: String,
+    #[serde(rename = "buildSHA")]
+    build: String,
+}
+
+struct Staged<'a> {
+    id: &'a str,
+    plist: &'a Path,
+}
+
+impl Job {
+    pub(super) async fn update(&self) -> Result<()> {
+        let Some(loaded) = self.loaded()? else {
+            if fs::symlink_metadata(&self.plist).is_ok() {
+                return Err("disposable app job is not running; refusing to restart it".into());
+            }
+            return Ok(());
+        };
+        let helper = std::env::current_exe()?.canonicalize()?;
+        let bundle = helper
+            .ancestors()
+            .nth(6)
+            .ok_or("expected the embedded server helper")?;
+        if bundle.parent() != self.data.parent()
+            || bundle.extension().is_none_or(|ext| ext != "app")
+            || helper.strip_prefix(bundle)?
+                != Path::new("Contents/Helpers/Polymux Server.app/Contents/MacOS/polymux")
+        {
+            return Err("update requires the same bundled helper in the disposable root".into());
+        }
+        let old_pid = self.validate_job(&loaded, &helper)?;
+        if BUILD.is_empty() || BUILD == "unknown" {
+            return Err("update requires an explicit candidate build stamp".into());
+        }
+        let token = self.token()?;
+        let mut conn = BoundConnection::connect(self.address, old_pid, &token).await?;
+        let incumbent = health(&mut conn).await?;
+        let old = status(&mut conn, "", "").await?;
+        if old.instance.is_empty() || incumbent.build != old.build {
+            return Err("incumbent build or instance could not be identified".into());
+        }
+        if incumbent.runtime == "Octet" && old.build == BUILD {
+            return Ok(());
+        }
+        if incumbent.runtime != "PiG" || old.state != "running" {
+            return Err("expected a running PiG incumbent; no update was started".into());
+        }
+        if std::env::var("POLYMUX_HOST_IMPORT_PIG").as_deref() != Ok("1") {
+            return Err("PiG app update requires the disposable import flag".into());
+        }
+        let unit = self.unit()?;
+        let mut nonce = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| "could not generate update identity")?;
+        let id: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let staged = self.plist.with_extension(format!("{id}.staged"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)?;
+        let result = async {
+            file.write_all(unit.as_bytes())?;
+            file.sync_all()?;
+            self.cutover(
+                &helper,
+                old_pid,
+                &token,
+                conn,
+                &old,
+                Staged {
+                    id: &id,
+                    plist: &staged,
+                },
+            )
+            .await
+        }
+        .await;
+        let _ = fs::remove_file(&staged);
+        result
+    }
+
+    async fn cutover(
+        &self,
+        helper: &Path,
+        old_pid: u32,
+        token: &str,
+        mut conn: BoundConnection,
+        old: &Status,
+        staged: Staged<'_>,
+    ) -> Result<()> {
+        let id = staged.id;
+        if !status(&mut conn, id, "begin").await?.same(old) {
+            return Err("incumbent changed during drain".into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let sealed = status(&mut conn, id, "seal").await?;
+            if !sealed.same(old) {
+                return Err("incumbent changed during drain".into());
+            }
+            if sealed.ready() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("incumbent did not drain; leaving its maintenance marker".into());
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.data.join("maintenance"))?;
+        if read_identity(&file, 128)? != id {
+            return Err("maintenance marker belongs to another update".into());
+        }
+        file.sync_all()?;
+        File::open(&self.data)?.sync_all()?;
+        if self.validate_job(&self.loaded()?.ok_or("incumbent unloaded")?, helper)? != old_pid {
+            return Err("launchd incumbent changed before restart".into());
+        }
+        checked(launch(&["bootout", &self.target()])?)?;
+        drop(conn);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if self.loaded()?.is_none() && exited(old_pid)? {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("incumbent did not exit; leaving admission sealed".into());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        self.marker(id)?;
+        fs::rename(staged.plist, &self.plist)?;
+        File::open(self.plist.parent().ok_or("invalid plist path")?)?.sync_all()?;
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let result = launch(&["bootstrap", &self.domain, text(&self.plist)?])?;
+            if result.status.success() || self.owned()? {
+                break;
+            }
+            if attempts == 5 {
+                return checked(result);
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let (mut candidate, candidate_pid) = loop {
+            let loaded = self.loaded()?.ok_or("candidate launchd job unloaded")?;
+            if !self.owns(&loaded) || field(&loaded, "program") != Some(text(helper)?) {
+                return Err("launchd candidate is not the disposable helper".into());
+            }
+            if let Some(pid) = pid(&loaded)
+                && pid != old_pid
+                && let Ok(conn) = BoundConnection::connect(self.address, pid, token).await
+            {
+                break (conn, pid);
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "candidate did not reach PID-bound readiness; leaving it sealed".into(),
+                );
+            }
+            sleep(Duration::from_millis(200)).await;
+        };
+        let health = health(&mut candidate).await?;
+        let ready = status(&mut candidate, id, "confirm").await?;
+        if health.runtime != "Octet"
+            || health.build != BUILD
+            || ready.build != BUILD
+            || ready.instance.is_empty()
+            || ready.instance == old.instance
+            || !ready.ready()
+            || self.validate_job(&self.loaded()?.ok_or("candidate unloaded")?, helper)?
+                != candidate_pid
+        {
+            return Err("candidate identity or sealed readiness differs; leaving it sealed".into());
+        }
+        self.marker(id)?;
+        let activated: Result<Status> = call(
+            &mut candidate,
+            Method::POST,
+            "/maintenance",
+            Bytes::from(
+                json!({"id":id,"action":"activate-fixture","instance":ready.instance}).to_string(),
+            ),
+        )
+        .await;
+        let running = match activated {
+            Ok(status) => status,
+            Err(error) => {
+                // A lost reply isn't proof the seal survived. Observe, but never retry activation.
+                let mut same = BoundConnection::connect(self.address, candidate_pid, token)
+                    .await
+                    .map_err(|_| format!("activation state unknown: {error}"))?;
+                status(&mut same, "", "")
+                    .await
+                    .map_err(|_| format!("activation state unknown: {error}"))?
+            }
+        };
+        if !running.same(&ready)
+            || running.state != "running"
+            || !matches!(fs::symlink_metadata(self.data.join("maintenance")), Err(err) if err.kind() == io::ErrorKind::NotFound)
+        {
+            return Err("could not verify activated admission".into());
+        }
+        Ok(())
+    }
+
+    fn validate_job(&self, output: &str, helper: &Path) -> Result<u32> {
+        if !self.owns(output)
+            || field(output, "program") != Some(text(helper)?)
+            || field(output, "stdout path") != Some(text(&self.logs.join("launchd.log"))?)
+            || field(output, "stderr path") != Some(text(&self.logs.join("launchd.log"))?)
+        {
+            return Err("launchd job does not match the disposable app helper and logs".into());
+        }
+        let address = self.address.to_string();
+        for (key, expected) in [
+            ("POLYMUX_DATA_DIR", text(&self.data)?),
+            ("POLYMUX_LOG_DIR", text(&self.logs)?),
+            ("POLYMUX_LISTEN", address.as_str()),
+            ("POLYMUX_NO_MDNS", "1"),
+            ("POLYMUX_TUNNEL", "0"),
+        ] {
+            if !output.lines().any(|line| {
+                line.trim_start_matches('\t').split_once(" => ") == Some((key, expected))
+            }) {
+                return Err(format!("loaded launchd job has the wrong {key}").into());
+            }
+        }
+        let value = fs::symlink_metadata(&self.plist)?;
+        if !value.is_file() {
+            return Err("expected a regular disposable launchd plist".into());
+        }
+        for (key, expected) in [
+            ("Label", self.label.as_str()),
+            ("ProgramArguments.0", text(helper)?),
+            ("ProgramArguments.1", "serve"),
+        ] {
+            let result = std::process::Command::new("/usr/bin/plutil")
+                .args(["-extract", key, "raw", "-n", "-o", "-", text(&self.plist)?])
+                .output()?;
+            if !result.status.success() || result.stdout != expected.as_bytes() {
+                return Err("disposable launchd plist differs from the expected job".into());
+            }
+        }
+        pid(output).ok_or_else(|| "expected a running disposable launchd PID".into())
+    }
+
+    fn marker(&self, id: &str) -> Result<()> {
+        if read_regular(&self.data.join("maintenance"), 128)? != id {
+            return Err("maintenance marker belongs to another update".into());
+        }
+        Ok(())
+    }
+}
+
+fn exited(pid: u32) -> io::Result<bool> {
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return Ok(false);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(true);
+    }
+    Err(err)
+}
+
+pub(super) fn read_regular(path: &Path, limit: u64) -> Result<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    read_identity(&file, limit)
+}
+
+fn read_identity(file: &File, limit: u64) -> Result<String> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err("expected a small regular fixture identity file".into());
+    }
+    let mut value = String::new();
+    file.take(limit + 1).read_to_string(&mut value)?;
+    if value.len() as u64 > limit {
+        return Err("fixture identity file exceeded its limit".into());
+    }
+    Ok(value)
+}
+
+pub(super) async fn health(conn: &mut BoundConnection) -> Result<Health> {
+    let value: Health = call(conn, Method::GET, "/health", Bytes::new()).await?;
+    if value.status != "ok" {
+        return Err("disposable server is not healthy".into());
+    }
+    Ok(value)
+}
+
+async fn status(conn: &mut BoundConnection, id: &str, action: &str) -> Result<Status> {
+    if action.is_empty() {
+        return call(conn, Method::GET, "/maintenance", Bytes::new()).await;
+    }
+    let body = Bytes::from(json!({"id": id, "action": action}).to_string());
+    call(conn, Method::POST, "/maintenance", body).await
+}
+
+async fn call<T: DeserializeOwned>(
+    conn: &mut BoundConnection,
+    method: Method,
+    path: &str,
+    body: Bytes,
+) -> Result<T> {
+    let (code, data) = conn.request(method, path, body).await?;
+    if code != StatusCode::OK {
+        return Err(format!("disposable {path} returned {code}").into());
+    }
+    Ok(serde_json::from_slice(&data)?)
+}

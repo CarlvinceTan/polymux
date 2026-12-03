@@ -21,6 +21,9 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod bound;
+
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "usage: polymux drain [--url URL] [--token-file PATH] (--status [--build BUILD] [--ready] | --id ID [--cancel])";
