@@ -30,17 +30,9 @@ type HandbackMessage struct {
 // The caller must hold the data directory's .server.lock throughout. Imported counts messages,
 // not turns. A retry only appends after the exact prefix already present.
 func RestoreTextTranscript(ctx context.Context, dir, source string, imported int, messages []HandbackMessage) error {
-	id, ok := parseDurablePath(source)
-	if !ok || id <= 0 || source != durablePath(id) {
-		return errors.New("invalid PiG handback source")
-	}
-	if imported <= 0 || imported > len(messages) || imported%2 != 0 || len(messages)%2 != 0 {
-		return errors.New("invalid PiG handback turn boundary")
-	}
-	for i, message := range messages {
-		if !validHandback(message, i%2 == 0) {
-			return fmt.Errorf("unsupported handback message %d", i+1)
-		}
+	id, err := handbackSource(source, imported, messages)
+	if err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -55,6 +47,22 @@ func RestoreTextTranscript(ctx context.Context, dir, source string, imported int
 		return fmt.Errorf("verify reopened PiG handback: %w", err)
 	}
 	return nil
+}
+
+func handbackSource(source string, imported int, messages []HandbackMessage) (durable.ConversationId, error) {
+	id, ok := parseDurablePath(source)
+	if !ok || id <= 0 || source != durablePath(id) {
+		return 0, errors.New("invalid PiG handback source")
+	}
+	if imported <= 0 || imported > len(messages) || imported%2 != 0 || len(messages)%2 != 0 {
+		return 0, errors.New("invalid PiG handback turn boundary")
+	}
+	for i, message := range messages {
+		if !validHandback(message, i%2 == 0) {
+			return 0, fmt.Errorf("unsupported handback message %d", i+1)
+		}
+	}
+	return id, nil
 }
 
 func validHandback(message HandbackMessage, user bool) bool {
@@ -81,16 +89,9 @@ func nonblankHandback(text string) bool {
 
 // A zero id checks the store before a fresh handback with no source conversation.
 func checkHandbackStore(ctx context.Context, dir string, id durable.ConversationId) (err error) {
-	file, err := filepath.Abs(filepath.Join(dir, "durable.db"))
+	file, err := handbackFile(dir)
 	if err != nil {
 		return err
-	}
-	info, err := os.Lstat(file)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("durable.db is not a regular file")
 	}
 	location := url.URL{Scheme: "file", Path: filepath.ToSlash(file), RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", location.String())
@@ -98,7 +99,25 @@ func checkHandbackStore(ctx context.Context, dir string, id durable.Conversation
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	return checkHandbackState(ctx, db, id)
+}
 
+func handbackFile(dir string) (string, error) {
+	file, err := filepath.Abs(filepath.Join(dir, "durable.db"))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(file)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("durable.db is not a regular file")
+	}
+	return file, nil
+}
+
+func checkHandbackState(ctx context.Context, db *sql.DB, id durable.ConversationId) error {
 	var version int
 	if err := db.QueryRowContext(ctx, `SELECT version FROM durable_schema WHERE singleton = 1`).Scan(&version); err != nil {
 		return err
@@ -108,7 +127,7 @@ func checkHandbackStore(ctx context.Context, dir string, id durable.Conversation
 	}
 	// A writable harness reconciles live tasks on open even when dispatch stays paused.
 	var source, live, unfinished bool
-	err = db.QueryRowContext(ctx, `SELECT
+	err := db.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND owner_conversation_id IS NULL
 			AND owner_task_id IS NULL AND record = json_object('id', id)),
 		EXISTS(SELECT 1 FROM tasks WHERE status != 'terminal'),
@@ -136,23 +155,9 @@ func restoreHandback(ctx context.Context, dir string, id durable.ConversationId,
 		return errors.Join(err, closeStorage())
 	}
 	defer func() { err = errors.Join(err, opened.Close(context.WithoutCancel(ctx))) }()
-	conversation, err := opened.Conversation(ctx, id)
+	conversation, prefix, err := restorePrefix(ctx, opened, id, required, messages)
 	if err != nil {
 		return err
-	}
-	if conversation == nil {
-		return errors.New("PiG source conversation is missing")
-	}
-	view, err := conversation.Context(ctx, nil)
-	if err != nil {
-		return err
-	}
-	prefix, err := handbackPrefix(view, messages)
-	if err != nil {
-		return err
-	}
-	if prefix < required || prefix%2 != 0 {
-		return errors.New("PiG history is shorter than the required prefix or ends mid-turn")
 	}
 	if prefix == len(messages) {
 		return nil
@@ -170,6 +175,34 @@ func restoreHandback(ctx context.Context, dir string, id durable.ConversationId,
 		return nil, nil
 	})
 	return err
+}
+
+func restorePrefix(
+	ctx context.Context,
+	opened harness.Harness,
+	id durable.ConversationId,
+	required int,
+	messages []HandbackMessage,
+) (harness.Conversation, int, error) {
+	conversation, err := opened.Conversation(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if conversation == nil {
+		return nil, 0, errors.New("PiG source conversation is missing")
+	}
+	view, err := conversation.Context(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	prefix, err := handbackPrefix(view, messages)
+	if err != nil {
+		return nil, 0, err
+	}
+	if prefix < required || prefix%2 != 0 {
+		return nil, 0, errors.New("PiG history is shorter than the required prefix or ends mid-turn")
+	}
+	return conversation, prefix, nil
 }
 
 func handbackPrefix(view durable.ContextView, messages []HandbackMessage) (int, error) {

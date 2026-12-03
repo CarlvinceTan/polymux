@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -101,34 +100,42 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 		NOT EXISTS(SELECT 1 FROM jobs WHERE state NOT IN ('queued','done'))
 		AND NOT EXISTS(SELECT 1 FROM runs WHERE status IN ('running','resuming','waiting_input','waiting_peer'))
 		AND NOT EXISTS(SELECT 1 FROM group_sessions WHERE path GLOB 'octet*:*')
-		AND NOT EXISTS(SELECT 1 FROM sessions WHERE path GLOB 'octet-pending:*')
-		AND (SELECT count(*) FROM sessions WHERE path GLOB 'octet:*') = 1`).Scan(&ready)
+		AND NOT EXISTS(SELECT 1 FROM sessions WHERE path GLOB 'octet-pending:*')`).Scan(&ready)
 	if err != nil {
 		return err
 	}
 	if !ready {
-		return errors.New("handback requires one settled direct Octet session and no unfinished executable work")
+		return errors.New("handback requires settled direct Octet sessions and no unfinished executable work")
 	}
-	var agent, pointer string
-	err = db.QueryRowContext(ctx, `SELECT s.agent_id,s.path FROM sessions s JOIN threads t
-		ON t.id=s.agent_id AND t.agent_id=s.agent_id WHERE s.path GLOB 'octet:*'`).Scan(&agent, &pointer)
+	pointers, err := listHandback(ctx, db)
 	if err != nil {
 		return err
 	}
-	path := strings.TrimPrefix(pointer, "octet:")
+	return migrateHandback(ctx, db, data, worker, pointers, checkSeal)
+}
+
+type handbackExport struct {
+	Source   string                 `json:"source"`
+	Journal  string                 `json:"journal"`
+	Agent    string                 `json:"agent"`
+	Imported int                    `json:"imported"`
+	Messages []core.HandbackMessage `json:"messages"`
+	Runs     []string               `json:"runs"`
+}
+
+func readHandback(ctx context.Context, db *sql.DB, data, worker string, pointer handbackPointer) (handbackExport, error) {
+	var export handbackExport
+	err := loadHandback(ctx, db, data, worker, pointer, &export)
+	return export, err
+}
+
+func loadHandback(ctx context.Context, db *sql.DB, data, worker string, pointer handbackPointer, export *handbackExport) error {
+	path := strings.TrimPrefix(pointer.original, "octet:")
 	if filepath.Dir(path) != filepath.Join(data, "octet") {
 		return errors.New("Octet transcript is outside the data directory's journal folder")
 	}
 	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
 		return errors.New("handback refuses a missing or symlinked Octet transcript")
-	}
-	var export struct {
-		Source   string                 `json:"source"`
-		Journal  string                 `json:"journal"`
-		Agent    string                 `json:"agent"`
-		Imported int                    `json:"imported"`
-		Messages []core.HandbackMessage `json:"messages"`
-		Runs     []string               `json:"runs"`
 	}
 	cmd := exec.CommandContext(ctx, worker, "--export-handback", filepath.Base(path))
 	cmd.Dir, cmd.Env = filepath.Dir(path), []string{}
@@ -151,10 +158,10 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&export); err != nil {
+	if err := decoder.Decode(export); err != nil {
 		return fmt.Errorf("invalid Octet handback: %w", err)
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF || export.Agent != agent {
+	if err := decoder.Decode(new(any)); err != io.EOF || export.Agent != pointer.agent {
 		return errors.New("Octet handback does not match the original agent")
 	}
 	fresh := export.Imported == 0
@@ -183,63 +190,13 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN jobs j ON j.id=r.job_id
 			WHERE r.id=?1 AND r.thread_id=?2 AND r.agent_id=?2 AND j.thread_id=?2
 			AND r.status='completed' AND json_extract(r.data,'$.outcome')='reply' AND j.state='done')`,
-			run, agent).Scan(&successful)
+			run, pointer.agent).Scan(&successful)
 		if err != nil {
 			return err
 		}
 		if !successful {
 			return errors.New("Octet handback contains a run without a committed Polymux reply")
 		}
-	}
-	unused := func(path string) error {
-		id, err := strconv.ParseInt(strings.TrimPrefix(path, "durable:"), 10, 64)
-		if err != nil || id <= 0 || path != "durable:"+strconv.FormatInt(id, 10) {
-			return errors.New("invalid PiG handback destination")
-		}
-		rows, err := db.QueryContext(ctx, `SELECT path FROM sessions WHERE path GLOB 'durable:*'
-			UNION ALL SELECT path FROM group_sessions WHERE path GLOB 'durable:*'`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var saved string
-			if err := rows.Scan(&saved); err != nil {
-				return err
-			}
-			// The Go runtime treats signed and zero-padded decimal IDs as aliases.
-			if other, err := strconv.ParseInt(strings.TrimPrefix(saved, "durable:"), 10, 64); err == nil && other == id {
-				return errors.New("PiG handback destination belongs to another active session")
-			}
-		}
-		return rows.Err()
-	}
-	destination := export.Source
-	if fresh {
-		destination, err = core.CreateTextTranscript(ctx, data, export.Journal, export.Messages)
-		if err != nil {
-			return err
-		}
-		if err := unused(destination); err != nil {
-			return err
-		}
-	} else {
-		if err := unused(destination); err != nil {
-			return err
-		}
-		if err := core.RestoreTextTranscript(ctx, data, destination, export.Imported, export.Messages); err != nil {
-			return err
-		}
-	}
-	if err := checkSeal(); err != nil {
-		return err
-	}
-	changed, err := db.ExecContext(ctx, `UPDATE sessions SET path=? WHERE agent_id=? AND path=?`, destination, agent, pointer)
-	if err != nil {
-		return err
-	}
-	if count, err := changed.RowsAffected(); err != nil || count != 1 {
-		return errors.New("Octet pointer changed before PiG handback publication")
 	}
 	return nil
 }
