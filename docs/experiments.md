@@ -625,6 +625,56 @@ to the older control, `POLYMUX_GO_SERVER` to the newer one, and
 `POLYMUX_TEST_RELEASE_UPGRADE=1`; use `-run '^TestRustReleaseUpgradeGate$'`.
 Use `-run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG(Tool|MultiCall|SuccessiveBatches|Image)?$'`
 for the text, tool-batch and PNG migrations and text preactivation rollback.
+
+**Rehearse a Go replacement without touching your installation.** On an
+Apple silicon Mac with a GUI login, set `POLYMUX_OCTET_HOST` to the absolute
+path of the pinned worker built above. Run this from the repository root:
+
+```sh
+(
+  set -eu
+  : "${POLYMUX_OCTET_HOST:?set the absolute path to the pinned Octet worker}"
+  case "$POLYMUX_OCTET_HOST" in
+    /*) ;;
+    *) echo "Worker path must be absolute" >&2; exit 2 ;;
+  esac
+  if [ ! -f "$POLYMUX_OCTET_HOST" ] || [ ! -x "$POLYMUX_OCTET_HOST" ]; then
+    echo "Pinned Octet worker is not executable" >&2
+    exit 2
+  fi
+  if [ "$(uname -sm)" != "Darwin arm64" ] ||
+    ! launchctl print "gui/$(id -u)" >/dev/null; then
+    echo "The trial requires an Apple silicon Mac with a GUI login" >&2
+    exit 2
+  fi
+  scratch="$(mktemp -d)"
+  trap 'rm -f "$scratch/go-old" "$scratch/go-control"; rmdir "$scratch"' EXIT
+  go build -tags sqlite_fts5 -ldflags '-X main.buildSHA=trial-go-incumbent' \
+    -o "$scratch/go-old" ./apps/server/cmd/polymux
+  go build -tags sqlite_fts5 -ldflags '-X main.buildSHA=trial-go-control' \
+    -o "$scratch/go-control" ./apps/server/cmd/polymux
+  POLYMUX_BUILD_SHA="$(git rev-parse HEAD)" \
+    cargo build --manifest-path apps/rust/server/Cargo.toml --locked --release
+  POLYMUX_TEST_RELEASE_UPGRADE=1 \
+  POLYMUX_GO_RELEASE_PREVIOUS="$scratch/go-old" \
+  POLYMUX_GO_SERVER="$scratch/go-control" \
+  POLYMUX_RUST_SERVER="$PWD/apps/rust/server/target/release/polymux-server-fixture" \
+  POLYMUX_OCTET_HOST="$POLYMUX_OCTET_HOST" \
+    go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
+      -run '^TestRustReleaseUpgradeGate$/^Rust(Continue|Rollback)PiG$'
+)
+```
+
+Look for `RustContinuePiG` and `RustRollbackPiG` both passing; a skipped test
+is not a pass. One disposable job activates Rust and continues a Go chat.
+The other restores Go **while Rust is still sealed**, then continues the chat
+in Go. The tests use no live provider credentials. Let the command finish
+so test cleanup can unload the temporary jobs and remove their data.
+Do not run the installer, point the trial at your real data, or
+try to restore Go over data Rust has already written. The installed app's
+`host update` and rollback after Rust activation are not supported by this
+rehearsal.
+
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.
 For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`
