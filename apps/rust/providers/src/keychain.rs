@@ -72,6 +72,19 @@ impl Keychain {
         clean(&self.dir.join(name))
     }
 
+    /// Reads only this profile's credential, without importing an unscoped item.
+    pub fn get_scoped(&self, id: &str) -> Result<Vec<u8>, String> {
+        if self.backend == Backend::Security {
+            let account = self.account(id);
+            let value = self.security(
+                "",
+                &["find-generic-password", "-s", SERVICE, "-a", &account, "-w"],
+            )?;
+            return unhex(&value).ok_or_else(|| FAILED.to_owned());
+        }
+        std::fs::read(self.file(id)).map_err(|_| FAILED.to_owned())
+    }
+
     fn security(&self, input: &str, args: &[&str]) -> Result<String, String> {
         let mut child = Command::new("/usr/bin/security")
             .args(args)
@@ -278,6 +291,7 @@ mod tests {
         SecretStore::set(&mut store, "p1", b"test-key").unwrap();
         let file = dir.join(hex(&sha256(b"com.polymux.provider/p1")));
         assert_eq!(SecretStore::get(&mut store, "p1").unwrap(), b"test-key");
+        assert_eq!(store.get_scoped("p1").unwrap(), b"test-key");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

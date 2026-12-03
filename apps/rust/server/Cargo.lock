@@ -742,6 +742,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "polymux-providers"
+version = "0.1.0"
+dependencies = [
+ "polymux-settings",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "polymux-search"
 version = "0.1.0"
 
@@ -761,6 +770,7 @@ dependencies = [
  "percent-encoding",
  "png",
  "polymux-chatstyle",
+ "polymux-providers",
  "polymux-settings",
  "polymux-store",
  "rcgen",

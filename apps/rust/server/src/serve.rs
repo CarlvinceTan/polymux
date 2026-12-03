@@ -40,6 +40,7 @@ use tokio::{
 };
 
 mod attachment;
+mod settings;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
@@ -302,6 +303,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             "maintenance marker has unfinished running work; refusing sealed startup".into(),
         );
     }
+    // Keychain accounts use the configured path, while serve locks the resolved directory.
+    let settings = settings::Settings::open(&data, config.data.join("provider-keys"))
+        .map_err(|err| err.to_string())?;
     let runtime = if let Some((worker, agent)) = config.worker {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
@@ -336,6 +340,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
+        settings,
         auth,
         owner_id,
         key: proof_key,
@@ -600,6 +605,7 @@ fn open_log(dir: &Path) -> Result<File> {
 struct Http {
     state: State,
     attachments: attachment::Files,
+    settings: settings::Settings,
     auth: Auth,
     owner_id: String,
     key: hmac::Key,
@@ -729,6 +735,16 @@ impl Http {
                 "application/json",
                 full(format!("{data}\n")),
             );
+        }
+        if request
+            .uri()
+            .path()
+            .strip_prefix('/')
+            .is_some_and(|segment| {
+                percent_encoding::percent_decode_str(segment).eq(b"settings".iter().copied())
+            })
+        {
+            return self.settings.reply().await;
         }
         if let Some(item) = attachment::Item::parse(request.uri().path()) {
             return self.attachments.serve(&self.state, item, &request).await;

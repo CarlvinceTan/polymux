@@ -561,6 +561,13 @@ and out-of-directory paths. Comma-separated ranges fall back to the full
 file, and conditional headers are not fully Go-equivalent. Rust uploads and
 cross-origin WebView preflight remain unported.
 
+`TestRustServeSettings` compares authenticated `GET` and `HEAD` in bootstrap
+and Octet mode, including persisted preferences and paired/peer access.
+Startup opens `settings.json` with Go's defaults and legacy plaintext
+cleanup. Reads check only credentials scoped to that profile; they never
+move unscoped Keychain items. Settings writes, legacy provider migration,
+and positive macOS Keychain lookup remain unverified.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL
