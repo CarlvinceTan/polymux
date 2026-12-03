@@ -345,8 +345,8 @@ impl Store {
         Ok(stopped)
     }
 
-    /// Reads the committed outcome of the last writer of an exact direct transcript.
-    /// The caller must also hold the transcript writer lock before repairing a file.
+    /// Reads the committed outcome for a serialized direct writer.
+    /// The caller must exclude concurrent writers and on-disk aliases before file repair.
     pub fn prompt_settlement(
         &self,
         id: &str,
@@ -354,7 +354,11 @@ impl Store {
         attempt: i64,
         session: &str,
     ) -> Result<Option<PromptSettlement>, JournalError> {
-        let saved: Option<(String, String)> = self.0.query_row(
+        if !session.starts_with("octet:") {
+            return Ok(None);
+        }
+        let snapshot = self.0.unchecked_transaction()?;
+        let saved: Option<(String, String)> = snapshot.query_row(
             "SELECT r.data, m.data FROM runs r
              JOIN jobs j ON j.id=r.job_id AND j.thread_id=r.thread_id AND j.state='done'
              JOIN threads t ON t.id=r.thread_id AND t.agent_id=r.agent_id AND t.id=r.agent_id
@@ -366,8 +370,6 @@ impl Store {
               AND json_extract(r.data,'$.conversationID')=r.thread_id
               AND r.status IN ('completed','cancelled') AND m.role='assistant'
               AND m.status=json_extract(m.data,'$.status')
-              AND NOT EXISTS(SELECT 1 FROM sessions aliases WHERE aliases.path=?4 AND aliases.agent_id<>r.agent_id)
-              AND NOT EXISTS(SELECT 1 FROM group_sessions aliases WHERE aliases.path=?4)
               AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.thread_id=r.thread_id AND active.state='running')
               AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.thread_id=r.thread_id AND later.id<>r.id
                    AND (later.status IN ('running','resuming','waiting_input','waiting_peer')
@@ -380,6 +382,17 @@ impl Store {
         let Some((run, reply)) = saved else {
             return Ok(None);
         };
+        let key = transcript_key(session);
+        if self
+            .octet_pointers()?
+            .iter()
+            .filter(|pointer| transcript_key(pointer) == key)
+            .take(2)
+            .count()
+            != 1
+        {
+            return Ok(None);
+        }
         let run: Run = decode(&run)?;
         let reply: Message = decode(&reply)?;
         if run.id != id
@@ -2469,8 +2482,14 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(outcome(&store), Some(PromptSettlement::Stopped));
-        store.save_session("b", session).unwrap();
-        assert_eq!(outcome(&store), None);
+        for alias in [
+            session,
+            "octet-pending:/disposable/session.jsonl",
+            "octet:/disposable/./sub/../session.jsonl",
+        ] {
+            store.save_session("b", alias).unwrap();
+            assert_eq!(outcome(&store), None);
+        }
         store
             .save_session("b", "octet:/disposable/other.jsonl")
             .unwrap();
