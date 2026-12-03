@@ -42,6 +42,7 @@ use tokio::{
 };
 
 mod attachment;
+mod delete;
 mod draft;
 mod first_bot;
 mod multi_bot;
@@ -444,6 +445,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
     let agents = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
+    let (sweep_wake, sweep_idle) = tokio::sync::mpsc::channel(1);
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -470,6 +472,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             .map(|address| format!("http://{address}")),
         turns,
         settle: prompt_receipt.then(|| data.clone()),
+        data: data.clone(),
+        sweep_wake,
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -498,6 +502,16 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                     _ = hourly.tick() => {}
                 }
             }
+        });
+    }
+    {
+        // Go sweeps failed deletions at startup, on each wake, and thirty seconds after a pass.
+        let state = http.state.clone();
+        let data = data.clone();
+        let stop = stop.clone();
+        workers.spawn(async move {
+            crate::sweep::run(state, data, stop, sweep_idle).await;
+            Ok(())
         });
     }
     let mode = if octet { "octet" } else { "bootstrap" };
@@ -756,6 +770,8 @@ struct Http {
     public_origin: Option<String>,
     turns: Arc<Turns>,
     settle: Option<PathBuf>,
+    data: PathBuf,
+    sweep_wake: tokio::sync::mpsc::Sender<()>,
 }
 
 impl Http {
@@ -942,6 +958,15 @@ impl Http {
         }
         if crate::privacy::parse(request.uri().path()).is_some() {
             return crate::privacy::reply(request).await;
+        }
+        if let Some(target) = delete::parse(request.method(), request.uri().path()) {
+            return delete::reply(
+                self.state.clone(),
+                &self.turns,
+                &self.data,
+                &self.sweep_wake,
+                target,
+            );
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {

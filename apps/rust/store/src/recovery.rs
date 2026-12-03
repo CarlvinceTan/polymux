@@ -245,7 +245,7 @@ impl Store {
         self.reconcile_peers()
     }
 
-    fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
+    pub(crate) fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
         Ok(RecoveryTx {
             sql: self.0.transaction()?,
             wakes: &self.2,
@@ -991,7 +991,7 @@ fn transcript_key(path: &str) -> (bool, PathBuf) {
     (false, key)
 }
 
-struct RecoveryTx<'a> {
+pub(crate) struct RecoveryTx<'a> {
     sql: Transaction<'a>,
     wakes: &'a crate::wake::Wakes,
 }
@@ -1005,7 +1005,7 @@ impl<'a> std::ops::Deref for RecoveryTx<'a> {
 }
 
 impl RecoveryTx<'_> {
-    fn commit(self) -> rusqlite::Result<()> {
+    pub(crate) fn commit(self) -> rusqlite::Result<()> {
         self.sql.commit()
     }
 }
@@ -1265,12 +1265,24 @@ fn pending_peers(
 }
 
 fn close_peers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
-    for (delivery, work) in pending_peers(
+    close_peers_where(
         tx,
         "SELECT data,input FROM deliveries WHERE json_extract(data,'$.parentRunID')=?
          AND json_extract(data,'$.status')='queued'",
         [parent],
-    )? {
+    )?;
+    Ok(())
+}
+
+/// Cancels the queued deliveries a query selects, ending their runs and recording receipts.
+/// The query selects `data,input` pairs; deletions reuse it with wider predicates.
+pub(crate) fn close_peers_where(
+    tx: &RecoveryTx<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<String>, JournalError> {
+    let mut ids = Vec::new();
+    for (delivery, work) in pending_peers(tx, sql, params)? {
         let mut run = runs::new_run(
             tx,
             &work.message.id,
@@ -1293,12 +1305,13 @@ fn close_peers(tx: &RecoveryTx<'_>, parent: &str) -> Result<(), JournalError> {
             ));
             end_run(tx, &mut run)?;
         }
+        ids.push(run.id.clone());
         if delivery.intent != "handoff" {
             tx.execute("UPDATE jobs SET state='done' WHERE id=?", [&run.job_id])?;
         }
         peer_receipt(tx, &delivery.id, &run, None)?;
     }
-    Ok(())
+    Ok(ids)
 }
 
 fn job_work(db: &Connection, job: &str) -> Result<Work, JournalError> {

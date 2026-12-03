@@ -1004,8 +1004,8 @@ journal with the stopped prompt as its only new history.
 steps run against both servers on disposable profiles and compare every
 status, header, body and stream frame after masking random section IDs; the
 section events, cursors and `changedThreadIDs` diffs match. `DELETE` ignores
-`?chats=1` for now: chats return to Unassigned instead of being deleted,
-because agent deletion is not ported. `POST /sidebar/import` and
+`?chats=1` for now: chats return to Unassigned instead of being deleted, even
+though the deletion primitives below are in place. `POST /sidebar/import` and
 `GET /sidebar/sources/{source}` are not routed yet.
 
 `TestRustServeNotifications` adds the notification feed and registration:
@@ -1020,6 +1020,19 @@ arrive with the APNs adapter. `GET /privacy` answers from a fresh `privacy`
 child of the server binary, so the live Screen Recording answer matches the
 Go server's. Plugin routes, search, speech, routine and proactivity
 endpoints, and agent MCP, avatar and history routes also remain unported.
+
+`TestRustServeDeletions` brings `DELETE /threads/{id}` and `DELETE /agents/{id}`
+to parity. A missing thread answers 404, an agent's own profile chat 409 (the
+bot, not the chat, is deleted), and deleting a bot is idempotent: it reassigns
+the groups that gain a new primary, deletes the chats nothing remains in, and
+tombstones the name in `deleted_agents`. Committed deletions queue file work in
+the cleanup journal; a sweeper runs it inline, at startup and on a thirty-second
+retry loop, removing agent folders (keeping what the bot wrote outside
+`sessions/`), drafts, credentials, the owner's finished media jobs, group
+folders, released attachments with their thumbnails, and this server's worker
+transcripts, while another engine's transcript pointers stay inert on both
+servers. Twenty-seven steps match on every status, body, file presence and
+database table after a clean shutdown.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

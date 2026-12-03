@@ -102,7 +102,7 @@ pub struct SidebarOrder<'a> {
     pub after_id: Option<&'a str>,
 }
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     sections: Vec<Section>,
     placements: Vec<Placement>,
 }
@@ -123,7 +123,7 @@ fn scan_section(row: &rusqlite::Row<'_>) -> rusqlite::Result<Section> {
     })
 }
 
-fn snapshot(tx: &Transaction<'_>) -> rusqlite::Result<Snapshot> {
+pub(crate) fn snapshot(tx: &Transaction<'_>) -> rusqlite::Result<Snapshot> {
     let sections = {
         let mut query = tx.prepare(&format!("{SECTION_SELECT} ORDER BY s.position,s.id"))?;
         query
@@ -187,7 +187,7 @@ fn same_sections(before: &[Section], after: &[Section]) -> bool {
 
 /// Appends the diff of one sidebar mutation as a `sidebar.updated` event. The caller wakes the
 /// changed threads and commits after this returns.
-fn sidebar_commit(
+pub(crate) fn sidebar_commit(
     tx: &Transaction<'_>,
     before: Snapshot,
     deleted: Option<&Section>,
@@ -635,7 +635,7 @@ impl Store {
         Ok(order)
     }
 
-    fn wake_sidebar(&self, changed: &[String]) {
+    pub(crate) fn wake_sidebar(&self, changed: &[String]) {
         self.2.events.notify("");
         for thread in changed {
             self.2.events.notify(thread);

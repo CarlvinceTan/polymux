@@ -3,6 +3,7 @@
 mod agents;
 mod attachments;
 mod clock;
+mod delete;
 mod devices;
 mod effects;
 mod files;
@@ -26,6 +27,7 @@ mod vector;
 mod wake;
 pub use agents::{Agent, AgentProfile};
 pub use attachments::{Attachment, AttachmentError};
+pub use delete::DeleteError;
 pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};

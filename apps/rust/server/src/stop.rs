@@ -16,7 +16,7 @@ impl Turns {
         active.retain(|(id, _)| id != thread);
     }
 
-    fn halt(&self, thread: &str) {
+    pub(crate) fn halt(&self, thread: &str) {
         let active = self.0.lock().unwrap();
         for (_, pid) in active.iter().filter(|(id, _)| id == thread) {
             // The owning task reaps this child; the kernel releases its writer lock at death.

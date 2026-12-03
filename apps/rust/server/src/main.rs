@@ -19,6 +19,8 @@ mod read;
 #[cfg(unix)]
 mod serve;
 mod stop;
+#[cfg(unix)]
+mod sweep;
 mod tls;
 #[cfg(unix)]
 mod tunnel;
