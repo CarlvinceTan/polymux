@@ -1,6 +1,9 @@
+use super::body::{self, Document, Element};
 use crate::{Body, State, fail, read};
-use hyper::{Method, Response, StatusCode, header};
-use serde::Serialize;
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode, header};
+use polymux_store::{RoutineInput, WatchInput, WriteError};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // Reads over stored agent state: the Go server answers these from the startup
@@ -8,32 +11,62 @@ use serde_json::Value;
 pub(super) enum Route<'a> {
     Configuration(&'a str),
     Proactivity(&'a str),
+    CreateRoutine(&'a str),
+    PatchRoutine(&'a str, &'a str),
     Routines(&'a str),
     Runs(&'a str, &'a str),
     Cancel(&'a str, &'a str),
+    SetProactivity(&'a str),
     History(&'a str, &'a str),
     MCP(&'a str),
     MCPStatus(&'a str),
 }
 
+impl Route<'_> {
+    // The write routes as owned pieces, so the request can move into write().
+    pub(super) fn write_target(&self) -> Option<Write> {
+        match self {
+            Route::CreateRoutine(id) => Some(Write::Create(decode(id))),
+            Route::PatchRoutine(id, routine) => Some(Write::Patch(decode(id), decode(routine))),
+            Route::SetProactivity(id) => Some(Write::Proactivity(decode(id))),
+            _ => None,
+        }
+    }
+}
+
+pub(super) enum Write {
+    Create(String),
+    Patch(String, String),
+    Proactivity(String),
+}
+
 pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
     let parts: Vec<_> = path.split('/').collect();
     let id = match parts.as_slice() {
-        ["", "agents", id, "configuration"]
-        | ["", "agents", id, "proactivity"]
-        | ["", "agents", id, "routines"]
-        | ["", "agents", id, "mcp"] => {
+        ["", "agents", id, "configuration"] => {
             if matches!(*method, Method::GET | Method::HEAD) {
-                match parts[3] {
-                    "configuration" => Route::Configuration(id),
-                    "proactivity" => Route::Proactivity(id),
-                    "routines" => Route::Routines(id),
-                    _ => Route::MCP(id),
-                }
+                Route::Configuration(id)
             } else {
                 return None;
             }
         }
+        ["", "agents", id, "proactivity"] => match *method {
+            Method::GET | Method::HEAD => Route::Proactivity(id),
+            Method::PATCH => Route::SetProactivity(id),
+            _ => return None,
+        },
+        ["", "agents", id, "mcp"] => {
+            if matches!(*method, Method::GET | Method::HEAD) {
+                Route::MCP(id)
+            } else {
+                return None;
+            }
+        }
+        ["", "agents", id, "routines"] => match *method {
+            Method::GET | Method::HEAD => Route::Routines(id),
+            Method::POST => Route::CreateRoutine(id),
+            _ => return None,
+        },
         ["", "agents", id, "routines", routine, "runs"] => {
             if matches!(*method, Method::GET | Method::HEAD) {
                 Route::Runs(id, routine)
@@ -41,13 +74,11 @@ pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
                 return None;
             }
         }
-        ["", "agents", id, "routines", routine] => {
-            if *method == Method::DELETE {
-                Route::Cancel(id, routine)
-            } else {
-                return None;
-            }
-        }
+        ["", "agents", id, "routines", routine] => match *method {
+            Method::DELETE => Route::Cancel(id, routine),
+            Method::PATCH => Route::PatchRoutine(id, routine),
+            _ => return None,
+        },
         ["", "agents", id, "history", peer] => {
             if matches!(*method, Method::GET | Method::HEAD) {
                 Route::History(id, peer)
@@ -93,6 +124,10 @@ impl Route<'_> {
                 let mut reply = value(move || mcp_status(state, &id));
                 no_store(&mut reply);
                 reply
+            }
+            // The write routes read the body: they arrive at write() instead.
+            Route::CreateRoutine(_) | Route::PatchRoutine(..) | Route::SetProactivity(_) => {
+                server_error()
             }
         }
     }
@@ -163,6 +198,177 @@ fn server_error() -> Response<Body> {
         "server",
         "The server could not complete this request.",
     )
+}
+
+// Go's write side of this family: routineOwner gates before the body is read,
+// then the store's answer decides between the schedule 400 and a 500.
+pub(super) async fn write(
+    state: &State,
+    target: Write,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    match target {
+        Write::Create(id) => {
+            if let Some(reply) = owner_missing(state, &id) {
+                return reply;
+            }
+            let input = match body::object::<RoutineRequest>(request).await {
+                Ok(input) => input,
+                Err(reply) => return reply,
+            };
+            let input = RoutineInput {
+                prompt: input.prompt,
+                at: input.at,
+                interval_seconds: input.interval_seconds,
+                timezone: input.timezone,
+                crons: input
+                    .crons
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| item.0)
+                    .collect(),
+                watch: input.watch.map(|item| WatchInput {
+                    url: item.0.url,
+                    pointers: item
+                        .0
+                        .pointers
+                        .map(|pointers| pointers.into_iter().map(|item| item.0).collect()),
+                }),
+            };
+            let created = {
+                let mut store = state.lock().unwrap();
+                store.create_routine(&id, &polymux_store::new_id(), input)
+            };
+            match created {
+                Ok(routine) => {
+                    let mut reply = read::json_reply(routine);
+                    *reply.status_mut() = StatusCode::CREATED;
+                    reply
+                }
+                Err(WriteError::Schedule) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "schedule",
+                    "Use a future RFC3339 time, five-field cron schedules with an IANA timezone, or an HTTP content watch. Watches poll every 60–86400 seconds; other intervals are 0 or 60–31536000 seconds.",
+                ),
+                Err(WriteError::Failed) => server_error(),
+            }
+        }
+        Write::Patch(id, routine) => {
+            if let Some(reply) = owner_missing(state, &id) {
+                return reply;
+            }
+            let patch = match body::object::<RoutinePatch>(request).await {
+                Ok(patch) => patch,
+                Err(reply) => return reply,
+            };
+            let patched = {
+                let mut store = state.lock().unwrap();
+                store.patch_routine(&id, &routine, patch.enabled, patch.prompt)
+            };
+            match patched {
+                Ok(routine) => read::json_reply(routine),
+                Err(WriteError::Schedule) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "schedule",
+                    "Choose an active or paused routine and a non-empty name.",
+                ),
+                Err(WriteError::Failed) => server_error(),
+            }
+        }
+        Write::Proactivity(id) => {
+            if let Some(reply) = owner_missing(state, &id) {
+                return reply;
+            }
+            let input = match body::object::<ProactivityRequest>(request).await {
+                Ok(input) => input,
+                Err(reply) => return reply,
+            };
+            let set = {
+                let mut store = state.lock().unwrap();
+                store.set_proactivity(&id, input.enabled, input.interval_seconds)
+            };
+            match set {
+                Err(WriteError::Schedule) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "schedule",
+                    "Review intervals must be between one hour and seven days.",
+                ),
+                Err(WriteError::Failed) => server_error(),
+                Ok(()) => {
+                    // stopReviews ends queued and running reviews. Withdrawing
+                    // jobs and ending runs belongs to the scheduler slice, and
+                    // this serve runs no turns yet to cancel, so the ids go
+                    // unread.
+                    if !input.enabled {
+                        let _ = state.lock().unwrap().cancel_review_ids(&id);
+                    }
+                    // Go answers with the row as stored, not with what arrived.
+                    value(|| proactivity(state, &id))
+                }
+            }
+        }
+    }
+}
+
+// routineOwner: the stored profile must exist before anything else is read.
+fn owner_missing(state: &State, id: &str) -> Option<Response<Body>> {
+    match state.lock().unwrap().profile(id) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(missing_agent()),
+        Err(_) => Some(server_error()),
+    }
+}
+
+// contract.RoutineRequest: prompt and at leave "" for null, and a list keeps
+// nulls as empty entries, so body::nul and body::Element carry those shapes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RoutineRequest {
+    #[serde(default, deserialize_with = "body::nul")]
+    prompt: String,
+    #[serde(default, deserialize_with = "body::nul")]
+    at: String,
+    #[serde(default, deserialize_with = "body::nul")]
+    interval_seconds: i64,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    crons: Option<Vec<Element<String>>>,
+    #[serde(default)]
+    watch: Option<Document<Watch>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Watch {
+    #[serde(default, deserialize_with = "body::nul")]
+    url: String,
+    #[serde(default, rename = "jsonPointers")]
+    pointers: Option<Vec<Element<String>>>,
+}
+
+// contract.Proactivity: nextAt is accepted and ignored, because SetProactivity
+// recomputes it from the interval.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProactivityRequest {
+    #[serde(default, deserialize_with = "body::nul")]
+    enabled: bool,
+    #[serde(default, deserialize_with = "body::nul")]
+    interval_seconds: i64,
+    #[serde(default, rename = "nextAt")]
+    _next_at: Option<String>,
+}
+
+// store.RoutinePatch: both fields are pointers, so absent, null and a value
+// stay distinct.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RoutinePatch {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    prompt: Option<String>,
 }
 
 #[derive(Serialize)]

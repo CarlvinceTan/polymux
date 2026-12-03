@@ -43,6 +43,7 @@ use tokio::{
 
 mod agents_api;
 mod attachment;
+mod body;
 mod delete;
 mod draft;
 mod first_bot;
@@ -981,6 +982,9 @@ impl Http {
             );
         }
         if let Some(route) = agents_api::parse(request.method(), request.uri().path()) {
+            if let Some(target) = route.write_target() {
+                return agents_api::write(&self.state, target, request).await;
+            }
             return agents_api::Route::reply(&self.state, request.uri().query(), route);
         }
         if let Some(reply) = misc_api::reply(

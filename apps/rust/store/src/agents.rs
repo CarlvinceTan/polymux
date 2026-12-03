@@ -283,7 +283,8 @@ impl Store {
         Ok(())
     }
 
-    pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {        let Some((data, prompt)) = self
+    pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {
+        let Some((data, prompt)) = self
             .0
             .query_row(
                 "SELECT a.data, json_extract(d.data, '$.prompt')
@@ -302,14 +303,22 @@ impl Store {
     pub fn definition_data(&self, id: &str) -> Result<Option<String>, JournalError> {
         Ok(self
             .0
-            .query_row("SELECT data FROM agent_definitions WHERE agent_id=?", [id], |row| row.get(0))
+            .query_row(
+                "SELECT data FROM agent_definitions WHERE agent_id=?",
+                [id],
+                |row| row.get(0),
+            )
             .optional()?)
     }
 
     pub fn proactivity_data(&self, id: &str) -> Result<Option<String>, JournalError> {
         Ok(self
             .0
-            .query_row("SELECT data FROM proactivity WHERE agent_id=?", [id], |row| row.get(0))
+            .query_row(
+                "SELECT data FROM proactivity WHERE agent_id=?",
+                [id],
+                |row| row.get(0),
+            )
             .optional()?)
     }
 
@@ -318,7 +327,9 @@ impl Store {
             "SELECT data FROM routines WHERE agent_id=?
              ORDER BY json_extract(data,'$.status') IN('active','pending','paused') DESC,rowid DESC LIMIT 64",
         )?;
-        Ok(rows.query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+        Ok(rows
+            .query_map([id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     pub fn runs_data(&self, agent: &str, routine: &str) -> Result<Vec<String>, JournalError> {
@@ -356,6 +367,390 @@ impl Store {
             .prepare("SELECT name,enabled,hidden FROM mcp_bindings WHERE agent_id=? ORDER BY name")?
             .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<Vec<(String, bool, bool)>>>()?)
+    }
+
+    // create_routine mirrors Store.CreateRoutine: schedule checks, idempotent
+    // replay by id, the 64 routine cap, the due column and the activity trail.
+    pub fn create_routine(
+        &mut self,
+        agent: &str,
+        id: &str,
+        input: RoutineInput,
+    ) -> Result<String, WriteError> {
+        use crate::schedule::{cron_next, parse_rfc3339, rfc3339, valid_watch, valid_zone};
+        let now = crate::clock::millis() / 1000;
+        let has_at = !input.at.is_empty();
+        let given = match input.at.as_str() {
+            "" => None,
+            text => Some(parse_rfc3339(text).ok_or(WriteError::Schedule)?),
+        };
+        let valid_interval =
+            input.interval_seconds == 0 || (60..=31_536_000).contains(&input.interval_seconds);
+        let valid_prompt = !input.prompt.trim().is_empty() && input.prompt.len() <= 4096;
+        let timezone = match input.timezone.as_deref() {
+            Some(zone) => {
+                let zone = zone.trim();
+                if zone.is_empty() {
+                    None
+                } else if zone.len() > 64 || !valid_zone(zone) {
+                    return Err(WriteError::Schedule);
+                } else {
+                    Some(zone.to_owned())
+                }
+            }
+            None => None,
+        };
+        let mut interval = input.interval_seconds;
+        let crons: Vec<String> = input
+            .crons
+            .iter()
+            .map(|expression| expression.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        let watch = input.watch.map(|watch| WatchData {
+            url: watch.url,
+            pointers: pointers(watch.pointers),
+        });
+        let (at, trigger) = if !crons.is_empty() {
+            if has_at || interval != 0 || watch.is_some() {
+                return Err(WriteError::Schedule);
+            }
+            (
+                cron_next(&crons, timezone.as_deref(), now).map_err(|_| WriteError::Schedule)?,
+                "cron",
+            )
+        } else if let Some(watch) = &watch {
+            if has_at || !valid_watch(&watch.url, watch.pointers.as_deref().unwrap_or_default()) {
+                return Err(WriteError::Schedule);
+            }
+            if interval == 0 {
+                interval = 900;
+            }
+            if !(60..=86_400).contains(&interval) {
+                return Err(WriteError::Schedule);
+            }
+            (now, "watch")
+        } else {
+            (
+                given.ok_or(WriteError::Schedule)?,
+                if interval > 0 { "interval" } else { "once" },
+            )
+        };
+        if !valid_interval || !valid_prompt || at < now - 60 {
+            return Err(WriteError::Schedule);
+        }
+        let at_text = rfc3339(at);
+        let created = crate::clock::utc_nanos(&self.0)?;
+        let routine = RoutineData {
+            at: at_text.clone(),
+            next_at: Some(at_text),
+            interval_seconds: interval,
+            status: "active".into(),
+            created_at: created,
+            id: id.to_owned(),
+            agent_id: agent.to_owned(),
+            trigger: trigger.to_owned(),
+            prompt: input.prompt,
+            timezone,
+            crons,
+            watch,
+        };
+        let tx = self.0.transaction()?;
+        let previous: Option<String> = tx
+            .query_row("SELECT data FROM routines WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(previous) = previous {
+            let old: RoutineData =
+                serde_json::from_str(&previous).map_err(|_| WriteError::Failed)?;
+            let same = old.agent_id == routine.agent_id
+                && old.prompt == routine.prompt
+                && old.interval_seconds == routine.interval_seconds
+                && old.crons == routine.crons
+                && old.watch == routine.watch
+                && old.timezone == routine.timezone
+                && (!routine.crons.is_empty() || routine.watch.is_some() || old.at == routine.at);
+            return if same {
+                Ok(previous)
+            } else {
+                Err(WriteError::Failed)
+            };
+        }
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM routines
+             WHERE agent_id=? AND json_extract(data,'$.status') IN('pending','active','paused')",
+            [agent],
+            |row| row.get(0),
+        )?;
+        if count >= 64 {
+            return Err(WriteError::Failed);
+        }
+        let data = polymux_settings::to_json(&routine).ok_or(WriteError::Failed)?;
+        tx.execute(
+            "INSERT INTO routines(id,agent_id,next_at,data) VALUES(?,?,?,?)",
+            params![id, agent, at, data],
+        )?;
+        journal::append_activity(
+            &tx,
+            Some(&self.2.events),
+            agent,
+            &routine_activity(
+                "routine.created",
+                "Created",
+                id,
+                &bounded_label(&routine.prompt),
+                &routine.created_at,
+            ),
+        )?;
+        if routine.watch.is_some() {
+            tx.execute(
+                "INSERT INTO routine_watches(routine_id) VALUES(?)",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(data)
+    }
+
+    // patch_routine mirrors Store.PatchRoutine: only active or paused routines
+    // answer, renames and pause/resume each leave an activity, and a resumed
+    // routine gets a fresh due second.
+    pub fn patch_routine(
+        &mut self,
+        agent: &str,
+        id: &str,
+        enabled: Option<bool>,
+        prompt: Option<String>,
+    ) -> Result<String, WriteError> {
+        use crate::schedule::{cron_next, parse_rfc3339, rfc3339};
+        let now = crate::clock::millis() / 1000;
+        let at_text = crate::clock::utc_nanos(&self.0)?;
+        let tx = self.0.transaction()?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT data FROM routines WHERE agent_id=? AND id=?",
+                params![agent, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut routine: RoutineData = serde_json::from_str(&previous.ok_or(WriteError::Failed)?)
+            .map_err(|_| WriteError::Failed)?;
+        if routine.status != "active" && routine.status != "paused" {
+            return Err(WriteError::Schedule);
+        }
+        let mut kinds = Vec::new();
+        if let Some(prompt) = prompt
+            && prompt != routine.prompt
+        {
+            if prompt.trim().is_empty() || prompt.len() > 4096 {
+                return Err(WriteError::Schedule);
+            }
+            routine.prompt = prompt;
+            kinds.push(("routine.updated", "Updated"));
+        }
+        if let Some(enabled) = enabled {
+            let wanted = if enabled { "active" } else { "paused" };
+            if routine.status != wanted {
+                if enabled {
+                    tx.execute("DELETE FROM routine_failures WHERE routine_id=?", [id])?;
+                }
+                routine.status = wanted.to_owned();
+                kinds.push(if enabled {
+                    ("routine.resumed", "Resumed")
+                } else {
+                    ("routine.paused", "Paused")
+                });
+            }
+        }
+        let mut due = None;
+        if routine.status == "active" {
+            // Go keeps the parse error only when no cron branch replaces it,
+            // and any cron failure surfaces as a plain store error (500).
+            let date = routine
+                .next_at
+                .clone()
+                .unwrap_or_else(|| routine.at.clone());
+            let mut at = parse_rfc3339(&date);
+            if !routine.crons.is_empty()
+                && (routine.next_at.is_none() || at.map_or(true, |at| at < now))
+            {
+                at = cron_next(&routine.crons, routine.timezone.as_deref(), now).ok();
+            }
+            let mut at = at.ok_or(WriteError::Failed)?;
+            if at < now {
+                at = now + 1;
+            }
+            routine.next_at = Some(rfc3339(at));
+            due = Some(at);
+        } else {
+            routine.next_at = None;
+        }
+        let data = polymux_settings::to_json(&routine).ok_or(WriteError::Failed)?;
+        tx.execute(
+            "UPDATE routines SET data=?,next_at=? WHERE id=? AND agent_id=?",
+            params![data, due, id, agent],
+        )?;
+        let label = bounded_label(&routine.prompt);
+        for (kind, verb) in kinds {
+            journal::append_activity(
+                &tx,
+                Some(&self.2.events),
+                agent,
+                &routine_activity(kind, verb, id, &label, &at_text),
+            )?;
+        }
+        tx.commit()?;
+        Ok(data)
+    }
+
+    // set_proactivity mirrors Store.SetProactivity: intervals run one hour to
+    // seven days and enabling schedules the next review.
+    pub fn set_proactivity(
+        &mut self,
+        agent: &str,
+        enabled: bool,
+        interval_seconds: i64,
+    ) -> Result<(), WriteError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ProactivityData {
+            enabled: bool,
+            interval_seconds: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            next_at: Option<String>,
+        }
+        if !(3600..=604_800).contains(&interval_seconds) {
+            return Err(WriteError::Schedule);
+        }
+        let now = crate::clock::millis() / 1000;
+        let due = enabled.then(|| now + interval_seconds);
+        let data = polymux_settings::to_json(&ProactivityData {
+            enabled,
+            interval_seconds,
+            next_at: due.map(crate::schedule::rfc3339),
+        })
+        .ok_or(WriteError::Failed)?;
+        self.0.execute(
+            "INSERT INTO proactivity(agent_id,next_at,data) VALUES(?,?,?)
+             ON CONFLICT(agent_id) DO UPDATE SET next_at=excluded.next_at,data=excluded.data",
+            params![agent, due, data],
+        )?;
+        Ok(())
+    }
+
+    // cancel_reviews mirrors Store.CancelReviews: the review runs to stop.
+    // Withdrawing queued jobs and ending those runs belongs to the scheduler
+    // and turn runtime, which this serve does not run yet, so the handler
+    // only cancels live turns for these ids.
+    pub fn cancel_review_ids(&self, agent: &str) -> Result<Vec<String>, JournalError> {
+        Ok(self
+            .0
+            .prepare(
+                "SELECT json_extract(data,'$.id') FROM runs WHERE agent_id=?
+                 AND json_extract(data,'$.trigger')='review'
+                 AND status IN('queued','running','waiting_input')",
+            )?
+            .query_map([agent], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+}
+
+// routine_activity builds the payload Go's NewActivity writes for routine kinds.
+fn routine_activity<'a>(
+    kind: &'static str,
+    verb: &'static str,
+    id: &'a str,
+    label: &'a str,
+    at: &'a str,
+) -> journal::Activity<'a> {
+    journal::Activity {
+        kind,
+        verb,
+        object_id: id,
+        object_label: label,
+        icon_or_agent_id: "clock",
+        at,
+    }
+}
+
+// bounded_label mirrors boundedText(Fields(label) joined, 160).
+fn bounded_label(prompt: &str) -> String {
+    let joined = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.len() <= 160 {
+        return joined;
+    }
+    let mut end = 160;
+    while !joined.is_char_boundary(end) {
+        end -= 1;
+    }
+    joined[..end].to_owned()
+}
+
+#[derive(Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RoutineData {
+    at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_at: Option<String>,
+    interval_seconds: i64,
+    status: String,
+    created_at: String,
+    id: String,
+    #[serde(rename = "agentID")]
+    agent_id: String,
+    trigger: String,
+    prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timezone: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    crons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<WatchData>,
+}
+
+#[derive(Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct WatchData {
+    url: String,
+    #[serde(rename = "jsonPointers", skip_serializing_if = "Option::is_none")]
+    pointers: Option<Vec<String>>,
+}
+
+// Go's omitempty drops an empty pointer list, and its replay comparison
+// normalizes one to nil, so an empty input list is stored as absent.
+fn pointers(list: Option<Vec<String>>) -> Option<Vec<String>> {
+    list.filter(|list| !list.is_empty())
+}
+
+pub struct RoutineInput {
+    pub prompt: String,
+    pub at: String,
+    pub interval_seconds: i64,
+    pub timezone: Option<String>,
+    pub crons: Vec<String>,
+    pub watch: Option<WatchInput>,
+}
+
+pub struct WatchInput {
+    pub url: String,
+    pub pointers: Option<Vec<String>>,
+}
+
+#[derive(Debug)]
+pub enum WriteError {
+    Schedule,
+    Failed,
+}
+
+impl From<JournalError> for WriteError {
+    fn from(_: JournalError) -> Self {
+        Self::Failed
+    }
+}
+
+impl From<rusqlite::Error> for WriteError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Failed
     }
 }
 

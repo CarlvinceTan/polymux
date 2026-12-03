@@ -17,6 +17,7 @@ mod reactions;
 mod recovery;
 mod repair;
 mod runs;
+mod schedule;
 mod secrets;
 mod sections;
 mod sidebar;
@@ -25,7 +26,17 @@ mod threads;
 mod transcripts;
 mod vector;
 mod wake;
-pub use agents::{Agent, AgentProfile};
+pub use agents::{Agent, AgentProfile, RoutineInput, WatchInput, WriteError};
+
+// new_id mirrors server.ID: sixteen random bytes, hex encoded.
+pub fn new_id() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("system randomness");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 pub use attachments::{Attachment, AttachmentError};
 pub use delete::DeleteError;
 pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};

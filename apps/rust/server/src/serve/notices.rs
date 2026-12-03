@@ -1,10 +1,9 @@
+use super::body;
 use crate::{Body, State, fail, full, response};
-use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
 use polymux_store::{DeviceError, NoticeError, PushDevice};
-use serde::{Deserialize, Serialize};
-use serde_json::de::Deserializer;
+use serde::Serialize;
 
 /// One notification route the server answers.
 pub(crate) enum Route {
@@ -92,21 +91,10 @@ async fn register(state: &State, device: String, request: Request<Incoming>) -> 
     if !native {
         return fail(StatusCode::FORBIDDEN, "origin", "Use the native client.");
     }
-    let Ok(body) = Limited::new(request.into_body(), 1 << 20).collect().await else {
-        return invalid();
+    let installation = match body::object::<PushDevice>(request).await {
+        Ok(installation) => installation,
+        Err(reply) => return reply,
     };
-    let body = body.to_bytes();
-    let mut decoder = Deserializer::from_slice(&body);
-    let Ok(Some(installation)) = Option::<PushDevice>::deserialize(&mut decoder) else {
-        return invalid();
-    };
-    if decoder.end().is_err() {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Expected one JSON object.",
-        );
-    }
     // Apple push delivery is not ported yet, so no installation can be enabled.
     let available = false;
     let installation = PushDevice {
@@ -142,14 +130,6 @@ async fn register(state: &State, device: String, request: Request<Incoming>) -> 
         ),
         Err(DeviceError::Db(_)) => server_error(),
     }
-}
-
-fn invalid() -> Response<Body> {
-    fail(
-        StatusCode::BAD_REQUEST,
-        "invalid_request",
-        "Invalid JSON request.",
-    )
 }
 
 fn mismatch(allow: &'static str) -> Response<Body> {

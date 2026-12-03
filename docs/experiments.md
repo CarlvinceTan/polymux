@@ -1067,6 +1067,18 @@ the vault file and host protection, and `/network/invite` issues grants through
 the already-ported pairing store. Live audio relaying and vault opening wait
 for their own slices.
 
+`TestRustServeWrites` takes the routine and proactivity writes. Routines
+create, patch and proactivity set follow Go exactly: the profile gate runs
+before the body decodes, request bodies decode Go's way (a `null` document
+leaves the zero value, null fields and list elements leave zeroes, trailing
+content answers "Expected one JSON object."), schedules validate through a
+faithful port of robfig cron `SpecSchedule.Next` and Go's `LoadLocation`
+lookup, and a resumed or renamed routine recomputes its due second with Go's
+precedence. Proactivity answers with the row as re-read and ignores a client
+`nextAt`. Pausing collects the review runs to stop; withdrawing their queued
+jobs and ending the runs waits for the scheduler slice, and creating a routine
+at the 64-routine cap answers Go's 500.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

@@ -69,7 +69,8 @@ fn scan_thread(row: &Row<'_>) -> Result<Thread, JournalError> {
 }
 
 impl Store {
-    pub fn thread(&self, id: &str) -> Result<Option<Thread>, JournalError> {        let mut thread = {
+    pub fn thread(&self, id: &str) -> Result<Option<Thread>, JournalError> {
+        let mut thread = {
             let mut query = self.0.prepare_cached(&format!(
                 "SELECT {THREAD_COLUMNS} FROM threads t JOIN agents a ON a.id=t.agent_id WHERE t.id=?"
             ))?;

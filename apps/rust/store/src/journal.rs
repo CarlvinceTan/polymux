@@ -268,6 +268,62 @@ pub(crate) fn append(
     append_waking(tx, event, message, None)
 }
 
+// append_activity mirrors Store.routineActivityTx: an agent-thread event
+// carrying a ready-made activity payload.
+pub(crate) fn append_activity(
+    tx: &Transaction<'_>,
+    wake: Option<&crate::wake::WakeHub>,
+    agent: &str,
+    activity: &Activity,
+) -> Result<(), JournalError> {
+    let seq = next_seq(tx, agent)?;
+    let event = ActivityEvent {
+        seq,
+        conversation_id: agent,
+        kind: "activity",
+        agent_id: Some(agent),
+        created_at: activity.at,
+        payload: activity,
+    };
+    tx.execute(
+        "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
+        params![agent, seq, encoded(&event)?],
+    )?;
+    if let Some(wake) = wake {
+        wake.notify(agent);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Activity<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) verb: &'a str,
+    #[serde(rename = "objectID")]
+    pub(crate) object_id: &'a str,
+    #[serde(rename = "objectLabel")]
+    pub(crate) object_label: &'a str,
+    #[serde(rename = "iconOrAgentID")]
+    pub(crate) icon_or_agent_id: &'a str,
+    pub(crate) at: &'a str,
+}
+
+// Field order mirrors contract.Event for an activity payload.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivityEvent<'a> {
+    seq: i64,
+    #[serde(rename = "conversationID")]
+    conversation_id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(rename = "agentID", skip_serializing_if = "Option::is_none")]
+    agent_id: Option<&'a str>,
+    created_at: &'a str,
+    payload: &'a Activity<'a>,
+}
+
 pub(crate) fn append_waking(
     tx: &Transaction<'_>,
     mut event: MessageEvent,
