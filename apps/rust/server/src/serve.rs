@@ -248,6 +248,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let Some(config) = Config::parse(args)? else {
         return Ok(());
     };
+    #[cfg(target_os = "linux")]
+    let discovery = provider::discovery::Target::configured(config.first_bot.is_some())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     if config.first_bot.is_some() || config.multi.is_some() {
@@ -401,6 +403,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         state,
         attachments: attachment::Files::new(&data)?,
         drafts: draft::Files::new(&data)?,
+        #[cfg(target_os = "linux")]
+        discovery,
         settings,
         auth,
         owner_id,
@@ -671,6 +675,8 @@ struct Http {
     state: State,
     attachments: attachment::Files,
     drafts: draft::Files,
+    #[cfg(target_os = "linux")]
+    discovery: Option<provider::discovery::Target>,
     settings: settings::Settings,
     auth: Auth,
     owner_id: String,
@@ -857,6 +863,20 @@ impl Http {
                     && let Some(path) = provider::KeyPath::parse(request.uri().path())
                 {
                     return path.reply(self, request).await;
+                }
+                #[cfg(target_os = "linux")]
+                if request.method() == Method::POST
+                    && let Some(target) = &self.discovery
+                    && let Some(id) = provider::discovery::provider(request.uri().path())
+                {
+                    return target
+                        .reply(
+                            self,
+                            &request,
+                            &id,
+                            lane == Lane::Local && device == self.owner_id,
+                        )
+                        .await;
                 }
             }
             return fail(

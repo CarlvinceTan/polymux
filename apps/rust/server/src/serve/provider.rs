@@ -15,6 +15,9 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::sync::LazyLock;
 
+#[cfg(target_os = "linux")]
+pub(super) mod discovery;
+
 // Recorded from the same pinned PiG catalogue as the provider parity corpus.
 static CATALOGUE: LazyLock<Meta> = LazyLock::new(|| {
     Meta::load(include_str!("../../../providers/tests/meta.json"))
@@ -238,8 +241,7 @@ impl KeyPath {
         }
     }
 
-    fn save(&self, settings: &Settings, key: &str) -> Result<Option<String>, Response<Body>> {
-        let list = settings.store.providers();
+    fn owner<'a>(&self, list: &'a [Provider]) -> Result<&'a Provider, Response<Body>> {
         let mut matches = list.iter().filter(|p| p.id == self.provider);
         let provider = matches.next().ok_or_else(unknown_provider)?;
         let connections = provider.connections.0.as_deref().unwrap_or_default();
@@ -292,6 +294,12 @@ impl KeyPath {
                 "Use a custom provider with one connection that matches its provider ID.",
             ));
         }
+        Ok(provider)
+    }
+
+    fn save(&self, settings: &Settings, key: &str) -> Result<Option<String>, Response<Body>> {
+        let list = settings.store.providers();
+        let provider = self.owner(&list)?;
         if key.is_empty() {
             return Err(fail(
                 StatusCode::BAD_REQUEST,
@@ -309,6 +317,7 @@ impl KeyPath {
             ));
         }
         let keys = Keychain::new(settings.key_dir.clone());
+        let manifest = format!("{}#auth", self.connection);
         check_key_files(&keys, &self.connection, &manifest).map_err(|_| key_store())?;
         store_file_key(&keys, &self.connection, key).map_err(|_| key_store())?;
         settings.providers_changed();

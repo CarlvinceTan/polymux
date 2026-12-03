@@ -60,6 +60,11 @@ impl Settings {
         self.provider_version.fetch_add(1, Ordering::Release);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn providers_epoch(&self) -> u64 {
+        self.provider_version.load(Ordering::Acquire)
+    }
+
     pub(super) async fn patch(&self, request: Request<Incoming>) -> Response<Body> {
         if ["origin", "sec-fetch-site"]
             .into_iter()

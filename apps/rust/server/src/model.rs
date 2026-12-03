@@ -285,7 +285,7 @@ impl Model {
     }
 }
 
-fn check_registry_header(name: &str, names: &mut HashSet<String>) -> Result<()> {
+pub(crate) fn check_registry_header(name: &str, names: &mut HashSet<String>) -> Result<()> {
     let lower = name.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
@@ -309,6 +309,15 @@ fn check_registry_header(name: &str, names: &mut HashSet<String>) -> Result<()> 
         return Err("unsupported or duplicate serve registry provider header".into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raw_registry_key(directory: &Path, id: &str) -> Result<Zeroizing<String>> {
+    RegistryKey {
+        directory: directory.into(),
+        id: id.to_owned(),
+    }
+    .read()
 }
 
 struct RegistryKey {

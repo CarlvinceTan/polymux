@@ -617,8 +617,12 @@ Before the first bot exists, that disposable mode also accepts native
 reads with Go. On Linux it can also write or rotate a scoped raw key for
 that provider before activation. `TestRustServeProviderKey` verifies the
 masked response, restart and first greeting with the rotated key, without
-SQL seeding. Existing provider edits, connection tests, OAuth and macOS
-Keychain writes remain outside this fixture.
+SQL seeding. An optional owner-only Linux discovery probe pins one
+loopback HTTP base with `POLYMUX_FIXTURE_DISCOVERY_BASE`. Use it only with
+a disposable endpoint and synthetic keys. `TestRustServeProviderDiscovery`
+checks `/models` discovery, persistence, redirect refusal, and key rotation
+during a request. Existing provider edits, remote discovery, OAuth and
+macOS Keychain writes remain outside this fixture.
 
 The separate `--octet-agents ID,ID` mode runs explicitly listed direct
 bots in one loopback-only disposable server. Each bot needs a saved,
