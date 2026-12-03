@@ -46,6 +46,7 @@ mod delete;
 mod draft;
 mod first_bot;
 mod multi_bot;
+mod mux;
 mod notices;
 mod provider;
 mod reaction;
@@ -1008,6 +1009,9 @@ impl Http {
                         .await;
                 }
             }
+            if let Some(reply) = mux::refuse(mux::lookup(request.method(), request.uri().path())) {
+                return reply;
+            }
             return fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "bootstrap_only",
@@ -1033,6 +1037,9 @@ impl Http {
         }
         if let Some(item) = attachment::Item::parse(request.uri().path()) {
             return self.attachments.serve(&self.state, item, &request).await;
+        }
+        if let Some(reply) = mux::refuse(mux::lookup(request.method(), request.uri().path())) {
+            return reply;
         }
         self.auth.clone().guard_stream(
             route(self.state.clone(), request).await,
