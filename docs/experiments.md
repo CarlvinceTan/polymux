@@ -586,6 +586,13 @@ transport changes; it stores speech, media and default-agent preferences
 without applying those integrations. Legacy provider migration and positive
 macOS Keychain lookup remain unverified.
 
+`TestRustServeProviderReads` compares authenticated `GET` and `HEAD` for
+`/providers` and `/providers/options`, including catalogue order, native-only
+access, and unchanged settings bytes. Fresh profiles were tested on macOS and
+Linux; Linux also checks connection status and redaction with scoped raw and
+chunked credentials. These routes do not migrate legacy records or secrets,
+and no external discovery or provider writes are enabled.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL

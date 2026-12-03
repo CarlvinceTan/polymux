@@ -40,6 +40,7 @@ use tokio::{
 };
 
 mod attachment;
+mod provider;
 mod settings;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -751,6 +752,9 @@ impl Http {
                 "bootstrap_only",
                 "Rust bootstrap serve does not admit writes.",
             );
+        }
+        if let Some(read) = provider::Read::parse(request.uri().path()) {
+            return read.reply(&self.settings, &request).await;
         }
         if request.uri().path() == "/health" {
             let data = json!({

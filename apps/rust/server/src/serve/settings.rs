@@ -14,8 +14,8 @@ use std::{
 use tokio::sync::Mutex;
 
 pub(super) struct Settings {
-    store: Store,
-    key_dir: PathBuf,
+    pub(super) store: Store,
+    pub(super) key_dir: PathBuf,
     cached: Mutex<Option<VoiceKeys>>,
 }
 
