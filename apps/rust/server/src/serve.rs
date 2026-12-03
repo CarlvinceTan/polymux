@@ -832,14 +832,21 @@ impl Http {
             }
         }
         if request.method() != Method::GET && request.method() != Method::HEAD {
-            if self.first.is_some()
-                && request.method() == Method::POST
-                && matches!(
-                    provider::Read::parse(request.uri().path()),
-                    Some(provider::Read::Providers)
-                )
-            {
-                return provider::create(self, request).await;
+            if self.first.is_some() {
+                if request.method() == Method::POST
+                    && matches!(
+                        provider::Read::parse(request.uri().path()),
+                        Some(provider::Read::Providers)
+                    )
+                {
+                    return provider::create(self, request).await;
+                }
+                #[cfg(target_os = "linux")]
+                if request.method() == Method::PUT
+                    && let Some(path) = provider::KeyPath::parse(request.uri().path())
+                {
+                    return path.reply(self, request).await;
+                }
             }
             return fail(
                 StatusCode::SERVICE_UNAVAILABLE,

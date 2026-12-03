@@ -51,9 +51,13 @@ impl Settings {
         providers: &[Provider],
     ) -> Result<(), polymux_providers::Refusal> {
         polymux_providers::save(&self.store, providers)?;
+        self.providers_changed();
+        Ok(())
+    }
+
+    pub(super) fn providers_changed(&self) {
         // Provider writes leave the persisted settings revision unchanged.
         self.provider_version.fetch_add(1, Ordering::Release);
-        Ok(())
     }
 
     pub(super) async fn patch(&self, request: Request<Incoming>) -> Response<Body> {

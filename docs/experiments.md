@@ -614,8 +614,11 @@ profiles, multiple bots or full native onboarding.
 Before the first bot exists, that disposable mode also accepts native
 `POST /providers` for adding a custom OpenAI-compatible provider.
 `TestRustServeProviderSave` compares responses, stored settings and restart
-reads with Go. This does not provision credentials, edit existing providers,
-test connections or run OAuth; the first bot still needs a configured key.
+reads with Go. On Linux it can also write or rotate a scoped raw key for
+that provider before activation. `TestRustServeProviderKey` verifies the
+masked response, restart and first greeting with the rotated key, without
+SQL seeding. Existing provider edits, connection tests, OAuth and macOS
+Keychain writes remain outside this fixture.
 
 The separate `--octet-agents ID,ID` mode runs explicitly listed direct
 bots in one loopback-only disposable server. Each bot needs a saved,

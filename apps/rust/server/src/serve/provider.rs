@@ -81,11 +81,7 @@ async fn create_reply(http: &Http, request: Request<Incoming>) -> Response<Body>
     if let Some(denied) = native_denial(&request) {
         return denied;
     }
-    let first = http
-        .first
-        .as_ref()
-        .expect("provider creation requires first-bot mode");
-    if first.agent().is_some() {
+    if http.first_agent().is_some() {
         return occupied();
     }
     let mut provider = match decode(request.into_body()).await {
@@ -115,12 +111,24 @@ async fn create_reply(http: &Http, request: Request<Incoming>) -> Response<Body>
         enabled: true,
         ..ProviderConnection::default()
     }]));
-    let settings = &http.settings;
-    let result = tokio::task::block_in_place(|| {
+    if let Err(reply) = write(http, occupied, |settings| persist(settings, &provider)) {
+        return reply;
+    }
+    let projected = project(&http.settings, vec![provider]).await;
+    json_reply(projected.and_then(|list| to_json(&list[0])))
+}
+
+fn write<T>(
+    http: &Http,
+    active: fn() -> Response<Body>,
+    save: impl FnOnce(&Settings) -> Result<T, Response<Body>>,
+) -> Result<T, Response<Body>> {
+    tokio::task::block_in_place(|| {
+        let settings = &http.settings;
         // First-bot publication reads providers under the same write lock.
         let _write = settings.writes.lock().unwrap();
-        if first.agent().is_some() {
-            return Err(occupied());
+        if http.first_agent().is_some() {
+            return Err(active());
         }
         let closing = http.admission.borrow();
         if *closing {
@@ -130,13 +138,8 @@ async fn create_reply(http: &Http, request: Request<Incoming>) -> Response<Body>
                 "The server is restarting. Try again shortly.",
             ));
         }
-        persist(settings, &provider)
-    });
-    if let Err(reply) = result {
-        return reply;
-    }
-    let projected = project(settings, vec![provider]).await;
-    json_reply(projected.and_then(|list| to_json(&list[0])))
+        save(settings)
+    })
 }
 
 fn persist(settings: &Settings, provider: &Provider) -> Result<(), Response<Body>> {
@@ -167,6 +170,250 @@ fn occupied() -> Response<Body> {
         StatusCode::SERVICE_UNAVAILABLE,
         "provider_runtime_active",
         "Rust serve can only add providers before its first bot is created.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct KeyPath {
+    provider: String,
+    connection: String,
+}
+
+#[cfg(target_os = "linux")]
+impl KeyPath {
+    pub(super) fn parse(path: &str) -> Option<Self> {
+        let mut segments = path.strip_prefix('/')?.split('/');
+        let mut next = || {
+            let segment = segments.next().filter(|segment| !segment.is_empty())?;
+            percent_encoding::percent_decode_str(segment)
+                .decode_utf8()
+                .ok()
+        };
+        if next()? != "providers" {
+            return None;
+        }
+        let provider = next()?.into_owned();
+        if next()? != "connections" {
+            return None;
+        }
+        let connection = next()?.into_owned();
+        (next()? == "key" && segments.next().is_none()).then_some(Self {
+            provider,
+            connection,
+        })
+    }
+
+    pub(super) async fn reply(self, http: &Http, request: Request<Incoming>) -> Response<Body> {
+        let mut reply = self.rotate(http, request).await;
+        no_store(&mut reply);
+        reply
+    }
+
+    async fn rotate(self, http: &Http, request: Request<Incoming>) -> Response<Body> {
+        if let Some(denied) = native_denial(&request) {
+            return denied;
+        }
+        if http.first_agent().is_some() {
+            return key_occupied();
+        }
+        // Go looks up the provider before decoding the body.
+        if !http
+            .settings
+            .store
+            .providers()
+            .iter()
+            .any(|p| p.id == self.provider)
+        {
+            return unknown_provider();
+        }
+        let key = match decode_key(request.into_body()).await {
+            Ok(key) => key,
+            Err(message) => return fail(StatusCode::BAD_REQUEST, "invalid_request", message),
+        };
+        match write(http, key_occupied, |settings| {
+            self.save(settings, key.trim())
+        }) {
+            Ok(body) => json_reply(body),
+            Err(reply) => reply,
+        }
+    }
+
+    fn save(&self, settings: &Settings, key: &str) -> Result<Option<String>, Response<Body>> {
+        let list = settings.store.providers();
+        let mut matches = list.iter().filter(|p| p.id == self.provider);
+        let provider = matches.next().ok_or_else(unknown_provider)?;
+        let connections = provider.connections.0.as_deref().unwrap_or_default();
+        let owners = connections
+            .iter()
+            .filter(|c| c.id == self.connection)
+            .count();
+        if owners == 0 {
+            return Err(fail(
+                StatusCode::NOT_FOUND,
+                "unknown_connection",
+                "Connection not found.",
+            ));
+        }
+        let manifest = format!("{}#auth", self.connection);
+        let shared = |id: &str| {
+            id == self.connection
+                || id == manifest
+                || id
+                    .strip_prefix(&manifest)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+        };
+        // Include disabled and implicit legacy connections: each can own this secret.
+        if owners > 1
+            || matches.next().is_some()
+            || list
+                .iter()
+                .filter(|other| other.id != self.provider)
+                .any(|other| match other.connections.0.as_deref() {
+                    Some(connections) if !connections.is_empty() => {
+                        connections.iter().any(|c| shared(&c.id))
+                    }
+                    _ => shared(&other.id),
+                })
+        {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "connection_conflict",
+                "This connection does not own a unique credential.",
+            ));
+        }
+        if provider.kind != "custom"
+            || !matches!(connections, [connection] if connection.id == provider.id)
+            || self.connection.ends_with("#auth")
+            || self.connection.contains("#auth.")
+        {
+            return Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_connection",
+                "Use a custom provider with one connection that matches its provider ID.",
+            ));
+        }
+        if key.is_empty() {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_key",
+                "Enter an API key.",
+            ));
+        }
+        // The first-bot runtime consumes only a simple raw key.
+        if key.len() > polymux_providers::CHUNK || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_key",
+                "Enter a supported API key.",
+            ));
+        }
+        let keys = Keychain::new(settings.key_dir.clone());
+        check_key_files(&keys, &self.connection, &manifest).map_err(|_| key_store())?;
+        store_file_key(&keys, &self.connection, key).map_err(|_| key_store())?;
+        settings.providers_changed();
+        let list = describe(keys, std::slice::from_ref(provider));
+        Ok(to_json(&list[0]))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_key_files(keys: &Keychain, id: &str, manifest: &str) -> Result<(), ()> {
+    use std::{fs, io, os::unix::fs::MetadataExt};
+
+    // Refuse linked paths and structured credentials in this disposable file store.
+    let owner = unsafe { libc::geteuid() };
+    let check = |path: &std::path::Path, safe: fn(&fs::Metadata) -> bool| match fs::symlink_metadata(
+        path,
+    ) {
+        Ok(info) if info.uid() == owner && info.mode() & 0o077 == 0 && safe(&info) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(()),
+    };
+    check(keys.dir(), fs::Metadata::is_dir)?;
+    check(&keys.file(id), |info| info.is_file() && info.nlink() == 1)?;
+    check(&keys.file(manifest), |_| false)
+}
+
+#[cfg(target_os = "linux")]
+fn store_file_key(keys: &Keychain, id: &str, key: &str) -> Result<(), ()> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let mut nonce = [0; 8];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| ())?;
+    let staging = keys
+        .dir()
+        .join(format!(".rotate-{:016x}", u64::from_ne_bytes(nonce)));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(keys.dir())
+        .map_err(|_| ())?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging)
+        .map_err(|_| ())?;
+    // Stage with the shared credential codec, then publish the complete key in one rename.
+    let staged = Keychain::new(&staging);
+    let file = staged.file(id);
+    let result = (|| {
+        Credentials::new(staged)
+            .store_key(id, key)
+            .map_err(|_| ())?;
+        fs::File::open(&file)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| ())?;
+        fs::rename(&file, keys.file(id)).map_err(|_| ())?;
+        fs::File::open(keys.dir())
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| ())
+    })();
+    let _ = fs::remove_file(file);
+    let _ = fs::remove_dir(staging);
+    result
+}
+
+#[cfg(target_os = "linux")]
+async fn decode_key(body: Incoming) -> Result<String, &'static str> {
+    let (fields, trailing) = object(body).await?;
+    let mut key = String::new();
+    for (name, value) in fields.0 {
+        if name != "key" {
+            return Err(INVALID_JSON);
+        }
+        scalar(&mut key, &value)?;
+    }
+    if trailing {
+        return Err(ONE_OBJECT);
+    }
+    Ok(key)
+}
+
+#[cfg(target_os = "linux")]
+fn unknown_provider() -> Response<Body> {
+    fail(
+        StatusCode::NOT_FOUND,
+        "unknown_provider",
+        "Provider not found.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn key_store() -> Response<Body> {
+    fail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "key_store",
+        "Could not store API key. Retry.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn key_occupied() -> Response<Body> {
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "provider_runtime_active",
+        "Rust serve can only set provider keys before its first bot is created.",
     )
 }
 
@@ -267,18 +514,20 @@ fn native_denial(request: &Request<Incoming>) -> Option<Response<Body>> {
 
 async fn project(settings: &Settings, list: Vec<Provider>) -> Option<Vec<Provider>> {
     let keys = Keychain::new(settings.key_dir.clone());
-    tokio::task::spawn_blocking(move || {
-        let mut list = with_levels(&CATALOGUE, &list);
-        let mut credentials = Credentials::new(Scoped(keys));
-        for provider in &mut list {
-            for connection in provider.connections.0.iter_mut().flatten() {
-                (connection.status, connection.key_hint) = credentials.describe(&connection.id);
-            }
+    tokio::task::spawn_blocking(move || describe(keys, &list))
+        .await
+        .ok()
+}
+
+fn describe(keys: Keychain, list: &[Provider]) -> Vec<Provider> {
+    let mut list = with_levels(&CATALOGUE, list);
+    let mut credentials = Credentials::new(Scoped(keys));
+    for provider in &mut list {
+        for connection in provider.connections.0.iter_mut().flatten() {
+            (connection.status, connection.key_hint) = credentials.describe(&connection.id);
         }
-        list
-    })
-    .await
-    .ok()
+    }
+    list
 }
 
 fn json_reply(body: Option<String>) -> Response<Body> {
