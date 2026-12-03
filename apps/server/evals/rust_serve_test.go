@@ -54,6 +54,10 @@ func TestRustServeMessagePages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if id == "first" {
+			// Before the message payload always included role, parts and createdAt.
+			raw = []byte(`{"id":"first","threadID":"hello","seq":1,"status":"done"}`)
+		}
 		_, err = db.DB.ExecContext(t.Context(),
 			`INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES(?,?,?,?,?,?)`,
 			msg.ID, msg.ThreadID, msg.Seq, msg.Role, msg.Status, string(raw))
@@ -72,6 +76,7 @@ func TestRustServeMessagePages(t *testing.T) {
 		{"exclusive cursor", "GET", "/threads/hello/messages?before=3", 200},
 		{"empty page", "GET", "/threads/hello/messages?before=1", 200},
 		{"default limit", "GET", "/threads/hello/messages?limit=-1", 200},
+		{"ignored query pair", "GET", "/threads/hello/messages?before=1;ignored&limit=2", 200},
 		{"malformed cursor", "GET", "/threads/hello/messages?before=-1", 400},
 		{"missing chat", "GET", "/threads/missing/messages", 404},
 		{"head", "HEAD", "/threads/hello/messages", 200},

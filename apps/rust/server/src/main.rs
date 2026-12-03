@@ -415,7 +415,10 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     }
     let query = req.uri().query().unwrap_or_default().as_bytes();
     let param = |name: &str| {
-        form_urlencoded::parse(query)
+        query
+            .split(|byte| *byte == b'&')
+            .filter(|pair| !pair.contains(&b';'))
+            .flat_map(form_urlencoded::parse)
             .find(|(key, _)| key == name)
             .map(|(_, value)| value)
     };

@@ -43,7 +43,6 @@ pub use wake::Wake;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -154,8 +153,8 @@ impl Store {
         thread: &str,
         before: i64,
         limit: i64,
-    ) -> Result<Vec<Value>, Box<dyn Error>> {
-        Ok(self.message_page(thread, before, limit)?)
+    ) -> Result<Vec<Message>, JournalError> {
+        self.message_page(thread, before, limit)
     }
 
     fn message_page<T: DeserializeOwned>(
