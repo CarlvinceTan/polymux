@@ -962,6 +962,12 @@ is the reference for both the Stop API and importing existing stopped
 conversations. `TestPiGServeStopQueue` also verifies that plain Stop leaves
 queued jobs alone, while `?queued=1` withdraws them without dispatching them.
 
+`TestOctetPromptFence` covers a worker-side prerequisite for Rust Stop.
+For opt-in foreground text runs, the worker syncs the submitted user
+entry and waits for host acknowledgement before dialing the provider.
+It works on new and reopened journals. Rust `serve` does not yet persist
+the checkpoint or expose the Stop route.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
