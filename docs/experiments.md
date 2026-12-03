@@ -644,8 +644,9 @@ another request or blocking the other bot.
 
 `TestRustServeDraft` passes direct and group drafts from Go to Rust and
 back. It checks revision conflicts, write-ID retries, UTF-16 mention
-ranges, concurrent writes, and clears that preserve the revision. Reads
-work while sealed; writes and linked draft files are refused. The fixture
+ranges, Go's Unicode normalization, concurrent writes, and clears that
+preserve the revision. Reads work in Bootstrap and while sealed; writes
+do not. Linked draft files are refused. The fixture
 preserves Go's bodyless `HEAD` conflict on a saved draft and does not
 permit a read to rewrite an invalid draft.
 

@@ -39,11 +39,14 @@ func TestRustServeDraft(t *testing.T) {
 
 	const direct = "/threads/" + agentID + "/draft"
 	const group = "/threads/draft-group/draft"
+	const other = "/threads/draft-second/draft"
 	const zero = `{"revision":0,"writeID":"","value":{"text":"","mentions":[]}}`
 	const write = `{"revision":0,"writeID":"first-draft-write","value":{"text":"🌱 Café","mentions":[{"id":"ref","text":"Café","location":3,"length":4}],"reply":{"messageID":"reply-fixture","role":"assistant","text":"Held draft reply","partIndex":0}}}`
 	const saved = `{"revision":1,"writeID":"first-draft-write","value":{"text":"🌱 Café","mentions":[{"id":"ref","text":"Café","location":3,"length":4}],"reply":{"messageID":"reply-fixture","role":"assistant","text":"Held draft reply","partIndex":0}}}`
 	const stale = `{"revision":0,"writeID":"another-draft-id","value":{"text":"stale","mentions":[]}}`
 	const cleared = `{"revision":2,"writeID":"clear-draft-write","value":{"text":"","mentions":[]}}`
+	const unicode = `{"revision":0,"writeID":"unicode-draft-write","value":{"mentions":[{"id":"plant","text":"Plant"}]},"VALUE":{"TEXT":"\ud800 🌱","mentions":[{"location":2,"length":2}]}}`
+	const normalized = `{"revision":1,"writeID":"unicode-draft-write","value":{"text":"� 🌱","mentions":[{"id":"plant","text":"Plant","location":2,"length":2}]}}`
 
 	pig := startServe(t, goServe, home, data)
 	owner := serveOwner(t, data)
@@ -81,7 +84,13 @@ func TestRustServeDraft(t *testing.T) {
 		check(pig, "HEAD", p, app, "", 409, "")
 		check(pig, "PUT", p, owner, stale, 409, saved)
 	}
+	check(pig, "PUT", other, owner, unicode, 200, normalized)
 	pig.stop(t)
+
+	bootstrap := startServe(t, serveBinary{file: rustServe.file, runtime: "bootstrap", flags: []string{"--bootstrap-only"}}, home, data)
+	check(bootstrap, "GET", direct, app, "", 200, saved)
+	serveRequest(t, client, "PUT", bootstrap.url+direct, owner, stale, 503).Body.Close()
+	bootstrap.stop(t)
 
 	octet := startServe(t, rustServe, home, data)
 	check(octet, "GET", direct, "", "", 401, "")
@@ -108,6 +117,11 @@ func TestRustServeDraft(t *testing.T) {
 		`{"id":"draft-test-update-id","action":"cancel"}`, 200).Body.Close()
 	check(octet, "GET", direct, owner, "", 200, cleared)
 	verifyDraftLinkRefusal(t, octet, client, data, direct, owner)
+	verifyDraftHeadRefusal(t, octet, client, data, other, owner)
+	check(octet, "GET", other, owner, "", 200, normalized)
+	updated := strings.Replace(strings.ReplaceAll(unicode, "unicode-draft-write", "updated-draft-write"), `"revision":0`, `"revision":1`, 1)
+	normalizedUpdate := strings.Replace(strings.ReplaceAll(normalized, "unicode-draft-write", "updated-draft-write"), `"revision":1`, `"revision":2`, 1)
+	check(octet, "PUT", other, owner, updated, 200, normalizedUpdate)
 	octet.stop(t)
 
 	handback := startServe(t, goServe, home, data)
@@ -115,7 +129,32 @@ func TestRustServeDraft(t *testing.T) {
 	check(handback, "PUT", direct, owner, stale, 409, cleared)
 	check(handback, "GET", group, app, "", 200, groupWinner)
 	check(handback, "PUT", group, owner, stale, 409, groupWinner)
+	check(handback, "GET", other, app, "", 200, normalizedUpdate)
 	handback.stop(t)
+}
+
+func verifyDraftHeadRefusal(t *testing.T, process serveProcess, client *http.Client, data, route, token string) {
+	t.Helper()
+	file := filepath.Join(data, "drafts", fmt.Sprintf("%x.json", sha256.Sum256([]byte("draft-second"))))
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := strings.Replace(string(before), `"revision":1`, `"revision":0`, 1)
+	if invalid == string(before) {
+		t.Fatalf("could not inject revision-zero draft: %s", before)
+	}
+	if err := os.WriteFile(file, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	serveRequest(t, client, "HEAD", process.url+route, token, "", 500).Body.Close()
+	after, err := os.ReadFile(file)
+	if err != nil || string(after) != invalid {
+		t.Fatalf("HEAD changed malformed draft: %q (%v)", after, err)
+	}
+	if err := os.WriteFile(file, before, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func verifyDraftLinkRefusal(t *testing.T, process serveProcess, client *http.Client, data, route, token string) {

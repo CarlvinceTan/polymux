@@ -172,7 +172,13 @@ impl Files {
                 return Err("revision-zero draft has a write ID".into());
             }
             None => (StatusCode::CONFLICT, current),
-            Some(next) if next.write_id == current.write_id => (StatusCode::OK, current),
+            Some(next) if next.write_id == current.write_id => {
+                // A previous rename may be visible even if its directory sync failed.
+                dir.as_ref()
+                    .ok_or("draft directory is missing")?
+                    .sync_all()?;
+                (StatusCode::OK, current)
+            }
             Some(next) if next.revision != current.revision => (StatusCode::CONFLICT, current),
             Some(mut next) => {
                 next.revision = next.revision.wrapping_add(1);
