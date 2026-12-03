@@ -44,6 +44,7 @@ mod draft;
 mod first_bot;
 mod multi_bot;
 mod provider;
+mod reaction;
 mod settings;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -792,6 +793,11 @@ impl Http {
                 .drafts
                 .request(&self.state, id.into_owned(), request)
                 .await;
+        }
+        if self.maintenance.is_some()
+            && let Some(target) = reaction::Target::parse(request.uri().path())
+        {
+            return target.reply(&self.state, request).await;
         }
         if let Some(first) = &self.first
             && request.method() == Method::POST

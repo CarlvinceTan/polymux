@@ -12,7 +12,31 @@ impl Store {
         emoji: &str,
         remove: bool,
     ) -> Result<Option<Message>, JournalError> {
-        if agent.is_empty() || message.len() > 128 || !valid_reaction(emoji) {
+        if agent.is_empty() || message.len() > 128 {
+            return Ok(None);
+        }
+        self.set_reaction(thread, message, Some(agent), emoji, remove)
+    }
+
+    pub fn react_as_user(
+        &mut self,
+        thread: &str,
+        message: &str,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<Option<Message>, JournalError> {
+        self.set_reaction(thread, message, None, emoji, remove)
+    }
+
+    fn set_reaction(
+        &mut self,
+        thread: &str,
+        id: &str,
+        agent: Option<&str>,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<Option<Message>, JournalError> {
+        if !valid_reaction(emoji) {
             return Ok(None);
         }
         let tx = self
@@ -21,8 +45,8 @@ impl Store {
         let Some(raw) = tx.query_row(
             "SELECT data FROM messages
              WHERE id=?1 AND thread_id=?2 AND role IN('user','assistant') AND status IN('done','error')
-             AND (SELECT count(*) FROM thread_members WHERE thread_id=?2 AND agent_id=?3)=1",
-            params![message, thread, agent],
+             AND (?3 IS NULL OR (SELECT count(*) FROM thread_members WHERE thread_id=?2 AND agent_id=?3)=1)",
+            params![id, thread, agent],
             |row| row.get::<_, String>(0),
         ).optional()? else {
             return Ok(None);
@@ -33,7 +57,10 @@ impl Store {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .position(|r| r.emoji == emoji && r.agent_id.as_deref() == Some(agent));
+            .position(|r| {
+                r.emoji == emoji
+                    && r.agent_id.as_deref().unwrap_or_default() == agent.unwrap_or_default()
+            });
         if remove == index.is_none() {
             return Ok(Some(message));
         }
@@ -43,7 +70,7 @@ impl Store {
         } else {
             reactions.push(Reaction {
                 emoji: emoji.into(),
-                agent_id: Some(agent.into()),
+                agent_id: agent.map(str::to_owned),
             });
         }
         if reactions.is_empty() {
@@ -51,18 +78,19 @@ impl Store {
         }
         tx.execute(
             "UPDATE messages SET data=? WHERE id=? AND thread_id=?",
-            params![journal::encoded(&message)?, message.id, thread],
+            params![journal::encoded(&message)?, id, thread],
         )?;
         let event = MessageEvent {
             conversation_id: thread.into(),
             kind: "message.reactions".into(),
             message_id: Some(message.id.clone()),
-            agent_id: Some(agent.into()),
+            agent_id: agent.map(str::to_owned),
             message: Some(message),
             ..Default::default()
         };
-        let event = journal::append_waking(&tx, event, None, Some(&self.2.events))?;
+        let event = journal::append(&tx, event, None)?;
         tx.commit()?;
+        self.2.events.notify(thread);
         Ok(event.message)
     }
 }
