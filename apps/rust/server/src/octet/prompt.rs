@@ -1,11 +1,14 @@
 use super::{Result, Run, Value, json};
+use polymux_store::{PromptSettlement, Store};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::{CStr, CString},
     fs::{self, File, OpenOptions, TryLockError},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
+    os::fd::{AsRawFd, FromRawFd},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
+    path::{Component, Path},
 };
 
 const NAME: &str = ".prompt-checkpoint";
@@ -49,6 +52,180 @@ pub(crate) fn require_clear(data: &Path) -> Result<()> {
     Ok(())
 }
 
+// Caller holds the server and move locks, before any workers or listeners start.
+pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(data)?;
+    if !owned(&root.metadata()?) {
+        return Err("prompt recovery requires an owned profile directory".into());
+    }
+    if optional_at(&root, c".prompt-checkpoint.next")?.is_some() {
+        return Err("staged prompt checkpoint; refusing automatic repair".into());
+    }
+    let Some(marker) = optional_at(&root, c".prompt-checkpoint")? else {
+        return Ok(());
+    };
+    let receipt = decode_receipt(&marker)?;
+    if receipt.version != 2 {
+        return Err("unsupported prompt checkpoint version".into());
+    }
+    let name = Path::new(&receipt.journal);
+    if name.components().count() != 1
+        || !matches!(name.components().next(), Some(Component::Normal(_)))
+        || name.extension().is_none_or(|ext| ext != "jsonl")
+    {
+        return Err("invalid prompt checkpoint journal name".into());
+    }
+    let dir = open_at(&root, c"octet", libc::O_RDONLY | libc::O_DIRECTORY)?;
+    if !owned(&dir.metadata()?) {
+        return Err("prompt recovery requires an owned, unlinked journal directory".into());
+    }
+    let journal = data.join("octet").join(name);
+    let lock_name = CString::new(format!("{}.writer.lock", receipt.journal))?;
+    let lock = open_at(&dir, &lock_name, libc::O_RDONLY)?;
+    let info = lock.metadata()?;
+    if !private(&info) || identity(&info) != (receipt.writer_lock_dev, receipt.writer_lock_ino) {
+        return Err("prompt checkpoint writer lock changed".into());
+    }
+    lock.try_lock()?;
+
+    let db = data.join("polymux.db");
+    let db_file = open_at(&root, c"polymux.db", libc::O_RDONLY)?;
+    let info = db_file.metadata()?;
+    if !owned(&info)
+        || !info.is_file()
+        || info.nlink() != 1
+        || identity(&info) != identity(&db.symlink_metadata()?)
+    {
+        return Err("prompt recovery requires an owned, unlinked database".into());
+    }
+    let store = Store::open_read_only(&db)?;
+    let pointer = format!(
+        "octet:{}",
+        journal.to_str().ok_or("non-UTF-8 journal path")?
+    );
+    if store.prompt_settlement(&receipt.run, &receipt.job, receipt.attempt, &pointer)?
+        != Some(PromptSettlement::Stopped)
+    {
+        return Err("pending prompt checkpoint is not a committed Stop".into());
+    }
+    let journal_name = CString::new(receipt.journal.as_str())?;
+    let file = open_at(&dir, &journal_name, libc::O_RDWR)?;
+    let info = file.metadata()?;
+    if !private(&info) {
+        return Err("prompt recovery requires a private, unlinked journal".into());
+    }
+    receipt.verify_file(&journal, &file)?;
+    let mut owners = 0;
+    for other in store.octet_pointers()? {
+        let path = other.split_once(':').ok_or("invalid Octet pointer")?.1;
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err("relative Octet pointer during prompt repair".into());
+        }
+        if identity(&fs::metadata(path)?) == identity(&info) {
+            owners += 1;
+            if other != pointer || owners != 1 {
+                return Err("another Octet pointer owns the prompt journal".into());
+            }
+        }
+    }
+    if owners != 1 {
+        return Err("prompt checkpoint journal has no exact filesystem owner".into());
+    }
+    let partial_name = CString::new(format!("{}.partial-assistant-frames", receipt.journal))?;
+    let partial = optional_at(&dir, &partial_name)?;
+    if let Some(partial) = &partial {
+        if !private(&partial.metadata()?) {
+            return Err("prompt recovery requires private partial assistant frames".into());
+        }
+    }
+    // Make the committed SQLite winner durable before discarding any assistant bytes.
+    db_file.sync_all()?;
+    if let Some(wal) = optional_at(&root, c"polymux.db-wal")? {
+        let info = wal.metadata()?;
+        if !owned(&info) || !info.is_file() || info.nlink() != 1 {
+            return Err("prompt recovery refuses an unsafe database WAL".into());
+        }
+        wal.sync_all()?;
+    }
+    root.sync_all()?;
+    if let Some(partial) = &partial {
+        remove_at(&dir, &partial_name, partial)?;
+    }
+    repair_checkpoint("partial-unlinked")?;
+    dir.sync_all()?;
+    // A committed Stop wins even if Octet appended its final result before losing.
+    file.set_len(receipt.bytes)?;
+    repair_checkpoint("journal-truncated")?;
+    file.sync_all()?;
+    repair_checkpoint("journal-synced")?;
+    remove_at(&root, c".prompt-checkpoint", &marker)?;
+    root.sync_all()?;
+    Ok(())
+}
+
+fn repair_checkpoint(point: &str) -> Result<()> {
+    if std::env::var("POLYMUX_TEST_PROMPT_REPAIR_FAIL").as_deref() == Ok(point) {
+        return Err(format!("injected prompt repair failure: {point}").into());
+    }
+    Ok(())
+}
+
+fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn optional_at(dir: &File, name: &CStr) -> Result<Option<File>> {
+    match open_at(dir, name, libc::O_RDONLY) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn remove_at(dir: &File, name: &CStr, file: &File) -> Result<()> {
+    let current = open_at(dir, name, libc::O_RDONLY)?.metadata()?;
+    if !private(&current) || identity(&current) != identity(&file.metadata()?) {
+        return Err("prompt recovery file was replaced".into());
+    }
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn identity(info: &fs::Metadata) -> (u64, u64) {
+    (info.dev(), info.ino())
+}
+
+fn private(info: &fs::Metadata) -> bool {
+    info.is_file() && owned(info) && info.mode() & 0o077 == 0 && info.nlink() == 1
+}
+
+fn owned(info: &fs::Metadata) -> bool {
+    info.uid() == unsafe { libc::geteuid() } && info.mode() & 0o022 == 0
+}
+
+fn read_receipt(path: &Path) -> Result<Receipt> {
+    decode_receipt(&open(path)?)
+}
+
+fn decode_receipt(file: &File) -> Result<Receipt> {
+    let info = file.metadata()?;
+    if !private(&info) || info.len() > 4096 {
+        return Err("invalid prompt checkpoint receipt file".into());
+    }
+    Ok(serde_json::from_reader(file.take(4096))?)
+}
+
 impl Receipt {
     pub(super) fn record(
         data: &Path,
@@ -62,11 +239,8 @@ impl Receipt {
         }
         let lock = open(&journal.with_extension("jsonl.writer.lock"))?;
         let lock_info = lock.metadata()?;
-        if lock_info.uid() != unsafe { libc::geteuid() }
-            || lock_info.mode() & 0o077 != 0
-            || lock_info.nlink() != 1
-            || lock_info.dev() != checkpoint.writer_lock_dev
-            || lock_info.ino() != checkpoint.writer_lock_ino
+        if !private(&lock_info)
+            || identity(&lock_info) != (checkpoint.writer_lock_dev, checkpoint.writer_lock_ino)
             || !matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
         {
             return Err("prompt checkpoint requires the worker-held journal lock".into());
@@ -154,22 +328,17 @@ impl Receipt {
 
     pub(super) fn retire(self, data: &Path, journal: &Path) -> Result<()> {
         let path = data.join(NAME);
-        let file = open(&path)?;
-        if file.metadata()?.len() > 4096 {
-            return Err("prompt checkpoint exceeds receipt budget".into());
-        }
-        let on_disk: Receipt = serde_json::from_reader(file.take(4096))?;
+        let on_disk = read_receipt(&path)?;
         if on_disk != self {
             return Err("prompt checkpoint changed before settlement".into());
         }
-        self.verify_prefix(journal)?;
+        self.verify_file(journal, &open(journal)?)?;
         fs::remove_file(path)?;
         File::open(data)?.sync_all()?;
         Ok(())
     }
 
-    fn verify_prefix(&self, journal: &Path) -> Result<()> {
-        let file = open(journal)?;
+    fn verify_file(&self, journal: &Path, file: &File) -> Result<()> {
         let info = file.metadata()?;
         if journal.file_name().and_then(|name| name.to_str()) != Some(self.journal.as_str())
             || info.dev() != self.device

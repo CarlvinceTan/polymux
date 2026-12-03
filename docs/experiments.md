@@ -973,7 +973,17 @@ that Rust `serve` syncs a run-bound checkpoint naming the held lock's device
 and inode before acknowledging the worker. Normal settlement clears the
 receipt. If the host dies before settlement, restart refuses to listen
 while the receipt remains, even when the worker has already saved its reply.
-Rust does not yet repair the journal or expose the Stop route.
+
+The same opt-in restart repairs a journal whose run Go has since committed as
+stopped. Repair opens the profile through directory descriptors that refuse
+symlinks, requires the receipt's exact writer lock to be free and unchanged,
+and demands one exact filesystem owner for the journal among all Octet
+pointers. It syncs the committed database and WAL before discarding the
+partial assistant frames and truncating the journal to the receipt's prefix,
+so a committed Stop wins even when the worker saved its reply first. A held
+lock, a pending pointer alias, or a failure at any of the three write steps
+leaves the receipt in place and refuses to listen. Rust does not yet expose
+the Stop route.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

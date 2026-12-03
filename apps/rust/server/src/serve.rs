@@ -300,7 +300,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         &data.join(".server.lock"),
         "another Polymux process owns this data directory",
     )?;
-    crate::octet::prompt::require_clear(&data)?;
+    let can_repair = prompt_receipt && bound_update.is_none();
+    if !can_repair {
+        crate::octet::prompt::require_clear(&data)?;
+    }
     // Do not open or migrate state that needs an activation protocol we cannot run.
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
@@ -333,6 +336,13 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         None
     };
+    if can_repair {
+        if maintenance.as_ref().is_some_and(Maintenance::sealed) {
+            crate::octet::prompt::require_clear(&data)?;
+        } else {
+            crate::octet::prompt::recover_stopped(&data)?;
+        }
+    }
     drop(move_lock);
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;

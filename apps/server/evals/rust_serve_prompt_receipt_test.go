@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
+	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
 )
 
 func TestRustServePromptReceipt(t *testing.T) {
@@ -95,6 +96,15 @@ func TestRustServePromptReceipt(t *testing.T) {
 					if strings.Count(text, prompt) != 1 || strings.Count(text, answer) != 1 ||
 						strings.Count(text, nextPrompt) != 1 {
 						return errors.New("reopened journal did not replay exactly one prior turn")
+					}
+					return nil
+				}, TextReply(nextAnswer)))
+			} else if tc.partial || tc.late {
+				steps = append(steps, Fixed(func(req *ChatRequest) error {
+					text := requestText(req)
+					if strings.Count(text, prompt) != 1 || strings.Count(text, nextPrompt) != 1 ||
+						strings.Contains(text, partialText) || strings.Contains(text, answer) {
+						return fmt.Errorf("repaired history did not preserve only the stopped prompt: %s", text)
 					}
 					return nil
 				}, TextReply(nextAnswer)))
@@ -231,6 +241,30 @@ func TestRustServePromptReceipt(t *testing.T) {
 					}
 					t.Log("the writer lock stayed held through restart refusal and the persisted partial frames were unchanged")
 				}
+				if tc.partial || tc.late {
+					recovery := bin
+					recovery.env = append(recovery.env, "POLYMUX_TEST_PROMPT_RECEIPT=1")
+					checkStoppedRepair(t, recovery, home, data, snapshot, lock, tc.partial)
+					restarted := startServe(t, recovery, home, data)
+					requireNoPromptReceipt(t, receiptPath)
+					if raw, err := os.ReadFile(snapshot.journalPath); err != nil ||
+						!bytes.Equal(raw, snapshot.journalRaw[:snapshot.receipt.Bytes]) {
+						t.Fatalf("repair did not retain the exact user-only prefix: %v\n%s", err, raw)
+					}
+					if _, err := os.Lstat(partialPath); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("repair left partial assistant frames: %v", err)
+					}
+					wire, err := json.Marshal(contract.SendRequest{ID: nextJob, Text: nextPrompt, AttachmentIDs: []string{}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					serveRequest(t, client, "POST", restarted.url+"/threads/"+agentID+"/messages", owner, string(wire), http.StatusAccepted).Body.Close()
+					if turn := awaitServeTurn(t, db, nextJob, "completed", "done"); turn.text != nextAnswer {
+						t.Fatalf("first turn after repair did not settle: %+v", turn)
+					}
+					awaitPromptReceiptRemoval(t, receiptPath)
+					restarted.stop(t)
+				}
 			} else {
 				finish()
 				awaitPromptReceiptRemoval(t, receiptPath)
@@ -260,6 +294,60 @@ func TestRustServePromptReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkStoppedRepair(t *testing.T, bin serveBinary, home, data string, snapshot receiptSnapshot, lock *os.File, inject bool) {
+	t.Helper()
+	ctx := t.Context()
+	incumbent, err := store.Open(ctx, filepath.Join(data, "polymux.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer incumbent.Close()
+	stopped, err := incumbent.StopRuns(ctx, agentID)
+	if err != nil || !reflect.DeepEqual(stopped, []string{snapshot.receipt.Run}) {
+		t.Fatalf("Go Stop did not settle the receipt's run: %v (%v)", stopped, err)
+	}
+	refused := func(candidate serveBinary, reason string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		out, err := candidate.command(ctx, home, data).CombinedOutput()
+		if ctx.Err() != nil || err == nil || !strings.Contains(string(out), reason) ||
+			bytes.Contains(out, []byte("Polymux is listening")) {
+			t.Fatalf("repair did not refuse with %q: %v\n%s", reason, err, out)
+		}
+	}
+	refused(bin, "lock")
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if !inject {
+		return
+	}
+	marker := filepath.Join(data, ".prompt-checkpoint")
+	alias := snapshot.journalPath + ".alias"
+	if err := os.Symlink(snapshot.journalPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := incumbent.DB.ExecContext(ctx, `INSERT INTO group_sessions(thread_id,agent_id,path) VALUES(?,?,?)`,
+		agentID, agentID, "octet-pending:"+alias); err != nil {
+		t.Fatal(err)
+	}
+	refused(bin, "another Octet pointer owns")
+	snapshot.requireUnchanged(t, marker)
+	if _, err := incumbent.DB.ExecContext(ctx, `DELETE FROM group_sessions WHERE thread_id=? AND agent_id=?`, agentID, agentID); err != nil {
+		t.Fatal(err)
+	}
+	for _, point := range []string{"partial-unlinked", "journal-truncated", "journal-synced"} {
+		injected := bin
+		injected.env = append(append([]string(nil), bin.env...), "POLYMUX_TEST_PROMPT_REPAIR_FAIL="+point)
+		refused(injected, "injected prompt repair failure: "+point)
+		if raw, err := os.ReadFile(marker); err != nil || !bytes.Equal(raw, snapshot.receiptRaw) {
+			t.Fatalf("repair lost its checkpoint at %s: %v", point, err)
+		}
+	}
+	t.Log("repair refused a held lock and pending symlink alias, then preserved its receipt across three interrupted retries")
 }
 
 func fencePromptResult(t *testing.T, home, worker string) (string, string) {
