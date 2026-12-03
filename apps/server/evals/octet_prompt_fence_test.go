@@ -30,9 +30,11 @@ func TestOctetPromptFence(t *testing.T) {
 		name          string
 		sessionCommit bool
 		ack           bool
+		reopen        bool
 	}{
 		{name: "EOF before ACK", sessionCommit: true},
 		{name: "ACK continues the turn", ack: true},
+		{name: "reopened journal", ack: true, reopen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := absoluteOctetPath(t, t.TempDir())
@@ -47,6 +49,18 @@ func TestOctetPromptFence(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
+			journal := filepath.Join(dir, "session.jsonl")
+			var previous []byte
+			var previousHead string
+			if tc.reopen {
+				seed := exec.CommandContext(ctx, worker, "--import-pig", "session.jsonl", "durable:1", "assistant")
+				seed.Dir = dir
+				seed.Stdin = bytes.NewBufferString(`[{"User":["Earlier prompt"]},{"Assistant":{"model":"probe","parts":["Earlier reply"]}}]`)
+				if out, err := seed.CombinedOutput(); err != nil {
+					t.Fatalf("seed established journal: %v: %s", err, out)
+				}
+				previous, _, previousHead = readPromptJournal(t, journal)
+			}
 			cmd := exec.CommandContext(ctx, worker)
 			cmd.Dir = dir
 			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "OCTET_CACHE_WARMING=off"}
@@ -118,7 +132,7 @@ func TestOctetPromptFence(t *testing.T) {
 
 			send(map[string]any{
 				"protocol_version": 1, "request_id": "turn", "command": "run",
-				"run_id": "run", "session_id": "session", "dir": dir, "create": true, "resume": false,
+				"run_id": "run", "session_id": "session", "dir": dir, "create": !tc.reopen, "resume": tc.reopen,
 				"host_run_id":      hostRun,
 				"stop_on_host_eof": true, "wait_for_prompt_commit": true,
 				"wait_for_session_commit": tc.sessionCommit,
@@ -136,14 +150,20 @@ func TestOctetPromptFence(t *testing.T) {
 				HostRun string `json:"host_run_id"`
 			}
 			read("prompt_checkpoint", &checkpoint)
-			journal := filepath.Join(dir, "session.jsonl")
 			prefix, messages, head := readPromptJournal(t, journal)
 			if len(prefix) != checkpoint.Bytes || checkpoint.Entry != head || checkpoint.HostRun != hostRun {
 				t.Fatalf("checkpoint %+v does not bind the %d-byte journal head %q to the run", checkpoint, len(prefix), head)
 			}
-			if len(messages) != 1 || messages[0].ID == "" || messages[0].ID != head ||
-				messages[0].Parent != "" || messages[0].Value.Assistant != nil ||
-				!reflect.DeepEqual(messages[0].Value.User, promptParts(parts...)) {
+			wantMessages := 1
+			if tc.reopen {
+				wantMessages += 2
+			}
+			if len(messages) != wantMessages || !bytes.HasPrefix(prefix, previous) {
+				t.Fatalf("checkpoint rewrote the original journal or added unexpected messages:\n%s", prefix)
+			}
+			user := messages[wantMessages-1]
+			if user.ID == "" || user.ID != head || user.Parent != previousHead || user.Value.Assistant != nil ||
+				!reflect.DeepEqual(user.Value.User, promptParts(parts...)) {
 				t.Fatalf("checkpoint must contain exactly the submitted user message as head:\n%s", prefix)
 			}
 			if count := provider.Count(); count != 0 {
@@ -186,11 +206,20 @@ func TestOctetPromptFence(t *testing.T) {
 			if final.Status != "completed" || final.Output != reply || provider.Count() != 1 {
 				t.Fatalf("ACK did not complete the provider turn: result=%+v, calls=%d", final, provider.Count())
 			}
-			if !bytes.HasPrefix(data, prefix) || len(messages) != 2 ||
-				messages[1].ID == "" || messages[1].ID != head || messages[1].Parent != messages[0].ID ||
-				messages[1].Value.User != nil ||
-				!reflect.DeepEqual(messages[1].Value.Assistant, promptParts(reply)) {
+			if !bytes.HasPrefix(data, prefix) || len(messages) != wantMessages+1 {
+				t.Fatalf("committed turn rewrote the checkpoint or added unexpected messages:\n%s", data)
+			}
+			answer := messages[wantMessages]
+			if answer.ID == "" || answer.Parent != user.ID || answer.Value.User != nil ||
+				!reflect.DeepEqual(answer.Value.Assistant, promptParts(reply)) {
 				t.Fatalf("committed turn must preserve the checkpoint and append its assistant reply:\n%s", data)
+			}
+			if tc.reopen {
+				if answer.ID == head || !bytes.Contains(data[len(prefix):], []byte("completed-run-v1")) {
+					t.Fatal("reopened PiG journal lost its completion receipt")
+				}
+			} else if answer.ID != head {
+				t.Fatal("assistant is not the head of the new journal")
 			}
 		})
 	}
