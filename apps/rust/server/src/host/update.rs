@@ -85,13 +85,12 @@ impl Job {
             .as_ref()
             .filter(|intent| intent.phase == Phase::CandidateReady)
         {
-            self.activate_candidate(&helper, &token, intent).await?;
-            return Intent::complete(self);
+            return self.activate_candidate(&helper, &token, intent).await;
         }
         if resume_unloaded {
-            self.start_candidate(&helper, &token, pending.expect("unloaded intent"))
-                .await?;
-            return Intent::complete(self);
+            return self
+                .start_candidate(&helper, &token, pending.expect("unloaded intent"))
+                .await;
         }
         let old_pid = self.validate_job(&loaded.ok_or("incumbent unloaded")?, &helper)?;
         let mut conn = BoundConnection::connect(self.address, old_pid, &token).await?;
@@ -145,8 +144,7 @@ impl Job {
             Intent::new(self, &helper, old_pid, &old, &token, id, &unit)?
         };
         self.cutover(&helper, old_pid, &token, conn, &old, intent)
-            .await?;
-        Intent::complete(self)
+            .await
     }
 
     async fn cutover(
@@ -297,7 +295,7 @@ impl Job {
         intent.verify_plist(self)?;
         let (mut candidate, current) = self.bound_candidate(helper, token, ready, id).await?;
         if current.state == "running" {
-            return self.verify_active(id);
+            return self.retire(id, ready.pid);
         }
         if !current.ready() {
             return Err("recorded disposable candidate is neither sealed nor running".into());
@@ -333,7 +331,11 @@ impl Job {
         }
         self.verify_active(id)?;
         pause("activated", "after activation")?;
-        Ok(())
+        let (_, current) = self.bound_candidate(helper, token, ready, id).await?;
+        if current.state != "running" {
+            return Err("recorded disposable candidate is no longer running unsealed".into());
+        }
+        self.retire(id, ready.pid)
     }
 
     async fn bound_candidate(
@@ -378,10 +380,15 @@ impl Job {
 
     fn verify_active(&self, id: &str) -> Result<()> {
         self.require_unsealed()?;
-        if read_regular(&self.data.join(crate::maintenance::RECEIPT_FILE), 32)? != id {
-            return Err("disposable candidate has no matching activation receipt".into());
+        Ok(crate::maintenance::verify_receipt(&self.data, id)?)
+    }
+
+    fn retire(&self, id: &str, expected: u32) -> Result<()> {
+        self.verify_active(id)?;
+        if self.loaded()?.as_deref().and_then(pid) != Some(expected) {
+            return Err("recorded disposable candidate PID changed".into());
         }
-        Ok(())
+        Intent::complete(self)
     }
 
     fn validate_job(&self, output: &str, helper: &Path) -> Result<u32> {

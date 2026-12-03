@@ -41,6 +41,8 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 		{"candidate", "candidate", "fixture update paused with sealed candidate"},
 		{"activated", "activated", "fixture update paused after activation"},
 		{"receipt-restart", "activated", "fixture update paused after activation"},
+		{"paused-receipt-restart", "activated", "fixture update paused after activation"},
+		{"receipt-mode", "activated", "fixture update paused after activation"},
 		{"marker-sync", "", ""},
 		{"cancelled", "sealed", "fixture update paused before bootout"},
 	} {
@@ -123,22 +125,29 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	}
 	marker := filepath.Join(data, "maintenance")
 	receipt := filepath.Join(data, ".activation-receipt")
+	keepUpdater := scenario == "paused-receipt-restart"
+	receiptRestart := scenario == "receipt-restart" || keepUpdater
 	pause := func(name, line string) *exec.Cmd {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
+		timeout := 70 * time.Second
+		if keepUpdater {
+			// Leave time for launchd to restart Rust while this coordinator is stopped.
+			timeout += 45 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		t.Cleanup(cancel)
 		cmd := exec.CommandContext(ctx, helper, "host", "update")
 		cmd.Env = append(env, "POLYMUX_TEST_HOST_PAUSE="+name)
 		awaitPausedUpdater(t, cmd, line)
 		return cmd
 	}
-	var crash *exec.Cmd
+	var updater *exec.Cmd
 	if scenario == "marker-sync" {
 		if out, err := run("update", 70*time.Second); !hostUpdateRefused(err) {
 			t.Fatalf("marker sync fault did not fail the update: %v: %s", err, out)
 		}
 	} else {
-		crash = pause(checkpoint, pauseLine)
+		updater = pause(checkpoint, pauseLine)
 	}
 
 	journalBytes := readResumeFile(t, intent)
@@ -159,7 +168,7 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	case "sealed", "cancelled":
 		live = incumbent
 		live.State = "ready"
-	case "candidate", "activated", "receipt-restart", "marker-sync":
+	case "candidate", "activated", "receipt-restart", "paused-receipt-restart", "receipt-mode", "marker-sync":
 		wantState := "ready"
 		if checkpoint == "activated" {
 			wantState = "running"
@@ -204,14 +213,16 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		} else if got := readResumeFile(t, marker); string(got) != seal {
 			t.Fatalf("maintenance marker changed: got %q, want %q", got, seal)
 		}
-		if scenario == "receipt-restart" {
+		if receiptRestart || scenario == "receipt-mode" {
 			checkReceipt()
 		}
 		checkQuiet()
 	}
 	checkCheckpoint()
-	if crash != nil {
-		killHostUpdater(t, crash)
+	if keepUpdater {
+		awaitHostStop(t, updater.Process.Pid)
+	} else if updater != nil {
+		killHostUpdater(t, updater)
 		checkCheckpoint()
 	}
 	const send = `{"id":"host-resume-chat","text":"Are you running?","attachmentIDs":[]}`
@@ -235,10 +246,29 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 	checkIntentRetained := func() {
 		t.Helper()
 		if got := readResumeFile(t, intent); !bytes.Equal(got, journalBytes) {
-			t.Fatal("refused retry changed the update intent")
+			t.Fatal("refused update changed the update intent")
 		}
 	}
 	switch scenario {
+	case "receipt-mode":
+		info, err := os.Lstat(receipt)
+		if err != nil {
+			t.Fatalf("inspect activation receipt: %v", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected a regular activation receipt with mode 0600, got %v", info.Mode())
+		}
+		if err := os.Chmod(receipt, 0644); err != nil {
+			t.Fatalf("set activation receipt mode to 0644: %v", err)
+		}
+		if out, err := run("update", 8*time.Second); !hostUpdateRefused(err) {
+			t.Fatalf("retry accepted an activation receipt with mode 0644: %v: %s", err, out)
+		}
+		checkCheckpoint()
+		checkIntentRetained()
+		if err := os.Chmod(receipt, 0600); err != nil {
+			t.Fatalf("restore activation receipt permissions: %v", err)
+		}
 	case "candidate":
 		body := `{"id":"` + seal + `","action":"cancel"}`
 		serveRequest(t, client, "POST", endpoint+"/maintenance", owner, body, http.StatusConflict).Body.Close()
@@ -302,19 +332,26 @@ func exerciseHostResume(t *testing.T, goBin, rust, worker, scenario, checkpoint,
 		journal.OldPlist != hex.EncodeToString(oldDigest[:]) || journal.NewPlist != hex.EncodeToString(newDigest[:]) {
 		t.Fatalf("journal does not bind maintenance %s to original and candidate plist digests: %+v", seal, journal)
 	}
-	if scenario == "receipt-restart" {
+	if receiptRestart {
 		killHostCandidate(t, live.pid)
 		restarted := awaitReceiptRestart(t, readStatus, live)
 		checkServe(t, client, endpoint, owner, serveBinary{file: rust, runtime: "Octet"})
 		checkReceipt()
 		checkResumeAbsent(t, marker)
 		checkQuiet()
-		if out, err := run("update", 8*time.Second); !hostUpdateRefused(err) ||
+		if keepUpdater {
+			if err := updater.Process.Signal(syscall.SIGCONT); err != nil {
+				t.Fatalf("resume original update coordinator: %v", err)
+			}
+			if err := updater.Wait(); !hostUpdateRefused(err) {
+				t.Fatalf("original coordinator did not refuse the restarted candidate: %v", err)
+			}
+		} else if out, err := run("update", 8*time.Second); !hostUpdateRefused(err) ||
 			!strings.Contains(string(out), "recorded disposable candidate PID changed") {
 			t.Fatalf("coordinator did not refuse the changed candidate PID: %v: %s", err, out)
 		}
 		if got, err := readStatus(); err != nil || got != restarted {
-			t.Fatalf("refused retry changed the restarted candidate: got %+v (%v), want %+v", got, err, restarted)
+			t.Fatalf("refused update changed the restarted candidate: got %+v (%v), want %+v", got, err, restarted)
 		}
 		checkIntentRetained()
 		checkReceipt()

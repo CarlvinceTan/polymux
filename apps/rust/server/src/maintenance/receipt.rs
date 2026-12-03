@@ -22,7 +22,7 @@ impl Receipt {
             id,
             file: marker.with_file_name(RECEIPT_FILE),
         };
-        let committed = receipt.matches()?;
+        let committed = matches(&receipt.file, &receipt.id)?;
         if committed {
             // A receipt rename might have survived a failed directory sync.
             receipt.sync_parent()?;
@@ -32,35 +32,6 @@ impl Receipt {
             ));
         }
         Ok((receipt, !committed))
-    }
-
-    fn matches(&self) -> io::Result<bool> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.file)
-        {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err),
-        };
-        let info = file.metadata()?;
-        if !info.is_file()
-            || info.len() != 32
-            || info.nlink() != 1
-            || info.mode() & 0o077 != 0
-            || info.uid() != unsafe { libc::geteuid() }
-        {
-            return Err(io::Error::other("invalid fixture activation receipt file"));
-        }
-        let mut value = Vec::new();
-        file.take(33).read_to_end(&mut value)?;
-        if value.len() != 32 || !value.iter().all(u8::is_ascii_hexdigit) {
-            return Err(io::Error::other(
-                "invalid fixture activation receipt identity",
-            ));
-        }
-        Ok(value == self.id.as_bytes())
     }
 
     pub(super) fn publish(&self, instance: &str) -> io::Result<()> {
@@ -90,6 +61,35 @@ impl Receipt {
         )?
         .sync_all()
     }
+}
+
+pub(super) fn matches(path: &Path, id: &str) -> io::Result<bool> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let info = file.metadata()?;
+    if !info.is_file()
+        || info.len() != 32
+        || info.nlink() != 1
+        || info.mode() & 0o077 != 0
+        || info.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(io::Error::other("invalid fixture activation receipt file"));
+    }
+    let mut value = Vec::new();
+    file.take(33).read_to_end(&mut value)?;
+    if value.len() != 32 || !value.iter().all(u8::is_ascii_hexdigit) {
+        return Err(io::Error::other(
+            "invalid fixture activation receipt identity",
+        ));
+    }
+    Ok(value == id.as_bytes())
 }
 
 #[cfg(test)]

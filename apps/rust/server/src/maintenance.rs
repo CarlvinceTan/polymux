@@ -17,7 +17,18 @@ mod receipt;
 use receipt::Receipt;
 
 pub(crate) const UPDATE_ENV: &str = "POLYMUX_FIXTURE_UPDATE_ID";
-pub(crate) const RECEIPT_FILE: &str = ".activation-receipt";
+const RECEIPT_FILE: &str = ".activation-receipt";
+
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_receipt(data: &std::path::Path, id: &str) -> io::Result<()> {
+    if receipt::matches(&data.join(RECEIPT_FILE), id)? {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "disposable candidate has no matching activation receipt",
+        ))
+    }
+}
 
 pub(crate) struct Maintenance {
     marker: PathBuf,
