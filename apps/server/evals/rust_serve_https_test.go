@@ -172,6 +172,7 @@ func TestRustHTTPSRequiresConfiguredURL(t *testing.T) {
 		{"Query", "https://127.0.0.1:1/v1?token=fixture", "", "requires a model.json HTTPS URL"},
 		{"Fragment", "https://127.0.0.1:1/v1#fragment", "", "requires a model.json HTTPS URL"},
 		{"RemoteHTTP", "http://192.0.2.1/v1", "", "requires a model.json HTTPS URL"},
+		{"DefaultHTTPPort", "http://127.0.0.1:80/v1", "", "requires a model.json HTTPS URL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

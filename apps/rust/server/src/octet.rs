@@ -215,7 +215,7 @@ impl Runtime {
         let https = config.configured_https && provider.scheme_str() == Some("https");
         let local = provider.scheme_str() == Some("http")
             && provider.host() == Some("127.0.0.1")
-            && provider.port_u16().is_some();
+            && worker_url.port().is_some();
         if !has_host || !(https || local) || provider.query().is_some() || config.url.contains('#')
         {
             return Err(
