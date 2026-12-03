@@ -675,6 +675,17 @@ try to restore Go over data Rust has already written. The installed app's
 `host update` and rollback after Rust activation are not supported by this
 rehearsal.
 
+`-run '^TestRustReleaseUpgradeGate$/^RustRefuseRollbackAfterTurn$'` exercises
+the rollback guard after Rust completes a turn on a migrated Go conversation.
+The binary-only helper refuses Octet transcript pointers, including pending
+ones, before replacing the executable. The probe keeps the seal and Rust
+process in place, then explicitly resumes Rust and checks the next provider
+request still includes both prior turns. This guard is not a reverse migration
+or a guarantee that every Rust-written state without a pointer is Go-compatible.
+A reverse migration needs to retain the original PiG conversation ID at
+publication and append only the verified Rust suffix before restoring that
+pointer. Existing Octet filenames do not record the source conversation.
+
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.
 For Rust-to-Rust, build two Rust CLIs with different `POLYMUX_BUILD_SHA`

@@ -1,8 +1,10 @@
 """Deploy decisions use isolated HOME, fake CI and fake launchd; never the installed server."""
 
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -135,6 +137,8 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(sour
         (data / "devices").mkdir(parents=True)
         (data / "maintenance").write_text("test-update-identity")
         (data / "devices/local-token").write_text("a" * 43)
+        with closing(sqlite3.connect(data / "polymux.db")) as conn:
+            conn.executescript("CREATE TABLE sessions(path TEXT); CREATE TABLE group_sessions(path TEXT);")
         self.tool("curl", '''case "$*" in
           */health) exit "${CURL_EXIT:-0}" ;;
         esac

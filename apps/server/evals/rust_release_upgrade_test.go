@@ -73,11 +73,16 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
+	t.Run("RustRefuseRollbackAfterTurn", func(t *testing.T) {
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+			&releaseHistory{refuseRollback: true})
+	})
 }
 
 type releaseHistory struct {
-	tool  *toolHistory
-	image *imageHistory
+	tool           *toolHistory
+	image          *imageHistory
+	refuseRollback bool
 }
 
 type toolHistory struct {
@@ -207,6 +212,9 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	const afterReply = "Admission reopened after the update."
 	const beforeText = "Check persisted history across the update."
 	const afterText = "Check the verified executable."
+	const resumeText = "Continue on Rust after refusing the unsafe rollback."
+	const resumeReply = "The Rust transcript is still available."
+	refuseRollback := history != nil && history.refuseRollback
 	marker := filepath.Join(data, "maintenance")
 	var steps []Step
 	var verify func(*ChatRequest) error
@@ -234,26 +242,19 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 			return fmt.Errorf("provider contacted before admission reopened: %v", err)
 		}
-		if history != nil {
+		if tool != nil || image != nil {
 			return nil // Compare the captured request on the test goroutine.
 		}
 		if migrate {
-			var history []string
-			for _, message := range req.Messages {
-				text := contentText(message.Content)
-				for _, part := range []string{beforeText, beforeReply, afterText} {
-					for range strings.Count(text, part) {
-						history = append(history, message.Role+":"+part)
-					}
-				}
-			}
-			want := "user:" + beforeText + "\nassistant:" + beforeReply + "\nuser:" + afterText
-			if strings.Join(history, "\n") != want {
-				return fmt.Errorf("provider did not see the original PiG user and assistant context once and in order: %q", history)
-			}
+			return checkReleaseText(req, beforeText, beforeReply, afterText)
 		}
 		return nil
 	}, TextReply(afterReply)))
+	if refuseRollback {
+		steps = append(steps, Fixed(func(req *ChatRequest) error {
+			return checkReleaseText(req, beforeText, beforeReply, afterText, afterReply, resumeText)
+		}, TextReply(resumeReply)))
+	}
 	provider := StartEmulator(steps)
 	t.Cleanup(provider.Close)
 	if image != nil {
@@ -455,8 +456,12 @@ resume_drain
 		t.Fatalf("upgrade changed incumbent history: got %+v, want %+v", got, first)
 	}
 	got := send(agentID, "after-release-update", afterText)
-	if got.text != afterReply || provider.Count() != beforeCalls+1 || provider.Done() != nil {
-		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d", got, provider.Count())
+	providerErr := provider.Done()
+	if refuseRollback {
+		providerErr = provider.DoneAllowExtra()
+	}
+	if got.text != afterReply || provider.Count() != beforeCalls+1 || providerErr != nil {
+		t.Fatalf("upgrade did not restore working admission: %+v, calls=%d: %v", got, provider.Count(), providerErr)
 	}
 	if tool != nil {
 		if toolStarts() != toolCount {
@@ -509,7 +514,7 @@ resume_drain
 		if !rollback && sourceDigest() != beforeDigest {
 			t.Fatal("Rust modified the original PiG database")
 		}
-		if history == nil {
+		if tool == nil && image == nil {
 			t.Logf("%s provider follow-up saw the prior PiG user and assistant context exactly once, in order", expected.runtime)
 		}
 	}
@@ -517,6 +522,42 @@ resume_drain
 		t.Log("production rollback restored the original signed Go bytes, history and a working authenticated turn")
 	} else {
 		t.Logf("%s CLI activated the same sealed release candidate; original history and a fresh authenticated turn verified", candidate.runtime)
+	}
+	if refuseRollback {
+		current := func() string {
+			t.Helper()
+			return launchdPID.FindString(hostCommand(t, "/bin/launchctl", "print", target))
+		}
+		beforePID := current()
+		path := session()
+		if out, err := run(gate + `trap - EXIT`); err != nil {
+			t.Fatalf("seal the active Rust release: %v: %s", err, out)
+		}
+		seal, err := os.ReadFile(marker)
+		if err != nil || len(seal) == 0 {
+			t.Fatalf("second drain did not persist a seal: %v", err)
+		}
+		out, err := run(restore)
+		if err == nil || !strings.Contains(string(out), "Octet transcripts") {
+			t.Fatalf("rollback over an active Octet transcript was not refused: %v: %s", err, out)
+		}
+		if actual := current(); beforePID == "" || actual != beforePID {
+			t.Fatalf("refusal replaced the active Rust process: %q, want %q", actual, beforePID)
+		}
+		hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
+		if actual, err := os.ReadFile(marker); err != nil || string(actual) != string(seal) || session() != path {
+			t.Fatalf("refusal changed the seal or transcript pointer: %v", err)
+		}
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
+			`{"id":"after-refusal-still-sealed","text":"Do not admit this.","attachmentIDs":[]}`, 503).Body.Close()
+		if out, err := run(activate); err != nil {
+			t.Fatalf("resume Rust after rollback refusal: %v: %s", err, out)
+		}
+		if resumed := send(agentID, "after-rollback-refusal", resumeText); resumed.text != resumeReply ||
+			provider.Count() != beforeCalls+2 || provider.Done() != nil {
+			t.Fatalf("Rust did not continue the same transcript: %+v, calls=%d: %v", resumed, provider.Count(), provider.Done())
+		}
+		t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
 	}
 	if image != nil && expected.runtime == "Octet" {
 		previousSession := session()
@@ -537,6 +578,29 @@ resume_drain
 		t.Log("model override refused replay before any provider request and retained the Octet pointer")
 	}
 	removeServeJob(t, target)
+}
+
+func checkReleaseText(req *ChatRequest, texts ...string) error {
+	var got, want []string
+	for i, text := range texts {
+		role := "user"
+		if i%2 != 0 {
+			role = "assistant"
+		}
+		want = append(want, role+":"+text)
+	}
+	for _, message := range req.Messages {
+		content := contentText(message.Content)
+		for _, text := range texts {
+			for range strings.Count(content, text) {
+				got = append(got, message.Role+":"+text)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("provider context = %q, want %q", got, want)
+	}
+	return nil
 }
 
 func addReleaseHistoryAgent(t *testing.T, data, id string) {

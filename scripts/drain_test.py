@@ -1,7 +1,9 @@
 """Installer drain/health guards with fake commands and disposable state."""
 
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -102,6 +104,42 @@ class DrainTests(unittest.TestCase):
         result = self.run_guard('trap cancel_drain EXIT; drain_server polymux http://localhost; exit 75', PID_CHANGE_AFTER="2")
         self.assertEqual(result.returncode, 75)
         self.assertNotIn("--cancel", self.calls.read_text())
+
+    def test_unloaded_rollback_requires_compatible_transcript_pointers(self):
+        self.tool("launchctl", 'echo "Could not find service" >&2; exit 1')
+        self.tool("curl", "exit 7")
+        self.tool("install", 'echo install >> "$CALLS"; exit 29')
+        previous = self.root / "previous"
+        previous.touch()
+        (self.root / "maintenance").write_text("test-update-identity")
+        db = self.root / "polymux.db"
+        cases = (
+            ("Octet chat", "sessions", "octet:one"),
+            ("pending group", "group_sessions", "octet-pending:two"),
+            ("PiG chat", "sessions", "durable:3"),
+            ("missing database", None, None),
+            ("invalid database", None, "not SQLite"),
+        )
+        for name, table, path in cases:
+            with self.subTest(name=name):
+                db.unlink(missing_ok=True)
+                self.calls.unlink(missing_ok=True)
+                if table:
+                    with closing(sqlite3.connect(db)) as conn:
+                        conn.executescript("CREATE TABLE sessions(path TEXT); CREATE TABLE group_sessions(path TEXT);")
+                        conn.execute(f"INSERT INTO {table} VALUES (?)", (path,))
+                        conn.commit()
+                elif path:
+                    db.write_text(path)
+                result = self.run_guard('rollback_server "$HOME/previous" "$HOME/installed" "$HOME" http://localhost')
+                if path == "durable:3":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.calls.read_text(), "install\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(self.calls.exists())
+                    self.assertIn("Octet transcripts" if table else "Cannot verify transcript compatibility",
+                                  result.stderr)
 
 
 if __name__ == "__main__":

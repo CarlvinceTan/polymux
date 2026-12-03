@@ -90,6 +90,24 @@ confirm_rollback_seal() (
     [ "$(field blocked integer)" = 0 ] && [ "$(field instance string)" = "$instance" ]
 )
 
+# Older Go binaries open a fresh model conversation for an Octet pointer.
+confirm_rollback_transcripts() (
+  db="$1/polymux.db"
+  if [ -f "$db" ] && result=$(/usr/bin/sqlite3 -batch -bail -readonly -init /dev/null -noheader -list "$db" "
+    SELECT EXISTS(
+      SELECT 1 FROM sessions WHERE path GLOB 'octet:*' OR path GLOB 'octet-pending:*'
+      UNION ALL
+      SELECT 1 FROM group_sessions WHERE path GLOB 'octet:*' OR path GLOB 'octet-pending:*'
+    );"); then
+    case "$result" in
+      0) exit 0 ;;
+      1) echo 'Cannot restore the previous binary over Octet transcripts; leave admission paused and recover with Rust.' >&2; exit 1 ;;
+    esac
+  fi
+  echo 'Cannot verify transcript compatibility; leave admission paused.' >&2
+  exit 1
+)
+
 rollback_server() (
   previous=$1 installed=$2 data=$3 DRAIN_URL=$4
   [ -f "$previous" ] || return 1
@@ -102,6 +120,7 @@ rollback_server() (
     candidate_pid=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
     [ -n "$candidate_pid" ] || return 1
     confirm_rollback_seal "$POLYMUX_TOKEN_FILE" || return 1
+    confirm_rollback_transcripts "$data" || return 1
     job=$(launchctl print "$target") || return 1
     current=$(printf '%s\n' "$job" | awk '$1 == "pid" { print $3 }')
     [ "$candidate_pid" = "$current" ] || return 1
@@ -120,6 +139,7 @@ rollback_server() (
     [ "$probe" = 7 ] || return 1 # Connection refused, not a timeout or an HTTP error.
   fi
   case "$job" in *"Could not find service"*) ;; *) return 1 ;; esac
+  confirm_rollback_transcripts "$data" || return 1
   install -S -m 0755 "$previous" "$installed" || return 1
   launchctl bootstrap "$DOMAIN" "$PLIST" || return 1
   verify_server && resume_drain
