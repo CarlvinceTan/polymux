@@ -5,7 +5,6 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    env,
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -158,9 +157,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn worker_hash() -> Result<String> {
-    artifact(&fs::canonicalize(
-        env::var_os("POLYMUX_OCTET_HOST").ok_or("missing fixture worker")?,
-    )?)
+    artifact(&super::super::worker_path()?)
 }
 
 fn artifact(path: &Path) -> Result<String> {

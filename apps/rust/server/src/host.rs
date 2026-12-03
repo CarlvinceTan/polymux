@@ -221,7 +221,7 @@ impl Job {
 
     fn unit(&self) -> Result<String> {
         let binary = env::current_exe()?.canonicalize()?;
-        let worker = env::var("POLYMUX_OCTET_HOST")?;
+        let worker = worker_path()?;
         let agent = env::var("POLYMUX_HOST_OCTET_AGENT")?;
         let provider = env::var("POLYMUX_MODEL_URL")?;
         let uri: hyper::Uri = provider.parse()?;
@@ -247,7 +247,7 @@ impl Job {
             text(&binary)?,
             "serve",
             "--octet-worker",
-            &worker,
+            text(&worker)?,
             "--octet-agent",
             &agent,
         ] {
@@ -276,6 +276,14 @@ impl Job {
         plist.push_str("</dict></dict></plist>");
         Ok(plist)
     }
+}
+
+fn worker_path() -> Result<PathBuf> {
+    let worker = PathBuf::from(env::var_os("POLYMUX_OCTET_HOST").ok_or("missing fixture worker")?);
+    if !worker.is_absolute() || worker.canonicalize()?.as_os_str() != worker.as_os_str() {
+        return Err("host requires an absolute canonical fixture worker path".into());
+    }
+    Ok(worker)
 }
 
 fn field<'a>(output: &'a str, key: &str) -> Option<&'a str> {

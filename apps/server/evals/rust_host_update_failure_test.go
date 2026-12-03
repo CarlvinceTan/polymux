@@ -53,11 +53,11 @@ func TestRustHostUpdateLeavesFailedCandidateSealed(t *testing.T) {
 		"POLYMUX_OCTET_HOST="+absoluteOctetPath(t, worker), "POLYMUX_HOST_OCTET_AGENT=unregistered",
 		"POLYMUX_MODEL_URL=http://127.0.0.1:1/v1", "POLYMUX_MODEL="+evalModel,
 	)
-	run := func(path, action string) ([]byte, error) {
+	run := func(path, action string, extra ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, path, "host", action)
-		cmd.Env = env
+		cmd.Env = append(append([]string(nil), env...), extra...)
 		return cmd.CombinedOutput()
 	}
 	if out, err := run(helper, "install"); err != nil {
@@ -77,6 +77,13 @@ func TestRustHostUpdateLeavesFailedCandidateSealed(t *testing.T) {
 	if err := os.Rename(staged, helper); err != nil {
 		t.Fatal(err)
 	}
+	if out, err := run(helper, "update", "POLYMUX_OCTET_HOST=relative-worker"); err == nil ||
+		!strings.Contains(string(out), "absolute canonical fixture worker path") {
+		t.Fatalf("relative worker was not refused: %v: %s", err, out)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("relative worker changed Go admission: %v", err)
+	}
 	if out, err := run(helper, "update"); err == nil || !strings.Contains(string(out), "leaving it sealed") {
 		logBytes, _ := os.ReadFile(log)
 		t.Fatalf("failed candidate was not refused at readiness: %v: %s\n%s", err, out, logBytes)
@@ -92,6 +99,11 @@ func TestRustHostUpdateLeavesFailedCandidateSealed(t *testing.T) {
 	}
 	if out, err := run(helper, "update"); err == nil || !strings.Contains(string(out), "refusing automatic replay") {
 		t.Fatalf("update retried an armed bootout: %v: %s", err, out)
+	}
+	for _, action := range []string{"install", "remove"} {
+		if out, err := run(helper, action); err == nil || !strings.Contains(string(out), "update intent is pending") {
+			t.Fatalf("%s ignored an armed update: %v: %s", action, err, out)
+		}
 	}
 	if got, err := os.ReadFile(marker); err != nil || string(got) != string(id) {
 		t.Fatalf("refusal changed the update identity: %v: %q", err, got)
