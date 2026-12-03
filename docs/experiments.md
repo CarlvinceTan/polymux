@@ -19,6 +19,10 @@ The existing Polymux build is the reference. A replacement must preserve
 public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
+Chat has no Stop button. Go's `POST /threads/{id}/stop` is outside the
+Rust cutover requirements. Existing stopped conversations and cancellation
+used by other supported flows still need to work.
+
 | Slice | Required comparison |
 | --- | --- |
 | Runtime and providers | Scripted provider requests, stream and usage, durable tools, crash recovery, steering, fallback and compaction. |
@@ -953,8 +957,8 @@ input rather than silently changing their behavior.
 
 `TestPiGServeStopHistory` captures the real Go server's Stop contract:
 the run settles as cancelled, the stopped user prompt stays in provider
-history after restart, and the aborted assistant partial stays out. The
-foreground Rust server does not yet implement that Stop path.
+history after restart, and the aborted assistant partial stays out. This
+is the reference for importing existing stopped conversations.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
@@ -994,6 +998,6 @@ request carries `effect-ok`, and the run completes. The adapter is test-only
 server binaries and every other eval remain unverified on Rust.
 
 Before switching any defaults, the replacement must also preserve existing
-history, steering and cancellation, approvals and effect replay, MCP/codemode,
-provider routing and fallback, and compaction. Measure
+history, steering, cancellation in supported flows, approvals and effect
+replay, MCP/codemode, provider routing and fallback, and compaction. Measure
 [performance](benchmarks.md) only after those behaviors pass on both engines.
