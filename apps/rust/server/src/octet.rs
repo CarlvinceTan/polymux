@@ -206,9 +206,12 @@ impl Runtime {
         config: crate::model::Model,
     ) -> Result<Self> {
         let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
+        // Check the worker's URL grammar before opening the configured key.
+        let worker_url =
+            url::Url::parse(&provider.to_string()).map_err(|_| "invalid provider URL")?;
         let has_host = provider.authority().is_some_and(|authority| {
             !authority.host().is_empty() && !authority.as_str().contains('@')
-        });
+        }) && worker_url.host().is_some();
         let https = config.configured_https && provider.scheme_str() == Some("https");
         let local = provider.scheme_str() == Some("http")
             && provider.host() == Some("127.0.0.1")

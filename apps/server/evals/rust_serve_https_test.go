@@ -167,6 +167,7 @@ func TestRustHTTPSRequiresConfiguredURL(t *testing.T) {
 		{"DifferentURL", "https://127.0.0.1:1/v1", "https://127.0.0.1:2/v1", "cannot override a configured HTTPS provider"},
 		{"Downgrade", "https://127.0.0.1:1/v1", "http://127.0.0.1:2/v1", "cannot override a configured HTTPS provider"},
 		{"MalformedProfile", "https://[broken", "http://127.0.0.1:2/v1", "invalid model.json provider URL"},
+		{"InvalidPort", "https://127.0.0.1:65536/v1", "", "invalid provider URL"},
 		{"Userinfo", "https://user@127.0.0.1:1/v1", "", "requires a model.json HTTPS URL"},
 		{"Query", "https://127.0.0.1:1/v1?token=fixture", "", "requires a model.json HTTPS URL"},
 		{"Fragment", "https://127.0.0.1:1/v1#fragment", "", "requires a model.json HTTPS URL"},
