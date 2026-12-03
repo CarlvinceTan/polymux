@@ -1201,7 +1201,8 @@ fn withdraw_direct_jobs(tx: &RecoveryTx<'_>, thread: &str) -> Result<(), Journal
               AND COALESCE(json_extract(input,'$.taskID'),'')=''
               AND COALESCE(json_extract(input,'$.deliveryID'),'')=''
               AND NOT EXISTS(SELECT 1 FROM runs WHERE job_id=jobs.id
-                  AND (status='running' OR (status='queued' AND json_extract(data,'$.status') IS NOT 'queued')))
+                  AND (status IN ('running','resuming','waiting_input','waiting_peer')
+                    OR (status='queued' AND json_extract(data,'$.status') IS NOT 'queued')))
               RETURNING id",
         )?;
         query
@@ -1261,6 +1262,26 @@ fn stop_direct_attempt(
         || run.external.is_some()
         || run.tool_id.is_some()
         || !run.tools.is_empty()
+    {
+        return Err(JournalError::InvalidRun);
+    }
+    let reply_id = run.message_id.as_deref().ok_or(JournalError::InvalidRun)?;
+    let reply: Option<String> = tx
+        .query_row(
+            "SELECT data FROM messages WHERE id=?1 AND thread_id=?2
+             AND role='assistant' AND status='streaming'",
+            params![reply_id, thread],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let reply: Message = decode(reply.as_deref().ok_or(JournalError::InvalidRun)?)?;
+    if reply.id != reply_id
+        || reply.thread_id != thread
+        || reply.role != "assistant"
+        || reply.status != "streaming"
+        || reply.run_id.as_deref() != Some(id)
+        || reply.agent_id.as_deref() != Some(thread)
+        || reply.reply_to_id != run.source_message_id
     {
         return Err(JournalError::InvalidRun);
     }
@@ -2264,6 +2285,51 @@ mod tests {
         );
         assert_eq!(store.event_records("a", 0, 100).unwrap(), events);
         assert_eq!(first_run(&store).status, "running");
+    }
+
+    #[test]
+    fn stop_refuses_a_reply_from_another_attempt_owner() {
+        let mut store = text_profile();
+        let run = first_run(&store);
+        store
+            .admit_text("a", "next", "Next", None, None, true)
+            .unwrap();
+        let reply_id = run.message_id.as_deref().unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE messages SET data=json_set(data,'$.runID','another-run') WHERE id=?",
+                [reply_id],
+            )
+            .unwrap();
+        let before = store.event_records("a", 0, 100).unwrap();
+        assert!(matches!(
+            store.stop_direct_run("a", Some((&run.id, run.attempt)), true),
+            Err(JournalError::InvalidRun)
+        ));
+        assert_eq!(store.event_records("a", 0, 100).unwrap(), before);
+        assert_eq!(job_state(&store, "next"), "queued");
+        assert_eq!(first_run(&store).status, "running");
+        assert_eq!(
+            store.saved_message("a", reply_id).unwrap().unwrap().status,
+            "streaming"
+        );
+    }
+
+    #[test]
+    fn withdrawal_does_not_close_a_job_with_a_live_resume() {
+        let mut store = text_profile();
+        store
+            .admit_text("a", "next", "Next", None, None, true)
+            .unwrap();
+        let mut run = store.new_run("next", "a", "a", "message").unwrap();
+        run.status = "resuming".to_owned();
+        store.run_event(&mut run, "run.update").unwrap();
+        let before = store.event_records("a", 0, 100).unwrap();
+        assert!(!store.stop_direct_run("a", None, true).unwrap());
+        assert_eq!(job_state(&store, "next"), "queued");
+        assert_eq!(store.run(&run.id).unwrap().status, "resuming");
+        assert_eq!(store.event_records("a", 0, 100).unwrap(), before);
     }
 
     #[test]
