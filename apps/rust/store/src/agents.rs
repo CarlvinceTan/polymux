@@ -215,6 +215,74 @@ impl Store {
             .collect()
     }
 
+    /// The Go server's startup reconcile over stored definitions: adopt the
+    /// default avatar where one is missing, then register every definition's
+    /// agent, direct thread and membership. The model fallback rewrite waits for
+    /// the provider runtime port.
+    pub fn adopt_agents(&mut self) -> Result<(), JournalError> {
+        const DEFAULT_AVATAR: &str = r#"{"shape":"cercle","color":"encre","expression":"neutre","followCursor":true,"animates":true,"playSequence":false,"blocks":[{"id":"00000000-0000-4000-8000-000000000001","state":"idle","duration":2.4},{"id":"00000000-0000-4000-8000-000000000002","state":"thinking","duration":2.6},{"id":"00000000-0000-4000-8000-000000000003","state":"wink","duration":1.6},{"id":"00000000-0000-4000-8000-000000000004","state":"wide","duration":1.8},{"id":"00000000-0000-4000-8000-000000000005","state":"alert","duration":2.4},{"id":"00000000-0000-4000-8000-000000000006","state":"notify","duration":2.2},{"id":"00000000-0000-4000-8000-000000000007","state":"exclaim","duration":2},{"id":"00000000-0000-4000-8000-000000000008","state":"sleep","duration":2.4},{"id":"00000000-0000-4000-8000-000000000009","state":"egg","duration":1.8},{"id":"00000000-0000-4000-8000-000000000010","state":"hexagon","duration":1.6},{"id":"00000000-0000-4000-8000-000000000011","state":"play","duration":2},{"id":"00000000-0000-4000-8000-000000000012","state":"orbit","duration":3.4},{"id":"00000000-0000-4000-8000-000000000013","state":"burst","duration":2.6},{"id":"00000000-0000-4000-8000-000000000014","state":"comet","duration":2.4}]}"#;
+        let stored: Vec<String> = self
+            .0
+            .prepare("SELECT data FROM agent_definitions ORDER BY agent_id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let tx = self.0.transaction()?;
+        let mut agents: Vec<(String, String)> = Vec::with_capacity(stored.len());
+        for data in stored {
+            let id: Option<String> =
+                tx.query_row("SELECT json_extract(?1,'$.agent.id')", [&data], |row| {
+                    row.get(0)
+                })?;
+            let Some(id) = id.filter(|id| !id.is_empty() && !id.contains(['/', '\\', '.'])) else {
+                return Err(JournalError::Conflict(
+                    "invalid stored agent identifier".into(),
+                ));
+            };
+            let missing: bool = tx.query_row(
+                "SELECT json_extract(?1,'$.agent.avatar') IS NULL",
+                [&data],
+                |row| row.get(0),
+            )?;
+            let data = if missing {
+                // Go defaults the avatar on the configured agent only; the stored
+                // definition keeps its null avatar, and Register writes the row.
+                tx.query_row(
+                    "SELECT json_set(?1,'$.agent.avatar',json(?2))",
+                    params![data, DEFAULT_AVATAR],
+                    |row| row.get(0),
+                )?
+            } else {
+                data
+            };
+            agents.push((id, data));
+        }
+        for (id, data) in agents {
+            let deleted: i64 = tx.query_row(
+                "SELECT count(*) FROM deleted_agents WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )?;
+            if deleted != 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO agents(id,data) VALUES(?1,json_set(json_extract(?2,'$.agent'),'$.active',json('false'))) \
+                 ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                params![id, data],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO threads(id,agent_id) VALUES(?1,?1)",
+                [&id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO thread_members(thread_id,agent_id,position) VALUES(?1,?1,0)",
+                [&id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn profile(&self, id: &str) -> Result<Option<AgentProfile>, JournalError> {
         let Some((data, prompt)) = self
             .0
@@ -531,5 +599,51 @@ mod tests {
         );
         assert_eq!(list[1]["id"], "aaa");
         assert_eq!(list[2]["id"], "zzz");
+    }
+
+    #[test]
+    fn adopt_registers_profiles_and_default_avatars() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE agents(id TEXT PRIMARY KEY,data TEXT);
+             CREATE TABLE agent_definitions(agent_id TEXT PRIMARY KEY,data TEXT);
+             CREATE TABLE deleted_agents(id TEXT PRIMARY KEY);
+             CREATE TABLE threads(id TEXT PRIMARY KEY,agent_id TEXT);
+             CREATE TABLE thread_members(thread_id TEXT,agent_id TEXT,position INTEGER);",
+        )
+        .unwrap();
+        let blank = serde_json::json!({
+            "agent": {"id":"blank","name":"Profile blank","model":"","createdBy":"",
+                      "avatar":{"shape":"cercle","color":"encre","expression":"neutre",
+                                "followCursor":true,"animates":true,"blocks":[
+                                  {"id":"idle","state":"idle","duration":2.0},
+                                  {"id":"wide","state":"wide","duration":2.4}]}},
+            "prompt": "", "tools": ["read"], "workspace": "/private/profile-fixture"
+        });
+        let bare = serde_json::json!({
+            "agent": {"id":"bare","name":"Bare"},
+            "tools": []
+        });
+        let mut store = Store::new(db);
+        store
+            .0
+            .execute(
+                "INSERT INTO agent_definitions VALUES('blank',?1),('bare',?2)",
+                rusqlite::params![blank.to_string(), bare.to_string()],
+            )
+            .unwrap();
+        store.adopt_agents().unwrap();
+        let profile = store.profile("blank").unwrap().expect("blank profile");
+        assert_eq!(profile.prompt, "");
+        assert_eq!(profile.agent.name, "Profile blank");
+        let adopted = store.profile("bare");
+        assert!(adopted.is_err(), "null SQL prompt must surface like Go");
+        let agents = store.agents().unwrap();
+        let bare = agents
+            .iter()
+            .find(|agent| agent.id == "bare")
+            .expect("bare registered");
+        assert_eq!(bare.avatar.as_ref().unwrap().shape, "cercle");
+        assert!(store.profile("absent").unwrap().is_none());
     }
 }

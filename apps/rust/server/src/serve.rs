@@ -379,6 +379,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut log = open_log(&config.log)?;
     let db = data.join("polymux.db");
     let mut store = Store::open_locked(&db).map_err(|err| err.to_string())?;
+    store.adopt_agents().map_err(|err| err.to_string())?;
     if maintenance.as_ref().is_some_and(Maintenance::sealed) && !store.check_maintenance_seal()? {
         return Err(
             "maintenance marker has unfinished running work; refusing sealed startup".into(),
