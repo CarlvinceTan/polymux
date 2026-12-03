@@ -754,8 +754,8 @@ ID and Go sent the exact ordered Rust text to the provider.
 
 `TestRustServeMultiHandback` covers a sealed batch containing both an
 imported and a Rust-born chat. The coordinator preflights each transcript
-against the PiG store, including committed WAL pages, and publishes up to 16 direct pointers in
-one transaction. The probe makes the second update affect zero rows, checks
+against the PiG store, including committed WAL pages, and publishes up to 16
+direct pointers in one transaction. The probe makes the second update affect zero rows, checks
 both pointers stay unchanged, and verifies the retry reuses the same PiG
 conversations and Go replays each chat separately.
 
@@ -765,6 +765,9 @@ They preserve the tested model-visible text, not all runtime metadata, and
 are not wired into app or production updates. If the coordinator exits
 ambiguously, verify the published PiG pointers before starting Go; a
 repeat after successful publication has no Octet pointers to process.
+After failed publication, keep the fixture sealed until retry. A new Rust
+turn can change the transcript after PiG has recorded its retry receipt,
+which the coordinator refuses rather than overwriting.
 
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.

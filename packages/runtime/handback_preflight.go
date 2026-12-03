@@ -17,8 +17,8 @@ import (
 // PreflightTextTranscript checks a PiG destination without allocating or writing it.
 // Pass the original source and imported message count for an import, or only a journal
 // for a fresh transcript. An empty destination with no error means the fresh journal has
-// no receipt yet. The caller must hold .server.lock exclusively across preflight and writes,
-// and durable.db must be checkpointed.
+// no receipt yet. The caller must hold .server.lock exclusively across preflight and writes.
+// SQLite may update its WAL index; preflight never writes database or WAL payloads.
 func PreflightTextTranscript(
 	ctx context.Context,
 	dir, source, journal string,
