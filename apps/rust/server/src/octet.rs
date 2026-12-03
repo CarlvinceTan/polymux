@@ -278,6 +278,7 @@ impl Runtime {
                             &self.worker,
                             &self.sessions,
                             saved,
+                            thread,
                             self.image_input,
                         )
                         .await?,

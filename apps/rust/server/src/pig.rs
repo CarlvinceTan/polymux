@@ -80,6 +80,7 @@ impl Staged {
         worker: &Path,
         sessions: &Path,
         source: String,
+        agent: &str,
         image_input: bool,
     ) -> Result<Self> {
         let id = source.strip_prefix("durable:").ok_or(UNSUPPORTED)?;
@@ -127,6 +128,8 @@ impl Staged {
             .current_dir(sessions)
             .arg("--import-pig")
             .arg(name)
+            .arg(&staged.source)
+            .arg(agent)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

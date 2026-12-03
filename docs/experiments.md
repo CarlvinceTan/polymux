@@ -686,19 +686,30 @@ in Go. The tests use no live provider credentials. Let the command finish
 so test cleanup can unload the temporary jobs and remove their data.
 Do not run the installer, point the trial at your real data, or
 try to restore Go over data Rust has already written. The installed app's
-`host update` and rollback after Rust activation are not supported by this
-rehearsal.
+`host update` and general rollback after Rust activation are not supported
+by this rehearsal.
 
 `-run '^TestRustReleaseUpgradeGate$/^RustRefuseRollbackAfterTurn$'` exercises
 the rollback guard after Rust completes a turn on a migrated Go conversation.
 The binary-only helper refuses Octet transcript pointers, including pending
 ones, before replacing the executable. The probe keeps the seal and Rust
 process in place, then explicitly resumes Rust and checks the next provider
-request still includes both prior turns. This guard is not a reverse migration
-or a guarantee that every Rust-written state without a pointer is Go-compatible.
-A reverse migration needs to retain the original PiG conversation ID at
-publication and append only the verified Rust suffix before restoring that
-pointer. Existing Octet filenames do not record the source conversation.
+request still includes both prior turns. This guard alone does not guarantee
+that every Rust-written state without a pointer is Go-compatible.
+
+`-run '^TestRustReleaseUpgradeGate$/^RustHandbackText$'` rehearses a data
+handback for one completed direct text conversation imported from PiG.
+The matching worker records the original PiG identity before publishing the
+Octet journal. The offline `handback-fixture` command requires a sealed,
+stopped temporary store and holds the shared server lock through export,
+PiG commit, reopen verification and pointer swap. The probe forces pointer
+publication to fail after the PiG commit, retries, then restores the original
+Go binary and verifies the next provider request contains both turns exactly
+once. The worker refuses torn or unrecognized journals and Rust turns without
+durable successful completion marks. Earlier journals without provenance,
+fresh Rust chats, tools, images, branches, and broader runtime state are not
+supported. This preserves the tested model-visible text, not all runtime
+metadata, and is not wired into app or production updates.
 
 For the process-crash probe, use `-run '^TestRustPiGPublicationRestart$'`
 with the Go server, Rust server, and Octet worker from the base command.

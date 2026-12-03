@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -77,12 +78,17 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true})
 	})
+	t.Run("RustHandbackText", func(t *testing.T) {
+		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
+	})
 }
 
 type releaseHistory struct {
 	tool           *toolHistory
 	image          *imageHistory
 	refuseRollback bool
+	handbackCLI    string
 }
 
 type toolHistory struct {
@@ -212,8 +218,8 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	const afterReply = "Admission reopened after the update."
 	const beforeText = "Check persisted history across the update."
 	const afterText = "Check the verified executable."
-	const resumeText = "Continue on Rust after refusing the unsafe rollback."
-	const resumeReply = "The Rust transcript is still available."
+	const resumeText = "Continue after refusing the unsafe rollback."
+	const resumeReply = "The complete conversation is still available."
 	refuseRollback := history != nil && history.refuseRollback
 	marker := filepath.Join(data, "maintenance")
 	var steps []Step
@@ -537,6 +543,7 @@ resume_drain
 		if err != nil || len(seal) == 0 {
 			t.Fatalf("second drain did not persist a seal: %v", err)
 		}
+		checkHandbackExport(t, worker, path, pigPath, beforeText, beforeReply, afterText, afterReply)
 		out, err := run(restore)
 		if err == nil || !strings.Contains(string(out), "Octet transcripts") {
 			t.Fatalf("rollback over an active Octet transcript was not refused: %v: %s", err, out)
@@ -550,14 +557,68 @@ resume_drain
 		}
 		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner,
 			`{"id":"after-refusal-still-sealed","text":"Do not admit this.","attachmentIDs":[]}`, 503).Body.Close()
-		if out, err := run(activate); err != nil {
+		if history.handbackCLI != "" {
+			migrateBack := func() ([]byte, error) {
+				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, history.handbackCLI, "handback-fixture", data,
+					absoluteOctetPath(t, worker), string(seal))
+				cmd.Env = append(os.Environ(), "POLYMUX_RUST_HANDBACK_FIXTURE=1")
+				return cmd.CombinedOutput()
+			}
+			if out, err := migrateBack(); err == nil || !strings.Contains(string(out), "owns this data directory") {
+				t.Fatalf("handback did not refuse a live owner: %v: %s", err, out)
+			}
+			removeServeJob(t, target)
+			// Model a failed pointer publication after the PiG transaction commits.
+			// The retry must verify what is already present, not append a second copy.
+			writeURL := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=rw"}).String()
+			offline, err := sql.Open("sqlite3", writeURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer offline.Close()
+			if _, err := offline.ExecContext(t.Context(), `CREATE TRIGGER handback_fail BEFORE UPDATE OF path ON sessions
+				BEGIN SELECT RAISE(ABORT, 'handback publication failpoint'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := migrateBack(); err == nil || !strings.Contains(string(out), "handback publication failpoint") || session() != path {
+				t.Fatalf("handback did not leave the old pointer on publication failure: %v: %s", err, out)
+			}
+			if _, err := offline.ExecContext(t.Context(), `DROP TRIGGER handback_fail`); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := migrateBack(); err != nil {
+				t.Fatalf("offline text handback failed: %v: %s", err, out)
+			}
+			if session() != pigPath || serveOwner(t, data) != owner {
+				t.Fatal("handback did not publish the original PiG pointer and preserve the owner")
+			}
+			if value, err := os.ReadFile(marker); err != nil || string(value) != string(seal) {
+				t.Fatalf("handback changed the maintenance seal: %v", err)
+			}
+			if out, err := run(restore); err != nil {
+				t.Fatalf("restore the original Go binary after handback: %v: %s", err, out)
+			}
+			hostCommand(t, "/usr/bin/cmp", installed, previous)
+			checkServe(t, client, endpoint, owner, serveBinary{file: previous, runtime: "PiG"})
+		} else if out, err := run(activate); err != nil {
 			t.Fatalf("resume Rust after rollback refusal: %v: %s", err, out)
 		}
 		if resumed := send(agentID, "after-rollback-refusal", resumeText); resumed.text != resumeReply ||
 			provider.Count() != beforeCalls+2 || provider.Done() != nil {
-			t.Fatalf("Rust did not continue the same transcript: %+v, calls=%d: %v", resumed, provider.Count(), provider.Done())
+			t.Fatalf("resumed server did not continue the same transcript: %+v, calls=%d: %v", resumed, provider.Count(), provider.Done())
 		}
-		t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
+		if history.handbackCLI != "" {
+			recorded := releaseUserContent(t, provider.Requests()[beforeCalls], afterText)
+			replayed := releaseUserContent(t, provider.Requests()[beforeCalls+1], afterText)
+			if !reflect.DeepEqual(recorded, replayed) {
+				t.Fatal("Go changed the ordered model-visible blocks from the Rust turn")
+			}
+			t.Log("Go reopened the original PiG conversation and replayed both Go and Rust turns exactly once, in order.")
+		} else {
+			t.Log("Rollback refused before stopping Rust; admission stayed sealed until Rust resumed with the same provider history.")
+		}
 	}
 	if image != nil && expected.runtime == "Octet" {
 		previousSession := session()
@@ -578,6 +639,85 @@ resume_drain
 		t.Log("model override refused replay before any provider request and retained the Octet pointer")
 	}
 	removeServeJob(t, target)
+}
+
+func releaseUserContent(t *testing.T, request *ChatRequest, text string) any {
+	t.Helper()
+	for _, message := range request.Messages {
+		if message.Role == "user" && strings.HasSuffix(contentText(message.Content), text) {
+			var blocks any
+			if err := json.Unmarshal(message.Content, &blocks); err != nil {
+				t.Fatal(err)
+			}
+			return blocks
+		}
+	}
+	t.Fatal("model request omitted the Rust user message")
+	return nil
+}
+
+func checkHandbackExport(t *testing.T, worker, pointer, source string, texts ...string) {
+	t.Helper()
+	journal, ok := strings.CutPrefix(pointer, "octet:")
+	if !ok {
+		t.Fatalf("expected an Octet pointer, got %q", pointer)
+	}
+	export := func(path string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, worker, "--export-handback", filepath.Base(path))
+		cmd.Dir = filepath.Dir(path)
+		return cmd.Output()
+	}
+	original, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := export(journal)
+	if err != nil {
+		var failure *exec.ExitError
+		if errors.As(err, &failure) {
+			t.Fatalf("export sealed Octet transcript: %v: %s", err, failure.Stderr)
+		}
+		t.Fatal(err)
+	}
+	var exported struct {
+		Source   string
+		Agent    string
+		Imported int
+		Messages []struct {
+			Role  string
+			Parts []string
+		}
+	}
+	if err := json.Unmarshal(out, &exported); err != nil {
+		t.Fatalf("decode handback export: %v", err)
+	}
+	if exported.Source != source || exported.Agent != agentID || exported.Imported != 2 || len(exported.Messages) != len(texts) {
+		t.Fatalf("unexpected source or transcript length: source=%q imported=%d messages=%d",
+			exported.Source, exported.Imported, len(exported.Messages))
+	}
+	for i, expected := range texts {
+		msg := exported.Messages[i]
+		if i%2 == 0 {
+			if msg.Role != "user" || len(msg.Parts) == 0 || !strings.HasSuffix(msg.Parts[len(msg.Parts)-1], expected) {
+				t.Fatalf("handback changed user message %d", i)
+			}
+		} else if msg.Role != "assistant" || !reflect.DeepEqual(msg.Parts, []string{expected}) {
+			t.Fatalf("handback changed assistant message %d", i)
+		}
+	}
+	if after, err := os.ReadFile(journal); err != nil || sha256.Sum256(after) != sha256.Sum256(original) {
+		t.Fatalf("read-only export changed the Octet journal: %v", err)
+	}
+	torn := filepath.Join(t.TempDir(), "torn.jsonl")
+	if err := os.WriteFile(torn, original[:len(original)-1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := export(torn); err == nil {
+		t.Fatal("handback accepted a torn journal tail")
+	}
+	t.Log("handback exported the original PiG identity and exact text parts without changing the Octet file; torn tail refused")
 }
 
 func checkReleaseText(req *ChatRequest, texts ...string) error {

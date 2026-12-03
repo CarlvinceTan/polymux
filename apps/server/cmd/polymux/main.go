@@ -37,6 +37,9 @@ func run(args []string) error {
 	if args[0] == "drain" {
 		return drain(args[1:])
 	}
+	if args[0] == "handback-fixture" {
+		return handbackFixture(args[1:])
+	}
 	if args[0] == "host" {
 		return runHost(args[1:])
 	}

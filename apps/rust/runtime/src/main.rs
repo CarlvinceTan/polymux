@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,14 +9,15 @@ use anyhow::{ensure, Context, Result};
 use octet_agent::{
     Agent, AgentConfig, AgentError, AgentEvent, CacheWarmMode, EffectBroker, EffectPolicy,
     EntryValue, ExtensionHost, FinishReason, InputPart, OutputChannel, ReplaySafety, SandboxConfig,
-    Session, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, UserInput,
+    Session, SessionRecord, SessionRunOutcome, SessionRunOutcomeStatus, Tool, ToolContext,
+    ToolEffect, ToolError, ToolOutput, UsageRecordKind, UserInput,
 };
 use octet_ai::{
     Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
     Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
     ReasoningConfig, ReasoningMode, RequestRuntime, ToolDef,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use url::{Host, Url};
@@ -389,7 +390,64 @@ fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
     Ok(Session::open_with_file(path, file)?)
 }
 
-fn import_pig(path: &Path) -> Result<()> {
+const PIG_ORIGIN: &str = "polymux.pig-import";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PigOrigin {
+    source: String,
+    agent: String,
+    imported: usize,
+}
+
+fn validate_pig_source(source: &str, agent: &str) -> Result<()> {
+    let id = source
+        .strip_prefix("durable:")
+        .context("invalid PiG source")?;
+    let number: i64 = id.parse().context("invalid PiG source")?;
+    ensure!(number > 0 && number.to_string() == id, "invalid PiG source");
+    ensure!(
+        !agent.is_empty() && agent.len() <= 256 && !agent.chars().any(char::is_control),
+        "invalid PiG agent"
+    );
+    Ok(())
+}
+
+fn journal_path(path: &Path) -> Result<PathBuf> {
+    ensure!(
+        path.parent() == Some(Path::new(""))
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+            && path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(valid_id),
+        "invalid Octet transcript filename"
+    );
+    Ok(std::env::current_dir()?.canonicalize()?.join(path))
+}
+
+fn pig_origin(session: &Session) -> Result<PigOrigin> {
+    let root = session
+        .entries()
+        .first()
+        .context("empty Octet transcript")?;
+    let origin = session
+        .extension_entry(&root.id, PIG_ORIGIN)
+        .context("missing PiG provenance")?;
+    ensure!(
+        origin.entry_type == "origin-v1",
+        "unsupported PiG provenance"
+    );
+    let origin: PigOrigin = serde_json::from_value(origin.data)?;
+    validate_pig_source(&origin.source, &origin.agent)?;
+    ensure!(
+        origin.imported >= 2 && origin.imported <= 1024,
+        "invalid PiG boundary"
+    );
+    Ok(origin)
+}
+
+fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     #[derive(Deserialize)]
     #[serde(untagged, deny_unknown_fields)]
     enum UserPart {
@@ -421,15 +479,8 @@ fn import_pig(path: &Path) -> Result<()> {
         Calls { model: String, calls: Vec<ToolCall> },
         Results(Vec<ToolResult>),
     }
-    ensure!(
-        path.parent() == Some(Path::new(""))
-            && path.extension().is_some_and(|ext| ext == "jsonl")
-            && path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .is_some_and(valid_id),
-        "invalid PiG import filename"
-    );
+    let path = journal_path(path)?;
+    validate_pig_source(&source, &agent)?;
     let mut input = Vec::new();
     io::stdin().take((512 << 10) + 1).read_to_end(&mut input)?;
     ensure!(input.len() <= 512 << 10, "PiG import exceeds budget");
@@ -508,8 +559,18 @@ fn import_pig(path: &Path) -> Result<()> {
         };
         messages.push(message);
     }
-    let path = std::env::current_dir()?.canonicalize()?.join(path);
+    let imported = messages.len();
     let mut session = Session::create(&path)?;
+    session.append_extension_entry(
+        PIG_ORIGIN,
+        None,
+        "origin-v1",
+        serde_json::to_value(PigOrigin {
+            source: source.clone(),
+            agent: agent.clone(),
+            imported,
+        })?,
+    )?;
     for message in &messages {
         session.append(EntryValue::Message(message.clone()))?;
     }
@@ -517,11 +578,158 @@ fn import_pig(path: &Path) -> Result<()> {
     let file = octet_agent::secure_fs::open_regular_file_for_append(&path)?;
     file.sync_all()?;
     let reopened = Session::open_with_file(path, file)?;
+    let origin = pig_origin(&reopened)?;
     ensure!(
-        serde_json::to_value(reopened.context()?)? == serde_json::to_value(messages)?,
+        origin.source == source
+            && origin.agent == agent
+            && origin.imported == imported
+            && serde_json::to_value(reopened.context()?)? == serde_json::to_value(messages)?,
         "Octet context did not match the PiG import"
     );
     Ok(())
+}
+
+fn check_journal(raw: &[u8]) -> Result<()> {
+    const INVALID: &str = "unsupported Octet journal history";
+    let records = raw
+        .strip_suffix(b"\n")
+        .context("incomplete Octet journal")?;
+    let mut head = None;
+    let mut next_head = None;
+    for (i, line) in records.split(|&byte| byte == b'\n').enumerate() {
+        ensure!(i < 4096 && line.len() <= FRAME_LIMIT, INVALID);
+        match serde_json::from_slice::<SessionRecord>(line).context(INVALID)? {
+            SessionRecord::Header { .. } if i == 0 => {}
+            SessionRecord::Entry(entry) if next_head.is_none() && entry.parent == head => {
+                next_head = Some(entry.id);
+            }
+            SessionRecord::Head { id, .. } if next_head.as_ref() == Some(&id) => {
+                head = next_head.take();
+            }
+            SessionRecord::Usage { record }
+                if next_head.is_none()
+                    && matches!(&record.kind, UsageRecordKind::AssistantTurn { assistant }
+                        if head.as_ref() == Some(assistant)) => {}
+            SessionRecord::Checkpoint {
+                head: checkpoint, ..
+            } if next_head.is_none() && head.as_ref() == Some(&checkpoint) => {}
+            _ => anyhow::bail!(INVALID),
+        }
+    }
+    ensure!(next_head.is_none() && head.is_some(), INVALID);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct HandbackMessage<'a> {
+    role: &'static str,
+    parts: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+}
+
+fn noop_config(entry: &octet_agent::Entry) -> bool {
+    matches!(
+        entry.value,
+        EntryValue::Config {
+            model: None,
+            reasoning: None,
+            reasoning_mode: None
+        }
+    )
+}
+
+fn handback_messages(session: &Session, imported: usize) -> Result<Vec<HandbackMessage<'_>>> {
+    const UNSUPPORTED: &str = "handback requires complete linear text turns";
+    ensure!(imported % 2 == 0, UNSUPPORTED);
+    let (root, rest) = session.entries().split_first().context(UNSUPPORTED)?;
+    ensure!(noop_config(root), UNSUPPORTED);
+    let mut entries = rest.iter();
+    let mut messages = Vec::new();
+    let mut verified_turns = 0;
+    while let Some(user) = entries.next() {
+        ensure!(messages.len() < 1024, UNSUPPORTED);
+        let assistant = entries.next().context(UNSUPPORTED)?;
+        let EntryValue::Message(octet_ai::Message::User(user)) = &user.value else {
+            anyhow::bail!(UNSUPPORTED);
+        };
+        let EntryValue::Message(octet_ai::Message::Assistant(reply)) = &assistant.value else {
+            anyhow::bail!(UNSUPPORTED);
+        };
+        let [octet_ai::AssistantPart::Text(text)] = reply.content.as_slice() else {
+            anyhow::bail!(UNSUPPORTED);
+        };
+        ensure!(
+            !text.trim().is_empty()
+                && !reply.model.0.is_empty()
+                && reply.protocol == Protocol::OpenAiChat,
+            UNSUPPORTED
+        );
+        let parts = user
+            .content
+            .iter()
+            .map(|part| match part {
+                octet_ai::UserPart::Text(text) if !text.is_empty() => Ok(text.as_str()),
+                _ => Err(anyhow::anyhow!(UNSUPPORTED)),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!parts.is_empty(), UNSUPPORTED);
+        if messages.len() >= imported {
+            let outcome = entries.next().context(UNSUPPORTED)?;
+            ensure!(
+                noop_config(outcome)
+                    && outcome.metadata.as_ref().and_then(|m| m.run_outcome.as_ref())
+                        .is_some_and(|outcome| outcome.status == SessionRunOutcomeStatus::Completed),
+                UNSUPPORTED
+            );
+            let mut usage = session.usage_records().iter().filter(|usage| matches!(
+                &usage.kind, UsageRecordKind::AssistantTurn { assistant: id } if id == &assistant.id
+            ));
+            ensure!(
+                usage
+                    .next()
+                    .is_some_and(|usage| usage.stop_reason == Some(octet_ai::StopReason::EndTurn))
+                    && usage.next().is_none(),
+                "assistant turn has no unique natural-stop receipt"
+            );
+            verified_turns += 1;
+        }
+        messages.push(HandbackMessage {
+            role: "user",
+            parts,
+            model: None,
+        });
+        messages.push(HandbackMessage {
+            role: "assistant",
+            parts: vec![text],
+            model: Some(&reply.model.0),
+        });
+    }
+    ensure!(
+        messages.len() >= imported && session.usage_records().len() == verified_turns,
+        UNSUPPORTED
+    );
+    Ok(messages)
+}
+
+// The caller must hold the shared server lock. Export adds no entries and repairs nothing.
+fn export_handback(path: &Path) -> Result<()> {
+    const LIMIT: usize = 2 << 20;
+    let path = journal_path(path)?;
+    let mut file = octet_agent::secure_fs::open_regular_file_for_read(&path)?;
+    let mut raw = Vec::new();
+    (&mut file).take((LIMIT + 1) as u64).read_to_end(&mut raw)?;
+    ensure!(raw.len() <= LIMIT, "Octet journal exceeds handback budget");
+    check_journal(&raw)?;
+    file.seek(SeekFrom::Start(0))?;
+    let session = Session::open_read_only_with_file(path, file)?;
+    let origin = pig_origin(&session)?;
+    let messages = handback_messages(&session, origin.imported)?;
+    let receipt = json!({
+        "source": origin.source, "agent": origin.agent, "imported": origin.imported,
+        "messages": messages,
+    });
+    write(&receipt)
 }
 
 async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
@@ -727,6 +935,13 @@ async fn run_turn(
                     }
                 }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
+                drop(active);
+                if pig_origin(agent.session()).is_ok() {
+                    agent.record_run_outcome(SessionRunOutcome {
+                        status: SessionRunOutcomeStatus::Completed,
+                        message: None,
+                    })?;
+                }
                 return events.emit(
                     "final_result",
                     json!({"status": "completed", "output": output, "sessionFile": path}),
@@ -755,10 +970,26 @@ fn validate_steers(messages: &[Vec<String>]) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--import-pig")) {
-        let path = args.next().context("missing PiG destination filename")?;
-        ensure!(args.next().is_none(), "unexpected PiG import argument");
-        return import_pig(Path::new(&path));
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--import-pig") => {
+            let path = args.next().context("missing PiG destination filename")?;
+            let source = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .context("missing PiG source")?;
+            let agent = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .context("missing PiG agent")?;
+            ensure!(args.next().is_none(), "unexpected PiG import argument");
+            return import_pig(Path::new(&path), source, agent);
+        }
+        Some("--export-handback") => {
+            let path = args.next().context("missing Octet transcript filename")?;
+            ensure!(args.next().is_none(), "unexpected export argument");
+            return export_handback(Path::new(&path));
+        }
+        _ => {}
     }
     let (hello, turn) = {
         let mut input = io::stdin().lock();
