@@ -1,5 +1,7 @@
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -23,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use url::{Host, Url};
 
 const FRAME_LIMIT: usize = 1 << 20;
+const PROMPT_WRITER_LOCK: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 // The pinned RunControl has eight slots while the run is parked at ToolFinished.
 const STEER_BATCH_LIMIT: usize = 8;
 
@@ -708,7 +711,41 @@ fn check_journal(raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn prompt_checkpoint(mut file: fs::File, before: u64, path: &Path, turn: &Turn) -> Result<Value> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn writer_lock(path: &Path) -> Result<(fs::File, (u64, u64))> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.with_extension("jsonl.writer.lock"))
+        .context("open prompt writer lock")?;
+    let info = lock.metadata()?;
+    ensure!(
+        info.is_file()
+            && info.uid() == unsafe { libc::geteuid() }
+            && info.mode() & 0o077 == 0
+            && info.nlink() == 1,
+        "prompt writer lock must be an owner-private regular file"
+    );
+    lock.try_lock().context("acquire prompt writer lock")?;
+    Ok((lock, (info.dev(), info.ino())))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn writer_lock(_: &Path) -> Result<(fs::File, (u64, u64))> {
+    anyhow::bail!("prompt writer lock is unavailable on this platform")
+}
+
+fn prompt_checkpoint(
+    mut file: fs::File,
+    before: u64,
+    path: &Path,
+    turn: &Turn,
+    (lock_dev, lock_ino): (u64, u64),
+) -> Result<Value> {
     const LIMIT: u64 = 2 << 20;
     let mut raw = Vec::new();
     (&mut file).take(LIMIT + 1).read_to_end(&mut raw)?;
@@ -736,7 +773,10 @@ fn prompt_checkpoint(mut file: fs::File, before: u64, path: &Path, turn: &Turn) 
                 .all(|(part, want)| matches!(part, octet_ai::UserPart::Text(text) if text == want)),
         "prompt checkpoint does not match the submitted input"
     );
-    Ok(json!({"bytes":raw.len(),"entry":entry.id.0,"host_run_id":turn.host_run_id}))
+    Ok(json!({
+        "bytes": raw.len(), "entry": entry.id.0, "host_run_id": turn.host_run_id,
+        "writer_lock_dev": lock_dev, "writer_lock_ino": lock_ino,
+    }))
 }
 
 #[derive(Serialize)]
@@ -953,6 +993,11 @@ async fn run_turn(
     mut steers: mpsc::UnboundedReceiver<HostFrame>,
 ) -> Result<()> {
     let path = dir.join(format!("{}.jsonl", turn.session_id));
+    // Keep the descriptor until the turn (including its last journal append) drops.
+    let writer = turn
+        .wait_for_prompt_commit
+        .then(|| writer_lock(&path))
+        .transpose()?;
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
@@ -1029,10 +1074,10 @@ async fn run_turn(
             "host closed before session commit"
         );
     }
-    let checkpoint = if turn.wait_for_prompt_commit {
+    let checkpoint = if let Some((_, identity)) = &writer {
         let file = octet_agent::secure_fs::open_regular_file_for_read(&path)?;
         let before = file.metadata()?.len();
-        Some((file, before))
+        Some((file, before, *identity))
     } else {
         None
     };
@@ -1041,11 +1086,11 @@ async fn run_turn(
     } else {
         agent.prompt(input).await?
     };
-    if let Some((file, before)) = checkpoint {
+    if let Some((file, before, identity)) = checkpoint {
         // Polling the run starts inference; the host must record the user boundary first.
         events.emit(
             "prompt_checkpoint",
-            prompt_checkpoint(file, before, &path, turn)?,
+            prompt_checkpoint(file, before, &path, turn, identity)?,
         )?;
         ensure!(
             matches!(steers.recv().await, Some(HostFrame::PromptCommit)),
@@ -1222,7 +1267,7 @@ async fn main() -> Result<()> {
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true,
-                "prompt_commit": true
+                "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
