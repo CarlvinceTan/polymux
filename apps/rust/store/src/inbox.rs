@@ -86,28 +86,29 @@ fn empty_list(value: &Option<Vec<String>>) -> bool {
     value.as_ref().is_none_or(Vec::is_empty)
 }
 
+pub(crate) fn read_work(db: &rusqlite::Connection, id: &str) -> Result<Work, JournalError> {
+    let input: Option<String> =
+        db.query_row("SELECT input FROM jobs WHERE id=?", [id], |row| row.get(0))?;
+    if let Some(input) = input {
+        return serde_json::from_str::<Option<Work>>(&input)
+            .map(Option::unwrap_or_default)
+            .map_err(JournalError::Decode);
+    }
+    let data: String = db.query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
+        row.get(0)
+    })?;
+    Ok(Work {
+        trigger: "message".to_owned(),
+        message: serde_json::from_str::<Option<Message>>(&data)
+            .map(Option::unwrap_or_default)
+            .map_err(JournalError::Decode)?,
+        ..Default::default()
+    })
+}
+
 impl Store {
     pub fn work(&self, id: &str) -> Result<Work, JournalError> {
-        let input: Option<String> =
-            self.0
-                .query_row("SELECT input FROM jobs WHERE id=?", [id], |row| row.get(0))?;
-        if let Some(input) = input {
-            return serde_json::from_str::<Option<Work>>(&input)
-                .map(Option::unwrap_or_default)
-                .map_err(JournalError::Decode);
-        }
-        let data: String =
-            self.0
-                .query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
-                    row.get(0)
-                })?;
-        Ok(Work {
-            trigger: "message".to_owned(),
-            message: serde_json::from_str::<Option<Message>>(&data)
-                .map(Option::unwrap_or_default)
-                .map_err(JournalError::Decode)?,
-            ..Default::default()
-        })
+        read_work(&self.0, id)
     }
 
     pub fn job(&self, thread: &str) -> rusqlite::Result<String> {

@@ -1240,7 +1240,7 @@ fn stop_direct_attempt(
         && job == format!("created:{thread}")
         && run.source_message_id.is_none();
     let message = run.trigger == "message" && run.source_message_id.as_deref() == Some(&job);
-    let work = job_work(tx, &job)?;
+    let work = crate::inbox::read_work(tx, &job)?;
     if run.id != id
         || run.attempt != attempt
         || run.job_id != job
@@ -2134,6 +2134,10 @@ mod tests {
     }
 
     fn text_profile() -> Store {
+        direct_profile(false)
+    }
+
+    fn direct_profile(legacy: bool) -> Store {
         let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
         db.execute_batch(
             "INSERT INTO agents(id,data) VALUES('a','{}'),('b','{}'),('idle','{}');
@@ -2145,6 +2149,12 @@ mod tests {
         for (thread, job) in [("a", "first"), ("b", "second")] {
             store
                 .admit_text(thread, job, job, None, None, false)
+                .unwrap();
+        }
+        if legacy {
+            store
+                .0
+                .execute("UPDATE jobs SET input=NULL WHERE id='first'", [])
                 .unwrap();
         }
         assert_eq!(store.job("a").unwrap(), "first");
@@ -2188,6 +2198,32 @@ mod tests {
             .0
             .query_row("SELECT state FROM jobs WHERE id=?", [id], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn stop_settles_a_legacy_null_input_job_and_withdraws_the_queue() {
+        let mut store = direct_profile(true);
+        let run = first_run(&store);
+        assert_eq!(store.work("first").unwrap().message.id, "first");
+        store
+            .admit_text("a", "next", "Next", None, None, true)
+            .unwrap();
+        let next = store.new_run("next", "a", "a", "message").unwrap();
+        assert!(
+            store
+                .stop_direct_run("a", Some((&run.id, run.attempt)), true)
+                .unwrap()
+        );
+        assert_eq!(first_run(&store).status, "cancelled");
+        assert_eq!(store.run(&next.id).unwrap().summary, "Not dispatched");
+        for job in ["first", "next"] {
+            assert_eq!(job_state(&store, job), "done");
+        }
+        let reply = store
+            .saved_message("a", &run.message_id.unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status, "error");
     }
 
     #[test]
