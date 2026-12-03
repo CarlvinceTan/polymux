@@ -940,6 +940,9 @@ impl Http {
         if let Some(route) = notices::parse(request.uri().path()) {
             return notices::reply(&self.state, device, route, request).await;
         }
+        if crate::privacy::parse(request.uri().path()).is_some() {
+            return crate::privacy::reply(request).await;
+        }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {
                 if request.method() == Method::POST

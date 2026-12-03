@@ -14,6 +14,7 @@ mod model;
 mod octet;
 #[cfg(unix)]
 mod pig;
+mod privacy;
 mod read;
 #[cfg(unix)]
 mod serve;
@@ -61,6 +62,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("serve" | "server") => return serve::run(args).await,
         #[cfg(unix)]
         Some("drain") => return drain::run(args).await,
+        Some("privacy") => {
+            privacy::print();
+            return Ok(());
+        }
         #[cfg(unix)]
         Some("version") => {
             println!("{}", serve::BUILD);

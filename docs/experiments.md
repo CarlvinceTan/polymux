@@ -1016,9 +1016,10 @@ hourly janitor prunes stale feed entries and settled delivery rows, first at
 startup, like the Go scheduler loop does. Both servers report
 `available:false` and never enable a device because Apple push delivery is
 not ported; the claim-and-send loop, revoke-on-unpair and provider retries
-arrive with the APNs adapter. `GET /privacy`, plugin routes, search, speech,
-routine and proactivity endpoints, and agent MCP, avatar and history routes
-also remain unported.
+arrive with the APNs adapter. `GET /privacy` answers from a fresh `privacy`
+child of the server binary, so the live Screen Recording answer matches the
+Go server's. Plugin routes, search, speech, routine and proactivity
+endpoints, and agent MCP, avatar and history routes also remain unported.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
