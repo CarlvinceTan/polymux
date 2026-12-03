@@ -959,7 +959,8 @@ input rather than silently changing their behavior.
 the run settles as cancelled, the stopped user prompt stays in provider
 history after restart, and the aborted assistant partial stays out. This
 is the reference for both the Stop API and importing existing stopped
-conversations.
+conversations. `TestPiGServeStopQueue` also verifies that plain Stop leaves
+queued jobs alone, while `?queued=1` withdraws them without dispatching them.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

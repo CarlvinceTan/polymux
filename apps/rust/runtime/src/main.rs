@@ -52,6 +52,8 @@ struct Turn {
     #[serde(default)]
     wait_for_session_commit: bool,
     #[serde(default)]
+    wait_for_prompt_commit: bool,
+    #[serde(default)]
     stop_on_host_eof: bool,
     resume: bool,
     model: String,
@@ -107,6 +109,7 @@ struct ToolResult {
 enum HostFrame {
     ToolResult(ToolResult),
     SessionCommit,
+    PromptCommit,
     SteerBatch {
         call_id: String,
         messages: Vec<Vec<String>>,
@@ -220,6 +223,15 @@ impl Turn {
         ensure!(
             !self.wait_for_session_commit || self.create,
             "session commit requires a new session"
+        );
+        ensure!(
+            !self.wait_for_prompt_commit
+                || (self.stop_on_host_eof
+                    && self.host_run_id.as_deref().is_some_and(valid_host_run)
+                    && !self.resume_without_input
+                    && !self.steer_before_request
+                    && self.tools.is_empty()),
+            "prompt commit requires a fresh foreground text turn without tools or steering"
         );
         if let Some(origin) = &self.fresh_origin {
             ensure!(
@@ -696,6 +708,37 @@ fn check_journal(raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn prompt_checkpoint(mut file: fs::File, before: u64, path: &Path, turn: &Turn) -> Result<Value> {
+    const LIMIT: u64 = 2 << 20;
+    let mut raw = Vec::new();
+    (&mut file).take(LIMIT + 1).read_to_end(&mut raw)?;
+    let bytes = raw.len() as u64;
+    ensure!(
+        bytes > before && bytes <= LIMIT,
+        "prompt checkpoint did not advance within the journal budget"
+    );
+    check_journal(&raw)?;
+    file.sync_all()?;
+    fs::File::open(path.parent().context("missing prompt directory")?)?.sync_all()?;
+    file.seek(SeekFrom::Start(0))?;
+    let session = Session::open_read_only_with_file(path.to_owned(), file)?;
+    let entry = session.entries().last().context("missing prompt entry")?;
+    let EntryValue::Message(octet_ai::Message::User(user)) = &entry.value else {
+        anyhow::bail!("prompt checkpoint does not end with a user entry");
+    };
+    ensure!(
+        session.head().as_ref() == Some(&entry.id)
+            && user.content.len() == turn.input_parts.len()
+            && user
+                .content
+                .iter()
+                .zip(&turn.input_parts)
+                .all(|(part, want)| matches!(part, octet_ai::UserPart::Text(text) if text == want)),
+        "prompt checkpoint does not match the submitted input"
+    );
+    Ok(json!({"bytes":raw.len(),"entry":entry.id.0,"host_run_id":turn.host_run_id}))
+}
+
 #[derive(Serialize)]
 struct HandbackMessage<'a> {
     role: &'static str,
@@ -986,11 +1029,29 @@ async fn run_turn(
             "host closed before session commit"
         );
     }
+    let checkpoint = if turn.wait_for_prompt_commit {
+        let file = octet_agent::secure_fs::open_regular_file_for_read(&path)?;
+        let before = file.metadata()?.len();
+        Some((file, before))
+    } else {
+        None
+    };
     let mut active = if turn.resume_without_input {
         agent.resume().await?
     } else {
         agent.prompt(input).await?
     };
+    if let Some((file, before)) = checkpoint {
+        // Polling the run starts inference; the host must record the user boundary first.
+        events.emit(
+            "prompt_checkpoint",
+            prompt_checkpoint(file, before, &path, turn)?,
+        )?;
+        ensure!(
+            matches!(steers.recv().await, Some(HostFrame::PromptCommit)),
+            "host closed before prompt commit"
+        );
+    }
     let mut output = String::new();
     let mut pending = None;
     let mut boundary_seen = false;
@@ -1160,7 +1221,8 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true,
+                "prompt_commit": true
             }}
         }))?;
         let turn = read::<Turn>(&mut input).context("run request")?;
