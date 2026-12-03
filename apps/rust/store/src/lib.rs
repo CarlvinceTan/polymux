@@ -59,6 +59,7 @@ pub use sections::{
     Placement, PlacementRequest, Section, SidebarError, SidebarImport, SidebarOrder, SidebarReport,
     SourceSection, UNASSIGNED,
 };
+pub use threads::ThreadError;
 pub use transcripts::Cleanup;
 pub use wake::Wake;
 

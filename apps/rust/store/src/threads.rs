@@ -1,6 +1,5 @@
-use crate::{JournalError, Message, Run, Store};
-use rusqlite::OptionalExtension;
-use rusqlite::Row;
+use crate::{JournalError, Message, Run, Store, clock, sections};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -175,5 +174,313 @@ impl Store {
                 ))
             })?
             .collect::<Result<_, _>>()?)
+    }
+}
+
+// ThreadError mirrors the store errors Go's thread routes translate.
+#[derive(Debug)]
+pub enum ThreadError {
+    Failed,
+    Members,
+    Section,
+    PinLimit,
+    PinOrder,
+    Task,
+    NotFound,
+}
+
+impl From<rusqlite::Error> for ThreadError {
+    fn from(_: rusqlite::Error) -> Self {
+        ThreadError::Failed
+    }
+}
+
+impl From<crate::sections::SidebarError> for ThreadError {
+    fn from(_: crate::sections::SidebarError) -> Self {
+        ThreadError::Failed
+    }
+}
+
+impl From<crate::JournalError> for ThreadError {
+    fn from(_: crate::JournalError) -> Self {
+        ThreadError::Failed
+    }
+}
+
+impl Thread {
+    // A main chat shares its id with its agent; Go's groups map holds the rest.
+    pub fn is_main(&self) -> bool {
+        self.id == self.agent_id
+    }
+}
+
+fn member_names(
+    tx: &rusqlite::Transaction<'_>,
+    ids: &[String],
+    minimum: usize,
+) -> Result<Vec<String>, ThreadError> {
+    if ids.len() < minimum || ids.len() > 16 {
+        return Err(ThreadError::Members);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            return Err(ThreadError::Members);
+        }
+        let found = tx
+            .query_row(
+                "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        match found {
+            Some(Some(name)) => names.push(name),
+            Some(None) => return Err(ThreadError::Failed),
+            None => return Err(ThreadError::Members),
+        }
+    }
+    Ok(names)
+}
+
+fn valid_task(name: &str, description: &str) -> bool {
+    let name = name.trim();
+    let name_ok = !name.is_empty() && name.len() <= 128;
+    let description_ok = !description.trim().is_empty() && description.len() <= 8192;
+    name_ok && description_ok
+}
+
+fn update_pin(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    pinned: Option<bool>,
+    order: Option<f64>,
+) -> Result<(), ThreadError> {
+    if pinned.is_none() && order.is_none() {
+        return Ok(());
+    }
+    let (current, position): (bool, Option<f64>) = tx
+        .query_row(
+            "SELECT pinned,pin_order FROM threads WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(ThreadError::Failed)?;
+    let next = pinned.unwrap_or(current);
+    if let Some(order) = order
+        && (!next || !order.is_finite() || order < 0.0)
+    {
+        return Err(ThreadError::PinOrder);
+    }
+    let mut position = position;
+    if next && !current {
+        let count: i64 =
+            tx.query_row("SELECT count(*) FROM threads WHERE pinned=1", [], |row| {
+                row.get(0)
+            })?;
+        if count >= 12 {
+            return Err(ThreadError::PinLimit);
+        }
+        position = Some(tx.query_row(
+            "SELECT COALESCE(max(pin_order)+1,0) FROM threads WHERE pinned=1",
+            [],
+            |row| row.get(0),
+        )?);
+    }
+    if order.is_some() {
+        position = order;
+    }
+    if !next {
+        position = None;
+    }
+    if next {
+        tx.execute(
+            "UPDATE threads SET section_id=NULL,section_order=NULL WHERE id=?",
+            [id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE threads SET pinned=?,pin_order=? WHERE id=?",
+        params![next, position, id],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    // create_thread mirrors Store.CreateThread: two to sixteen named agents
+    // start a group chat, titled after its members unless the request names it.
+    pub fn create_thread(
+        &mut self,
+        id: &str,
+        agents: &[String],
+        title: Option<&str>,
+        section_id: Option<&str>,
+    ) -> Result<Thread, ThreadError> {
+        let tx = self.0.transaction()?;
+        let before = sections::snapshot(&tx)?;
+        if let Some(section) = section_id {
+            let found: Option<i64> = tx
+                .query_row("SELECT 1 FROM sections WHERE id=?", [section], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if found.is_none() {
+                return Err(ThreadError::Section);
+            }
+        }
+        let names = member_names(&tx, agents, 2)?;
+        let trimmed = title.unwrap_or_default().trim();
+        let title = if trimmed.is_empty() {
+            names.join(", ")
+        } else {
+            trimmed.to_owned()
+        };
+        tx.execute(
+            "INSERT INTO threads(id,agent_id,title) VALUES(?,?,?)",
+            params![id, agents[0], title],
+        )?;
+        for (position, agent) in agents.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO thread_members(thread_id,agent_id,position) VALUES(?,?,?)",
+                params![id, agent, position as i64],
+            )?;
+        }
+        tx.execute(
+            "UPDATE threads SET section_id=?,section_order=\
+             (SELECT COALESCE(max(section_order)+1,0) FROM threads WHERE section_id IS ?) WHERE id=?",
+            params![section_id, section_id, id],
+        )?;
+        let section_order: f64 = tx.query_row(
+            "SELECT section_order FROM threads WHERE id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        let changed = sections::sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(Thread {
+            runs: Vec::new(),
+            id: id.to_owned(),
+            agent_id: agents[0].clone(),
+            last_read_seq: 0,
+            last_seq: 0,
+            unread_count: 0,
+            last_message: None,
+            title,
+            agent_ids: agents.to_vec(),
+            pinned: Some(false),
+            pin_order: None,
+            task: None,
+            section_id: section_id.map(str::to_owned),
+            section_order: Some(section_order),
+        })
+    }
+
+    // update_thread mirrors Store.UpdateThread: a rename, a pin and a member
+    // list each land in one transaction, and the pin follows Go's placement.
+    pub fn update_thread(
+        &mut self,
+        id: &str,
+        title: Option<&str>,
+        pinned: Option<bool>,
+        pin_order: Option<f64>,
+        agents: Option<&[String]>,
+    ) -> Result<(), ThreadError> {
+        let tx = self.0.transaction()?;
+        let before = sections::snapshot(&tx)?;
+        let (mut primary, mut name): (String, String) = tx
+            .query_row(
+                "SELECT agent_id,title FROM threads WHERE id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(ThreadError::Failed)?;
+        if let Some(new) = title {
+            name = new.to_owned();
+        }
+        if let Some(agents) = agents {
+            let task: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_threads WHERE thread_id=?)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if primary == id || task {
+                return Err(ThreadError::Members);
+            }
+            member_names(&tx, agents, 1)?;
+            primary = agents[0].clone();
+            tx.execute("DELETE FROM thread_members WHERE thread_id=?", [id])?;
+            for (position, agent) in agents.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO thread_members(thread_id,agent_id,position) VALUES(?,?,?)",
+                    params![id, agent, position as i64],
+                )?;
+            }
+        }
+        update_pin(&tx, id, pinned, pin_order)?;
+        tx.execute(
+            "UPDATE threads SET title=?,agent_id=? WHERE id=?",
+            params![name, primary, id],
+        )?;
+        let changed = sections::sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        Ok(())
+    }
+
+    // update_task mirrors Store.UpdateTask with the HTTP edit only: status and
+    // pin. Renaming a task belongs to the tool that owns the description.
+    pub fn update_task(
+        &mut self,
+        id: &str,
+        status: Option<&str>,
+        pinned: Option<bool>,
+    ) -> Result<Thread, ThreadError> {
+        if let Some(status) = status
+            && status != "open"
+            && status != "done"
+        {
+            return Err(ThreadError::Task);
+        }
+        let tx = self.0.transaction()?;
+        let found = tx
+            .query_row(
+                "SELECT t.title,k.description,k.status,k.pinned_at FROM task_threads k \
+                 JOIN threads t ON t.id=k.thread_id WHERE k.thread_id=?",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (title, description, mut current, mut pinned_at) =
+            found.ok_or(ThreadError::NotFound)?;
+        if !valid_task(&title, &description) {
+            return Err(ThreadError::Task);
+        }
+        if let Some(new) = status {
+            current = new.to_owned();
+        }
+        let now = clock::utc(&tx)?;
+        match pinned {
+            Some(false) => pinned_at = None,
+            Some(true) if pinned_at.is_none() => pinned_at = Some(now.clone()),
+            _ => {}
+        }
+        tx.execute("UPDATE threads SET title=? WHERE id=?", params![title, id])?;
+        tx.execute(
+            "UPDATE task_threads SET description=?,status=?,pinned_at=?,updated_at=? WHERE thread_id=?",
+            params![description, current, pinned_at, now, id],
+        )?;
+        tx.commit()?;
+        self.thread(id)?.ok_or(ThreadError::NotFound)
     }
 }

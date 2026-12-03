@@ -1079,6 +1079,16 @@ precedence. Proactivity answers with the row as re-read and ignores a client
 jobs and ending the runs waits for the scheduler slice, and creating a routine
 at the 64-routine cap answers Go's 500.
 
+`TestRustServeThreadWrites` takes the chat writes. Creating a group chat
+answers Go's 201 with the member-named or given title, refusing members with
+no stored definition, a missing section and the two-to-sixteen member rules
+in Go's order. Renames, pins and member lists patch through Go's update,
+including the twelve-chat pin limit, the nonnegative pin order and the
+group-chat-only member rule; a task edit checks its status before the thread
+lookup and answers the row as re-read. Each write leaves the same sidebar
+event stream, which the eval compares. Starting the group worker waits for
+the actor-runtime slice.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
