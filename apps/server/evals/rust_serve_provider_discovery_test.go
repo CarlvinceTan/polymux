@@ -49,6 +49,7 @@ func TestRustServeProviderDiscovery(t *testing.T) {
 		stall      bool
 		start      chan<- struct{}
 		resume     <-chan struct{}
+		closed     chan<- struct{}
 	}
 	reply := atomic.Pointer[modelReply]{}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +71,9 @@ func TestRustServeProviderDiscovery(t *testing.T) {
 		}
 		if current.start != nil {
 			close(current.start)
+			if current.closed != nil {
+				defer close(current.closed)
+			}
 			select {
 			case <-current.resume:
 			case <-r.Context().Done():
@@ -187,27 +191,32 @@ func TestRustServeProviderDiscovery(t *testing.T) {
 				t.Fatal("discovered models changed after restart")
 			}
 			if bin.runtime == "Octet" {
-				started, resume := make(chan struct{}), make(chan struct{})
-				reply.Store(&modelReply{body: `{"data":[{"id":"raced"}]}`, auth: "Bearer " + credential, status: 200, start: started, resume: resume})
-				req, err := http.NewRequestWithContext(t.Context(), "POST", process.url+route, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set("Authorization", "Bearer "+owner)
 				type result struct {
 					status int
 					err    error
 				}
-				done := make(chan result, 1)
-				go func() {
-					res, err := client.Do(req)
+				begin := func() <-chan result {
+					t.Helper()
+					req, err := http.NewRequestWithContext(t.Context(), "POST", process.url+route, nil)
 					if err != nil {
-						done <- result{err: err}
-						return
+						t.Fatal(err)
 					}
-					res.Body.Close()
-					done <- result{status: res.StatusCode}
-				}()
+					req.Header.Set("Authorization", "Bearer "+owner)
+					done := make(chan result, 1)
+					go func() {
+						res, err := client.Do(req)
+						if err != nil {
+							done <- result{err: err}
+							return
+						}
+						res.Body.Close()
+						done <- result{status: res.StatusCode}
+					}()
+					return done
+				}
+				started, resume := make(chan struct{}), make(chan struct{})
+				reply.Store(&modelReply{body: `{"data":[{"id":"raced"}]}`, auth: "Bearer " + credential, status: 200, start: started, resume: resume})
+				done := begin()
 				waitServeSignal(t, started, "discovery did not contact the fixture")
 				prior := providerFile(t, file)
 				serveRequest(t, client, "PUT", process.url+keyRoute, owner, `{"key":"rotated-discovery-key"}`, 200).Body.Close()
@@ -220,6 +229,19 @@ func TestRustServeProviderDiscovery(t *testing.T) {
 				if !bytes.Equal(prior, providerFile(t, file)) {
 					t.Fatal("discovery persisted a model that echoed the credential")
 				}
+				stalled, closed := make(chan struct{}), make(chan struct{})
+				reply.Store(&modelReply{auth: "Bearer rotated-discovery-key", status: 200, start: stalled, closed: closed})
+				done = begin()
+				waitServeSignal(t, stalled, "discovery did not reach the shutdown fixture")
+				process.stop(t)
+				waitServeSignal(t, closed, "discovery provider connection did not close at shutdown")
+				if got := <-done; got.err == nil && got.status != 503 {
+					t.Fatalf("shutdown did not abort discovery: %+v", got)
+				}
+				if !bytes.Equal(prior, providerFile(t, file)) {
+					t.Fatal("shutdown published a pending discovery")
+				}
+				process = startServe(t, bin, home, data)
 				unpinned := fmt.Sprintf(`{"id":"unpinned","type":"custom","name":"Unpinned","baseURL":%q}`, redirect.URL)
 				serveRequest(t, client, "POST", process.url+"/providers", owner, unpinned, 200).Body.Close()
 				probe("/providers/unpinned/test", owner, "", 400)

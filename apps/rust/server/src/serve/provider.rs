@@ -319,8 +319,10 @@ impl KeyPath {
         let keys = Keychain::new(settings.key_dir.clone());
         let manifest = format!("{}#auth", self.connection);
         check_key_files(&keys, &self.connection, &manifest).map_err(|_| key_store())?;
-        store_file_key(&keys, &self.connection, key).map_err(|_| key_store())?;
-        settings.providers_changed();
+        store_file_key(settings, &keys, &self.connection, key, |dir| {
+            std::fs::File::open(dir)?.sync_all()
+        })
+        .map_err(|_| key_store())?;
         let list = describe(keys, std::slice::from_ref(provider));
         Ok(to_json(&list[0]))
     }
@@ -345,7 +347,13 @@ fn check_key_files(keys: &Keychain, id: &str, manifest: &str) -> Result<(), ()> 
 }
 
 #[cfg(target_os = "linux")]
-fn store_file_key(keys: &Keychain, id: &str, key: &str) -> Result<(), ()> {
+fn store_file_key(
+    settings: &Settings,
+    keys: &Keychain,
+    id: &str,
+    key: &str,
+    sync: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<(), ()> {
     use ring::rand::{SecureRandom, SystemRandom};
     use std::{fs, os::unix::fs::DirBuilderExt};
 
@@ -374,13 +382,45 @@ fn store_file_key(keys: &Keychain, id: &str, key: &str) -> Result<(), ()> {
             .and_then(|file| file.sync_all())
             .map_err(|_| ())?;
         fs::rename(&file, keys.file(id)).map_err(|_| ())?;
-        fs::File::open(keys.dir())
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| ())
+        // The replacement is already visible even if its directory sync fails.
+        settings.providers_changed();
+        sync(keys.dir()).map_err(|_| ())
     })();
     let _ = fs::remove_file(file);
     let _ = fs::remove_dir(staging);
     result
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod key_tests {
+    use super::{Keychain, Settings, store_file_key};
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::{fs, io};
+
+    #[test]
+    fn key_epoch_advances_even_if_sync_after_rename_fails() {
+        let mut nonce = [0; 8];
+        SystemRandom::new().fill(&mut nonce).unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("polymux-key-test-{}", u64::from_ne_bytes(nonce)));
+        fs::create_dir(&dir).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Temp(dir);
+        let settings = Settings::open(&dir.0, dir.0.join("provider-keys")).unwrap();
+        let keys = Keychain::new(&settings.key_dir);
+        let epoch = settings.providers_epoch();
+        let result = store_file_key(&settings, &keys, "fixture", "synthetic-key", |_| {
+            Err(io::Error::other("injected parent directory sync failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(keys.get_scoped("fixture").unwrap(), b"synthetic-key");
+        assert_ne!(settings.providers_epoch(), epoch);
+    }
 }
 
 #[cfg(target_os = "linux")]
