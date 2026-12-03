@@ -21,6 +21,11 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[path = "upload/mod.rs"]
+mod upload;
+
+pub(super) use upload::upload_path;
+
 const CACHE: &str = "private, max-age=31536000, immutable";
 const CHUNK: usize = 64 * 1024;
 

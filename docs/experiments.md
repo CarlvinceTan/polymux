@@ -570,8 +570,14 @@ conditional requests. It restarts Rust, then reopens Go and verifies both an
 existing download and a new Go upload. Rust only serves regular files named
 for their attachment IDs inside the attachment directory; it refuses symlinked
 and out-of-directory paths. Comma-separated ranges fall back to the full
-file, and conditional headers are not fully Go-equivalent. Rust uploads and
-cross-origin WebView preflight remain unported.
+file, and conditional headers are not fully Go-equivalent.
+
+`TestRustServeUpload` compares authenticated file and audio uploads with
+Go and reopens the same bytes and metadata on both engines. The upload
+validates the form before publishing the completed file, then inserts the
+attachment row. A crash before the insert can leave unreferenced bytes.
+Image and video thumbnails, quoted-printable files, attachment message
+sends, and cross-origin WebView preflight remain unported.
 
 `TestRustServeSettings` compares authenticated `GET` and `HEAD` in bootstrap
 and Octet mode, including persisted preferences and paired/peer access.

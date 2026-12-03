@@ -697,6 +697,12 @@ impl Http {
             return not_found();
         }
         if let Some(agent) = self.agent.as_deref() {
+            if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
+                return self
+                    .attachments
+                    .upload(&self.state, request, &self.admission)
+                    .await;
+            }
             if admit::matches(&request) {
                 return admit::post(
                     self.state.clone(),

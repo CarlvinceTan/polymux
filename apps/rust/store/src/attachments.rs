@@ -160,6 +160,19 @@ impl fmt::Display for AttachmentError {
 impl std::error::Error for AttachmentError {}
 
 impl Store {
+    pub fn insert_attachment(
+        &self,
+        record: &Attachment,
+        path: &str,
+    ) -> Result<(), AttachmentError> {
+        let data = polymux_settings::to_json(record).ok_or(AttachmentError::Encode)?;
+        self.0.execute(
+            "INSERT INTO attachments(id,data,path) VALUES(?,?,?)",
+            params![record.id, data, path],
+        )?;
+        Ok(())
+    }
+
     pub fn save_attachment(&self, record: &Attachment, path: &str) -> Result<(), AttachmentError> {
         let data = polymux_settings::to_json(record).ok_or(AttachmentError::Encode)?;
         self.0.execute(
