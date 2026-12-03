@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -191,17 +192,27 @@ func handbackText(ctx context.Context, data, worker, id string) error {
 		}
 	}
 	unused := func(path string) error {
-		var reused bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM sessions WHERE path=?1 UNION ALL
-			SELECT 1 FROM group_sessions WHERE path=?1)`, path).Scan(&reused)
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "durable:"), 10, 64)
+		if err != nil || id <= 0 || path != "durable:"+strconv.FormatInt(id, 10) {
+			return errors.New("invalid PiG handback destination")
+		}
+		rows, err := db.QueryContext(ctx, `SELECT path FROM sessions WHERE path GLOB 'durable:*'
+			UNION ALL SELECT path FROM group_sessions WHERE path GLOB 'durable:*'`)
 		if err != nil {
 			return err
 		}
-		if reused {
-			return errors.New("PiG handback destination belongs to another active session")
+		defer rows.Close()
+		for rows.Next() {
+			var saved string
+			if err := rows.Scan(&saved); err != nil {
+				return err
+			}
+			// The Go runtime treats signed and zero-padded decimal IDs as aliases.
+			if other, err := strconv.ParseInt(strings.TrimPrefix(saved, "durable:"), 10, 64); err == nil && other == id {
+				return errors.New("PiG handback destination belongs to another active session")
+			}
 		}
-		return nil
+		return rows.Err()
 	}
 	destination := export.Source
 	if fresh {

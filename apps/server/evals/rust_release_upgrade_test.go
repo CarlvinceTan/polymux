@@ -679,6 +679,20 @@ resume_drain
 				t.Fatal(err)
 			}
 			defer offline.Close()
+			if !freshHandback {
+				alias := "durable:+0" + strings.TrimPrefix(pigPath, "durable:")
+				if _, err := offline.ExecContext(t.Context(), `INSERT INTO sessions(agent_id,path) VALUES('eval-alias',?)`, alias); err != nil {
+					t.Fatal(err)
+				}
+				out, err := migrateBack()
+				if err == nil || !strings.Contains(string(out), "belongs to another active session") ||
+					session() != path || sourceDigest() != beforeDigest {
+					t.Fatalf("handback accepted or changed a PiG destination aliased by another session: %v: %s", err, out)
+				}
+				if _, err := offline.ExecContext(t.Context(), `DELETE FROM sessions WHERE agent_id='eval-alias'`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := offline.ExecContext(t.Context(), `CREATE TRIGGER handback_fail BEFORE UPDATE OF path ON sessions
 				BEGIN SELECT RAISE(ABORT, 'handback publication failpoint'); END`); err != nil {
 				t.Fatal(err)
