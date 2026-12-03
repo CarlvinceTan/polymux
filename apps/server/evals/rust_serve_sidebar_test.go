@@ -217,6 +217,44 @@ func (s *sidebarScript) run() {
 	s.call("fixed", "DELETE", "/sections/__unassigned__", "", 400)
 	s.call("sections", "GET", "/sections", "", 200)
 
+	const manifest = `{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx1","name":"Imported","collapsed":false,"threadIDs":["pal"]},{"id":"__agents__","name":"Agents","collapsed":false,"threadIDs":["work"]},{"id":"gx2","name":"Pinned Lane","collapsed":true,"threadIDs":["ghost-chat"]}],"pinnedThreadIDs":["assistant","nobody"]}`
+	s.call("import-preview", "POST", "/sidebar/import", `{"manifest":`+manifest+`,"apply":false}`, 200)
+	s.call("import-quiet", "GET", "/threads", "", 200)
+	s.call("import-apply", "POST", "/sidebar/import", `{"manifest":`+manifest+`,"apply":true}`, 200)
+	s.call("import-sections", "GET", "/sections", "", 200)
+	s.call("import-threads", "GET", "/threads", "", 200)
+	s.call("source-get", "GET", "/sidebar/sources/grokbot", "", 200)
+	s.call("source-missing", "GET", "/sidebar/sources/claude", "", 404)
+	s.call("import-taken", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx3","name":"imported","collapsed":false,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":true}`, 409)
+	s.call("import-bad-source", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"claude","sections":[],"pinnedThreadIDs":[]},"apply":true}`, 400)
+	s.call("import-no-manifest", "POST", "/sidebar/import", `{"apply":true}`, 400)
+	s.call("import-null-sections", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":null,"pinnedThreadIDs":[]},"apply":true}`, 400)
+	s.call("import-null-threads", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":"Nine","collapsed":false,"threadIDs":null}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-null-collapse", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":"Nine","collapsed":null,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-bad-schema", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":2,"source":"grokbot","sections":[],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-empty-id", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"","name":"Nine","collapsed":false,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-fixed-id", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"__unassigned__","name":"Nine","collapsed":false,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-dup-id", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":"Nine","collapsed":false,"threadIDs":[]},{"id":"gx9","name":"Tine","collapsed":false,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-dup-thread", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":"Nine","collapsed":false,"threadIDs":["pal"]},{"id":"gy9","name":"Tine","collapsed":false,"threadIDs":["pal"]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-pinned-twice", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":"Nine","collapsed":false,"threadIDs":["pal"]}],"pinnedThreadIDs":["pal"]},"apply":false}`, 400)
+	s.call("import-space-name", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[{"id":"gx9","name":" Padded ","collapsed":false,"threadIDs":[]}],"pinnedThreadIDs":[]},"apply":false}`, 400)
+	s.call("import-unknown-field", "POST", "/sidebar/import", `{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[],"pinnedThreadIDs":[],"bogus":1},"apply":false}`, 400)
+
+	var bulk strings.Builder
+	bulk.WriteString(`{"manifest":{"schemaVersion":1,"source":"grokbot","sections":[`)
+	for i := range 30 {
+		if i > 0 {
+			bulk.WriteString(",")
+		}
+		fmt.Fprintf(&bulk, `{"id":"bulk%d","name":"Bulk %d","collapsed":false,"threadIDs":[]}`, i, i)
+	}
+	bulk.WriteString(`],"pinnedThreadIDs":[]},"apply":true}`)
+	s.call("import-limit", "POST", "/sidebar/import", bulk.String(), 409)
+
+	s.call("import-reapply", "POST", "/sidebar/import", `{"manifest":`+manifest+`,"apply":true}`, 200)
+	s.call("import-stable", "GET", "/sections", "", 200)
+	s.call("import-again", "GET", "/threads", "", 200)
+
 	snapshot := s.call("sidebar", "GET", "/sidebar", "", 200)
 	cursor, _ := snapshot.(map[string]any)["cursor"].(float64)
 	s.call("events", "GET", "/sidebar/events?after=0", "", 200)
@@ -227,6 +265,9 @@ func (s *sidebarScript) run() {
 	s.raw("GET", "/threads/work/placement", "", 405)
 	s.raw("POST", "/sidebar/events", `{}`, 405)
 	s.raw("GET", "/sidebar/reorder", "", 405)
+	s.raw("GET", "/sidebar/import", "", 405)
+	s.raw("POST", "/sidebar/sources/grokbot", `{}`, 405)
+	s.raw("GET", "/sidebar/sources", "", 404)
 
 	s.stream(int(cursor))
 	s.call("sections", "GET", "/sections", "", 200)

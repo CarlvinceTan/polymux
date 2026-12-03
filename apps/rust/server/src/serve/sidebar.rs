@@ -5,7 +5,7 @@ use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, body::Bytes, body::Frame, header};
 use percent_encoding::percent_decode_str;
-use polymux_store::{PlacementRequest, SidebarError, SidebarOrder, UNASSIGNED};
+use polymux_store::{PlacementRequest, SidebarError, SidebarImport, SidebarOrder, UNASSIGNED};
 use serde::{Deserialize, Serialize};
 use serde_json::de::Deserializer;
 use serde_json::value::RawValue;
@@ -21,6 +21,8 @@ pub(crate) enum Route {
     Item(String),
     Placement(String),
     Reorder,
+    Import,
+    Source(String),
     Events,
     Stream,
 }
@@ -45,8 +47,14 @@ pub(crate) fn parse(path: &str) -> Option<Route> {
     }
     if first == b"sidebar"[..] {
         let name = decoded(parts.next()?);
+        if name == b"sources"[..] {
+            let id = id_of(parts.next()?)?;
+            return parts.next().is_none().then_some(Route::Source(id));
+        }
         let route = if name == b"reorder"[..] {
             Route::Reorder
+        } else if name == b"import"[..] {
+            Route::Import
         } else if name == b"events"[..] {
             Route::Events
         } else if name == b"stream"[..] {
@@ -95,6 +103,14 @@ pub(crate) async fn reply(
         Route::Reorder => match method {
             Method::POST => reorder(state, request).await,
             _ => mismatch("POST"),
+        },
+        Route::Import => match method {
+            Method::POST => import(state, request).await,
+            _ => mismatch("POST"),
+        },
+        Route::Source(id) => match method {
+            Method::GET | Method::HEAD => source(state, id),
+            _ => mismatch("GET, HEAD"),
         },
         Route::Events => match method {
             Method::GET | Method::HEAD => events(state, request),
@@ -278,6 +294,13 @@ struct Reorder {
     after: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Manifest {
+    manifest: SidebarImport,
+    apply: bool,
+}
+
 #[derive(Serialize)]
 struct Deleted {
     deleted: String,
@@ -328,6 +351,43 @@ async fn create(state: &State, request: Request<Incoming>) -> Response<Body> {
                 } else {
                     StatusCode::OK
                 },
+                "application/json",
+                full(format!("{json}\n")),
+            ),
+            None => server_error(),
+        },
+        Err(error) => failed(error),
+    }
+}
+
+async fn import(state: &State, request: Request<Incoming>) -> Response<Body> {
+    let input = match body::<Manifest>(request).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    let report = state
+        .lock()
+        .unwrap()
+        .import_sidebar(&input.manifest, input.apply);
+    match report {
+        Ok(report) => match polymux_settings::to_json(&report) {
+            Some(json) => response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("{json}\n")),
+            ),
+            None => server_error(),
+        },
+        Err(error) => failed(error),
+    }
+}
+
+fn source(state: &State, id: String) -> Response<Body> {
+    let found = state.lock().unwrap().sidebar_source(&id);
+    match found {
+        Ok(manifest) => match polymux_settings::to_json(&manifest) {
+            Some(json) => response(
+                StatusCode::OK,
                 "application/json",
                 full(format!("{json}\n")),
             ),
@@ -598,6 +658,11 @@ fn failed(error: SidebarError) -> Response<Body> {
             StatusCode::CONFLICT,
             "pin_limit",
             "You can pin up to twelve chats.",
+        ),
+        SidebarError::Import => fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_import",
+            "Provide an explicit supported sidebar source manifest.",
         ),
         SidebarError::Encode | SidebarError::Db(_) => server_error(),
     }

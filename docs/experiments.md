@@ -1000,14 +1000,16 @@ journal with the stopped prompt as its only new history.
 `TestRustServeSidebarSections` brings the sidebar route group to parity:
 `GET/POST /sections`, `PATCH/DELETE /sections/{id}`,
 `PATCH /threads/{id}/placement`, `POST /sidebar/reorder`,
-`GET /sidebar/events` and the `GET /sidebar/stream` event stream. Fifty-two
+`POST /sidebar/import`, `GET /sidebar/sources/{source}`,
+`GET /sidebar/events` and the `GET /sidebar/stream` event stream. Eighty-six
 steps run against both servers on disposable profiles and compare every
 status, header, body and stream frame after masking random section IDs; the
 section events, cursors and `changedThreadIDs` diffs match. `DELETE` with
 `?chats=1` first erases the section's chats, a bot's profile chat as a bot and
 a group as a group, and reports them in `deletedChatIDs`; other `chats` values
-return the chats to Unassigned instead. `POST /sidebar/import` and
-`GET /sidebar/sources/{source}` are not routed yet.
+return the chats to Unassigned instead. The grokbot import previews and applies
+the same manifest identically: unresolved IDs, the name-taken, section-limit
+and validation refusals, and the stored source round-trip all match.
 
 `TestRustServeNotifications` adds the notification feed and registration:
 `GET /notifications` pages by sequence (cursor mode reports the newest

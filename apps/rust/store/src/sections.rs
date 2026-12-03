@@ -3,8 +3,8 @@ use crate::clock;
 use crate::journal;
 use crate::wake::Wake;
 use rusqlite::{Transaction, params};
-use serde::Serialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
@@ -49,6 +49,7 @@ pub enum SidebarError {
     Placement,
     Anchor,
     PinLimit,
+    Import,
     Encode,
     Db(rusqlite::Error),
 }
@@ -66,6 +67,7 @@ impl fmt::Display for SidebarError {
             SidebarError::Placement => f.write_str("invalid chat placement"),
             SidebarError::Anchor => f.write_str("invalid sidebar anchor"),
             SidebarError::PinLimit => f.write_str("pin limit reached"),
+            SidebarError::Import => f.write_str("invalid sidebar import"),
             SidebarError::Encode => f.write_str("sidebar event could not be encoded"),
             SidebarError::Db(error) => fmt::Display::fmt(error, f),
         }
@@ -100,6 +102,93 @@ pub struct SidebarOrder<'a> {
     pub section_id: Option<&'a str>,
     pub before_id: Option<&'a str>,
     pub after_id: Option<&'a str>,
+}
+
+/// The virtual section a grokbot manifest places chats back into Unassigned with.
+const AGENTS: &str = "__agents__";
+
+/// One chat grouping inside a grokbot sidebar manifest.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct SourceSection {
+    pub id: String,
+    pub name: String,
+    pub collapsed: Option<bool>,
+    #[serde(rename = "threadIDs")]
+    pub thread_ids: Option<Vec<String>>,
+}
+
+/// A grokbot sidebar manifest, exchanged by `POST /sidebar/import` and
+/// `GET /sidebar/sources/{source}`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct SidebarImport {
+    pub schema_version: i64,
+    pub source: String,
+    pub sections: Option<Vec<SourceSection>>,
+    #[serde(rename = "pinnedThreadIDs")]
+    pub pinned_thread_ids: Option<Vec<String>>,
+}
+
+/// What one sidebar import attempt did, or would do.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarReport {
+    pub applied: bool,
+    pub sections: i64,
+    pub placements: i64,
+    pub pins: i64,
+    #[serde(rename = "unresolvedIDs")]
+    pub unresolved_ids: Vec<String>,
+}
+
+fn validate_import(source: &SidebarImport) -> Result<(), SidebarError> {
+    let (Some(sections), Some(pins)) = (&source.sections, &source.pinned_thread_ids) else {
+        return Err(SidebarError::Import);
+    };
+    if source.schema_version != 1
+        || source.source != "grokbot"
+        || sections.len() > 31
+        || pins.len() > 12
+    {
+        return Err(SidebarError::Import);
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut names: HashSet<String> = HashSet::new();
+    let mut threads: HashSet<&str> = HashSet::new();
+    for section in sections {
+        let trimmed = match section_name(&section.name) {
+            Ok(name) => name,
+            Err(_) => return Err(SidebarError::Import),
+        };
+        if trimmed != section.name
+            || section.id.is_empty()
+            || section.id == UNASSIGNED
+            || section.id.len() > 128
+            || !seen.insert(section.id.as_str())
+            || section.collapsed.is_none()
+            || section.thread_ids.is_none()
+        {
+            return Err(SidebarError::Import);
+        }
+        if section.id != AGENTS && !names.insert(trimmed.to_lowercase()) {
+            return Err(SidebarError::Import);
+        }
+        for id in section.thread_ids.as_deref().unwrap_or_default() {
+            if id.is_empty() || id.len() > 128 || !threads.insert(id.as_str()) {
+                return Err(SidebarError::Import);
+            }
+        }
+    }
+    if names.len() > 30 || threads.len() > 10000 {
+        return Err(SidebarError::Import);
+    }
+    for id in pins {
+        if id.is_empty() || id.len() > 128 || !threads.insert(id.as_str()) {
+            return Err(SidebarError::Import);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct Snapshot {
@@ -511,6 +600,221 @@ impl Store {
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(section)
+    }
+
+    /// Applies a grokbot manifest over the sidebar, or only reports what applying
+    /// one would change while `apply` is false.
+    pub fn import_sidebar(
+        &mut self,
+        source: &SidebarImport,
+        apply: bool,
+    ) -> Result<SidebarReport, SidebarError> {
+        let mut report = SidebarReport::default();
+        validate_import(source)?;
+        let sections = source.sections.clone().unwrap_or_default();
+        let wanted = source.pinned_thread_ids.clone().unwrap_or_default();
+        let tx = self.0.transaction()?;
+        let before = snapshot(&tx)?;
+        let known: HashSet<String> = {
+            let mut query = tx.prepare("SELECT id FROM threads")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<String>>>()?
+        };
+        let mut extra = tx.query_row::<i64, _, _>(
+            "SELECT count(*) FROM sections WHERE id<>?",
+            [UNASSIGNED],
+            |row| row.get(0),
+        )?;
+        for section in &sections {
+            if section.id == AGENTS {
+                continue;
+            }
+            match tx.query_row(
+                "SELECT id FROM sections WHERE id<>? AND name=? COLLATE NOCASE",
+                params![UNASSIGNED, section.name],
+                |row| row.get::<_, String>(0),
+            ) {
+                Ok(current) => {
+                    if current != section.id {
+                        return Err(SidebarError::Taken);
+                    }
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let count = tx.query_row::<i64, _, _>(
+                "SELECT count(*) FROM sections WHERE id=?",
+                [&section.id],
+                |row| row.get(0),
+            )?;
+            if count == 0 {
+                extra += 1;
+            }
+        }
+        if extra > 30 {
+            return Err(SidebarError::Limit);
+        }
+        let pins: Vec<String> = {
+            let mut query =
+                tx.prepare("SELECT id FROM threads WHERE pinned=1 ORDER BY pin_order,id")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        let mut mentioned: HashSet<&str> = HashSet::new();
+        for section in &sections {
+            mentioned.extend(
+                section
+                    .thread_ids
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(String::as_str),
+            );
+        }
+        mentioned.extend(wanted.iter().map(String::as_str));
+        let mut pin_count = wanted
+            .iter()
+            .filter(|id| known.contains(id.as_str()))
+            .count();
+        pin_count += pins
+            .iter()
+            .filter(|id| !mentioned.contains(id.as_str()))
+            .count();
+        if pin_count > 12 {
+            return Err(SidebarError::PinLimit);
+        }
+        for (position, section) in sections.iter().enumerate() {
+            let owner = (section.id != AGENTS).then_some(section.id.as_str());
+            if owner.is_some() {
+                report.sections += 1;
+                if apply {
+                    let now = clock::utc(&tx)?;
+                    tx.execute(
+                        "INSERT INTO sections(id,name,position,collapsed,created_at,updated_at) \
+                         VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET \
+                         name=excluded.name,position=excluded.position,\
+                         collapsed=excluded.collapsed,updated_at=excluded.updated_at",
+                        params![
+                            section.id,
+                            section.name,
+                            position as f64,
+                            section.collapsed,
+                            now,
+                            now
+                        ],
+                    )?;
+                }
+            }
+            for (order, id) in section
+                .thread_ids
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+            {
+                if !known.contains(id) {
+                    report.unresolved_ids.push(id.clone());
+                    continue;
+                }
+                report.placements += 1;
+                if apply {
+                    tx.execute(
+                        "UPDATE threads SET pinned=0,pin_order=NULL,section_id=?,section_order=? \
+                         WHERE id=?",
+                        params![owner, order as f64, id],
+                    )?;
+                }
+            }
+        }
+        for (order, id) in wanted.iter().enumerate() {
+            if !known.contains(id) {
+                report.unresolved_ids.push(id.clone());
+                continue;
+            }
+            report.pins += 1;
+            if apply {
+                tx.execute(
+                    "UPDATE threads SET pinned=1,pin_order=?,section_id=NULL,section_order=NULL \
+                     WHERE id=?",
+                    params![order as f64, id],
+                )?;
+            }
+        }
+        if !apply {
+            return Ok(report);
+        }
+        for section in &sections {
+            let owner = (section.id != AGENTS).then_some(section.id.as_str());
+            let rest: Vec<String> = {
+                let mut query = tx.prepare(
+                    "SELECT id FROM threads WHERE pinned=0 AND section_id IS ? \
+                     ORDER BY section_order,id",
+                )?;
+                query
+                    .query_map(params![owner], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            let mut position = section.thread_ids.as_deref().unwrap_or_default().len() as f64;
+            for id in rest {
+                if !mentioned.contains(id.as_str()) {
+                    tx.execute(
+                        "UPDATE threads SET section_order=? WHERE id=?",
+                        params![position, id],
+                    )?;
+                    position += 1.0;
+                }
+            }
+        }
+        let mut order = wanted.len() as f64;
+        for id in &pins {
+            if !mentioned.contains(id.as_str()) {
+                tx.execute(
+                    "UPDATE threads SET pin_order=? WHERE id=?",
+                    params![order, id],
+                )?;
+                order += 1.0;
+            }
+        }
+        let imported: HashSet<&str> = sections.iter().map(|section| section.id.as_str()).collect();
+        let stored: Vec<String> = {
+            let mut query = tx.prepare("SELECT id FROM sections ORDER BY position,id")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        let mut position = sections.len() as f64;
+        for id in stored {
+            if !imported.contains(id.as_str()) {
+                tx.execute(
+                    "UPDATE sections SET position=? WHERE id=?",
+                    params![position, id],
+                )?;
+                position += 1.0;
+            }
+        }
+        let data = serde_json::to_string(source).map_err(|_| SidebarError::Encode)?;
+        tx.execute(
+            "INSERT INTO sidebar_sources(source,data,updated_at) VALUES(?,?,?) \
+             ON CONFLICT(source) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at",
+            params![source.source, data, clock::utc(&tx)?],
+        )?;
+        let changed = sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.wake_sidebar(&changed);
+        report.applied = true;
+        Ok(report)
+    }
+
+    /// The manifest a source stored when its layout was last applied.
+    pub fn sidebar_source(&self, source: &str) -> Result<SidebarImport, SidebarError> {
+        let data = self.0.query_row(
+            "SELECT data FROM sidebar_sources WHERE source=?",
+            [source],
+            |row| row.get::<_, String>(0),
+        )?;
+        serde_json::from_str(&data).map_err(|_| SidebarError::Encode)
     }
 
     /// Whether a section row exists, as checking a delete's target does.
