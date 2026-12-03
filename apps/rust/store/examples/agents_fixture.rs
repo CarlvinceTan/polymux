@@ -10,6 +10,7 @@ struct Input {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = env::args_os().nth(1).ok_or("expected database")?;
+    let first = env::args().nth(2).as_deref() == Some("--first");
     let mut store = Store::open_existing(Path::new(&file))?;
     let input: Input = serde_json::from_reader(io::stdin().lock())?;
     let id = serde_json::to_value(&input.agent)?["id"]
@@ -21,9 +22,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.thread_changed(&id),
         store.thread_changed(""),
     ];
-    let result = match store.create_definition(input.agent, &input.definition) {
-        Ok(()) => "created",
+    let saved = if first {
+        store.create_first_bot(input.agent, &input.definition)
+    } else {
+        store
+            .create_definition(input.agent, &input.definition)
+            .map(|()| true)
+    };
+    let result = match saved {
+        Ok(true) => "created",
+        Ok(false) => "occupied",
         Err(JournalError::Decode(_)) => "invalid",
+        Err(JournalError::Database(rusqlite::Error::InvalidQuery)) => "unowned",
         Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows)) => "deleted",
         Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _))) => {
             match code.extended_code {

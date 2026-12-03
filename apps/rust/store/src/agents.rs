@@ -1,5 +1,5 @@
 use crate::{JournalError, Message, Part, Run, Store, Work, clock, journal, runs};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
@@ -28,10 +28,36 @@ impl Store {
     /// The caller supplies the complete runtime definition; this queues its hidden introduction.
     pub fn create_definition(
         &mut self,
-        mut agent: Agent,
+        agent: Agent,
         definition: &str,
     ) -> Result<(), JournalError> {
+        self.create_direct(agent, definition, false).map(|_| ())
+    }
+
+    /// Returns the owned first bot or an empty slot. Refuses unrelated profiles.
+    pub fn first_bot(&self) -> Result<Option<String>, JournalError> {
+        first_bot(&self.0)
+    }
+
+    /// Claims the first-bot slot in the same commit as its agent and queued intro.
+    pub fn create_first_bot(
+        &mut self,
+        agent: Agent,
+        definition: &str,
+    ) -> Result<bool, JournalError> {
+        self.create_direct(agent, definition, true)
+    }
+
+    fn create_direct(
+        &mut self,
+        mut agent: Agent,
+        definition: &str,
+        first: bool,
+    ) -> Result<bool, JournalError> {
         serde_json::from_str::<&RawValue>(definition).map_err(JournalError::Decode)?;
+        if first && definition_agent(definition)?.id != agent.id {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
         agent.active = false;
         if agent.avatar.is_none() {
             agent.avatar = profile_avatar(definition);
@@ -39,6 +65,9 @@ impl Store {
         let data = journal::encoded(&agent)?;
         let id = &agent.id;
         let tx = self.0.transaction()?;
+        if first && first_bot(&tx)?.is_some() {
+            return Ok(false);
+        }
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM deleted_agents WHERE id=?)",
             [id],
@@ -46,14 +75,8 @@ impl Store {
         )? {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
-        tx.execute(
-            "INSERT INTO agents(id,data) VALUES(?,?)",
-            params![id, data],
-        )?;
-        tx.execute(
-            "INSERT INTO threads(id,agent_id) VALUES(?1,?1)",
-            [id],
-        )?;
+        tx.execute("INSERT INTO agents(id,data) VALUES(?,?)", params![id, data])?;
+        tx.execute("INSERT INTO threads(id,agent_id) VALUES(?1,?1)", [id])?;
         tx.execute(
             "INSERT INTO thread_members(thread_id,agent_id,position) VALUES(?1,?1,0)",
             [id],
@@ -70,11 +93,20 @@ impl Store {
         )?;
         queue_intro(&tx, id)?;
         publish_placement(&tx, id)?;
+        if first {
+            tx.execute_batch(
+                "CREATE TABLE rust_first_bot (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    agent_id TEXT NOT NULL
+                 )",
+            )?;
+            tx.execute("INSERT INTO rust_first_bot VALUES(1,?)", [id])?;
+        }
         tx.commit()?;
         self.2.jobs.notify(id);
         self.2.events.notify(id);
         self.2.events.notify("");
-        Ok(())
+        Ok(true)
     }
 
     pub fn agent_model(&self, id: &str) -> Result<Agent, JournalError> {
@@ -83,15 +115,11 @@ impl Store {
             [id],
             |row| row.get(0),
         )?;
-        #[derive(Deserialize)]
-        struct Definition {
-            agent: Agent,
-        }
-        let definition: Definition = serde_json::from_str(&data).map_err(JournalError::Decode)?;
-        if definition.agent.id != id {
+        let agent = definition_agent(&data)?;
+        if agent.id != id {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
-        Ok(definition.agent)
+        Ok(agent)
     }
 
     pub fn agents(&self) -> Result<Vec<Agent>, JournalError> {
@@ -102,6 +130,47 @@ impl Store {
             .map(|data| serde_json::from_str(&data?).map_err(JournalError::Decode))
             .collect()
     }
+}
+
+fn definition_agent(data: &str) -> Result<Agent, JournalError> {
+    #[derive(Deserialize)]
+    struct Definition {
+        agent: Agent,
+    }
+    serde_json::from_str::<Definition>(data)
+        .map(|definition| definition.agent)
+        .map_err(JournalError::Decode)
+}
+
+fn first_bot(db: &Connection) -> Result<Option<String>, JournalError> {
+    let owned: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rust_first_bot')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !owned {
+        let empty: bool = db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM agents) AND NOT EXISTS(SELECT 1 FROM threads)",
+            [],
+            |row| row.get(0),
+        )?;
+        return if empty {
+            Ok(None)
+        } else {
+            Err(rusqlite::Error::InvalidQuery.into())
+        };
+    }
+    let agent: String = db.query_row(
+        "SELECT b.agent_id FROM rust_first_bot b
+         JOIN agents a ON a.id=b.agent_id JOIN agent_definitions d ON d.agent_id=b.agent_id
+         JOIN threads t ON t.id=b.agent_id AND t.agent_id=b.agent_id
+         WHERE b.singleton=1 AND (SELECT count(*) FROM agents)=1
+         AND EXISTS(SELECT 1 FROM thread_members m WHERE m.thread_id=b.agent_id AND m.agent_id=b.agent_id)
+         AND NOT EXISTS(SELECT 1 FROM deleted_agents WHERE id=b.agent_id)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(Some(agent))
 }
 
 const INTRO: &str = concat!(

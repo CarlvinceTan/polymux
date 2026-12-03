@@ -139,6 +139,80 @@ func jsonString(t *testing.T, value string) string {
 	return strings.TrimSuffix(out.String(), "\n")
 }
 
+func TestRustFirstBotSlot(t *testing.T) {
+	probe := os.Getenv("POLYMUX_RUST_DB_AGENTS")
+	if probe == "" {
+		t.Skip("set POLYMUX_RUST_DB_AGENTS to the Rust agents_fixture executable")
+	}
+	file := filepath.Join(t.TempDir(), "polymux.db")
+	ctx := t.Context()
+	s, err := Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func() {
+		t.Helper()
+		agents, err := s.Agents(ctx)
+		if err != nil || len(agents) != 1 || agents[0].ID != "first" {
+			t.Fatalf("Go reopened the wrong bot roster: %+v (%v)", agents, err)
+		}
+		var owner string
+		if err := s.DB.QueryRow(`SELECT agent_id FROM rust_first_bot WHERE singleton=1`).Scan(&owner); err != nil || owner != "first" {
+			t.Fatalf("persisted slot owner = %q (%v)", owner, err)
+		}
+		if work, err := s.Work(ctx, "created:first"); err != nil ||
+			work.Trigger != "created" || work.Message.ThreadID != owner {
+			t.Fatalf("slot and queued introduction did not commit together: %+v (%v)", work, err)
+		}
+	}
+	run := func(id, want string, first bool) {
+		t.Helper()
+		cmd := osexec.CommandContext(ctx, probe, file)
+		if first {
+			cmd.Args = append(cmd.Args, "--first")
+		}
+		body, err := json.Marshal(map[string]any{
+			"agent":      contract.Agent{ID: id, Name: "Bot"},
+			"definition": `{"agent":{"id":"` + id + `","name":"Bot"}}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = bytes.NewReader(body)
+		if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("%s: %v: %s, want %q", id, err, out, want)
+		}
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER first_slot_fail BEFORE INSERT ON sidebar_events
+		BEGIN SELECT RAISE(ABORT,'failed first-bot publish'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	run("rollback", "rollback", true)
+	var exists bool
+	if err := s.DB.QueryRow(`SELECT EXISTS(SELECT * FROM sqlite_schema WHERE name='rust_first_bot')`).Scan(&exists); err != nil || exists {
+		t.Fatalf("failed create claimed the slot (%v)", err)
+	}
+	if _, err := s.DB.Exec(`DROP TRIGGER first_slot_fail;`); err != nil {
+		t.Fatal(err)
+	}
+	run("first", "created", true)
+	check()
+	before := creationRows(t, file, false)
+	run("second", "occupied", true)
+	check()
+	if after := creationRows(t, file, false); !reflect.DeepEqual(before, after) {
+		t.Fatal("slot refusal changed the store")
+	}
+	if _, err := s.DB.Exec(`DROP TABLE rust_first_bot;`); err != nil {
+		t.Fatal(err)
+	}
+	run("unexpected", "unowned", true)
+	if after := creationRows(t, file, false); !reflect.DeepEqual(before, after) {
+		t.Fatal("first-bot mode adopted an unrelated roster")
+	}
+}
+
 func creationRows(t *testing.T, file string, normalize bool) map[string]any {
 	t.Helper()
 	db := openRaw(t, file, "ro")
