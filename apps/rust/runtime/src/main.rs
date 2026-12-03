@@ -485,7 +485,7 @@ fn pig_origin(session: &Session) -> Result<PigOrigin> {
     let origin: PigOrigin = serde_json::from_value(origin.data)?;
     validate_pig_source(&origin.source, &origin.agent)?;
     ensure!(
-        origin.imported >= 2 && origin.imported <= 1024,
+        origin.imported >= 1 && origin.imported <= 1024,
         "invalid PiG boundary"
     );
     Ok(origin)
@@ -536,6 +536,7 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     #[serde(deny_unknown_fields)]
     enum Message {
         User(Vec<UserPart>),
+        StoppedUser(Vec<String>),
         Assistant { model: String, parts: Vec<String> },
         Calls { model: String, calls: Vec<ToolCall> },
         Results(Vec<ToolResult>),
@@ -547,8 +548,13 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     ensure!(input.len() <= 512 << 10, "PiG import exceeds budget");
     let entries: Vec<Message> = serde_json::from_slice(&input)?;
     ensure!(
-        matches!(entries.first(), Some(Message::User(_)))
-            && matches!(entries.last(), Some(Message::Assistant { .. })),
+        matches!(
+            entries.first(),
+            Some(Message::User(_) | Message::StoppedUser(_))
+        ) && matches!(
+            entries.last(),
+            Some(Message::Assistant { .. } | Message::StoppedUser(_))
+        ),
         "incomplete PiG history"
     );
     let mut messages = Vec::with_capacity(entries.len());
@@ -580,6 +586,15 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
                     })
                     .collect::<Result<_>>()?,
             }),
+            Message::StoppedUser(parts) => {
+                ensure!(
+                    !parts.is_empty() && parts.iter().all(|part| !part.is_empty()),
+                    "invalid stopped PiG user"
+                );
+                octet_ai::Message::User(octet_ai::UserMessage {
+                    content: parts.into_iter().map(octet_ai::UserPart::Text).collect(),
+                })
+            }
             Message::Assistant { model, parts } => assistant(
                 model,
                 parts

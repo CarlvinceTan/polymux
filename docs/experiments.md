@@ -516,7 +516,7 @@ and restored the original signed Go CLI from a still-sealed Rust candidate.
 Neither test runs the full installer or verifies notarization or a production
 `host update`.
 
-With `serve --import-pig`, Rust stages one completed, linear PiG
+With `serve --import-pig`, Rust stages one settled, linear PiG
 OpenAI-compatible direct conversation from `durable.db`, opened
 read-only under the server lock.
 Octet reopens and checks the native transcript before Rust reports readiness.
@@ -531,6 +531,12 @@ Rust's for one call, one two-call batch, and two successive two-call batches.
 Call IDs and names, raw argument strings, and exact result text match in order,
 with no additional tool starts recorded. The comparison excludes
 host-generated prompt text.
+
+`TestRustServeImportStoppedPiG` (`POLYMUX_PIG_STOP_IMPORT=1`) covers a
+settled Go Stop both at cutover and before a later completed turn. Rust
+keeps the stopped user prompt separate and omits the aborted assistant
+partial. This accepts only matched, tool-free text stops with a persisted
+partial; it does not add live Rust Stop or handback of stopped histories.
 
 `RustContinuePiGImage` uploads a PNG to Go and checks the next provider
 request in both packages for the same original image bytes, `image/png`,

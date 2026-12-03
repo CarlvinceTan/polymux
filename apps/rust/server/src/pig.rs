@@ -5,6 +5,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{
+    collections::HashSet,
     fs::{self, DirBuilder, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -17,11 +18,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const MAX_HISTORY: usize = 256 << 10;
 const MAX_PNG: usize = 128 << 10;
 const MAX_CALLS: usize = 16;
-const UNSUPPORTED: &str = "unsupported PiG transcript; only completed, linear direct history with text, paired text tool results, or one bounded PNG can be imported";
+const UNSUPPORTED: &str = "unsupported PiG transcript; expected settled, linear direct history";
 
 #[derive(Serialize)]
 enum Message {
     User(Vec<UserPart>),
+    StoppedUser(Vec<String>),
     Assistant { model: String, parts: Vec<String> },
     Calls { model: String, calls: Vec<ToolCall> },
     Results(Vec<ToolResult>),
@@ -50,7 +52,7 @@ enum UserPart {
 
 enum Next {
     User,
-    Assistant,
+    Assistant { user: Option<i64> },
     Results(Vec<PendingResult>),
 }
 
@@ -179,16 +181,16 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
     let valid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND owner_conversation_id IS NULL
           AND owner_task_id IS NULL AND record=json_object('id',id))
-         AND NOT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1 AND status!='terminal')
-         AND NOT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=?1 AND status!='done')",
+         AND NOT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1 AND status!='terminal')",
         [id],
         |row| row.get(0),
     )?;
     if !valid {
         return Err(UNSUPPORTED.into());
     }
+    let mut stopped = stopped_inputs(&tx, id)?;
     let mut query = tx.prepare(
-        "SELECT head, CASE WHEN length(CAST(record AS BLOB)) <= ?2 THEN record END
+        "SELECT id, head, CASE WHEN length(CAST(record AS BLOB)) <= ?2 THEN record END
          FROM entries WHERE conversation_id=?1 ORDER BY id LIMIT 1025",
     )?;
     let mut rows = query.query((id, MAX_HISTORY as i64))?;
@@ -200,8 +202,9 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
     let mut seen_image = false;
     while let Some(row) = rows.next()? {
         count += 1;
-        let head: Option<i64> = row.get(0)?;
-        let raw: Option<String> = row.get(1)?;
+        let entry_id: i64 = row.get(0)?;
+        let head: Option<i64> = row.get(1)?;
+        let raw: Option<String> = row.get(2)?;
         let raw = raw.ok_or(UNSUPPORTED)?;
         bytes += raw.len();
         if head.is_some() || count > 1024 || bytes > MAX_HISTORY {
@@ -230,9 +233,11 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                         .map(|part| user_part(part, image_input, &mut seen_image))
                         .collect::<Result<_>>()?,
                 )),
-                Next::Assistant,
+                Next::Assistant {
+                    user: Some(entry_id),
+                },
             ),
-            (Next::Assistant, Some("pi.assistant"), Some("assistant"))
+            (Next::Assistant { user }, Some("pi.assistant"), Some("assistant"))
                 if message["api"] == "openai-completions" =>
             {
                 let model = nonempty(&message["model"])?;
@@ -261,6 +266,22 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                             Some(Message::Calls { model, calls }),
                             Next::Results(pending),
                         )
+                    }
+                    Some("aborted")
+                        if user.is_some_and(|id| stopped.remove(&id))
+                            && parts.iter().all(|part| text_part(part).is_ok()) =>
+                    {
+                        let Some(Message::User(parts)) = messages.pop() else {
+                            return Err(UNSUPPORTED.into());
+                        };
+                        let text = parts
+                            .into_iter()
+                            .map(|part| match part {
+                                UserPart::Text(text) => Ok(text),
+                                _ => Err(UNSUPPORTED),
+                            })
+                            .collect::<std::result::Result<_, _>>()?;
+                        (Some(Message::StoppedUser(text)), Next::User)
                     }
                     _ => return Err(UNSUPPORTED.into()),
                 }
@@ -292,7 +313,10 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
                             })
                         })
                         .collect::<Result<_>>()?;
-                    (Some(Message::Results(results)), Next::Assistant)
+                    (
+                        Some(Message::Results(results)),
+                        Next::Assistant { user: None },
+                    )
                 } else {
                     (None, Next::Results(pending))
                 }
@@ -302,10 +326,34 @@ fn read_history(db: &Connection, id: i64, image_input: bool) -> Result<Vec<Messa
         messages.extend(imported);
         next = following;
     }
-    if messages.is_empty() || !matches!(next, Next::User) {
+    if messages.is_empty() || !matches!(next, Next::User) || !stopped.is_empty() {
         return Err(UNSUPPORTED.into());
     }
     Ok(messages)
+}
+
+fn stopped_inputs(db: &Connection, conversation: i64) -> Result<HashSet<i64>> {
+    let mut query = db.prepare(
+        "SELECT CASE WHEN status='unanswered'
+          AND json_extract(record,'$.status')='unanswered'
+          AND json_extract(record,'$.type')='input'
+          AND json_extract(record,'$.reason')='aborted'
+          AND json_extract(record,'$.conversationId')=conversation_id
+          AND json_extract(record,'$.id')=id
+          AND json_type(record,'$.entry')='integer'
+          AND json_extract(record,'$.answer') IS NULL
+          THEN json_extract(record,'$.entry') END
+         FROM submissions WHERE conversation_id=?1 AND status IS NOT 'done' LIMIT 1025",
+    )?;
+    let mut rows = query.query([conversation])?;
+    let mut ids = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let entry: Option<i64> = row.get(0)?;
+        if ids.len() >= 1024 || !entry.is_some_and(|id| id > 0 && ids.insert(id)) {
+            return Err(UNSUPPORTED.into());
+        }
+    }
+    Ok(ids)
 }
 
 fn user_part(part: &Value, image_input: bool, seen_image: &mut bool) -> Result<UserPart> {
@@ -471,15 +519,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn import_refuses_non_linear_or_unsettled_history() {
-        let fixture = || {
-            let db = Connection::open_in_memory().unwrap();
-            db.execute_batch(
+    fn text_fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
             r#"
             CREATE TABLE conversations(id, owner_conversation_id, owner_task_id, record);
             CREATE TABLE tasks(conversation_id, status);
-            CREATE TABLE submissions(conversation_id, status);
+            CREATE TABLE submissions(id, conversation_id, status, record);
             CREATE TABLE entries(id, conversation_id, head, record);
             INSERT INTO conversations VALUES (2,NULL,NULL,'{"id":2}');
             INSERT INTO entries VALUES
@@ -487,9 +533,12 @@ mod tests {
             (12,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"stop","content":[{"type":"text","text":"old answer"}]}]}');
             "#,
             ).unwrap();
-            db
-        };
-        let messages = read_history(&fixture(), 2, false).unwrap();
+        db
+    }
+
+    #[test]
+    fn import_refuses_non_linear_or_unsettled_history() {
+        let messages = read_history(&text_fixture(), 2, false).unwrap();
         assert!(matches!(&messages[0], Message::User(parts)
             if matches!(parts.as_slice(), [UserPart::Text(text)] if text == "old question")));
         assert!(
@@ -501,14 +550,72 @@ mod tests {
             "UPDATE entries SET record=json_set(record,'$.edits',json('[1]')) WHERE id=12",
             "UPDATE entries SET record=json_set(record,'$.kind','pi.compaction') WHERE id=12",
             "UPDATE entries SET record=json_set(record,'$.model[0].content[0].type','toolCall') WHERE id=12",
-            "INSERT INTO submissions VALUES(2,'placed')",
+            "INSERT INTO submissions VALUES(1,2,'placed',NULL)",
             "INSERT INTO tasks VALUES(2,'running')",
             "DELETE FROM entries WHERE id=12",
         ] {
-            let db = fixture();
+            let db = text_fixture();
             db.execute_batch(statement).unwrap();
             assert!(read_history(&db, 2, false).is_err(), "{statement}");
         }
+    }
+
+    #[test]
+    fn import_keeps_only_the_input_of_a_settled_stop() {
+        const ABORTED: &str = r#"
+            UPDATE entries SET record=json_set(record,'$.model[0].stopReason','aborted') WHERE id=12;
+            INSERT INTO submissions VALUES
+              (1,2,'unanswered','{"id":1,"conversationId":2,"status":"unanswered","type":"input","reason":"aborted","entry":8}');
+        "#;
+        let db = text_fixture();
+        db.execute_batch(ABORTED).unwrap();
+        let messages = read_history(&db, 2, false).unwrap();
+        assert!(
+            matches!(messages.as_slice(), [Message::StoppedUser(parts)] if parts == &["old question"])
+        );
+        db.execute_batch(
+            r#"
+            INSERT INTO entries VALUES
+            (13,2,NULL,'{"kind":"pi.user","model":[{"role":"user","content":[{"type":"text","text":"new question"}]}]}'),
+            (14,2,NULL,'{"kind":"pi.assistant","model":[{"role":"assistant","api":"openai-completions","model":"test","stopReason":"stop","content":[{"type":"text","text":"new answer"}]}]}');
+            "#,
+        )
+        .unwrap();
+        let messages = read_history(&db, 2, false).unwrap();
+        assert!(matches!(
+            messages.as_slice(),
+            [
+                Message::StoppedUser(_),
+                Message::User(_),
+                Message::Assistant { .. }
+            ]
+        ));
+
+        for statement in [
+            "DELETE FROM submissions",
+            "INSERT INTO submissions SELECT 2, conversation_id, status, json_set(record,'$.id',2) FROM submissions",
+            "UPDATE submissions SET record=json_set(record,'$.entry',12)",
+            "UPDATE submissions SET record=json_set(record,'$.reason','failed')",
+            "UPDATE entries SET record=json_set(record,'$.model[0].stopReason','stop') WHERE id=12",
+            "UPDATE entries SET record=json_set(record,'$.model[0].content[0].type','toolCall') WHERE id=12",
+        ] {
+            let db = text_fixture();
+            db.execute_batch(ABORTED).unwrap();
+            db.execute_batch(statement).unwrap();
+            assert!(read_history(&db, 2, false).is_err(), "{statement}");
+        }
+        let db = text_fixture();
+        db.execute_batch(ABORTED).unwrap();
+        db.execute_batch(
+            "INSERT INTO entries SELECT 13, conversation_id, head,
+               json_set(record,'$.model[0].stopReason','stop') FROM entries WHERE id=12;
+             UPDATE submissions SET status='done', record=json_set(record,'$.status','done','$.answer',13);",
+        )
+        .unwrap();
+        assert!(read_history(&db, 2, false).is_err());
+        let db = tool_fixture();
+        db.execute_batch(ABORTED).unwrap();
+        assert!(read_history(&db, 2, false).is_err());
     }
 
     fn tool_fixture() -> Connection {
@@ -517,7 +624,7 @@ mod tests {
                 r#"
                 CREATE TABLE conversations(id, owner_conversation_id, owner_task_id, record);
                 CREATE TABLE tasks(conversation_id, status);
-                CREATE TABLE submissions(conversation_id, status);
+                CREATE TABLE submissions(id, conversation_id, status, record);
                 CREATE TABLE entries(id, conversation_id, head, record);
                 INSERT INTO conversations VALUES (2,NULL,NULL,'{"id":2}');
                 INSERT INTO entries VALUES
