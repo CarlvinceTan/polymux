@@ -79,6 +79,13 @@ impl Job {
             return Err("incumbent build or instance could not be identified".into());
         }
         if incumbent.runtime == "Octet" && old.build == BUILD {
+            if old.state != "running"
+                || !matches!(fs::symlink_metadata(self.data.join("maintenance")), Err(err) if err.kind() == io::ErrorKind::NotFound)
+            {
+                return Err(
+                    "same-build admission is not open; leaving maintenance untouched".into(),
+                );
+            }
             return Ok(());
         }
         if incumbent.runtime != "PiG" || old.state != "running" {

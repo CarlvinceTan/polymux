@@ -265,11 +265,14 @@ func TestRustServeAppUpdate(t *testing.T) {
 		return
 	}
 	// Swift doesn't expose the background helper's exit status. Verify its no-op explicitly.
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
-	probe := exec.CommandContext(ctx, helper, "host", "update")
-	probe.Env = append(os.Environ(), env...)
-	if out, err := probe.CombinedOutput(); err != nil {
+	runUpdate := func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		probe := exec.CommandContext(ctx, helper, "host", "update")
+		probe.Env = append(os.Environ(), env...)
+		return probe.CombinedOutput()
+	}
+	if out, err := runUpdate(); err != nil {
 		t.Fatalf("same-build host update did not return successfully: %v: %s", err, out)
 	}
 	if got, err := readStatus(); err != nil || got != updated {
@@ -283,6 +286,20 @@ func TestRustServeAppUpdate(t *testing.T) {
 		}
 	}
 	t.Logf("same-build updater returned without restarting Rust helper PID %d; app relaunch left it running", updated.pid)
+	const seal = "app-update-already-sealed"
+	for _, action := range []string{"begin", "seal"} {
+		serveRequest(t, client, "POST", endpoint+"/maintenance", owner,
+			`{"id":"`+seal+`","action":"`+action+`"}`, 200).Body.Close()
+	}
+	if out, err := runUpdate(); err == nil || !strings.Contains(string(out), "admission is not open") {
+		t.Fatalf("same-build updater reported success over sealed admission: %v: %s", err, out)
+	}
+	got, err := readStatus()
+	mark, markErr := os.ReadFile(filepath.Join(data, "maintenance"))
+	if err != nil || got.pid != updated.pid || got.Instance != updated.Instance || got.State != "ready" ||
+		markErr != nil || string(mark) != seal {
+		t.Fatalf("same-build refusal changed the sealed job: %+v (%v), marker error %v", got, err, markErr)
+	}
 }
 
 func seedAppUpdateAgent(t *testing.T, data string) {
