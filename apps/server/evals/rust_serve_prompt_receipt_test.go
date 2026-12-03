@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -294,6 +295,157 @@ func TestRustServePromptReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRustServeHTTPStop(t *testing.T) {
+	rust, worker := reactionBinaries(t)
+	rust, worker = absoluteOctetPath(t, rust), absoluteOctetPath(t, worker)
+	home := absoluteOctetPath(t, t.TempDir())
+	data := filepath.Join(home, "data")
+	seedServeAgent(t, data)
+	dsn := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=ro&_busy_timeout=500"}).String()
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	const job = "http-stop-send"
+	const prompt = "Stop this turn before the provider answers."
+	const queuedJob = "http-stop-queued"
+	const queuedPrompt = "Withdraw this queued message with the turn."
+	const nextJob = "http-stop-next"
+	const nextPrompt = "Continue after the stopped turn."
+	const nextAnswer = "The stopped conversation continued."
+
+	type observation struct {
+		snapshot receiptSnapshot
+		err      error
+	}
+	observed := make(chan observation, 1)
+	release, closed := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	reply := HoldReply("", release, func() {
+		snapshot, err := inspectPromptReceipt(t.Context(), db, data, job, prompt, 1)
+		observed <- observation{snapshot, err}
+	}, func() { close(closed) })
+	reply.Release = nil
+	provider := StartEmulator([]Step{
+		Fixed(func(req *ChatRequest) error {
+			if strings.Count(requestText(req), prompt) != 1 {
+				return errors.New("provider did not receive exactly one copy of the stopped prompt")
+			}
+			return nil
+		}, reply),
+		Fixed(func(req *ChatRequest) error {
+			text := requestText(req)
+			if strings.Count(text, prompt) != 1 || strings.Count(text, nextPrompt) != 1 ||
+				strings.Contains(text, queuedPrompt) {
+				return fmt.Errorf("journal after HTTP stop retained the wrong history: %s", text)
+			}
+			return nil
+		}, TextReply(nextAnswer)),
+	})
+	t.Cleanup(provider.Close)
+	bin := serveBinary{
+		file: rust, runtime: "Octet",
+		flags: []string{"--octet-worker", worker, "--octet-agent", agentID},
+		env: []string{"POLYMUX_MODEL_URL=" + provider.URL, "POLYMUX_MODEL=" + evalModel,
+			"POLYMUX_MODEL_KEY=" + evalKey, "POLYMUX_TEST_PROMPT_RECEIPT=1"},
+	}
+	process := startServe(t, bin, home, data)
+	client := &http.Client{Timeout: 8 * time.Second}
+	defer client.CloseIdleConnections()
+	owner := serveOwner(t, data)
+	receiptPath := filepath.Join(data, ".prompt-checkpoint")
+	requireNoPromptReceipt(t, receiptPath)
+	send := func(id, text string) {
+		t.Helper()
+		wire, err := json.Marshal(contract.SendRequest{ID: id, Text: text, AttachmentIDs: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/messages", owner, string(wire), http.StatusAccepted).Body.Close()
+	}
+	send(job, prompt)
+	var snapshot receiptSnapshot
+	select {
+	case got := <-observed:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		snapshot = got.snapshot
+	case <-time.After(12 * time.Second):
+		t.Fatalf("provider did not inspect the prompt checkpoint: calls=%d (%v)", provider.Count(), provider.Done())
+	}
+	send(queuedJob, queuedPrompt)
+	stopped := serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/stop?queued=1", owner, "", http.StatusOK)
+	body, err := io.ReadAll(stopped.Body)
+	stopped.Body.Close()
+	if err != nil || string(body) != "{\"stopped\":true}\n" {
+		t.Fatalf("stop replied %q (%v)", body, err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(8 * time.Second):
+		t.Fatal("provider stream stayed open after the HTTP stop killed the worker")
+	}
+	turn := awaitServeTurn(t, db, job, "cancelled", "done")
+	if turn.code != "stopped" || turn.reply != "error" {
+		t.Fatalf("HTTP stop did not settle the run as stopped: %+v", turn)
+	}
+	var queuedState, queuedSummary string
+	err = db.QueryRowContext(t.Context(), `SELECT j.state,COALESCE(json_extract(r.data,'$.summary'),'')
+		FROM jobs j LEFT JOIN runs r ON r.job_id=j.id WHERE j.id=?`, queuedJob).
+		Scan(&queuedState, &queuedSummary)
+	if err != nil || queuedState != "done" || queuedSummary != "Not dispatched" {
+		t.Fatalf("queued work survived the withdrawal: %q %q (%v)", queuedState, queuedSummary, err)
+	}
+	awaitPromptReceiptRemoval(t, receiptPath)
+	if raw, err := os.ReadFile(snapshot.journalPath); err != nil ||
+		!bytes.Equal(raw, snapshot.journalRaw[:snapshot.receipt.Bytes]) {
+		t.Fatalf("stop did not roll the journal back to the stopped prompt: %v\n%s", err, raw)
+	}
+	if _, err := os.Lstat(snapshot.journalPath + ".partial-assistant-frames"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stop left partial assistant frames: %v", err)
+	}
+	lock, err := snapshot.openWriterLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("writer lock stayed held after the killed worker: %v", err)
+	}
+	lock.Close()
+	get := serveRequest(t, client, "GET", process.url+"/threads/"+agentID+"/stop", owner, "", http.StatusMethodNotAllowed)
+	get.Body.Close()
+	if get.Header.Get("Allow") != "POST" {
+		t.Fatalf("stop refused with Allow=%q, want POST", get.Header.Get("Allow"))
+	}
+	serveRequest(t, client, "POST", process.url+"/threads/no-such-thread/stop", owner, "", http.StatusNotFound).Body.Close()
+	serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/stop", owner, "", http.StatusOK).Body.Close()
+	writable, err := store.Open(t.Context(), filepath.Join(data, "polymux.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = writable.DB.ExecContext(t.Context(), `INSERT INTO threads(id,agent_id) VALUES('grouped',?)`, agentID)
+	_ = writable.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveRequest(t, client, "POST", process.url+"/threads/grouped/stop", owner, "", http.StatusConflict).Body.Close()
+	send(nextJob, nextPrompt)
+	if next := awaitServeTurn(t, db, nextJob, "completed", "done"); next.text != nextAnswer {
+		t.Fatalf("first turn after the HTTP stop did not settle: %+v", next)
+	}
+	awaitPromptReceiptRemoval(t, receiptPath)
+	if err := provider.Done(); err != nil || provider.Count() != 2 {
+		t.Fatalf("want two provider requests: calls=%d (%v)", provider.Count(), err)
+	}
+	process.stop(t)
+	requireNoPromptReceipt(t, receiptPath)
+	t.Log("HTTP stop committed the Stop, killed the worker, settled its receipt, and the conversation continued")
 }
 
 func checkStoppedRepair(t *testing.T, bin serveBinary, home, data string, snapshot receiptSnapshot, lock *os.File, inject bool) {

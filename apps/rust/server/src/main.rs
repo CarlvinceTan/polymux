@@ -17,6 +17,7 @@ mod pig;
 mod read;
 #[cfg(unix)]
 mod serve;
+mod stop;
 mod tls;
 #[cfg(unix)]
 mod tunnel;

@@ -345,6 +345,34 @@ impl Store {
         Ok(stopped)
     }
 
+    /// Stops every running direct attempt for the thread, withdrawing queued work when asked.
+    /// Each attempt commits in its own transaction; the caller kills the worker afterwards.
+    pub fn stop_direct(&mut self, thread: &str, withdraw: bool) -> Result<bool, JournalError> {
+        let active: Vec<(String, i64)> = {
+            let mut query = self.0.prepare_cached(
+                "SELECT id, CAST(json_extract(data,'$.attempt') AS INTEGER) FROM runs
+                  WHERE thread_id=?1 AND agent_id=?1 AND status='running'
+                  ORDER BY json_extract(data,'$.seq')",
+            )?;
+            let rows = query
+                .query_map([thread], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut stopped = false;
+        for (index, (id, attempt)) in active.iter().enumerate() {
+            if self.stop_direct_run(thread, Some((id, *attempt)), withdraw && index == 0)? {
+                stopped = true;
+            }
+        }
+        if withdraw && active.is_empty() {
+            self.stop_direct_run(thread, None, true)?;
+        }
+        Ok(stopped)
+    }
+
     /// Reads the committed outcome for a serialized direct writer.
     /// The caller must exclude concurrent writers and on-disk aliases before file repair.
     pub fn prompt_settlement(
@@ -2320,6 +2348,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(reply.status, "error");
+    }
+
+    #[test]
+    fn stop_direct_finds_running_attempts_and_withdraws_without_one() {
+        let mut store = text_profile();
+        let run = first_run(&store);
+        assert!(store.stop_direct("a", false).unwrap());
+        assert_eq!(store.run(&run.id).unwrap().status, "cancelled");
+        assert_eq!(job_state(&store, "first"), "done");
+        store.admit_text("a", "third", "third", None, None, false).unwrap();
+        assert_eq!(job_state(&store, "third"), "queued");
+        assert!(!store.stop_direct("a", false).unwrap());
+        assert_eq!(job_state(&store, "third"), "queued");
+        assert!(!store.stop_direct("a", true).unwrap());
+        assert_eq!(job_state(&store, "third"), "done");
+        assert!(!store.stop_direct("group", true).unwrap());
     }
 
     #[test]

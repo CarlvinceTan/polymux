@@ -1,3 +1,4 @@
+use crate::stop::Turns;
 use crate::{
     State,
     approval::{self, GateClient},
@@ -16,6 +17,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -48,6 +50,7 @@ pub(crate) struct Runtime {
     sessions: PathBuf,
     ids: i64,
     foreground: bool,
+    pub(crate) turns: Arc<Turns>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -112,6 +115,17 @@ struct TurnInput {
     path: PathBuf,
     create: bool,
     parts: Option<Vec<String>>,
+}
+
+struct Ended {
+    turns: Arc<Turns>,
+    thread: String,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.turns.ended(&self.thread);
+    }
 }
 
 impl Runtime {
@@ -249,6 +263,7 @@ impl Runtime {
                 .join("octet"),
             ids: 0,
             foreground: false,
+            turns: Arc::new(Turns::default()),
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -546,13 +561,22 @@ impl Runtime {
         store.finish_job(job)?;
         #[cfg(unix)]
         if let Some(data) = &self.prompt_receipt {
+            let mut stopped = false;
             if let Some(receipt) = receipt {
                 let committed = store.run(&run.id)?;
+                stopped = committed.status == "cancelled"
+                    && committed
+                        .error
+                        .as_ref()
+                        .is_some_and(|e| e.code == "stopped");
                 if committed.status == "completed" && committed.attempt == run.attempt {
                     receipt.retire(data, &input.path)?;
                 }
             }
-            prompt::require_clear(data)?;
+            // A committed Stop owns the outcome; its HTTP handler settles the receipt.
+            if !stopped {
+                prompt::require_clear(data)?;
+            }
         }
         Ok(())
     }
@@ -686,6 +710,16 @@ impl Runtime {
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         let mut worker = command.spawn()?;
+        let _ended = match worker.id() {
+            Some(pid) => {
+                self.turns.began(&run.agent_id, pid);
+                Some(Ended {
+                    turns: self.turns.clone(),
+                    thread: run.agent_id.clone(),
+                })
+            }
+            None => None,
+        };
         let result = async {
         let silence = Duration::from_millis(self.request.timeout_ms.unwrap_or(600_000));
         let mut deadline = Instant::now() + silence;
@@ -1265,11 +1299,18 @@ fn reply_event(kind: &str, reply: &Message, usage: Option<Usage>) -> MessageEven
 }
 
 fn append_delta(state: &State, reply: Message, text: String) -> Result<Message> {
+    // A committed Stop already settled the reply; later stream deltas must not reopen it.
+    let mut store = state.lock().unwrap();
+    if let Some(saved) = store.saved_message(&reply.thread_id, &reply.id)? {
+        if saved.status != "streaming" {
+            return Ok(saved);
+        }
+    }
     let event = MessageEvent {
         text: Some(text),
         ..reply_event("message.delta", &reply, None)
     };
-    Ok(state.lock().unwrap().append_message(event, reply)?)
+    Ok(store.append_message(event, reply)?)
 }
 
 async fn send(input: &mut tokio::process::ChildStdin, value: Value) -> Result<()> {

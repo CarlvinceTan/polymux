@@ -19,8 +19,9 @@ The existing Polymux build is the reference. A replacement must preserve
 public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
-Chat has no Stop button. The public `POST /threads/{id}/stop` endpoint
-remains a cutover requirement for API clients and plugins. Rust must match
+Chat has no Stop button. The public `POST /threads/{id}/stop` endpoint is
+live for direct conversations on the experimental server; group and tool
+cancellation remain open cutover work. Rust must match
 Go's cancellation and queue behavior without losing conversation history.
 
 | Slice | Required comparison |
@@ -982,8 +983,19 @@ pointers. It syncs the committed database and WAL before discarding the
 partial assistant frames and truncating the journal to the receipt's prefix,
 so a committed Stop wins even when the worker saved its reply first. A held
 lock, a pending pointer alias, or a failure at any of the three write steps
-leaves the receipt in place and refuses to listen. Rust does not yet expose
-the Stop route.
+leaves the receipt in place and refuses to listen.
+
+The same pieces drive the live route. `TestRustServeHTTPStop` holds a real
+provider turn in a disposable receipt profile and stops it over
+`POST /threads/{id}/stop`: the run settles as cancelled with error `stopped`
+and an errored reply, `?queued=1` withdraws a queued message without
+dispatching it, and the worker is killed while its writer lock is held. The
+route waits, settles the receipt through the same repair steps, and replies
+only after the journal is back at the stopped prompt with the lock free. A
+repeat stop answers 200, a missing thread 404, a non-direct thread 409 (Go
+would abort a running group; Rust serve does not run groups), and a non-POST
+method 405 with `Allow: POST`. The next turn then continues from the settled
+journal with the stopped prompt as its only new history.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

@@ -5,7 +5,9 @@ use crate::{
     fail, full,
     maintenance::{Maintenance, updating},
     octet::Runtime,
-    response, route, tls,
+    response, route, stop,
+    stop::Turns,
+    tls,
     tunnel::Tunnel,
 };
 use http_body_util::{BodyExt, Limited};
@@ -391,7 +393,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
         None => None,
     };
-    let runtimes = if let Some((worker, agent)) = config.worker {
+    let mut runtimes = if let Some((worker, agent)) = config.worker {
         store.check_text_worker(&agent).map_err(
             |_| "serve Octet requires a registered direct agent and supported pending work",
         )?;
@@ -419,6 +421,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         Vec::new()
     };
+    let turns = Arc::new(Turns::default());
+    for (runtime, _) in runtimes.iter_mut() {
+        runtime.turns = turns.clone();
+    }
     let devices = data.join("devices");
     let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
     // Validate the existing identity even when no TLS listener is running.
@@ -460,6 +466,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             .map(|socket| socket.local_addr())
             .transpose()?
             .map(|address| format!("http://{address}")),
+        turns,
+        settle: prompt_receipt.then(|| data.clone()),
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -728,6 +736,8 @@ struct Http {
     tunnel: Option<Tunnel>,
     local_origin: String,
     public_origin: Option<String>,
+    turns: Arc<Turns>,
+    settle: Option<PathBuf>,
 }
 
 impl Http {
@@ -838,6 +848,18 @@ impl Http {
         }
         let first_agent = self.first_agent();
         if !self.agents.is_empty() || first_agent.is_some() {
+            if stop::target(request.uri().path()).is_some() {
+                if request.method() != Method::POST {
+                    return stop::mismatch();
+                }
+                return stop::post(
+                    self.state.clone(),
+                    &self.turns,
+                    self.settle.as_deref(),
+                    request,
+                )
+                .await;
+            }
             if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
                 return self
                     .attachments
