@@ -42,22 +42,29 @@ pub(super) struct Health {
 }
 
 mod intent;
-use intent::Intent;
+use intent::{Intent, Phase};
 
 impl Job {
     pub(super) async fn update(&self) -> Result<()> {
         let pending = Intent::load(self)?;
-        if pending.as_ref().is_some_and(|intent| intent.armed) {
+        if pending
+            .as_ref()
+            .is_some_and(|intent| matches!(intent.phase, Phase::Bootout | Phase::Bootstrap))
+        {
             return Err(
-                "disposable update may have entered bootout; refusing automatic replay".into(),
+                "disposable update may have entered launchctl; refusing automatic replay".into(),
             );
         }
-        let Some(loaded) = self.loaded()? else {
+        let resume_unloaded = pending
+            .as_ref()
+            .is_some_and(|intent| intent.phase == Phase::Unloaded);
+        let loaded = self.loaded()?;
+        if loaded.is_none() && !resume_unloaded {
             if pending.is_some() || fs::symlink_metadata(&self.plist).is_ok() {
                 return Err("disposable app job is not running; refusing to restart it".into());
             }
             return Ok(());
-        };
+        }
         let helper = std::env::current_exe()?.canonicalize()?;
         let bundle = helper
             .ancestors()
@@ -70,11 +77,16 @@ impl Job {
         {
             return Err("update requires the same bundled helper in the disposable root".into());
         }
-        let old_pid = self.validate_job(&loaded, &helper)?;
         if BUILD.is_empty() || BUILD == "unknown" {
             return Err("update requires an explicit candidate build stamp".into());
         }
         let token = self.token()?;
+        if resume_unloaded {
+            self.start_candidate(&helper, &token, pending.expect("unloaded intent"))
+                .await?;
+            return Intent::complete(self);
+        }
+        let old_pid = self.validate_job(&loaded.ok_or("incumbent unloaded")?, &helper)?;
         let mut conn = BoundConnection::connect(self.address, old_pid, &token).await?;
         let incumbent = inspect_health(&mut conn).await?;
         let old = status(&mut conn, "", "").await?;
@@ -108,11 +120,10 @@ impl Job {
         }
         let unit = self.unit()?;
         let intent = if let Some(intent) = pending {
-            intent.verify(self, &helper, old_pid, &old, &unit)?;
+            intent.verify_incumbent(self, &helper, old_pid, &old, &token, &unit)?;
             match old.state.as_str() {
-                "running" => self.require_unsealed()?,
                 "draining" | "ready" => self.marker(&intent.id)?,
-                _ => return Err("invalid incumbent admission state during retry".into()),
+                _ => return Err("incumbent has no matching drain to resume".into()),
             }
             intent
         } else {
@@ -120,7 +131,7 @@ impl Job {
                 return Err("expected a running PiG incumbent; no update was started".into());
             }
             self.require_unsealed()?;
-            Intent::new(self, &helper, old_pid, &old, &unit)?
+            Intent::new(self, &helper, old_pid, &old, &token, &unit)?
         };
         self.cutover(&helper, old_pid, &token, conn, &old, intent)
             .await?;
@@ -163,25 +174,18 @@ impl Job {
         }
         file.sync_all()?;
         File::open(&self.data)?.sync_all()?;
-        if cfg!(debug_assertions)
-            && std::env::var("POLYMUX_TEST_HOST_PAUSE").as_deref() == Ok("sealed")
-        {
-            eprintln!("fixture update paused before bootout");
-            if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-        }
+        pause("sealed", "before bootout")?;
         if self.validate_job(&self.loaded()?.ok_or("incumbent unloaded")?, helper)? != old_pid {
             return Err("launchd incumbent changed before restart".into());
         }
-        intent.verify(self, helper, old_pid, old, &self.unit()?)?;
+        intent.verify_incumbent(self, helper, old_pid, old, token, &self.unit()?)?;
         let confirmed = status(&mut conn, id, "confirm").await?;
         if !confirmed.same(old) || !confirmed.ready() {
             return Err("disposable incumbent is no longer sealed".into());
         }
         self.marker(id)?;
         // launchctl may outlive this coordinator. Never retry an armed bootout.
-        intent.armed = true;
+        intent.phase = Phase::Bootout;
         intent.persist(self)?;
         self.marker(id)?;
         checked(launch(&["bootout", &self.target()])?)?;
@@ -197,20 +201,33 @@ impl Job {
             sleep(Duration::from_millis(100)).await;
         }
         self.marker(id)?;
-        fs::rename(intent.staged(self), &self.plist)?;
-        File::open(self.plist.parent().ok_or("invalid plist path")?)?.sync_all()?;
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            let result = launch(&["bootstrap", &self.domain, text(&self.plist)?])?;
-            if result.status.success() || self.owned()? {
-                break;
-            }
-            if attempts == 5 {
-                return checked(result);
-            }
-            sleep(Duration::from_secs(1)).await;
+        intent.phase = Phase::Unloaded;
+        intent.persist(self)?;
+        pause("unloaded", "after bootout")?;
+        self.start_candidate(helper, token, intent).await
+    }
+
+    async fn start_candidate(&self, helper: &Path, token: &str, mut intent: Intent) -> Result<()> {
+        let id = intent.id.as_str();
+        if intent.phase != Phase::Unloaded {
+            return Err("disposable update did not confirm unload".into());
         }
+        self.require_unloaded(intent.pid)?;
+        self.marker(id)?;
+        intent.verify_artifacts(helper, token, &self.unit()?)?;
+        if intent.publish_plist(self)? {
+            pause("renamed", "after plist rename")?;
+        }
+        intent.sync_plist(self)?;
+        self.require_unloaded(intent.pid)?;
+        self.marker(id)?;
+        let current = self.token()?;
+        intent.verify_artifacts(helper, &current, &self.unit()?)?;
+        intent.phase = Phase::Bootstrap;
+        intent.persist(self)?;
+        self.require_unloaded(intent.pid)?;
+        self.marker(id)?;
+        checked(launch(&["bootstrap", &self.domain, text(&self.plist)?])?)?;
         let deadline = Instant::now() + Duration::from_secs(25);
         let (mut candidate, candidate_pid) = loop {
             let loaded = self.loaded()?.ok_or("candidate launchd job unloaded")?;
@@ -218,7 +235,7 @@ impl Job {
                 return Err("launchd candidate is not the disposable helper".into());
             }
             if let Some(pid) = pid(&loaded)
-                && pid != old_pid
+                && pid != intent.pid
                 && let Ok(conn) = BoundConnection::connect(self.address, pid, token).await
             {
                 break (conn, pid);
@@ -236,7 +253,7 @@ impl Job {
             || health.build != BUILD
             || ready.build != BUILD
             || ready.instance.is_empty()
-            || ready.instance == old.instance
+            || ready.instance == intent.instance
             || !ready.ready()
             || self.validate_job(&self.loaded()?.ok_or("candidate unloaded")?, helper)?
                 != candidate_pid
@@ -328,6 +345,25 @@ impl Job {
             _ => Err("running PiG incumbent has an unexpected maintenance marker".into()),
         }
     }
+
+    fn require_unloaded(&self, old_pid: u32) -> Result<()> {
+        if self.loaded()?.is_some() || !exited(old_pid)? {
+            return Err("launchd or incumbent state changed after confirmed unload".into());
+        }
+        Ok(())
+    }
+}
+
+fn pause(checkpoint: &str, message: &str) -> Result<()> {
+    if cfg!(debug_assertions)
+        && std::env::var("POLYMUX_TEST_HOST_PAUSE").as_deref() == Ok(checkpoint)
+    {
+        eprintln!("fixture update paused {message}");
+        if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
 }
 
 fn exited(pid: u32) -> io::Result<bool> {

@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,7 +34,18 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	}
 	rust, worker := reactionBinaries(t)
 	goBin, rust, worker = absoluteOctetPath(t, goBin), absoluteOctetPath(t, rust), absoluteOctetPath(t, worker)
+	for _, checkpoint := range []struct{ name, pauseLine string }{
+		{"sealed", "fixture update paused before bootout"},
+		{"unloaded", "fixture update paused after bootout"},
+		{"renamed", "fixture update paused after plist rename"},
+	} {
+		t.Run(checkpoint.name, func(t *testing.T) {
+			exerciseHostResume(t, goBin, rust, worker, checkpoint.name, checkpoint.pauseLine)
+		})
+	}
+}
 
+func exerciseHostResume(t *testing.T, goBin, rust, worker, checkpoint, pauseLine string) {
 	home := absoluteOctetPath(t, t.TempDir())
 	data, agents, logs := filepath.Join(home, "data"), filepath.Join(home, "agents"), filepath.Join(home, "logs")
 	for _, dir := range []string{data, agents, logs} {
@@ -58,6 +71,8 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	hostCommand(t, "/usr/bin/install", "-m", "0755", goBin, helper)
 	label := serveJobLabel("host-resume-update")
 	target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + label
+	plist := filepath.Join(agents, label+".plist")
+	intent := filepath.Join(agents, label+".update")
 	log := filepath.Join(logs, "launchd.log")
 	t.Cleanup(func() { removeServeJob(t, target) })
 	env := append(os.Environ(),
@@ -78,6 +93,7 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 		t.Fatalf("install disposable Go: %v: %s", err, out)
 	}
 	oldPID, endpoint := awaitServeJob(t, target, log, 0, 1)
+	original := readResumeFile(t, plist)
 	owner := serveOwner(t, data)
 	client := &http.Client{Timeout: 2 * time.Second}
 	defer client.CloseIdleConnections()
@@ -99,40 +115,44 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
 	crash := exec.CommandContext(ctx, helper, "host", "update")
-	crash.Env = append(env, "POLYMUX_TEST_HOST_PAUSE=sealed")
-	awaitPausedUpdater(t, crash)
+	crash.Env = append(env, "POLYMUX_TEST_HOST_PAUSE="+checkpoint)
+	awaitPausedUpdater(t, crash, pauseLine)
 
-	seal, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatalf("coordinator paused without a durable seal: %v", err)
-	}
+	seal := readResumeFile(t, marker)
 	if decoded, err := hex.DecodeString(string(seal)); err != nil || len(decoded) != 16 {
 		t.Fatalf("invalid maintenance identity %q: %v", seal, err)
 	}
 	ready := incumbent
 	ready.State = "ready"
-	checkSealed := func() {
+	checkCheckpoint := func() {
 		t.Helper()
-		got, err := readStatus()
-		if err != nil || got != ready {
-			t.Fatalf("sealed Go instance changed: got %+v (%v), want %+v", got, err, ready)
+		if checkpoint == "sealed" {
+			got, err := readStatus()
+			if err != nil || got != ready {
+				t.Fatalf("sealed Go instance changed: got %+v (%v), want %+v", got, err, ready)
+			}
+			body := `{"id":"` + string(seal) + `","action":"confirm"}`
+			res := serveRequest(t, client, "POST", endpoint+"/maintenance", owner, body, 200)
+			defer res.Body.Close()
+			var confirmed appUpdateStatus
+			if err := json.NewDecoder(res.Body).Decode(&confirmed); err != nil ||
+				confirmed.activationStatus != ready.activationStatus || confirmed.Build != ready.Build {
+				t.Fatalf("Go did not confirm maintenance identity %s: %+v (%v)", seal, confirmed, err)
+			}
+		} else {
+			checkHostUnloaded(t, target, oldPID)
 		}
-		body := `{"id":"` + string(seal) + `","action":"confirm"}`
-		res := serveRequest(t, client, "POST", endpoint+"/maintenance", owner, body, 200)
-		defer res.Body.Close()
-		var confirmed appUpdateStatus
-		if err := json.NewDecoder(res.Body).Decode(&confirmed); err != nil ||
-			confirmed.activationStatus != ready.activationStatus || confirmed.Build != ready.Build {
-			t.Fatalf("Go did not confirm maintenance identity %s: %+v (%v)", seal, confirmed, err)
+		if got := readResumeFile(t, marker); !bytes.Equal(got, seal) {
+			t.Fatalf("maintenance marker changed: got %q, want %q", got, seal)
 		}
-		if got, err := os.ReadFile(marker); err != nil || !bytes.Equal(got, seal) {
-			t.Fatalf("maintenance marker changed: got %q (%v), want %q", got, err, seal)
+		if serveOwner(t, data) != owner {
+			t.Fatal("owner changed before activation")
 		}
 		if count := provider.Count(); count != 0 {
 			t.Fatalf("provider called %d times before activation", count)
 		}
 	}
-	checkSealed()
+	checkCheckpoint()
 	if err := crash.Process.Kill(); err != nil {
 		t.Fatalf("kill update coordinator PID %d: %v", crash.Process.Pid, err)
 	}
@@ -143,21 +163,51 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	if status, ok := crash.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
 		t.Fatalf("update coordinator was not killed: %v (%v)", status, err)
 	}
-	checkSealed()
+	checkCheckpoint()
 	const send = `{"id":"host-resume-chat","text":"Are you running?","attachmentIDs":[]}`
-	serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 503).Body.Close()
-	plist := filepath.Join(agents, label+".plist")
+	if checkpoint == "sealed" {
+		serveRequest(t, client, "POST", endpoint+"/threads/"+agentID+"/messages", owner, send, 503).Body.Close()
+	}
 	staged := filepath.Join(agents, label+"."+string(seal)+".staged")
-	unit, err := os.ReadFile(staged)
-	if err != nil {
-		t.Fatal(err)
+	candidate := staged
+	if checkpoint == "renamed" {
+		candidate = plist
+		if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+			t.Fatalf("renamed checkpoint did not consume the staged plist: %v", err)
+		}
+	} else if got := readResumeFile(t, plist); !bytes.Equal(got, original) {
+		t.Fatal("original installed plist changed before the rename")
 	}
-	hostCommand(t, "/usr/bin/plutil", "-replace", "ThrottleInterval", "-integer", "11", staged)
-	if out, err := run("update", 8*time.Second); err == nil || !strings.Contains(string(out), "update intent does not match") {
-		t.Fatalf("changed staged plist was not refused: %v: %s", err, out)
+	unit := readResumeFile(t, candidate)
+	var journal struct {
+		ID       string
+		OldPlist string `json:"old_plist"`
+		NewPlist string `json:"new_plist"`
 	}
-	checkSealed()
-	if err := os.WriteFile(staged, unit, 0600); err != nil {
+	if err := json.Unmarshal(readResumeFile(t, intent), &journal); err != nil {
+		t.Fatalf("decode update intent: %v", err)
+	}
+	oldDigest, newDigest := sha256.Sum256(original), sha256.Sum256(unit)
+	if journal.ID != string(seal) || oldDigest == newDigest ||
+		journal.OldPlist != hex.EncodeToString(oldDigest[:]) || journal.NewPlist != hex.EncodeToString(newDigest[:]) {
+		t.Fatalf("journal does not bind maintenance %s to original and candidate plist digests: %+v", seal, journal)
+	}
+	hostCommand(t, "/usr/bin/plutil", "-replace", "ThrottleInterval", "-integer", "11", candidate)
+	tampered := readResumeFile(t, candidate)
+	if bytes.Equal(unit, tampered) {
+		t.Fatal("candidate plist tamper did not change its bytes")
+	}
+	out, err := run("update", 8*time.Second)
+	var refused *exec.ExitError
+	if !errors.As(err, &refused) || !refused.Exited() ||
+		checkpoint == "sealed" && !strings.Contains(string(out), "update intent does not match") {
+		t.Fatalf("changed candidate plist was not refused: %v: %s", err, out)
+	}
+	checkCheckpoint()
+	if got := readResumeFile(t, candidate); !bytes.Equal(got, tampered) {
+		t.Fatal("refused update changed the altered candidate plist")
+	}
+	if err := os.WriteFile(candidate, unit, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := run("update", 70*time.Second); err != nil {
@@ -183,7 +233,7 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	if serveOwner(t, data) != owner || provider.Count() != 0 {
 		t.Fatalf("activation changed the owner or dispatched provider work: calls=%d", provider.Count())
 	}
-	t.Logf("maintenance %s: coordinator kill and altered plist left Go PID %d sealed; retry activated Rust PID %d", seal, oldPID, updated.pid)
+	t.Logf("maintenance %s: coordinator killed at %s and altered plist refused; retry activated Rust PID %d", seal, checkpoint, updated.pid)
 
 	file := (&url.URL{Scheme: "file", Path: filepath.Join(data, "polymux.db"), RawQuery: "mode=ro&_busy_timeout=500"}).String()
 	db, err := sql.Open("sqlite3", file)
@@ -207,7 +257,29 @@ func TestRustHostUpdateResumesSealedIncumbent(t *testing.T) {
 	}
 }
 
-func awaitPausedUpdater(t *testing.T, cmd *exec.Cmd) {
+func readResumeFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
+func checkHostUnloaded(t *testing.T, target string, oldPID int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Could not find service") {
+		t.Fatalf("launchd job is not confirmed absent: %v: %s", err, out)
+	}
+	if err := syscall.Kill(oldPID, 0); err != syscall.ESRCH {
+		t.Fatalf("incumbent PID %d is not confirmed gone: %v", oldPID, err)
+	}
+}
+
+func awaitPausedUpdater(t *testing.T, cmd *exec.Cmd, pauseLine string) {
 	t.Helper()
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -226,10 +298,10 @@ func awaitPausedUpdater(t *testing.T, cmd *exec.Cmd) {
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if line == "fixture update paused before bootout" {
+		if line == pauseLine {
 			return
 		}
 		output.WriteString(line + "\n")
 	}
-	t.Fatalf("update coordinator did not pause before bootout: %v\n%s", scanner.Err(), output.String())
+	t.Fatalf("update coordinator did not emit %q: %v\n%s", pauseLine, scanner.Err(), output.String())
 }

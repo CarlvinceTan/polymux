@@ -482,10 +482,13 @@ owner, PiG conversation continuation, and stable PID on same-build relaunch.
 `TestRustHostUpdateLeavesFailedCandidateSealed` covers unbundled refusal
 and a candidate that cannot start after the seal. `TestRustHostUpdateResumesSealedIncumbent`
 kills the coordinator before `bootout`, then resumes against the same
-sealed PID using the synced intent. The retry refuses a changed staged
-plist. Once a bootout may have started, the updater fails closed instead
-of replaying a launchd command. These are fixture-only tests: no release
-app, real profile, app move, or automatic rollback.
+sealed PID using the synced intent. It also kills the coordinator after
+confirmed unload and after the plist rename, before its sync. A retry at
+either offline checkpoint verifies the seal, owner, and exact plist
+before starting Rust. Changed plists and uncertain in-flight launchd
+commands are refused; the updater does not replay them. These are
+fixture-only tests: no release app, real profile, app move, or automatic
+rollback.
 
 `TestRustReleaseUpgradeGate` verifies the macOS arm64 CLI release archive
 layout with ad-hoc-signed binaries and disposable launchd jobs. The Rust

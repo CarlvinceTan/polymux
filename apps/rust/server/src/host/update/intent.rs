@@ -1,4 +1,4 @@
-use super::{Job, Result, Status, read_regular};
+use super::{Job, Result, Status, read_identity, read_regular};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -13,20 +13,30 @@ use std::{
 
 const MAX_PLIST: u64 = 128 << 10;
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Phase {
+    Sealing,
+    Bootout,
+    Unloaded,
+    Bootstrap,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Intent {
     version: u8,
     pub(super) id: String,
-    pid: u32,
+    pub(super) pid: u32,
     incumbent: String,
-    instance: String,
+    pub(super) instance: String,
+    owner: String,
     candidate: String,
     helper: String,
     worker: String,
     old_plist: String,
     new_plist: String,
-    pub(super) armed: bool,
+    pub(super) phase: Phase,
 }
 
 impl Intent {
@@ -38,7 +48,7 @@ impl Intent {
             Err(err) => return Err(err.into()),
         }
         let intent: Self = serde_json::from_str(&read_regular(&path, 4096)?)?;
-        if intent.version != 1
+        if intent.version != 2
             || intent.id.len() != 32
             || !intent.id.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -52,24 +62,29 @@ impl Intent {
         helper: &Path,
         pid: u32,
         old: &Status,
+        token: &str,
         unit: &str,
     ) -> Result<Self> {
         if unit.len() as u64 > MAX_PLIST {
             return Err("disposable candidate plist is too large".into());
         }
         let fresh = Self {
-            version: 1,
+            version: 2,
             id: nonce()?,
             pid,
             incumbent: old.build.clone(),
             instance: old.instance.clone(),
+            owner: hash(token.as_bytes()),
             candidate: super::BUILD.into(),
             helper: artifact(helper)?,
             worker: worker_hash()?,
             old_plist: hash(read_regular(&job.plist, MAX_PLIST)?.as_bytes()),
             new_plist: hash(unit.as_bytes()),
-            armed: false,
+            phase: Phase::Sealing,
         };
+        if fresh.old_plist == fresh.new_plist {
+            return Err("expected distinct incumbent and candidate plists".into());
+        }
         write_new(&fresh.staged(job), unit.as_bytes())?;
         fresh.persist(job)?;
         Ok(fresh)
@@ -79,28 +94,72 @@ impl Intent {
         job.plist.with_extension(format!("{}.staged", self.id))
     }
 
-    pub(super) fn verify(
+    pub(super) fn verify_incumbent(
         &self,
         job: &Job,
         helper: &Path,
         pid: u32,
         old: &Status,
+        token: &str,
         unit: &str,
     ) -> Result<()> {
-        if self.armed
+        if self.phase != Phase::Sealing
             || self.pid != pid
             || self.incumbent != old.build
             || self.instance != old.instance
-            || self.candidate != super::BUILD
-            || self.helper != artifact(helper)?
-            || self.worker != worker_hash()?
             || self.old_plist != hash(read_regular(&job.plist, MAX_PLIST)?.as_bytes())
-            || self.new_plist != hash(unit.as_bytes())
             || self.new_plist != hash(read_regular(&self.staged(job), MAX_PLIST)?.as_bytes())
         {
             return Err(
                 "disposable update intent does not match the sealed incumbent and candidate".into(),
             );
+        }
+        self.verify_artifacts(helper, token, unit)
+    }
+
+    pub(super) fn verify_artifacts(&self, helper: &Path, token: &str, unit: &str) -> Result<()> {
+        if self.candidate != super::BUILD
+            || self.owner != hash(token.as_bytes())
+            || self.helper != artifact(helper)?
+            || self.worker != worker_hash()?
+            || self.new_plist != hash(unit.as_bytes())
+        {
+            return Err(
+                "disposable update intent does not match the owner or candidate artifacts".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_plist(&self, job: &Job) -> Result<bool> {
+        let installed = hash(read_regular(&job.plist, MAX_PLIST)?.as_bytes());
+        if installed == self.old_plist {
+            let staged = self.staged(job);
+            if self.new_plist != hash(read_regular(&staged, MAX_PLIST)?.as_bytes()) {
+                return Err("disposable update intent does not match the staged plist".into());
+            }
+            fs::rename(staged, &job.plist)?;
+            return Ok(true);
+        }
+        self.check_installed(job, &installed)?;
+        Ok(false)
+    }
+
+    pub(super) fn sync_plist(&self, job: &Job) -> Result<()> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&job.plist)?;
+        self.check_installed(job, &hash(read_identity(&file, MAX_PLIST)?.as_bytes()))?;
+        file.sync_all()?;
+        sync_dir(&job.plist)
+    }
+
+    fn check_installed(&self, job: &Job, installed: &str) -> Result<()> {
+        if self.new_plist != installed
+            || !matches!(self.staged(job).symlink_metadata(), Err(err) if err.kind() == ErrorKind::NotFound)
+        {
+            return Err("disposable update intent does not match the installed plist".into());
         }
         Ok(())
     }
