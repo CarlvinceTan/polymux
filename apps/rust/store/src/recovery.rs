@@ -13,6 +13,12 @@ use std::{
     time::Duration,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PromptSettlement {
+    Completed,
+    Stopped,
+}
+
 impl Store {
     pub fn check_maintenance_seal(&self) -> rusqlite::Result<bool> {
         Ok(self.maintenance_blocked()? == 0)
@@ -337,6 +343,83 @@ impl Store {
         };
         tx.commit()?;
         Ok(stopped)
+    }
+
+    /// Reads the committed outcome of the last writer of an exact direct transcript.
+    /// The caller must also hold the transcript writer lock before repairing a file.
+    pub fn prompt_settlement(
+        &self,
+        id: &str,
+        job: &str,
+        attempt: i64,
+        session: &str,
+    ) -> Result<Option<PromptSettlement>, JournalError> {
+        let saved: Option<(String, String)> = self.0.query_row(
+            "SELECT r.data, m.data FROM runs r
+             JOIN jobs j ON j.id=r.job_id AND j.thread_id=r.thread_id AND j.state='done'
+             JOIN threads t ON t.id=r.thread_id AND t.agent_id=r.agent_id AND t.id=r.agent_id
+             JOIN sessions s ON s.agent_id=r.agent_id AND s.path=?4
+             JOIN messages m ON m.id=json_extract(r.data,'$.messageID') AND m.thread_id=r.thread_id
+             WHERE r.id=?1 AND j.id=?2 AND json_extract(r.data,'$.attempt')=?3
+              AND json_extract(r.data,'$.status')=r.status
+              AND json_extract(r.data,'$.agentID')=r.agent_id
+              AND json_extract(r.data,'$.conversationID')=r.thread_id
+              AND r.status IN ('completed','cancelled') AND m.role='assistant'
+              AND m.status=json_extract(m.data,'$.status')
+              AND NOT EXISTS(SELECT 1 FROM sessions aliases WHERE aliases.path=?4 AND aliases.agent_id<>r.agent_id)
+              AND NOT EXISTS(SELECT 1 FROM group_sessions aliases WHERE aliases.path=?4)
+              AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.thread_id=r.thread_id AND active.state='running')
+              AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.thread_id=r.thread_id AND later.id<>r.id
+                   AND (later.status IN ('running','resuming','waiting_input','waiting_peer')
+                     OR ((later.status IN ('completed','failed','interrupted')
+                          OR json_extract(later.data,'$.startedAt') IS NOT NULL)
+                         AND json_extract(later.data,'$.seq')>json_extract(r.data,'$.seq'))))",
+            params![id, job, attempt, session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((run, reply)) = saved else {
+            return Ok(None);
+        };
+        let run: Run = decode(&run)?;
+        let reply: Message = decode(&reply)?;
+        if run.id != id
+            || run.job_id != job
+            || run.attempt != attempt
+            || run.trigger != "message"
+            || run.source_message_id.as_deref() != Some(job)
+            || run.task_id.is_some()
+            || run.routine_id.is_some()
+            || run.parent_run_id.is_some()
+            || run.external.is_some()
+            || run.tool_id.is_some()
+            || !run.tools.is_empty()
+            || run.finished_at.is_none()
+            || run.seq <= 0
+            || run.conversation_id != run.agent_id
+            || run.message_id.as_deref() != Some(&reply.id)
+            || reply.role != "assistant"
+            || reply.thread_id != run.conversation_id
+            || reply.agent_id.as_deref() != Some(&run.agent_id)
+            || reply.run_id.as_deref() != Some(id)
+            || reply.reply_to_id.as_deref() != Some(job)
+        {
+            return Ok(None);
+        }
+        Ok(match run.status.as_str() {
+            "cancelled"
+                if reply.status == "error"
+                    && run
+                        .error
+                        .as_ref()
+                        .is_some_and(|error| error.code == "stopped") =>
+            {
+                Some(PromptSettlement::Stopped)
+            }
+            "completed" if matches!(reply.status.as_str(), "done" | "silent") => {
+                Some(PromptSettlement::Completed)
+            }
+            _ => None,
+        })
     }
 
     pub fn timestamp(&self) -> rusqlite::Result<String> {
@@ -2369,6 +2452,56 @@ mod tests {
     }
 
     #[test]
+    fn prompt_settlement_requires_the_exact_terminal_writer() {
+        let mut store = text_profile();
+        let run = first_run(&store);
+        let session = "octet:/disposable/session.jsonl";
+        store.save_session("a", session).unwrap();
+        let outcome = |store: &Store| {
+            store
+                .prompt_settlement(&run.id, "first", run.attempt, session)
+                .unwrap()
+        };
+        assert_eq!(outcome(&store), None);
+        assert!(
+            store
+                .stop_direct_run("a", Some((&run.id, run.attempt)), false)
+                .unwrap()
+        );
+        assert_eq!(outcome(&store), Some(PromptSettlement::Stopped));
+        store.save_session("b", session).unwrap();
+        assert_eq!(outcome(&store), None);
+        store
+            .save_session("b", "octet:/disposable/other.jsonl")
+            .unwrap();
+        assert_eq!(outcome(&store), Some(PromptSettlement::Stopped));
+        for (job, attempt, path) in [
+            ("second", run.attempt, session),
+            ("first", run.attempt + 1, session),
+            ("first", run.attempt, "octet:/disposable/other.jsonl"),
+        ] {
+            assert_eq!(
+                store
+                    .prompt_settlement(&run.id, job, attempt, path)
+                    .unwrap(),
+                None
+            );
+        }
+        store
+            .admit_text("a", "next", "Next", None, None, true)
+            .unwrap();
+        let mut later = store.new_run("next", "a", "a", "message").unwrap();
+        assert_eq!(outcome(&store), Some(PromptSettlement::Stopped));
+        assert_eq!(store.job("a").unwrap(), "next");
+        assert_eq!(outcome(&store), None);
+        later.status = "completed".into();
+        later.started_at = Some(store.timestamp().unwrap());
+        store.run_event(&mut later, "run.done").unwrap();
+        store.finish_job("next").unwrap();
+        assert_eq!(outcome(&store), None);
+    }
+
+    #[test]
     fn stop_and_completion_do_not_overwrite_each_other() {
         for stop_first in [false, true] {
             let mut store = text_profile();
@@ -2401,6 +2534,7 @@ mod tests {
                 );
             }
             run.status = "completed".to_owned();
+            run.finished_at = Some(store.timestamp().unwrap());
             reply.status = "done".to_owned();
             reply.parts.as_mut().unwrap()[0].text = Some("complete".to_owned());
             store
@@ -2416,6 +2550,8 @@ mod tests {
                     &mut run,
                 )
                 .unwrap();
+            let session = "octet:/disposable/session.jsonl";
+            store.save_session("a", session).unwrap();
             assert!(
                 !store
                     .stop_direct_run("a", Some((&run.id, run.attempt)), false)
@@ -2433,6 +2569,17 @@ mod tests {
             assert_eq!(
                 job_state(&store, "first"),
                 if stop_first { "done" } else { "running" }
+            );
+            store.finish_job("first").unwrap();
+            assert_eq!(
+                store
+                    .prompt_settlement(&run.id, "first", run.attempt, session)
+                    .unwrap(),
+                Some(if stop_first {
+                    PromptSettlement::Stopped
+                } else {
+                    PromptSettlement::Completed
+                })
             );
         }
     }

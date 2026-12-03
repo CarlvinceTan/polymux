@@ -34,6 +34,7 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
+pub use recovery::PromptSettlement;
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
