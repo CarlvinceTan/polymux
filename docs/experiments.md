@@ -507,8 +507,14 @@ Rust CLI activates it. A separate run rolls back the still-sealed candidate
 through the production rollback helper, restoring the original signed Go
 bytes, history and owner. A packaged Go candidate provides both controls.
 Both binaries run directly from the installed path; Rust uses its
-own fixture plist. This does not run the full installer or verify Developer ID
-signing, notarization, or a production `host update`.
+own fixture plist. Set `POLYMUX_TEST_SIGN_IDENTITY` to the exact name or
+certificate SHA-1 of a local Developer ID Application identity to test
+that signature in `TestRustReleaseUpgradeGate` and `TestRustServeAppUpdate`.
+Without it, both use ad-hoc signing. The Developer ID rehearsal continued a
+populated Go conversation through the app-owned and standalone Rust helpers,
+and restored the original signed Go CLI from a still-sealed Rust candidate.
+Neither test runs the full installer or verifies notarization or a production
+`host update`.
 
 With `serve --import-pig`, Rust stages one completed, linear PiG
 OpenAI-compatible direct conversation from `durable.db`, opened

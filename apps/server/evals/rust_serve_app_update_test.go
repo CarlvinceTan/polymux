@@ -32,6 +32,7 @@ func TestRustServeAppUpdate(t *testing.T) {
 	if source == "" || goBin == "" || rust == "" || worker == "" {
 		t.Fatal("set POLYMUX_PACKAGED_APP to a Debug Polymux.app and POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST to the test binaries")
 	}
+	signer := localFixtureSigner(t)
 	source, goBin = absoluteOctetPath(t, source), absoluteOctetPath(t, goBin)
 	rust, worker = absoluteOctetPath(t, rust), absoluteOctetPath(t, worker)
 	rustBuild := hostCommand(t, rust, "serve", "--version")
@@ -97,12 +98,51 @@ func TestRustServeAppUpdate(t *testing.T) {
 	bundle := "com.flarehq.polymux.app.test." + strings.TrimPrefix(label, "com.flarehq.polymux.server.test.")
 	app := filepath.Join(home, "Polymux Host Update.app")
 	plist := filepath.Join(app, "Contents/Info.plist")
-	helper := filepath.Join(app, "Contents/Helpers/Polymux Server.app/Contents/MacOS/polymux")
+	helperBundle := filepath.Join(app, "Contents/Helpers/Polymux Server.app")
+	helper := filepath.Join(helperBundle, "Contents/MacOS/polymux")
 	jobFile, jobLog := filepath.Join(agents, label+".plist"), filepath.Join(logs, "launchd.log")
 	pack := absoluteOctetPath(t, "../../../scripts/lib/server-app.sh")
 	entitlements := absoluteOctetPath(t, "../../Polymux/Polymux-local.entitlements")
 	sign := func() {
-		hostCommand(t, "/usr/bin/codesign", "--force", "--deep", "--sign", "-", "--entitlements", entitlements, app)
+		t.Helper()
+		if signer.hash == "" {
+			hostCommand(t, "/usr/bin/codesign", "--force", "--deep", "--sign", "-", "--entitlements", entitlements, app)
+			return
+		}
+		script := absoluteOctetPath(t, "../../../scripts/lib/sign.sh")
+		// Debug builds can split their executable across dylibs; hardened runtime needs the same team on each.
+		var dylibs []string
+		for _, name := range []string{"Polymux.debug.dylib", "__preview.dylib"} {
+			file := filepath.Join(app, "Contents/MacOS", name)
+			if _, err := os.Stat(file); err == nil {
+				dylibs = append(dylibs, file)
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		const signBundle = `
+. "$1"
+app=$2 identity=$3 entitlements=$4
+shift 4
+unset POLYMUX_MAC_PROFILE
+for item do sign_item "$item" "$identity"; done
+sign_app "$app" "$identity" "$entitlements"
+`
+		args := []string{"-eu", "-c", signBundle, "sign-fixture", script, app, signer.hash, entitlements}
+		cmd := exec.CommandContext(ctx, "/bin/sh", append(args, dylibs...)...)
+		cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sign disposable app: %v: %s", err, out)
+		}
+		hostCommand(t, "/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+		signer.verify(t, app)
+		signer.verify(t, helperBundle)
+		signer.verify(t, helper)
+		for _, file := range dylibs {
+			signer.verify(t, file)
+		}
 	}
 	hostCommand(t, "/usr/bin/ditto", source, app)
 	hostCommand(t, "/bin/sh", "-eu", "-c", `. "$1"; server_app "$2" "$3" "$4"`, "package", pack, goBin, app, bundle+".server")
@@ -161,6 +201,9 @@ func TestRustServeAppUpdate(t *testing.T) {
 		job := hostCommand(t, "/bin/launchctl", "print", target)
 		if program != helper || !strings.Contains(job, "program = "+helper+"\n") {
 			t.Fatalf("launchd did not run the bundled helper at %q: plist program %q\n%s", helper, program, job)
+		}
+		if signer.hash != "" {
+			signer.verify(t, program)
 		}
 	}
 

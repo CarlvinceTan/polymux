@@ -30,9 +30,10 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 	if os.Getenv("POLYMUX_TEST_RELEASE_UPGRADE") != "1" {
 		t.Skip("set POLYMUX_TEST_RELEASE_UPGRADE=1 for the disposable release-package and launchd probe")
 	}
-	previous := releaseCLI(t, "POLYMUX_GO_RELEASE_PREVIOUS")
-	goNext := releaseCLI(t, "POLYMUX_GO_SERVER")
-	rustNext := releaseCLI(t, "POLYMUX_RUST_SERVER")
+	signer := localFixtureSigner(t)
+	previous := signer.releaseCLI(t, "POLYMUX_GO_RELEASE_PREVIOUS")
+	goNext := signer.releaseCLI(t, "POLYMUX_GO_SERVER")
+	rustNext := signer.releaseCLI(t, "POLYMUX_RUST_SERVER")
 	if hostCommand(t, previous, "version") == hostCommand(t, goNext, "version") {
 		t.Fatal("Go release control needs two distinct build stamps")
 	}
@@ -52,43 +53,43 @@ func TestRustReleaseUpgradeGate(t *testing.T) {
 		{name: "RustRollbackPiG", file: rustNext, runtime: "Octet", rollback: true, migrate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback, tc.migrate, nil)
+			signer.runReleaseUpgrade(t, previous, serveBinary{file: tc.file, runtime: tc.runtime}, worker, tc.rollback, tc.migrate, nil)
 		})
 	}
 	t.Run("RustContinuePiGTool", func(t *testing.T) {
 		oracle := &releaseHistory{tool: &toolHistory{}}
-		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
 	t.Run("RustContinuePiGMultiCall", func(t *testing.T) {
 		oracle := &releaseHistory{tool: &toolHistory{batches: 1}}
-		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
 	t.Run("RustContinuePiGSuccessiveBatches", func(t *testing.T) {
 		oracle := &releaseHistory{tool: &toolHistory{batches: 2}}
-		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
 	t.Run("RustContinuePiGImage", func(t *testing.T) {
 		oracle := &releaseHistory{image: newImageHistory(t)}
-		runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: goNext, runtime: "PiG"}, worker, false, false, oracle)
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true, oracle)
 	})
 	t.Run("RustRefuseRollbackAfterTurn", func(t *testing.T) {
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true})
 	})
 	t.Run("RustHandbackText", func(t *testing.T) {
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
 	})
 	t.Run("RustHandbackFreshText", func(t *testing.T) {
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, false,
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, false,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext})
 	})
 	t.Run("RustRefuseUnacceptedHandback", func(t *testing.T) {
-		runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
+		signer.runReleaseUpgrade(t, previous, serveBinary{file: rustNext, runtime: "Octet"}, worker, false, true,
 			&releaseHistory{refuseRollback: true, handbackCLI: goNext, dropResult: true})
 	})
 }
@@ -177,7 +178,7 @@ func toolContext(req *ChatRequest, fixtureTexts ...string) ([]toolHistoryMessage
 	return history, nil
 }
 
-func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback, migrate bool, history *releaseHistory) {
+func (signer fixtureSigner) runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, worker string, rollback, migrate bool, history *releaseHistory) {
 	t.Helper()
 	home := absoluteOctetPath(t, t.TempDir())
 	data := filepath.Join(home, "data")
@@ -224,6 +225,7 @@ func runReleaseUpgrade(t *testing.T, previous string, candidate serveBinary, wor
 	}
 	installed := filepath.Join(home, "polymux")
 	hostCommand(t, "/usr/bin/install", "-m", "0755", previous, installed)
+	signer.verify(t, installed)
 	const beforeReply = "From the packaged incumbent."
 	const beforeText = "Check persisted history across the update."
 	const resumeText = "Continue after refusing the unsafe rollback."
@@ -439,7 +441,7 @@ trap cancel_drain EXIT
 		t.Fatalf("%s release candidate did not install and verify: %v: %s\n%s", candidate.runtime, err, out, logged)
 	}
 	hostCommand(t, "/usr/bin/cmp", installed, candidate.file)
-	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", installed)
+	signer.verify(t, installed)
 	update, err := os.ReadFile(marker)
 	if err != nil || len(update) == 0 || serveOwner(t, data) != owner {
 		t.Fatalf("verified candidate did not retain the seal and owner: %v", err)
@@ -511,7 +513,7 @@ resume_drain
 		t.Fatalf("candidate drain CLI failed to activate the sealed candidate: %v: %s", err, out)
 	}
 	hostCommand(t, "/usr/bin/cmp", installed, expected.file)
-	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", installed)
+	signer.verify(t, installed)
 	if _, err := os.Lstat(marker); !os.IsNotExist(err) || serveOwner(t, data) != owner {
 		t.Fatalf("upgrade did not reopen admission with the original owner: %v", err)
 	}
@@ -731,6 +733,7 @@ resume_drain
 				t.Fatalf("restore the original Go binary after handback: %v: %s", err, out)
 			}
 			hostCommand(t, "/usr/bin/cmp", installed, previous)
+			signer.verify(t, installed)
 		} else if out, err := run(activate); err != nil {
 			t.Fatalf("resume Rust after rollback refusal: %v: %s", err, out)
 		}
@@ -987,6 +990,11 @@ verify_server
 
 func releaseCLI(t *testing.T, variable string) string {
 	t.Helper()
+	return (fixtureSigner{}).releaseCLI(t, variable)
+}
+
+func (signer fixtureSigner) releaseCLI(t *testing.T, variable string) string {
+	t.Helper()
 	source := os.Getenv(variable)
 	if source == "" {
 		t.Fatalf("set %s to a local Release binary", variable)
@@ -997,9 +1005,14 @@ func releaseCLI(t *testing.T, variable string) string {
 	if arch := hostCommand(t, "/usr/bin/lipo", "-archs", binary); arch != "arm64" {
 		t.Fatalf("%s is %q, want arm64", variable, arch)
 	}
-	// Same CLI archive layout and hardened runtime as release.yml, with disposable ad-hoc signing.
-	hostCommand(t, "/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
-		"--identifier", "com.flarehq.polymux.cli", binary)
+	// Match the CLI signature in release.yml when using a Developer ID.
+	identity := "-"
+	args := []string{"--force", "--options", "runtime", "--identifier", "com.flarehq.polymux.cli"}
+	if signer.hash != "" {
+		identity = signer.hash
+		args = append(args, "--timestamp")
+	}
+	hostCommand(t, "/usr/bin/codesign", append(args, "--sign", identity, binary)...)
 	hostCommand(t, "/usr/bin/ditto", "--norsrc", "-ck", binary, archive)
 	if entries := hostCommand(t, "/usr/bin/unzip", "-Z1", archive); entries != "polymux" {
 		t.Fatalf("%s contains unexpected entries: %q", variable, entries)
@@ -1007,7 +1020,7 @@ func releaseCLI(t *testing.T, variable string) string {
 	hostCommand(t, "/usr/bin/ditto", "-xk", archive, extractedDir)
 	extracted := filepath.Join(extractedDir, "polymux")
 	hostCommand(t, "/usr/bin/cmp", binary, extracted)
-	hostCommand(t, "/usr/bin/codesign", "--verify", "--strict", extracted)
+	signer.verify(t, extracted)
 	t.Logf("%s: extracted signed arm64 release-layout ZIP; build %s", variable, hostCommand(t, extracted, "version"))
 	return extracted
 }
