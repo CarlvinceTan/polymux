@@ -359,8 +359,8 @@ func (s *octetText) send(ctx context.Context, message Message, emit func(Delta) 
 		case "model_step":
 			var step struct {
 				RunUsage struct {
-					Input  int64 `json:"input_tokens"`
-					Output int64 `json:"output_tokens"`
+					Input  int64 `json:"input"`
+					Output int64 `json:"output"`
 				} `json:"run_usage"`
 			}
 			if err := json.Unmarshal(frame.Data, &step); err != nil {
