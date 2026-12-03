@@ -552,6 +552,15 @@ and Rust binaries reading the same disposable store. It covers newest-first
 selection with chronological output, exclusive `before` cursors, hidden
 silent replies, empty pages, errors, and `HEAD`.
 
+`TestRustServeAttachments` compares authenticated downloads and thumbnails
+from a Go-populated store, including `GET`, `HEAD`, single ranges, and selected
+conditional requests. It restarts Rust, then reopens Go and verifies both an
+existing download and a new Go upload. Rust only serves regular files named
+for their attachment IDs inside the attachment directory; it refuses linked
+and out-of-directory paths. Comma-separated ranges fall back to the full
+file, and conditional headers are not fully Go-equivalent. Rust uploads and
+cross-origin WebView preflight remain unported.
+
 Rust issues direct app invitations through authenticated `GET /network/invite`
 on the opt-in listeners. `TestRustServeAppPairing` sends the resulting
 `polymux://connect` link to a disposable Debug app through its native URL

@@ -753,6 +753,7 @@ dependencies = [
  "base64 0.22.1",
  "form_urlencoded",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "jiff",
