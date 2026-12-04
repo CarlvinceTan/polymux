@@ -885,14 +885,15 @@ impl Runtime {
                         }
                         .to_owned(),
                     );
-                    // A published HTML card names the turn's outcome, as Go's replyOutcome does.
-                    if reply.parts.iter().flatten().any(|part| {
-                        part.attachment
-                            .as_ref()
-                            .is_some_and(|attachment| attachment.kind == "html")
-                    }) {
-                        run.outcome = Some("artifact".to_owned());
-                    }
+                }
+                // A published HTML card names the turn's outcome, as Go's
+                // replyOutcome overrides every earlier outcome.
+                if reply.parts.iter().flatten().any(|part| {
+                    part.attachment
+                        .as_ref()
+                        .is_some_and(|attachment| attachment.kind == "html")
+                }) {
+                    run.outcome = Some("artifact".to_owned());
                 }
                 reply_event("message.done", &reply, Some(usage))
             }
