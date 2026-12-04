@@ -477,6 +477,25 @@ pub struct Imported {
     pub skipped: i64,
 }
 
+/// A `vault_request`: send values directly to the saved origin, returning only
+/// its status. Redirects are refused and only the item's origin is accepted.
+#[derive(Clone, Default, Deserialize)]
+pub struct Request {
+    pub id: String,
+    pub url: String,
+    pub method: String,
+    pub auth: String,
+    pub fields: BTreeMap<String, String>,
+    pub values: BTreeMap<String, String>,
+    pub form: bool,
+}
+
+/// The HTTP status a `vault_request` returned.
+#[derive(Debug, Serialize)]
+pub struct Receipt {
+    pub status: u16,
+}
+
 // Keys import fingerprints; it lives in the vault so every device dedupes alike.
 fn import_key(db: &mut Database) -> Result<Vec<u8>, Error> {
     const NAME: &str = "polymux.import";
@@ -827,6 +846,35 @@ impl Store {
         Ok(values)
     }
 
+    /// One field for a local hand-off to a tool that needs the value itself, so
+    /// private key material is allowed. A recovery code is reserved like any other use.
+    pub fn field(&mut self, id: &str, field: &str) -> Result<String, Error> {
+        let mut item = self.get(id)?;
+        match field {
+            "" => return Err(Error::Field),
+            "totp" => return Ok(otp(item.field("totp"), now())?.0),
+            "recovery" => {
+                if let Some(code) = item
+                    .codes
+                    .as_mut()
+                    .and_then(|codes| codes.iter_mut().find(|code| !code.used))
+                {
+                    code.used = true;
+                    let value = code.value.clone();
+                    self.mutate(|db| save_item(db, item))?;
+                    return Ok(value);
+                }
+                return Err(Error::Field);
+            }
+            _ => {}
+        }
+        let value = item.field(field).to_owned();
+        if value.is_empty() {
+            return Err(Error::Field);
+        }
+        Ok(value)
+    }
+
     /// Login values for a paired client at one exact origin.
     pub fn release(
         &mut self,
@@ -856,6 +904,117 @@ impl Store {
             values.insert(field.clone(), found);
         }
         Ok(values)
+    }
+
+    /// Port of `packages/vault.Request`: sends values to the saved origin, without
+    /// returning a body, cookies or headers. A recovery code is reserved before
+    /// dispatch, so a retry never reuses one.
+    pub async fn request(&mut self, input: Request) -> Result<Receipt, Error> {
+        let want = origin(&input.url)?;
+        let method = if input.method.is_empty() {
+            "POST".to_owned()
+        } else {
+            input.method.clone()
+        };
+        if !matches!(
+            method.as_str(),
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
+        ) || input.fields.len() > 32
+            || input.values.len() > 32
+        {
+            return Err(Error::Invalid);
+        }
+        let mut fields: Vec<String> = Vec::new();
+        for (name, field) in &input.fields {
+            if name.is_empty()
+                || name.len() > 128
+                || name.contains(['\r', '\n', '\0'])
+                || input.values.contains_key(name)
+            {
+                return Err(Error::Invalid);
+            }
+            fields.push(field.clone());
+        }
+        for (name, value) in &input.values {
+            if name.is_empty() || name.len() > 128 || value.len() > 4096 {
+                return Err(Error::Invalid);
+            }
+        }
+        match input.auth.as_str() {
+            "" => {}
+            "bearer" => fields.push("token".into()),
+            "basic" => fields.extend(["username".into(), "password".into()]),
+            _ => return Err(Error::Invalid),
+        }
+        if fields.is_empty() {
+            return Err(Error::Invalid);
+        }
+        if matches!(method.as_str(), "GET" | "HEAD")
+            && !(input.fields.is_empty() && input.values.is_empty())
+        {
+            return Err(Error::Invalid);
+        }
+        // Validate the complete request before consuming a recovery code.
+        let target = reqwest::Url::parse(&input.url).map_err(|_| Error::Invalid)?;
+        let borrowed: Vec<&str> = fields.iter().map(String::as_str).collect();
+        let values = self
+            .values(&input.id, &want, &borrowed)
+            .map_err(|error| match error {
+                ValuesError::Dedicated => Error::Invalid,
+                ValuesError::Store(error) => error,
+            })?;
+        let mut body: BTreeMap<String, String> = BTreeMap::new();
+        for (name, value) in &input.values {
+            body.insert(name.clone(), value.clone());
+        }
+        for (name, field) in &input.fields {
+            if let Some(value) = values.get(field.as_str()) {
+                body.insert(name.clone(), value.clone());
+            }
+        }
+        let (data, content_type) = if input.form {
+            let encoded = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(body.iter())
+                .finish();
+            (encoded.into_bytes(), "application/x-www-form-urlencoded")
+        } else {
+            (
+                serde_json::to_vec(&body).map_err(|_| Error::Invalid)?,
+                "application/json",
+            )
+        };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| Error::Io)?;
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| Error::Invalid)?;
+        let mut request = client
+            .request(method, target)
+            .header(reqwest::header::CONTENT_TYPE, content_type);
+        if !data.is_empty() {
+            request = request.body(data);
+        }
+        match input.auth.as_str() {
+            "bearer" => {
+                let token = values.get("token").cloned().unwrap_or_default();
+                if token.contains(['\r', '\n', '\0']) {
+                    return Err(Error::Invalid);
+                }
+                request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            "basic" => {
+                let user = values.get("username").cloned().unwrap_or_default();
+                let password = values.get("password").cloned().unwrap_or_default();
+                request = request.basic_auth(user, Some(password));
+            }
+            _ => {}
+        }
+        let response = request.send().await.map_err(|_| Error::Io)?;
+        Ok(Receipt {
+            status: response.status().as_u16(),
+        })
     }
 
     pub fn browser(&mut self) -> Result<String, Error> {

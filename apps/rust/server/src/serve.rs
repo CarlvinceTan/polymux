@@ -491,10 +491,11 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let auth = Auth::with_store(pairs);
     let server_id = link_id(&data)?;
     let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
-    let secrets =
-        CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?;
+    let secrets = Arc::new(Mutex::new(
+        CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?,
+    ));
     let state = Arc::new(Mutex::new(store));
-    let vault = vault_api::open(&data, key_root);
+    let vault = Arc::new(vault_api::open(&data, key_root));
     let publish = plugin_service::Publish {
         api: public
             .as_ref()
@@ -545,16 +546,18 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         data: data.clone(),
         sweep_wake,
         move_key: Mutex::new(None),
-        secrets: Mutex::new(secrets),
+        secrets,
         vault,
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
     });
-    for (runtime, agent) in runtimes {
+    for (mut runtime, agent) in runtimes {
+        runtime.tools = http.tools_access();
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
     }
     if let Some(roster) = roster {
+        roster.set_tools(http.tools_access());
         workers.spawn(roster.run(http.clone(), stop.clone()));
     }
     if http.first.is_some() {
@@ -929,14 +932,23 @@ pub(crate) struct Http {
     data: PathBuf,
     sweep_wake: tokio::sync::mpsc::Sender<()>,
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
-    secrets: Mutex<CredentialStore>,
-    vault: Mutex<polymux_vault::Store>,
+    secrets: Arc<Mutex<CredentialStore>>,
+    vault: Arc<Mutex<polymux_vault::Store>>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
 }
 
 impl Http {
+    /// The secret and vault stores a roster turn's tools reference.
+    fn tools_access(&self) -> crate::octet::tools::Access {
+        crate::octet::tools::Access::new(
+            self.state.clone(),
+            self.secrets.clone(),
+            self.vault.clone(),
+        )
+    }
+
     fn first_agent(&self) -> Option<Arc<str>> {
         self.first.as_ref().and_then(first_bot::FirstBot::agent)
     }

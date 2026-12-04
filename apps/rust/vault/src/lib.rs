@@ -12,7 +12,7 @@ pub use import::{
 };
 pub use item::{Code, Item, Summary, origin, strict_origin, summarize, validate};
 pub use keys::{FileKeys, Keys, MacKeys};
-pub use store::{Imported, Status, Store, ValuesError};
+pub use store::{Imported, Receipt, Request, Status, Store, ValuesError};
 pub use totp::otp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

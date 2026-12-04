@@ -8,9 +8,11 @@ publish = false
 base64 = "0.22"
 chrono = "0.4"
 keepass = { version = "=0.15.0", features = ["save_kdbx4"] }
+form_urlencoded = "1"
 percent-encoding = "2"
 polymux-settings = { path = "../settings" }
 psl = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ring = "0.17"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

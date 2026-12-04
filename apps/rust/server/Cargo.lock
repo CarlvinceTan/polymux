@@ -1371,10 +1371,12 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "form_urlencoded",
  "keepass",
  "percent-encoding",
  "polymux-settings",
  "psl",
+ "reqwest",
  "ring",
  "roxmltree",
  "serde",

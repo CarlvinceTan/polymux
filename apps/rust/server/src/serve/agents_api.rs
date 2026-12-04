@@ -264,8 +264,8 @@ pub(super) async fn write(
     state: &State,
     turns: &crate::stop::Turns,
     settings: &super::settings::Settings,
-    secrets: &std::sync::Mutex<CredentialStore>,
-    vault: &std::sync::Mutex<polymux_vault::Store>,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     data: &std::path::Path,
     target: Write,
     request: Request<Incoming>,
@@ -1034,8 +1034,8 @@ struct MCPStatus {
 // probes on its own, and a failure leaves it disconnected without tools.
 async fn mcp_status(
     state: &State,
-    secrets: &std::sync::Mutex<CredentialStore>,
-    vault: &std::sync::Mutex<polymux_vault::Store>,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     id: &str,
     workdir: &std::path::Path,
 ) -> Response<Body> {
@@ -1088,8 +1088,8 @@ async fn mcp_status(
 
 fn resolve_headers(
     state: &State,
-    secrets: &std::sync::Mutex<CredentialStore>,
-    vault: &std::sync::Mutex<polymux_vault::Store>,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     agent_id: &str,
     endpoint: &str,
     headers: &Option<std::collections::BTreeMap<String, String>>,

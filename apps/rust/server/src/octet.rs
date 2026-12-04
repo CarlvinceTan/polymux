@@ -39,7 +39,7 @@ mod manage;
 mod output;
 #[cfg(unix)]
 pub(crate) mod prompt;
-mod tools;
+pub(crate) mod tools;
 
 pub(crate) struct Runtime {
     #[cfg(unix)]
@@ -74,6 +74,8 @@ pub(crate) struct Runtime {
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
+    /// The server's secret and vault stores, for the tools that reference them.
+    pub(crate) tools: tools::Access,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -312,6 +314,7 @@ impl Runtime {
                 .ok_or("expected fixture database directory")?
                 .to_owned(),
             review_notice: None,
+            tools: tools::Access::default(),
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -437,6 +440,9 @@ impl Runtime {
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
+            // Saved secrets and outbound API requests work in every chat.
+            names.push(tools::REQUEST_SECRET);
+            names.push(tools::HTTP_REQUEST);
             names
         };
         let worker = child || trigger == "task";
@@ -453,19 +459,23 @@ impl Runtime {
             automatic,
             worker,
         })?;
-        let mut tools = tools::schemas(&names);
-        tools.extend(core::declared(&names));
-        tools.extend(coordinate::schemas(&names, group, false));
-        tools.extend(manage::declared(&names));
+        let mut schemas = tools::chat_schemas(&names);
+        schemas.extend(core::declared(&names));
+        schemas.extend(coordinate::schemas(&names, group, false));
+        schemas.extend(manage::declared(&names));
+        schemas.extend(tools::schemas(&names));
         if review {
-            tools = vec![review_tool_schema()];
+            schemas = vec![review_tool_schema()];
         }
         if self.prompt_receipt.is_some() {
             // The prompt-checkpoint fixture requires a tool-free turn, and the
             // worker refuses to checkpoint a request that declares tools.
-            tools.clear();
+            schemas.clear();
         }
-        Ok(TurnProfile { prompt, tools })
+        Ok(TurnProfile {
+            prompt,
+            tools: schemas,
+        })
     }
 
     #[cfg(unix)]
@@ -1867,6 +1877,10 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && self.core_handles(&call.name);
+        let secret_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && tools::handles(&call.name);
         let coord_tool = run.status == "running"
             && run.trigger != "review"
             && self.definition.is_some()
@@ -1893,6 +1907,7 @@ impl Runtime {
             || core_tool
             || coord_tool
             || manage_tool
+            || secret_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
@@ -1901,6 +1916,7 @@ impl Runtime {
                 && !core_tool
                 && !coord_tool
                 && !manage_tool
+                && !secret_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
@@ -1910,6 +1926,9 @@ impl Runtime {
         }
         if core_tool {
             return self.core_tool(state, run, buffer, chat_state, call).await;
+        }
+        if secret_tool {
+            return self.secret_tool(state, run, buffer, chat_state, call).await;
         }
         if manage_tool {
             return self
@@ -2194,6 +2213,71 @@ impl Runtime {
         Ok(tool_result_with(&tool.id, result, terminate))
     }
 
+    /// Runs one secret or vault tool, reporting a tool row and a chip like the
+    /// other work tools. A credential card is quiet, since the card is the result.
+    async fn secret_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            if !quiet_tool(&call.name) {
+                buffer.message.parts.get_or_insert_default().push(Part {
+                    kind: "tool".to_owned(),
+                    name: Some(tool.name.clone()),
+                    ..Default::default()
+                });
+                let event = reply_event("message.tool_call", &buffer.message, None);
+                buffer.message =
+                    store.append_message(event, std::mem::take(&mut buffer.message))?;
+            }
+        }
+        let result = {
+            let mut caller = tools::Tools {
+                state: state.clone(),
+                run,
+                access: &self.tools,
+            };
+            caller.execute(&tool.id, &tool.name, call.args).await
+        };
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+
     /// Runs one management or output tool, mirroring Go's stream bookkeeping.
     /// The card's `show_html` reports its own render activity like Go does.
     async fn manage_tool(
@@ -2389,6 +2473,7 @@ fn quiet_tool(name: &str) -> bool {
             | chat::SEND
             | chat::ASK
             | chat::STATUS
+            | tools::REQUEST_SECRET
     )
 }
 

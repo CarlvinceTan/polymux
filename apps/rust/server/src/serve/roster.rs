@@ -14,6 +14,7 @@ use tokio::{sync::watch, task::JoinSet};
 pub(super) struct Roster {
     db: PathBuf,
     worker: PathBuf,
+    tools: std::sync::Mutex<crate::octet::tools::Access>,
 }
 
 impl Roster {
@@ -48,6 +49,7 @@ impl Roster {
         Ok(Self {
             db: db.into(),
             worker,
+            tools: std::sync::Mutex::new(crate::octet::tools::Access::default()),
         })
     }
 
@@ -311,6 +313,10 @@ impl Roster {
         Ok(agent)
     }
 
+    pub(super) fn set_tools(&self, tools: crate::octet::tools::Access) {
+        *self.tools.lock().unwrap() = tools;
+    }
+
     pub(super) fn runtime(
         &self,
         settings: &Settings,
@@ -325,12 +331,14 @@ impl Roster {
         let definition = store
             .stored_definition(agent)?
             .ok_or("missing bot definition")?;
-        Runtime::for_serve(
+        let mut runtime = Runtime::for_serve(
             &self.db,
             self.worker.clone().into_os_string(),
             model,
             &definition,
-        )
+        )?;
+        runtime.tools = self.tools.lock().unwrap().clone();
+        Ok(runtime)
     }
 }
 
