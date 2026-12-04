@@ -36,6 +36,7 @@ mod transcripts;
 mod triggers;
 mod vector;
 mod wake;
+mod watch;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
     McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WatchStatus, WriteError,
@@ -91,6 +92,7 @@ pub use threads::{TaskEdit, TaskInfo, Thread, ThreadError};
 pub use transcripts::Cleanup;
 pub use triggers::{Trigger, TriggerError};
 pub use wake::Wake;
+pub use watch::{DueWatch, DueWatchData};
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde::de::DeserializeOwned;
