@@ -64,10 +64,33 @@ func TestZZProbeRoutes(t *testing.T) {
 		{"GET", "/vault", ""},
 		{"DELETE", "/sections/s1", ""}, {"DELETE", "/sidebar/sections/s1", ""},
 		{"DELETE", "/threads/assistant", bad}, {"DELETE", "/agents/assistant", bad},
+		// The provider family: ghosts and malformed bodies touch no network.
+		{"GET", "/providers", ""}, {"HEAD", "/providers", ""}, {"GET", "/providers/options", ""},
+		{"PUT", "/providers/order", bad}, {"POST", "/providers", bad},
+		{"PATCH", "/providers/ghost", bad}, {"DELETE", "/providers/ghost", ""},
+		{"POST", "/providers/ghost/test", ""},
+		{"GET", "/providers/ghost/connections", ""}, {"POST", "/providers/ghost/connections", bad},
+		{"PATCH", "/providers/ghost/connections/ghost", bad},
+		{"DELETE", "/providers/ghost/connections/ghost", ""},
+		{"PUT", "/providers/ghost/connections/ghost/key", bad},
+		{"POST", "/providers/logins", bad}, {"GET", "/providers/logins/ghost", ""},
+		{"POST", "/providers/logins/ghost/answer", bad}, {"DELETE", "/providers/logins/ghost", ""},
+		{"GET", "/mcp/servers", ""}, {"POST", "/mcp/servers", bad},
+		// The network family beyond the page the device eval already covers.
+		{"GET", "/network/move", ""}, {"POST", "/network/move", "{}"}, {"POST", "/network/move/own", bad},
+		{"POST", "/network/peers", bad}, {"PUT", "/network/icon", bad},
+		{"POST", "/network/devices/ghost/allow", bad}, {"PATCH", "/network/devices/ghost", bad},
+		{"PATCH", "/network/devices/self", bad}, {"DELETE", "/network/devices/ghost", ""},
+		// Plugins outside the eval's covered set: no artifact, so no download.
+		{"PATCH", "/plugins/ghost", `{"chats":[]}`}, {"PUT", "/plugins/ghost/settings", "{}"},
+		{"GET", "/plugins/ghost/api/anything", ""}, {"GET", "/plugins/ghost/api/tools", ""},
+		{"GET", "/plugins/ghost/api/_host/activity", ""},
+		{"PATCH", "/plugins/market", bad}, {"DELETE", "/plugins/layout", ""},
+		{"GET", "/transports", ""}, {"POST", "/transports", bad},
 	}
 	// volatile paths embed random IDs, clocks or ports; compare only the status.
 	// TestRustServeNetworkDevices compares the network page itself, masked.
-	volatile := map[string]bool{"/maintenance": true, "/network": true, "/network/invite": true, "/sidebar": true, "/settings": true, "/speech/live": true}
+	volatile := map[string]bool{"/maintenance": true, "/network": true, "/network/invite": true, "/network/move": true, "/sidebar": true, "/settings": true, "/speech/live": true}
 	urls := map[string]string{}
 	owners := map[string]string{}
 	var procs []serveProcess

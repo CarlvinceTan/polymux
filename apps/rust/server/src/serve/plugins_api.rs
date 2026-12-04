@@ -1397,12 +1397,17 @@ fn source_label(release: &Release, target: &str) -> String {
         Ok(parsed) => {
             // Go's label is the address's host[:port] exactly as written.
             let text = parsed.as_str();
-            let rest = text.strip_prefix(&format!("{}:", parsed.scheme())).unwrap_or(text);
+            let rest = text
+                .strip_prefix(&format!("{}:", parsed.scheme()))
+                .unwrap_or(text);
             let Some(authority) = rest.strip_prefix("//") else {
                 return url;
             };
-            let authority = &authority[..authority.find(['/', '?', '#']).unwrap_or(authority.len())];
-            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+            let authority =
+                &authority[..authority.find(['/', '?', '#']).unwrap_or(authority.len())];
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
             if host.is_empty() {
                 url
             } else {

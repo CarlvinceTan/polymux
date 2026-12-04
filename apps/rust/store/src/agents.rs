@@ -211,28 +211,34 @@ struct Device {
 }
 
 // core.MCPServer: Go's omitempty drops nil and empty maps alike.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-struct McpServer {
-    name: String,
+pub struct McpServer {
+    pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    url: String,
+    pub url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    command: String,
+    pub command: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    args: Vec<String>,
+    pub args: Vec<String>,
     #[serde(skip_serializing_if = "absent_map")]
-    env: Option<std::collections::BTreeMap<String, String>>,
+    pub env: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "absent_map")]
-    headers: Option<std::collections::BTreeMap<String, String>>,
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    native_only: bool,
+    pub native_only: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    read_only: bool,
+    pub read_only: bool,
 }
 
-fn absent_map(map: &Option<std::collections::BTreeMap<String, String>>) -> bool {
+// absent_map mirrors Go's omitempty on a map field: nil and empty drop alike.
+pub fn absent_map(map: &Option<std::collections::BTreeMap<String, String>>) -> bool {
     map.as_ref().is_none_or(|entries| entries.is_empty())
+}
+
+// absent_slice mirrors Go's omitempty on a slice field.
+pub fn absent_slice(items: &Option<Vec<String>>) -> bool {
+    items.as_ref().is_none_or(Vec::is_empty)
 }
 
 impl Store {

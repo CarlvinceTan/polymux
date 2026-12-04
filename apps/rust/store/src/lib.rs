@@ -12,6 +12,7 @@ mod history;
 mod inbox;
 mod ingest;
 mod journal;
+mod mcp;
 mod merge;
 mod migrate;
 mod notices;
@@ -32,9 +33,10 @@ mod vector;
 mod wake;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
-    NewAgent, RoutineInput, WatchInput, WriteError, default_avatar, float_text,
+    McpServer, NewAgent, RoutineInput, WatchInput, WriteError, default_avatar, float_text,
 };
 
+pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};
 pub use plugins::PluginRecord;
 
 // new_id mirrors server.ID: sixteen random bytes, hex encoded.

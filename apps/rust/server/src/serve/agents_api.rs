@@ -1,10 +1,11 @@
 use super::body::{self, Document, Element};
+use super::provider::native_denial;
 use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
 use polymux_store::{
-    AgentEdit, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel, NewAgent,
-    RoutineInput, WatchInput, WriteError,
+    AgentEdit, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel, McpError, McpServer,
+    NewAgent, RoutineInput, WatchInput, WriteError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +29,9 @@ pub(super) enum Route<'a> {
     History(&'a str, &'a str),
     MCP(&'a str),
     MCPStatus(&'a str),
+    BindMCP(&'a str, &'a str),
+    ServerList,
+    SetupMCP,
 }
 
 impl Route<'_> {
@@ -41,6 +45,9 @@ impl Route<'_> {
             Route::SetProactivity(id) => Some(Write::Proactivity(decode(id))),
             Route::SetConfiguration(id) => Some(Write::Configuration(decode(id))),
             Route::SetAvatar(id) => Some(Write::Avatar(decode(id))),
+            Route::MCPStatus(id) => Some(Write::Status(decode(id))),
+            Route::BindMCP(id, name) => Some(Write::Bind(decode(id), decode(name))),
+            Route::SetupMCP => Some(Write::Setup),
             _ => None,
         }
     }
@@ -54,6 +61,9 @@ pub(super) enum Write {
     Proactivity(String),
     Configuration(String),
     Avatar(String),
+    Status(String),
+    Bind(String, String),
+    Setup,
 }
 
 pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
@@ -119,6 +129,12 @@ pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
                 return None;
             }
         }
+        ["", "agents", id, "mcp", name] if *method == Method::PATCH => Route::BindMCP(id, name),
+        ["", "mcp", "servers"] => match *method {
+            Method::GET | Method::HEAD => Route::ServerList,
+            Method::POST => Route::SetupMCP,
+            _ => return None,
+        },
         _ => return None,
     };
     Some(id)
@@ -141,18 +157,25 @@ impl Route<'_> {
             Route::History(id, peer) => history(state, query, id, peer),
             Route::MCP(id) => {
                 let id = decode(id);
-                let mut reply = value(move || mcp(state, &id, true));
+                let mut reply = value(move || inventory(state, &id, true));
                 no_store(&mut reply);
                 reply
             }
-            Route::MCPStatus(id) => {
-                let id = decode(id);
-                let mut reply = value(move || mcp_status(state, &id));
+            Route::ServerList => {
+                let mut reply = value(move || inventory(state, "", true));
                 no_store(&mut reply);
                 reply
             }
-            // The write routes read the body: they arrive at write() instead.
-            Route::Create
+            Route::MCPStatus(_) => {
+                // Go sets the header before the gate, so even a 404 carries it.
+                let mut reply = server_error();
+                no_store(&mut reply);
+                reply
+            }
+            // The probe waits on the connections, so the read runs on the write side.
+            Route::BindMCP(..)
+            | Route::SetupMCP
+            | Route::Create
             | Route::SetAgent(_)
             | Route::CreateRoutine(_)
             | Route::PatchRoutine(..)
@@ -235,6 +258,7 @@ fn server_error() -> Response<Body> {
 pub(super) async fn write(
     state: &State,
     settings: &super::settings::Settings,
+    data: &std::path::Path,
     target: Write,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -346,6 +370,17 @@ pub(super) async fn write(
             reply
         }
         Write::Avatar(id) => avatar(state, &id, request).await,
+        // Go probes from the agent's session directory, falling back to its
+        // own folder under the data directory; the Rust serve opens no
+        // sessions, so it always uses that folder, existing or not.
+        Write::Status(id) => {
+            let workdir = data.join("agents").join(&id);
+            let mut reply = mcp_status(state, &id, &workdir).await;
+            no_store(&mut reply);
+            reply
+        }
+        Write::Bind(id, name) => bind_mcp(state, &id, &name, request).await,
+        Write::Setup => setup_mcp(state, request).await,
     }
 }
 
@@ -855,6 +890,39 @@ fn history(state: &State, query: Option<&str>, id: &str, peer: &str) -> Response
     read::json_reply("[]".to_owned())
 }
 
+// One agent's local MCP definitions, as the stored document holds them.
+// Go decodes them leniently: unknown fields and absent fields fall back to
+// zero values, and a document whose shape clashes fails the whole server,
+// so a stored row is either whole here or the server never started.
+fn local_servers(state: &State, id: &str) -> Result<Vec<McpServer>, Response<Body>> {
+    let data = state
+        .lock()
+        .unwrap()
+        .definition_data(id)
+        .map_err(|_| server_error())?
+        .ok_or_else(missing_agent)?;
+    let Ok(definition) = serde_json::from_str::<Value>(&data) else {
+        return Err(missing_agent());
+    };
+    let entries: Vec<McpServer> = match definition.get("mcp") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .filter_map(|entry| serde_json::from_value::<McpServer>(entry.clone()).ok())
+            .collect(),
+        Some(_) => return Err(missing_agent()),
+    };
+    Ok(entries)
+}
+
+// The shared registry; Go fails the request when a stored row is unreadable.
+fn shared_map(state: &State) -> Option<Vec<McpServer>> {
+    let rows = state.lock().unwrap().mcp_records().ok()?;
+    rows.iter()
+        .map(|row| serde_json::from_str::<McpServer>(&row.data).ok())
+        .collect()
+}
+
 #[derive(Serialize)]
 struct MCPConnection {
     name: String,
@@ -863,58 +931,69 @@ struct MCPConnection {
     shared: bool,
 }
 
-fn mcp(
+// mcpInventory merges the shared registry, one agent's own definitions and
+// its bindings, in name order: a registry row starts shared, a local
+// definition starts enabled, and a binding overwrites both flags.
+fn inventory(
     state: &State,
     id: &str,
     include_hidden: bool,
 ) -> Result<Vec<MCPConnection>, Response<Body>> {
-    let definition = state
+    #[derive(Default)]
+    struct Entry {
+        enabled: bool,
+        hidden: bool,
+        shared: bool,
+    }
+    let local = if id.is_empty() {
+        Vec::new()
+    } else {
+        local_servers(state, id)?
+    };
+    let shared: Vec<String> = state
         .lock()
         .unwrap()
-        .definition_data(id)
+        .mcp_records()
         .map_err(|_| server_error())?
-        .ok_or_else(missing_agent)?;
-    let local: Vec<String> = serde_json::from_str::<Value>(&definition)
-        .map(|value| {
-            value
-                .get("mcp")
-                .and_then(Value::as_array)
-                .map(|servers| {
-                    servers
-                        .iter()
-                        .filter_map(|server| server.get("name").and_then(Value::as_str))
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .map_err(|_| server_error())?;
-    let store = state.lock().unwrap();
-    let shared = store.mcp_servers().map_err(|_| server_error())?;
-    let bindings = store.mcp_bindings(id).map_err(|_| server_error())?;
-    drop(store);
-    let mut values: std::collections::BTreeMap<String, (bool, bool, bool)> =
-        std::collections::BTreeMap::new();
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    let bindings: Vec<(String, bool, bool)> = if id.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .lock()
+            .unwrap()
+            .mcp_bindings(id)
+            .map_err(|_| server_error())?
+    };
+    let mut values: std::collections::BTreeMap<String, Entry> = std::collections::BTreeMap::new();
     for name in shared {
-        values.entry(name).or_default().2 = true;
+        values.insert(
+            name,
+            Entry {
+                shared: true,
+                ..Entry::default()
+            },
+        );
     }
-    for name in local {
-        values.entry(name).or_default().0 = true;
+    for server in local {
+        values.entry(server.name).or_default().enabled = true;
     }
     for (name, enabled, hidden) in bindings {
-        let value = values.entry(name).or_default();
-        value.0 = enabled && !hidden;
-        value.1 = hidden;
+        let entry = values.entry(name).or_default();
+        entry.enabled = enabled && !hidden;
+        entry.hidden = hidden;
     }
     Ok(values
         .into_iter()
-        .map(|(name, (enabled, hidden, shared))| MCPConnection {
+        .filter(|(_, entry)| include_hidden || !entry.hidden)
+        .map(|(name, entry)| MCPConnection {
             name,
-            enabled,
-            hidden,
-            shared,
+            enabled: entry.enabled,
+            hidden: entry.hidden,
+            shared: entry.shared,
         })
-        .filter(|value| include_hidden || !value.hidden)
         .collect())
 }
 
@@ -925,19 +1004,463 @@ struct MCPStatus {
     tools: Vec<String>,
 }
 
-// agentMCPStatus: Go probes each enabled connection with a session handshake.
-// The Rust serve has no MCP client yet, so every connection reports the same
-// shape Go produces when the probe fails: disconnected with no tools.
-fn mcp_status(state: &State, id: &str) -> Result<Vec<MCPStatus>, Response<Body>> {
-    Ok(mcp(state, id, false)?
-        .into_iter()
-        .filter(|value| value.enabled)
-        .map(|value| MCPStatus {
-            name: value.name,
-            connected: false,
-            tools: Vec::new(),
-        })
-        .collect())
+// agentMCPStatus: an enabled connection carries either the shared setup, when
+// a binding enables it, or the agent's own definition; each resolves and
+// probes on its own, and a failure leaves it disconnected without tools.
+async fn mcp_status(state: &State, id: &str, workdir: &std::path::Path) -> Response<Body> {
+    let entries = match inventory(state, id, false) {
+        Ok(entries) => entries,
+        Err(reply) => return reply,
+    };
+    let bindings = match state.lock().unwrap().mcp_bindings(id) {
+        Ok(bindings) => bindings,
+        Err(_) => return server_error(),
+    };
+    let shared = match shared_map(state) {
+        Some(servers) => servers,
+        None => return server_error(),
+    };
+    let local = match local_servers(state, id) {
+        Ok(servers) => servers,
+        Err(reply) => return reply,
+    };
+    let mut statuses = Vec::new();
+    for entry in entries.into_iter().filter(|entry| entry.enabled) {
+        let bound = bindings
+            .iter()
+            .any(|(name, enabled, hidden)| *name == entry.name && *enabled && !*hidden);
+        let config = if bound {
+            shared.iter().find(|server| server.name == entry.name)
+        } else {
+            local.iter().find(|server| server.name == entry.name)
+        };
+        let tools = match config {
+            // A saved header referencing a secret needs the vault, which this
+            // serve does not read yet: the connection fails its own auth.
+            Some(config) if !fills_failed(&config.headers) => probe_server(config, workdir).await,
+            _ => None,
+        };
+        statuses.push(MCPStatus {
+            name: entry.name,
+            connected: tools.is_some(),
+            tools: tools.unwrap_or_default(),
+        });
+    }
+    match polymux_settings::to_json(&statuses) {
+        Some(json) => read::json_reply(json),
+        None => server_error(),
+    }
+}
+
+fn fills_failed(headers: &Option<std::collections::BTreeMap<String, String>>) -> bool {
+    headers
+        .iter()
+        .flat_map(|headers| headers.values())
+        .any(|value| value.contains("{{secret:") || value.contains("{{vault:"))
+}
+
+// Go's agentruntime.ProbeMCP: the session handshake over stdio, then the tool
+// pages. A remote server's streamable HTTP transport is not ported yet, so
+// those connections report the shape of a failed probe.
+async fn probe_server(config: &McpServer, workdir: &std::path::Path) -> Option<Vec<String>> {
+    if !config.url.is_empty() || config.command.is_empty() {
+        return None;
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        probe_stdio(config, workdir),
+    )
+    .await
+    .ok()?
+}
+
+const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+// One JSON-RPC message per line, as Go's stdio transport frames them.
+async fn send(
+    stdin: &mut tokio::process::ChildStdin,
+    text: String,
+) -> Result<(), tokio::io::Error> {
+    use tokio::io::AsyncWriteExt;
+    stdin.write_all(text.as_bytes()).await?;
+    stdin.write_all(b"\n").await?;
+    stdin.flush().await
+}
+
+async fn probe_stdio(config: &McpServer, workdir: &std::path::Path) -> Option<Vec<String>> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command;
+    let mut child = Command::new(&config.command)
+        .args(config.args.iter())
+        .current_dir(workdir)
+        .env_clear()
+        .envs(config.env.iter().flatten())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = BufReader::new(child.stdout.take()?);
+    let mut lines = stdout.lines();
+    let initialize = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": SUPPORTED_VERSIONS[0], "capabilities": {},
+                    "clientInfo": {"name": "Polymux", "version": "0.1"}}
+    })
+    .to_string();
+    send(&mut stdin, initialize).await.ok()?;
+    let result = loop {
+        let line = lines.next_line().await.ok().flatten()?;
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message.get("id").and_then(Value::as_i64) != Some(1) {
+            continue;
+        }
+        if message.get("error").is_some() {
+            let _ = child.start_kill();
+            return None;
+        }
+        break message.get("result").cloned()?;
+    };
+    // Go's validateInitializeResult, and the version list the client accepts.
+    if result
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .is_none()
+        || !result.get("capabilities").is_some_and(Value::is_object)
+        || !result
+            .get("serverInfo")
+            .is_some_and(|info| info.get("name").is_some_and(Value::is_string))
+        || !result
+            .get("serverInfo")
+            .is_some_and(|info| info.get("version").is_some_and(Value::is_string))
+        || result
+            .get("instructions")
+            .is_some_and(|value| !value.is_string())
+        || !result
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .is_some_and(|version| SUPPORTED_VERSIONS.contains(&version))
+    {
+        let _ = child.start_kill();
+        return None;
+    }
+    send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+    )
+    .await
+    .ok()?;
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    for id in 2..=1001i64 {
+        let request = match &cursor {
+            Some(cursor) => serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/list",
+                "params": {"cursor": cursor}
+            }),
+            None => serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}),
+        };
+        send(&mut stdin, request.to_string()).await.ok()?;
+        let result = loop {
+            let line = lines.next_line().await.ok().flatten()?;
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message.get("id").and_then(Value::as_i64) != Some(id) {
+                continue;
+            }
+            if message.get("error").is_some() {
+                let _ = child.start_kill();
+                return None;
+            }
+            break message.get("result").cloned()?;
+        };
+        let page = match result.get("tools") {
+            Some(Value::Array(items)) => items,
+            _ => {
+                let _ = child.start_kill();
+                return None;
+            }
+        };
+        for item in page {
+            let Some(name) = item.get("name").and_then(Value::as_str) else {
+                let _ = child.start_kill();
+                return None;
+            };
+            if !hidden_tool(name, config.native_only) {
+                tools.push(name.to_owned());
+            }
+        }
+        match result.get("nextCursor").and_then(Value::as_str) {
+            Some(next) if !next.is_empty() => {
+                if seen.iter().any(|past| past == next) || seen.len() >= 1000 {
+                    let _ = child.start_kill();
+                    return None;
+                }
+                seen.push(next.to_owned());
+                cursor = Some(next.to_owned());
+            }
+            _ => break,
+        }
+    }
+    let _ = child.start_kill();
+    Some(tools)
+}
+
+// MCPServer.allows: a native-only connection hides the browser tools.
+fn hidden_tool(name: &str, native_only: bool) -> bool {
+    native_only && (name == "get_browser_state" || name == "page" || name.starts_with("browser_"))
+}
+
+// The setup request as Go decodes it: strict, and it never carries env or
+// headers so inline credentials are refused as unknown fields.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetupRequest {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    native_only: Option<bool>,
+    #[serde(default)]
+    read_only: bool,
+}
+
+// POST /mcp/servers: register one shared server, keeping the stored env or
+// headers when the update repeats the same command or URL without new ones.
+async fn setup_mcp(state: &State, request: Request<Incoming>) -> Response<Body> {
+    if let Some(denied) = native_denial(&request) {
+        return denied;
+    }
+    let input = match body::object::<SetupRequest>(request).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    let mut config = McpServer {
+        name: input.name,
+        url: input.url,
+        command: input.command,
+        args: input.args,
+        env: None,
+        headers: None,
+        native_only: false,
+        read_only: input.read_only,
+    };
+    if !valid_mcp(&config) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_mcp",
+            "Choose a simple name and one MCP endpoint or executable without inline credentials.",
+        );
+    }
+    let records = match state.lock().unwrap().mcp_records() {
+        Ok(records) => records,
+        Err(_) => return server_error(),
+    };
+    for record in records.iter().filter(|record| record.name == config.name) {
+        let old: McpServer = match serde_json::from_str(&record.data) {
+            Ok(old) => old,
+            Err(_) => return server_error(),
+        };
+        if !config.command.is_empty() && config.command == old.command && config.env.is_none() {
+            config.env = old.env.clone();
+        }
+        if !config.url.is_empty() && config.url == old.url && config.headers.is_none() {
+            config.headers = old.headers.clone();
+        }
+        if input.native_only.is_none() {
+            config.native_only = old.native_only;
+        }
+    }
+    if let Some(native_only) = input.native_only {
+        config.native_only = native_only;
+    }
+    let Some(record) = polymux_settings::to_json(&config) else {
+        return server_error();
+    };
+    let stored = {
+        let mut store = state.lock().unwrap();
+        store.register_mcp(&config.name, &record, None, None)
+    };
+    if let Err(error) = stored {
+        return mcp_failure(error);
+    }
+    let Some(json) = polymux_settings::to_json(&MCPConnection {
+        name: config.name,
+        enabled: false,
+        hidden: false,
+        shared: true,
+    }) else {
+        return server_error();
+    };
+    read::json_reply(json)
+}
+
+// The bind patch as Go decodes it: strict, and at least one field must come.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindPatch {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
+}
+
+// PATCH /agents/{id}/mcp/{name}: update one binding and answer with the
+// agent's inventory, as Go's bindMCP does.
+async fn bind_mcp(
+    state: &State,
+    id: &str,
+    name: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    if let Some(denied) = native_denial(&request) {
+        return denied;
+    }
+    let patch = match body::object::<BindPatch>(request).await {
+        Ok(patch) => patch,
+        Err(reply) => return reply,
+    };
+    if patch.enabled.is_none() && patch.hidden.is_none() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_mcp",
+            "Choose an MCP visibility field to update.",
+        );
+    }
+    let local = match local_servers(state, id) {
+        Ok(servers) => servers,
+        Err(reply) => return reply,
+    };
+    let legacy = local.iter().any(|server| server.name == name);
+    let stored = {
+        let mut store = state.lock().unwrap();
+        store.bind_mcp(id, name, patch.enabled, patch.hidden, legacy)
+    };
+    if let Err(error) = stored {
+        return mcp_failure(error);
+    }
+    match inventory(state, id, true) {
+        Ok(items) => match polymux_settings::to_json(&items) {
+            // Go's bindMCP answers without the cache header the GET routes set.
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        },
+        Err(reply) => reply,
+    }
+}
+
+// Go's mcpError: the store's refusals, and any other failure is the 500.
+fn mcp_failure(error: polymux_store::McpWriteError) -> Response<Body> {
+    match error {
+        polymux_store::McpWriteError::Failed(_) => server_error(),
+        polymux_store::McpWriteError::Refused(McpError::Hidden) => fail(
+            StatusCode::FORBIDDEN,
+            "mcp_hidden",
+            "This connection is hidden from the agent.",
+        ),
+        polymux_store::McpWriteError::Refused(McpError::Unknown) => fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "MCP connection not found.",
+        ),
+        polymux_store::McpWriteError::Refused(McpError::Limit) => fail(
+            StatusCode::CONFLICT,
+            "mcp_limit",
+            "You can configure up to sixty-four MCP connections.",
+        ),
+    }
+}
+
+// validateMCP: the name, one endpoint or executable, and every size limit.
+fn valid_mcp(config: &McpServer) -> bool {
+    let bounded = |text: &str, limit: usize| text.len() <= limit;
+    if !valid_mcp_name(&config.name) || (config.url.is_empty() == config.command.is_empty()) {
+        return false;
+    }
+    if !bounded(&config.command, 2048)
+        || config.command.contains(['\x00', '\r', '\n'])
+        || config.args.len() > 32
+    {
+        return false;
+    }
+    if config
+        .args
+        .iter()
+        .any(|arg| !bounded(arg, 2048) || arg.contains('\x00'))
+    {
+        return false;
+    }
+    if !config.url.is_empty() {
+        let Ok(parsed) = url::Url::parse(&config.url) else {
+            return false;
+        };
+        if parsed.host_str().unwrap_or_default().is_empty()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || !bounded(&config.url, 2048)
+            || !matches!(parsed.scheme(), "http" | "https")
+        {
+            return false;
+        }
+    }
+    let headers = config.headers.clone().unwrap_or_default();
+    let env = config.env.clone().unwrap_or_default();
+    if headers.len() > 16
+        || !headers.is_empty() && config.url.is_empty()
+        || env.len() > 32
+        || !env.is_empty() && config.command.is_empty()
+    {
+        return false;
+    }
+    if env.iter().any(|(name, value)| {
+        !valid_env_name(name) || !bounded(value, 4096) || value.contains('\x00')
+    }) {
+        return false;
+    }
+    headers.iter().all(|(name, value)| {
+        valid_header(name) && bounded(value, 4096) && !value.contains(['\r', '\n', '\x00'])
+    })
+}
+
+// Go's mcpName: ^[A-Za-z][A-Za-z0-9-]{0,63}$
+fn valid_mcp_name(name: &str) -> bool {
+    let mut marks = name.chars();
+    let Some(first) = marks.next() else {
+        return false;
+    };
+    name.len() <= 64
+        && first.is_ascii_alphabetic()
+        && marks.all(|mark| mark.is_ascii_alphanumeric() || mark == '-')
+}
+
+// Go's envName: ^[A-Za-z_][A-Za-z0-9_]{0,127}$
+fn valid_env_name(name: &str) -> bool {
+    let mut marks = name.chars();
+    let Some(first) = marks.next() else {
+        return false;
+    };
+    name.len() <= 128
+        && (first.is_ascii_alphabetic() || first == '_')
+        && marks.all(|mark| mark.is_ascii_alphanumeric() || mark == '_')
+}
+
+// Go's validHeader: a non-empty RFC 7230 token, all ASCII.
+fn valid_header(name: &str) -> bool {
+    const TOKEN: &str =
+        "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    !name.is_empty() && name.chars().all(|mark| TOKEN.contains(mark))
 }
 
 // contract.ConfigurationPatch as the route decodes it: absent and null are
