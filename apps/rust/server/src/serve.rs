@@ -17,7 +17,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use polymux_store::{DeviceStore, Store};
+use polymux_store::{CredentialStore, DeviceStore, Store};
 use ring::hmac;
 use serde::Deserialize;
 use serde_json::json;
@@ -454,6 +454,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let auth = Auth::with_store(pairs);
     let server_id = link_id(&data)?;
     let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
+    let secrets =
+        CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?;
     let state = Arc::new(Mutex::new(store));
     plugins_api::startup(&state, &data);
     let (shutdown, stop) = watch::channel(false);
@@ -491,6 +493,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         data: data.clone(),
         sweep_wake,
         move_key: Mutex::new(None),
+        secrets: Mutex::new(secrets),
+        voice_seen: Mutex::new(std::collections::HashSet::new()),
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -837,6 +841,8 @@ pub(crate) struct Http {
     data: PathBuf,
     sweep_wake: tokio::sync::mpsc::Sender<()>,
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
+    secrets: Mutex<CredentialStore>,
+    voice_seen: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Http {
@@ -1049,7 +1055,7 @@ impl Http {
             return agents_api::Route::reply(&self.state, request.uri().query(), route);
         }
         if let Some(target) = threads_api::parse(request.method(), request.uri().path()) {
-            return threads_api::reply(&self.state, target, request).await;
+            return threads_api::reply(self, &device, target, request).await;
         }
         if let Some(id) = trigger_api::parse(request.method(), request.uri().path()) {
             return trigger_api::reply(&self.state, id, request).await;

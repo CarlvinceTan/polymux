@@ -31,6 +31,12 @@ pub struct Thread {
     section_order: Option<f64>,
 }
 
+impl Thread {
+    pub fn is_direct_or_task(&self) -> bool {
+        self.id == self.agent_id || self.task.is_some()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskInfo {

@@ -1181,8 +1181,16 @@ ids, run hashes, clocks and the drawn name masked). Creating through the API
 does not yet start an actor here, so a fresh bot's queued work waits for the
 runtime port; Go's actor would claim it at once. The model checks port Go's
 provider rules over the settings list; no runtime factory implements the
-fallback endpoint today, so it always serves. The credential answer stays
-behind the secrets vault and voice behind the providers.
+fallback endpoint today, so it always serves.
+
+`TestRustServeCredentialAndVoice` covers the two remaining thread write routes:
+`POST /threads/{id}/messages/{messageID}/credential` (browser gate, card and
+membership gates, API/SSH/ephemeral validation, AES-256-GCM sealing into
+`credentials` via `data/credentials/key`, skip and idempotent replay, and
+continuation queueing) and `POST /threads/{id}/voice` (direct/task chat gate,
+bounded identity/text validation, one-shot deduplication up to 4096 IDs, and
+non-retryable failure). Live multi-tool voice consultation waits for the
+ephemeral actor slice.
 
 The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
 GET but never invents OPTIONS, and an OPTIONS request to a registered path is

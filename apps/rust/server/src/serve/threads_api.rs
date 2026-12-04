@@ -1,19 +1,22 @@
+use super::Http;
 use super::body::{self, Element, nul};
+use super::provider::native_denial;
 use crate::{Body, State, fail, read};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
-use polymux_store::{ChoiceError, ThreadError};
+use polymux_store::{ChoiceError, Credential, ThreadError};
 use serde::Deserialize;
 
 // The thread write routes: creating a group chat, renaming or pinning one,
-// editing a task thread, and answering a question card. Go starts a group
-// worker after creation; this serve runs no workers, so a new group only
-// answers reads for now.
+// editing a task thread, answering question/credential cards, and voice tasks.
 pub(crate) enum Target {
     Create,
     Update(String),
     Task(String),
     Answer(String, String),
+    Credential(String, String),
+    Voice(String),
 }
 
 pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
@@ -21,24 +24,31 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     Some(match parts.as_slice() {
         ["", "threads"] if *method == Method::POST => Target::Create,
         ["", "threads", id, "task"] if *method == Method::PATCH => Target::Task(decode(id)),
+        ["", "threads", id, "voice"] if *method == Method::POST => Target::Voice(decode(id)),
         ["", "threads", id] if *method == Method::PATCH => Target::Update(decode(id)),
         ["", "threads", id, "messages", message, "answer"] if *method == Method::POST => {
             Target::Answer(decode(id), decode(message))
+        }
+        ["", "threads", id, "messages", message, "credential"] if *method == Method::POST => {
+            Target::Credential(decode(id), decode(message))
         }
         _ => return None,
     })
 }
 
 pub(crate) async fn reply(
-    state: &State,
+    http: &Http,
+    device: &str,
     target: Target,
     request: Request<Incoming>,
 ) -> Response<Body> {
     match target {
-        Target::Create => create(state, request).await,
-        Target::Update(id) => update(state, &id, request).await,
-        Target::Task(id) => task(state, &id, request).await,
-        Target::Answer(id, message) => answer(state, &id, &message, request).await,
+        Target::Create => create(&http.state, request).await,
+        Target::Update(id) => update(&http.state, &id, request).await,
+        Target::Task(id) => task(&http.state, &id, request).await,
+        Target::Answer(id, message) => answer(&http.state, &id, &message, request).await,
+        Target::Credential(id, message) => credential(http, &id, &message, request).await,
+        Target::Voice(id) => voice(http, device, &id, request).await,
     }
 }
 
@@ -303,6 +313,331 @@ async fn answer(
         ),
         Err(_) => server_error(),
     }
+}
+
+// credential mirrors Go's Server.answerCredential (POST /threads/{id}/messages/{messageID}/credential).
+async fn credential(
+    http: &Http,
+    thread_id: &str,
+    message: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    if let Some(denial) = native_denial(&request) {
+        return denial;
+    }
+    match http.state.lock().unwrap().thread(thread_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Conversation not found.",
+            );
+        }
+        Err(_) => return server_error(),
+    }
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CredentialAnswer {
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default, deserialize_with = "nul")]
+        skip: bool,
+    }
+    let answer = match body::object::<CredentialAnswer>(request).await {
+        Ok(answer) => answer,
+        Err(reply) => return reply,
+    };
+    if answer.skip && answer.value.as_deref().is_some_and(|v| !v.is_empty()) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "credential",
+            "Enter a credential or skip this request.",
+        );
+    }
+    let mut secrets = http.secrets.lock().unwrap();
+    let Some(card) = http
+        .state
+        .lock()
+        .unwrap()
+        .credential_card(thread_id, message)
+    else {
+        return fail(
+            StatusCode::CONFLICT,
+            "credential",
+            "This credential request is unavailable.",
+        );
+    };
+    let req = card.parts.as_ref().unwrap()[0].credential.as_ref().unwrap();
+    if req.status != "pending" {
+        return match polymux_settings::to_json(&card) {
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        };
+    }
+    let agent_id = card.agent_id.as_deref().unwrap_or_default();
+    let member = http
+        .state
+        .lock()
+        .unwrap()
+        .is_member(agent_id, thread_id)
+        .unwrap_or(false);
+    if !member {
+        return fail(
+            StatusCode::CONFLICT,
+            "credential",
+            "This bot is no longer available.",
+        );
+    }
+    let kind = if req.kind.is_empty() {
+        "api"
+    } else {
+        &req.kind
+    };
+    let value = answer.value.as_deref().unwrap_or("");
+    if !answer.skip {
+        if value.trim().is_empty()
+            || value.len() > 16_384
+            || value.contains('\0')
+            || (kind != "ssh" && value.contains(['\r', '\n']))
+        {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "credential",
+                "Enter a credential or skip this request.",
+            );
+        }
+        if kind == "ssh" && !valid_ssh_private_key(value) {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "credential",
+                "Paste an SSH private key in OpenSSH or PEM format.",
+            );
+        }
+    }
+    let record = Credential {
+        name: req.name.clone(),
+        kind: kind.to_owned(),
+        origin: req.origin.clone(),
+        origins: req.origins.clone().unwrap_or_default(),
+        header: req.header.clone(),
+        scheme: req.scheme.clone(),
+        expires_at: req.expires_at.unwrap_or(0),
+        ephemeral: req.ephemeral.unwrap_or(false),
+        value: value.to_owned(),
+    };
+    let sealed = if !answer.skip && !record.ephemeral {
+        match secrets.seal(agent_id, &record) {
+            Ok(sealed) => sealed,
+            Err(_) => {
+                return fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "credential",
+                    "Could not save the credential.",
+                );
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let result =
+        http.state
+            .lock()
+            .unwrap()
+            .complete_credential(thread_id, &card.id, answer.skip, &sealed);
+    match result {
+        Ok(saved) => {
+            if !answer.skip && record.ephemeral {
+                let store = http.state.lock().unwrap();
+                if secrets.save(&store, agent_id, record).is_err() {
+                    return fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "credential",
+                        "Could not save the credential.",
+                    );
+                }
+            }
+            match polymux_settings::to_json(&saved) {
+                Some(json) => read::json_reply(json),
+                None => server_error(),
+            }
+        }
+        Err(_) => server_error(),
+    }
+}
+
+// voice mirrors Go's Server.voice (POST /threads/{id}/voice).
+async fn voice(
+    http: &Http,
+    device: &str,
+    thread_id: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    let thread = match http.state.lock().unwrap().thread(thread_id) {
+        Ok(Some(thread)) => thread,
+        Ok(None) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Conversation not found.",
+            );
+        }
+        Err(_) => return server_error(),
+    };
+    if !thread.is_direct_or_task() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Speech conversations are only available in direct chats.",
+        );
+    }
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct VoiceRequest {
+        #[serde(default, deserialize_with = "nul")]
+        id: String,
+        #[serde(default, deserialize_with = "nul")]
+        text: String,
+    }
+    let input = match body::object::<VoiceRequest>(request).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    if input.id.is_empty()
+        || input.id.len() > 128
+        || input.text.trim().is_empty()
+        || input.text.len() > 65_536
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Voice tasks require a bounded identity and text.",
+        );
+    }
+    http.clients.touch(device);
+    {
+        let mut seen = http.voice_seen.lock().unwrap();
+        if *http.admission.borrow() || seen.contains(&input.id) || seen.len() >= 4096 {
+            return fail(
+                StatusCode::CONFLICT,
+                "voice_unavailable",
+                "This voice task was already submitted, or the private voice channel is full. Tasks are never automatically replayed.",
+            );
+        }
+        seen.insert(input.id);
+    }
+    // Live private consultation waits on the ephemeral multi-tool actor slice;
+    // return Go's consultation failure so callers never auto-retry.
+    fail(
+        StatusCode::BAD_GATEWAY,
+        "voice_task",
+        "The private consultation failed; its outcome may be uncertain. Do not retry automatically.",
+    )
+}
+
+// valid_ssh_private_key mirrors ssh.ParseRawPrivateKey acceptance (including passphrase-locked keys).
+fn valid_ssh_private_key(input: &str) -> bool {
+    let Some(start) = input.find("-----BEGIN ") else {
+        return false;
+    };
+    let rest = &input[start + 11..];
+    let Some(head_end) = rest.find("-----") else {
+        return false;
+    };
+    let label = &rest[..head_end];
+    let end_marker = format!("-----END {label}-----");
+    let after_head = &rest[head_end + 5..];
+    let Some(body_end) = after_head.find(&end_marker) else {
+        return false;
+    };
+    let raw_body = &after_head[..body_end];
+    let mut b64 = String::new();
+    let mut in_headers = true;
+    for line in raw_body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            in_headers = false;
+            continue;
+        }
+        if in_headers && trimmed.contains(':') {
+            continue;
+        }
+        in_headers = false;
+        b64.push_str(trimmed);
+    }
+    let Ok(bytes) = STANDARD.decode(&b64) else {
+        return false;
+    };
+    match label {
+        "OPENSSH PRIVATE KEY" => valid_openssh_key(&bytes),
+        "RSA PRIVATE KEY"
+        | "EC PRIVATE KEY"
+        | "PRIVATE KEY"
+        | "DSA PRIVATE KEY"
+        | "ENCRYPTED PRIVATE KEY" => valid_der_sequence(&bytes),
+        _ => false,
+    }
+}
+
+fn read_ssh_str<'a>(buf: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (len_bytes, rest) = buf.split_at_checked(4)?;
+    let len = u32::from_be_bytes(len_bytes.try_into().unwrap()) as usize;
+    let (val, rest) = rest.split_at_checked(len)?;
+    *buf = rest;
+    Some(val)
+}
+
+fn valid_openssh_key(data: &[u8]) -> bool {
+    const MAGIC: &[u8] = b"openssh-key-v1\0";
+    let Some(mut cur) = data.strip_prefix(MAGIC) else {
+        return false;
+    };
+    let Some(cipher) = read_ssh_str(&mut cur) else {
+        return false;
+    };
+    let Some(_kdf) = read_ssh_str(&mut cur) else {
+        return false;
+    };
+    let Some(_kdf_opts) = read_ssh_str(&mut cur) else {
+        return false;
+    };
+    let Some((num_bytes, rest)) = cur.split_at_checked(4) else {
+        return false;
+    };
+    cur = rest;
+    if u32::from_be_bytes(num_bytes.try_into().unwrap()) != 1 {
+        return false;
+    }
+    if read_ssh_str(&mut cur).is_none() {
+        return false;
+    }
+    let Some(priv_blob) = read_ssh_str(&mut cur) else {
+        return false;
+    };
+    if cipher != b"none" {
+        return !priv_blob.is_empty();
+    }
+    priv_blob.len() >= 8 && priv_blob[0..4] == priv_blob[4..8]
+}
+
+fn valid_der_sequence(data: &[u8]) -> bool {
+    if data.len() < 4 || data[0] != 0x30 {
+        return false;
+    }
+    let (len, hdr) = if data[1] & 0x80 == 0 {
+        (data[1] as usize, 2usize)
+    } else {
+        let count = (data[1] & 0x7f) as usize;
+        if count == 0 || count > 4 || data.len() < 2 + count {
+            return false;
+        }
+        let mut len = 0usize;
+        for &b in &data[2..2 + count] {
+            len = (len << 8) | (b as usize);
+        }
+        (len, 2 + count)
+    };
+    hdr + len == data.len()
 }
 
 // unknown_members answers Go's actor lookup: a member without a stored
