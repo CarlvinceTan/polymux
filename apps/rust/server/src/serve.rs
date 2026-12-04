@@ -510,6 +510,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         secrets: Mutex::new(secrets),
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
+        logins: Arc::new(provider::login::LoginManager::default()),
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -619,6 +620,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         shutdown.send_replace(true);
     }
+    http.logins.cancel_all();
     http.plugins.stop_all().await;
     match tokio::time::timeout(GRACE, async {
         tokio::join!(
@@ -860,6 +862,7 @@ pub(crate) struct Http {
     secrets: Mutex<CredentialStore>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
+    logins: Arc<provider::login::LoginManager>,
 }
 
 impl Http {
@@ -867,7 +870,7 @@ impl Http {
         self.first.as_ref().and_then(first_bot::FirstBot::agent)
     }
 
-    async fn request(&self, request: Request<Incoming>, lane: Lane) -> Response<Body> {
+    async fn request(self: &Arc<Self>, request: Request<Incoming>, lane: Lane) -> Response<Body> {
         if lane == Lane::Device {
             let permit = self.maintenance.as_ref().map(Maintenance::write);
             if matches!(permit, Some(None)) {

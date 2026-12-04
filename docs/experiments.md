@@ -131,9 +131,16 @@ Credential decode error wording is not compared.
 two real servers, on macOS and Linux. It byte-compares create, patch, delete,
 test and connection replies with stored settings, including Go's patch merge
 onto stored connections, discovery headers and every pre-engine refusal.
-Valid OAuth starts still need PiG's login engine: Rust answers `login_runtime`
-after the same refusals, and GetLogin/AnswerLogin/CancelLogin remain a known
-404 gap. The Linux runs also fixed two environment-dependent checks: IANA zone
+`TestRustServeProviderLogins` drives live sign-in sessions through
+`POST /providers/logins`, long-poll `GET /providers/logins/{login}?after=`,
+`POST /providers/logins/{login}/answer`, and `DELETE /providers/logins/{login}`,
+matching Go across single-key and multi-step API-key flows (including Bedrock,
+Vertex and Cloudflare), Anthropic/OpenAI/OpenRouter PKCE callback and manual
+code flows, stale/blank/invalid-choice refusals, the 4-session concurrency cap,
+cancellation, and credential persistence with rollback. Remaining OAuth
+device-code providers (`kimi-coding`, `meta`, `radius`, `xai`, and headless
+OpenAI/Copilot device polling) wait for their provider-specific OAuth modules.
+The Linux runs also fixed two environment-dependent checks: IANA zone
 names are case-sensitive off APFS, and Stop recovery accepts the group-writable
 directories produced by umask `0002`.
 

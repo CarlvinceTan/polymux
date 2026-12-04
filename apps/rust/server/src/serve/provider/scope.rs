@@ -8,6 +8,7 @@
 //! `login_runtime`, and testing a builtin whose credential this serve cannot
 //! resolve shows the same 502 Go prints when its sign-in cannot be resolved.
 
+use super::login;
 use super::{CATALOGUE, Http, describe, json_reply, native_denial, no_store, scalar, valid_url};
 use crate::serve::settings::{
     INVALID_JSON, ONE_OBJECT, Settings, StructList, field, json_text, object,
@@ -16,20 +17,19 @@ use crate::{Body, fail, full};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use polymux_providers::{
-    AuthKind, Credentials, Keychain, catalogue, hex, key_id, new_connection_id, next_name, options,
-    random, set_key as store_key_on,
+    AuthKind, Credentials, Keychain, catalogue, key_id, new_connection_id, next_name,
+    set_key as store_key_on,
 };
 use polymux_settings::{
     GoList, GoMap, Provider, ProviderConnection, ProviderModel, SettingsPatch, to_json,
 };
 use serde_json::value::RawValue;
-use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::Mutex;
 
 // Go serializes the provider routes with one mutex, held across the network
 // a provider test makes.
-static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(super) static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 const URL_ISSUE: &str = "Enter an HTTP or HTTPS provider URL without credentials.";
 const ID_ISSUE: &str = "Enter a provider ID, name and supported type.";
@@ -40,8 +40,8 @@ const TEST_SIGNIN: &str = "Couldn\u{2019}t sign in to this provider. Sign in aga
 const TEST_REACH: &str = "Could not reach provider. Check the endpoint and retry.";
 const TEST_REJECTED: &str = "Provider rejected model discovery. Check the key and endpoint.";
 const TEST_ID: &str = "Provider returned a model without an ID.";
-const INVALID_LOGIN: &str = "This provider can\u{2019}t be signed in to.";
-const LOGIN_ENDED: &str = "This sign-in has ended. Start again.";
+pub(super) const INVALID_LOGIN: &str = "This provider can\u{2019}t be signed in to.";
+pub(super) const LOGIN_ENDED: &str = "This sign-in has ended. Start again.";
 
 /// A provider write or sign-in route, carrying the segments Go's mux matched.
 pub enum Scope {
@@ -64,11 +64,9 @@ pub enum Scope {
         connection: String,
     },
     StartLogin,
-    // Go finds a running sign-in by ID. This serve starts none, so every
-    // route for one answers as ended and the ID is never read.
-    GetLogin,
-    AnswerLogin,
-    CancelLogin,
+    GetLogin(String),
+    AnswerLogin(String),
+    CancelLogin(String),
 }
 
 impl Scope {
@@ -104,18 +102,18 @@ impl Scope {
             ["providers", id, sub] if is("test", sub) && method == Method::POST => {
                 Some(Self::Test(decoded(id)))
             }
-            ["providers", first, _login] if is("logins", first) => match method {
-                Method::GET | Method::HEAD => Some(Self::GetLogin),
-                Method::DELETE => Some(Self::CancelLogin),
+            ["providers", first, login_id] if is("logins", first) => match method {
+                Method::GET | Method::HEAD => Some(Self::GetLogin(decoded(login_id))),
+                Method::DELETE => Some(Self::CancelLogin(decoded(login_id))),
                 _ => None,
             },
             ["providers", id, sub] if is("connections", sub) => {
                 (method == Method::POST).then(|| Self::AddConnection(decoded(id)))
             }
-            ["providers", first, _login, answer]
+            ["providers", first, login_id, answer]
                 if is("logins", first) && is("answer", answer) && method == Method::POST =>
             {
-                Some(Self::AnswerLogin)
+                Some(Self::AnswerLogin(decoded(login_id)))
             }
             ["providers", id, sub, connection] if is("connections", sub) => match method {
                 Method::PATCH => Some(Self::PatchConnection {
@@ -143,13 +141,13 @@ impl Scope {
     /// Whether Go serves this route regardless of serve mode: reading a
     /// sign-in is mounted like any other GET.
     pub fn reads(&self) -> bool {
-        matches!(self, Self::GetLogin)
+        matches!(self, Self::GetLogin(_))
     }
 
-    pub async fn reply(self, http: &Http, request: Request<Incoming>) -> Response<Body> {
+    pub async fn reply(self, http: &Arc<Http>, request: Request<Incoming>) -> Response<Body> {
         // Go's guarded routes and the sign-in start and read set the header
         // before anything else; the answer and cancel routes do not.
-        let keep = !matches!(self, Self::AnswerLogin | Self::CancelLogin);
+        let keep = !matches!(self, Self::AnswerLogin(_) | Self::CancelLogin(_));
         let mut reply = self.handle(http, request).await;
         if keep {
             no_store(&mut reply);
@@ -157,7 +155,7 @@ impl Scope {
         reply
     }
 
-    async fn handle(self, http: &Http, request: Request<Incoming>) -> Response<Body> {
+    async fn handle(self, http: &Arc<Http>, request: Request<Incoming>) -> Response<Body> {
         if let Some(denied) = native_denial(&request) {
             return denied;
         }
@@ -201,10 +199,10 @@ impl Scope {
                 provider,
                 connection,
             } => delete_connection(settings, &provider, &connection).await,
-            Scope::StartLogin => start_login(settings, &http.data, request).await,
-            // This serve starts no sign-ins, so none is still known: the read
-            // and the answer and cancel routes all report one that has ended.
-            Scope::GetLogin | Scope::AnswerLogin | Scope::CancelLogin => ended_signin(),
+            Scope::StartLogin => login::start(http, request).await,
+            Scope::GetLogin(id) => login::read(http, &id, request.uri().query()).await,
+            Scope::AnswerLogin(id) => login::answer(http, &id, request).await,
+            Scope::CancelLogin(id) => login::cancel(http, &id),
         }
     }
 }
@@ -217,11 +215,7 @@ fn unknown_provider() -> Response<Body> {
     )
 }
 
-fn ended_signin() -> Response<Body> {
-    fail(StatusCode::NOT_FOUND, "unknown_login", LOGIN_ENDED)
-}
-
-fn connection_missing() -> Response<Body> {
+pub(super) fn connection_missing() -> Response<Body> {
     fail(
         StatusCode::NOT_FOUND,
         "unknown_connection",
@@ -239,7 +233,7 @@ fn key_store() -> Response<Body> {
 
 /// Go's `save`: every entry takes its list position, and the registry refuses
 /// duplicate IDs and credential headers before Settings writes the file.
-fn save(settings: &Settings, list: &mut [Provider]) -> Result<(), Response<Body>> {
+pub(super) fn save(settings: &Settings, list: &mut [Provider]) -> Result<(), Response<Body>> {
     for (order, provider) in list.iter_mut().enumerate() {
         provider.order = order as i64;
     }
@@ -256,7 +250,7 @@ fn index_of(list: &[Provider], id: &str) -> usize {
 
 /// Go's `reply`: the submitted copy with its sign-in state and reasoning
 /// levels added, keeping the order the copy itself carries.
-fn projection(settings: &Settings, provider: &Provider) -> Option<String> {
+pub(super) fn projection(settings: &Settings, provider: &Provider) -> Option<String> {
     let provider = provider.clone();
     let described = tokio::task::block_in_place(|| {
         let keys = Keychain::new(settings.key_dir.clone());
@@ -588,7 +582,7 @@ struct DiscoveredModel {
     length: Option<i64>,
 }
 
-fn discovery_client() -> reqwest::Client {
+pub(super) fn discovery_client() -> reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -892,102 +886,6 @@ async fn delete_connection(
     json_reply(projection(settings, &submitted))
 }
 
-/// Go's `loginRoutes` start: every refusal it answers before PiG's auth
-/// engine would run, then the sign-in itself, which this serve does not start.
-async fn start_login(
-    settings: &Settings,
-    data: &Path,
-    request: Request<Incoming>,
-) -> Response<Body> {
-    let mut kind = String::new();
-    let mut auth = String::new();
-    let mut provider = String::new();
-    let mut connection = String::new();
-    if let Err(message) = decode_fields(request.into_body(), |field, value| match field {
-        "type" => scalar(&mut kind, value),
-        "auth" => scalar(&mut auth, value),
-        "provider" => scalar(&mut provider, value),
-        "connection" => scalar(&mut connection, value),
-        _ => Err(INVALID_JSON),
-    })
-    .await
-    {
-        return fail(StatusCode::BAD_REQUEST, "invalid_request", message);
-    }
-    if !provider.is_empty() {
-        // Another account for a provider, or signing in again, keeps its models.
-        kind.clear();
-        for stored in settings.store.providers() {
-            if stored.id != provider {
-                continue;
-            }
-            kind = stored.kind.clone();
-            if !connection.is_empty()
-                && !stored
-                    .connections
-                    .0
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|candidate| candidate.id == connection)
-            {
-                return connection_missing();
-            }
-        }
-    }
-    if CATALOGUE.builtin(&kind).is_none()
-        || !options(&CATALOGUE)
-            .iter()
-            .any(|option| option.kind == kind && option.auth == auth)
-    {
-        return fail(StatusCode::BAD_REQUEST, "invalid_login", INVALID_LOGIN);
-    }
-    if auth == "oauth" && login_device(data).is_none() {
-        // Go prepares the stable device ID before it starts, and fails with
-        // 500 when the file cannot be written.
-        return fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "login_device",
-            "Couldn\u{2019}t prepare sign-in on this server.",
-        );
-    }
-    fail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "login_runtime",
-        "Rust serve does not run provider sign-ins yet.",
-    )
-}
-
-/// Go's `loginDevice`: the stable sign-in ID saved under the data directory.
-fn login_device(dir: &Path) -> Option<()> {
-    let path = dir.join("provider-device");
-    if std::fs::read(&path).is_ok() {
-        return Some(());
-    }
-    std::fs::create_dir_all(dir).ok()?;
-    let mut bytes = [0u8; 16];
-    if !random::fill(&mut bytes) {
-        return None;
-    }
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let id = format!(
-        "{}-{}-{}-{}-{}",
-        hex(&bytes[..4]),
-        hex(&bytes[4..6]),
-        hex(&bytes[6..8]),
-        hex(&bytes[8..10]),
-        hex(&bytes[10..]),
-    );
-    std::fs::write(&path, id).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Some(())
-}
-
 /// Go's `?connection=` parameter, naming the connection a test runs on.
 fn query_connection(query: Option<&str>) -> Option<String> {
     query?.split('&').find_map(|pair| {
@@ -1043,7 +941,7 @@ async fn decode_ids(body: Incoming) -> Result<Vec<String>, &'static str> {
 
 /// Reads a body as one strict JSON object and hands each field to `set`, the
 /// way Go's decoder refuses unknown fields and trailing text.
-async fn decode_fields(
+pub(super) async fn decode_fields(
     body: Incoming,
     mut set: impl FnMut(&str, &RawValue) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {

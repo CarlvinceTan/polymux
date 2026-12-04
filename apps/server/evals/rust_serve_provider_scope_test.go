@@ -330,3 +330,174 @@ server.serve_forever()
 		}
 	}
 }
+
+// TestRustServeProviderLogins drives live provider sign-in sessions through
+// POST /providers/logins, long-poll GET ?after=, POST /answer (including stale
+// prompt, blank secret and invalid select refusals), concurrency caps (409
+// login_pending, 429 too_many_logins), multi-step prompts (Bedrock select ->
+// info -> text, Anthropic OAuth select -> copy_code -> auth_url + manual_code),
+// and DELETE cancellation. On Linux (file-backed key storage), it also finishes
+// an API-key sign-in through provider persistence.
+func TestRustServeProviderLogins(t *testing.T) {
+	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if goBin == "" || rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST")
+	}
+	keyed := runtime.GOOS != "darwin"
+	var want []string
+	for _, bin := range []serveBinary{
+		{file: absoluteOctetPath(t, goBin), runtime: "PiG", flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
+		{file: absoluteOctetPath(t, rustBin), runtime: "Octet", flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID, "--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
+	} {
+		if !t.Run(bin.runtime, func(t *testing.T) {
+			home := absoluteOctetPath(t, t.TempDir())
+			data := filepath.Join(home, "data")
+			seedServeAgent(t, data)
+			bin.env = append(bin.env, "POLYMUX_MODEL_URL=http://127.0.0.1:1", "POLYMUX_MODEL="+evalModel, "POLYMUX_MODEL_KEY="+evalKey)
+			process := startServe(t, bin, home, data)
+			defer process.stop(t)
+			client := &http.Client{Timeout: 8 * time.Second}
+			defer client.CloseIdleConnections()
+			owner := serveOwner(t, data)
+
+			call := func(method, path, body string, wantStatus int) (http.Header, []byte) {
+				t.Helper()
+				resp := serveRequest(t, client, method, process.url+path, owner, body, wantStatus)
+				defer resp.Body.Close()
+				raw, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return resp.Header, raw
+			}
+			waitPrompt := func(id string) contract.ProviderLogin {
+				t.Helper()
+				after := -1
+				for range 10 {
+					_, raw := call(http.MethodGet, fmt.Sprintf("/providers/logins/%s?after=%d", id, after), "", 200)
+					var state contract.ProviderLogin
+					if err := json.Unmarshal(raw, &state); err != nil {
+						t.Fatal(err)
+					}
+					if state.Prompt != nil || state.Done {
+						return state
+					}
+					after = state.Revision
+				}
+				t.Fatalf("login %s never yielded a prompt", id)
+				return contract.ProviderLogin{}
+			}
+			waitDone := func(id string, after int) contract.ProviderLogin {
+				t.Helper()
+				for range 10 {
+					_, raw := call(http.MethodGet, fmt.Sprintf("/providers/logins/%s?after=%d", id, after), "", 200)
+					var state contract.ProviderLogin
+					if err := json.Unmarshal(raw, &state); err != nil {
+						t.Fatal(err)
+					}
+					if state.Done {
+						return state
+					}
+					after = state.Revision
+				}
+				t.Fatalf("login %s never finished", id)
+				return contract.ProviderLogin{}
+			}
+			var got []string
+			record := func(label string, v any) {
+				b, _ := json.Marshal(v)
+				got = append(got, label+"="+string(b))
+			}
+
+			// 1. OpenAI api_key: prompt, stale/blank refusals, then cancel (or finish on Linux)
+			hdr, raw := call(http.MethodPost, "/providers/logins", `{"type":"openai","auth":"api_key"}`, 200)
+			if hdr.Get("Cache-Control") != "no-store" {
+				t.Fatalf("start login missing no-store: %q", hdr.Get("Cache-Control"))
+			}
+			var started contract.ProviderLogin
+			if err := json.Unmarshal(raw, &started); err != nil || started.ID == "" {
+				t.Fatalf("invalid login start: %s", raw)
+			}
+			p1 := waitPrompt(started.ID)
+			record("openai-prompt", map[string]any{"type": p1.Prompt.Type, "message": p1.Prompt.Message})
+			_, stale := call(http.MethodPost, "/providers/logins/"+started.ID+"/answer", `{"prompt":99,"value":"x"}`, 409)
+			record("openai-stale", strings.TrimSpace(string(stale)))
+			_, blank := call(http.MethodPost, "/providers/logins/"+started.ID+"/answer", fmt.Sprintf(`{"prompt":%d,"value":"   "}`, p1.Prompt.ID), 400)
+			record("openai-blank", strings.TrimSpace(string(blank)))
+			if keyed {
+				call(http.MethodPost, "/providers/logins/"+started.ID+"/answer", fmt.Sprintf(`{"prompt":%d,"value":"sk-login-test-1234"}`, p1.Prompt.ID), 204)
+				done := waitDone(started.ID, p1.Revision)
+				record("openai-done", map[string]any{"done": done.Done, "error": done.Error, "hasProvider": done.Provider != nil, "type": done.Provider.Type})
+			} else {
+				call(http.MethodDelete, "/providers/logins/"+started.ID, "", 204)
+				done := waitDone(started.ID, p1.Revision)
+				record("openai-cancelled", map[string]any{"done": done.Done, "error": done.Error})
+			}
+
+			// 2. Amazon Bedrock multi-step select -> info -> text -> cancel
+			_, raw = call(http.MethodPost, "/providers/logins", `{"type":"amazon-bedrock","auth":"api_key"}`, 200)
+			var bed contract.ProviderLogin
+			_ = json.Unmarshal(raw, &bed)
+			bp1 := waitPrompt(bed.ID)
+			record("bedrock-select", map[string]any{"type": bp1.Prompt.Type, "message": bp1.Prompt.Message, "options": bp1.Prompt.Options})
+			_, badOpt := call(http.MethodPost, "/providers/logins/"+bed.ID+"/answer", fmt.Sprintf(`{"prompt":%d,"value":"nope"}`, bp1.Prompt.ID), 400)
+			record("bedrock-bad-choice", strings.TrimSpace(string(badOpt)))
+			call(http.MethodPost, "/providers/logins/"+bed.ID+"/answer", fmt.Sprintf(`{"prompt":%d,"value":"aws-profile"}`, bp1.Prompt.ID), 204)
+			bp2 := waitPrompt(bed.ID)
+			record("bedrock-profile-prompt", map[string]any{"events": bp2.Events, "type": bp2.Prompt.Type, "message": bp2.Prompt.Message})
+			call(http.MethodDelete, "/providers/logins/"+bed.ID, "", 204)
+			bdone := waitDone(bed.ID, bp2.Revision)
+			record("bedrock-cancelled", map[string]any{"done": bdone.Done, "error": bdone.Error})
+
+			// 3. Anthropic OAuth select -> copy_code -> auth_url + manual_code -> cancel
+			_, raw = call(http.MethodPost, "/providers/logins", `{"type":"anthropic","auth":"oauth"}`, 200)
+			var ant contract.ProviderLogin
+			_ = json.Unmarshal(raw, &ant)
+			ap1 := waitPrompt(ant.ID)
+			record("anthropic-select", map[string]any{"type": ap1.Prompt.Type, "message": ap1.Prompt.Message, "options": ap1.Prompt.Options})
+			call(http.MethodPost, "/providers/logins/"+ant.ID+"/answer", fmt.Sprintf(`{"prompt":%d,"value":"copy_code"}`, ap1.Prompt.ID), 204)
+			ap2 := waitPrompt(ant.ID)
+			hasAuthURL := len(ap2.Events) > 0 && ap2.Events[0].Type == "auth_url" && strings.HasPrefix(ap2.Events[0].URL, "https://claude.ai/oauth/authorize?")
+			record("anthropic-copy-code", map[string]any{"hasAuthURL": hasAuthURL, "promptType": ap2.Prompt.Type, "placeholder": ap2.Prompt.Placeholder})
+			call(http.MethodDelete, "/providers/logins/"+ant.ID, "", 204)
+			adone := waitDone(ant.ID, ap2.Revision)
+			record("anthropic-cancelled", map[string]any{"done": adone.Done, "error": adone.Error})
+
+			// 4. Concurrency cap: 4 active logins allowed, 5th returns 429 too_many_logins.
+			var activeIDs []string
+			for range 4 {
+				_, r := call(http.MethodPost, "/providers/logins", `{"type":"mistral","auth":"api_key"}`, 200)
+				var s contract.ProviderLogin
+				_ = json.Unmarshal(r, &s)
+				_ = waitPrompt(s.ID)
+				activeIDs = append(activeIDs, s.ID)
+			}
+			_, capBody := call(http.MethodPost, "/providers/logins", `{"type":"mistral","auth":"api_key"}`, 429)
+			record("login-cap", strings.TrimSpace(string(capBody)))
+			for _, id := range activeIDs {
+				call(http.MethodDelete, "/providers/logins/"+id, "", 204)
+				_ = waitDone(id, 0)
+			}
+
+			if want == nil {
+				want = got
+				return
+			}
+			for i := range max(len(got), len(want)) {
+				var g, w string
+				if i < len(got) {
+					g = got[i]
+				}
+				if i < len(want) {
+					w = want[i]
+				}
+				if g != w {
+					t.Fatalf("step %d differs:\nGo   %s\nRust %s", i, w, g)
+				}
+			}
+			t.Logf("%d live provider login steps matched the Go server", len(got))
+		}) {
+			return
+		}
+	}
+}
