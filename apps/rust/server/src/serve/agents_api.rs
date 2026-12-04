@@ -141,7 +141,12 @@ pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
 }
 
 impl Route<'_> {
-    pub(super) fn reply(state: &State, query: Option<&str>, route: Route) -> Response<Body> {
+    pub(super) fn reply(
+        state: &State,
+        turns: &crate::stop::Turns,
+        query: Option<&str>,
+        route: Route,
+    ) -> Response<Body> {
         match route {
             // The Go server answers these from the startup actor definitions,
             // so a missing definition (not a missing profile row) is the 404.
@@ -153,7 +158,7 @@ impl Route<'_> {
             Route::Proactivity(id) => gate(state, id, |id| proactivity(state, &id)),
             Route::Routines(id) => gate(state, id, |id| routines(state, &id)),
             Route::Runs(id, routine) => gate(state, id, |id| runs(state, &id, routine)),
-            Route::Cancel(id, routine) => gate(state, id, |id| cancel(state, &id, routine)),
+            Route::Cancel(id, routine) => gate(state, id, |id| cancel(state, turns, &id, routine)),
             Route::History(id, peer) => history(state, query, id, peer),
             Route::MCP(id) => {
                 let id = decode(id);
@@ -257,6 +262,7 @@ fn server_error() -> Response<Body> {
 // then the store's answer decides between the schedule 400 and a 500.
 pub(super) async fn write(
     state: &State,
+    turns: &crate::stop::Turns,
     settings: &super::settings::Settings,
     secrets: &std::sync::Mutex<CredentialStore>,
     vault: &std::sync::Mutex<polymux_vault::Store>,
@@ -354,12 +360,12 @@ pub(super) async fn write(
                 ),
                 Err(WriteError::Failed) => server_error(),
                 Ok(()) => {
-                    // stopReviews ends queued and running reviews. Withdrawing
-                    // jobs and ending runs belongs to the scheduler slice, and
-                    // this serve runs no turns yet to cancel, so the ids go
-                    // unread.
-                    if !input.enabled {
-                        let _ = state.lock().unwrap().cancel_review_ids(&id);
+                    if !input.enabled
+                        && let Ok(ids) = state.lock().unwrap().cancel_reviews(&id)
+                    {
+                        for run_id in ids {
+                            turns.halt_run(&run_id);
+                        }
                     }
                     // Go answers with the row as stored, not with what arrived.
                     value(|| proactivity(state, &id))
@@ -840,15 +846,23 @@ fn runs(state: &State, id: &str, routine: &str) -> Result<Vec<RoutineRun>, Respo
         .collect()
 }
 
-fn cancel(state: &State, id: &str, routine: &str) -> Result<Value, Response<Body>> {
+fn cancel(
+    state: &State,
+    turns: &crate::stop::Turns,
+    id: &str,
+    routine: &str,
+) -> Result<Value, Response<Body>> {
     let routine = decode(routine);
-    let found = state
+    let ids = state
         .lock()
         .unwrap()
-        .cancel_routine(id, &routine)
+        .cancel_routine_with_runs(id, &routine)
         .map_err(|_| server_error())?;
-    if !found {
+    let Some(ids) = ids else {
         return Err(missing_routine());
+    };
+    for run_id in ids {
+        turns.halt_run(&run_id);
     }
     Ok(serde_json::json!({ "cancelled": true }))
 }

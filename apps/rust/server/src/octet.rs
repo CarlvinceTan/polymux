@@ -53,6 +53,7 @@ pub(crate) struct Runtime {
     pub(crate) ids: i64,
     foreground: bool,
     pub(crate) turns: Arc<Turns>,
+    review_notice: Option<String>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -116,6 +117,7 @@ impl ToolCall<'_> {
 struct TurnInput {
     path: PathBuf,
     create: bool,
+    isolated: bool,
     parts: Option<Vec<String>>,
 }
 
@@ -266,6 +268,7 @@ impl Runtime {
             ids: 0,
             foreground: false,
             turns: Arc::new(Turns::default()),
+            review_notice: None,
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -407,15 +410,20 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<()> {
-        let (mut run, input, reply, intro) = {
+        let (mut run, input, reply, intro, review, isolated) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
             let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
+            let auto = self.foreground
+                && matches!(
+                    work.trigger.as_str(),
+                    "routine" | "review" | "event" | "follow_up"
+                );
             if run.job_id != job
                 || run.trigger != work.trigger
-                || !(work.trigger == "message" || intro)
+                || !(work.trigger == "message" || intro || auto)
                 || run.conversation_id != thread
                 || run.agent_id != thread
                 || run.task_id.is_some()
@@ -439,18 +447,93 @@ impl Runtime {
             if !matches!(run.status.as_str(), "queued" | "resuming") {
                 return Err("Octet supports only queued or resumed direct text work".into());
             }
-            let input = self.turn_input(&store, &work, &run, clients, auth)?;
+            let review = work.trigger == "review";
+            let isolated = matches!(work.trigger.as_str(), "routine" | "review" | "event");
+            run.routine_id.clone_from(&work.routine_id);
+            let cancelled = if work.trigger == "routine" {
+                let rid = work
+                    .routine_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("missing routine ID")?;
+                match store.routine_status(thread, rid)? {
+                    None => return Err("routine not found".into()),
+                    Some(status) if matches!(status.as_str(), "cancelled" | "paused") => true,
+                    Some(_) => false,
+                }
+            } else if review {
+                !store.proactivity_enabled(thread)?
+            } else {
+                false
+            };
+            if cancelled {
+                run.status = "cancelled".to_owned();
+                run.summary = "Reply stopped".to_owned();
+                run.error = Some(ChatError {
+                    code: "stopped".to_owned(),
+                    message: "Reply stopped.".to_owned(),
+                    detail: "context canceled".to_owned(),
+                });
+                run.activity.clear();
+                run.finished_at = Some(store.timestamp()?);
+                if review {
+                    let mut empty = Message {
+                        id: format!("reply:{}", run.id),
+                        thread_id: thread.to_owned(),
+                        role: "assistant".to_owned(),
+                        parts: Some(Vec::new()),
+                        status: "error".to_owned(),
+                        created_at: store.timestamp()?,
+                        agent_id: Some(thread.to_owned()),
+                        run_id: Some(run.id.clone()),
+                        ..Default::default()
+                    };
+                    store.finalize_review(&mut empty, &mut run)?;
+                } else {
+                    let reply_id = format!("reply:{}", run.id);
+                    run.message_id = Some(reply_id.clone());
+                    let mut reply = Message {
+                        id: reply_id,
+                        thread_id: thread.to_owned(),
+                        role: "assistant".to_owned(),
+                        parts: Some(Vec::new()),
+                        status: "streaming".to_owned(),
+                        created_at: store.timestamp()?,
+                        agent_id: Some(thread.to_owned()),
+                        run_id: Some(run.id.clone()),
+                        ..Default::default()
+                    };
+                    reply =
+                        store.append_message(reply_event("message.start", &reply, None), reply)?;
+                    reply.status = "error".to_owned();
+                    reply.error = Some(ChatError {
+                        code: "stopped".to_owned(),
+                        message: "Reply stopped.".to_owned(),
+                        ..Default::default()
+                    });
+                    let event = MessageEvent {
+                        error: run.error.clone(),
+                        ..reply_event("message.error", &reply, None)
+                    };
+                    store.finalize_turn(event, reply, &mut run)?;
+                }
+                store.finish_job(job)?;
+                return Ok(());
+            }
+            let input = self.turn_input(&store, &work, &run, clients, auth, isolated)?;
             let reply_id = format!("reply:{}", run.id);
             run.status = "running".to_owned();
             run.activity = "preparing".to_owned();
             run.summary = "Preparing reply".to_owned();
             run.started_at = Some(store.timestamp()?);
             run.finished_at = None;
-            run.source_message_id = (!intro).then(|| job.to_owned());
-            run.message_id = Some(reply_id.clone());
+            run.source_message_id = (work.trigger == "message").then(|| job.to_owned());
+            if !review {
+                run.message_id = Some(reply_id.clone());
+            }
             store.run_event(&mut run, "run.update")?;
             store.presence(thread, true)?;
-            let reply = Message {
+            let mut reply = Message {
                 id: reply_id,
                 thread_id: thread.to_owned(),
                 role: "assistant".to_owned(),
@@ -462,8 +545,10 @@ impl Runtime {
                 reply_to_id: run.source_message_id.clone(),
                 ..Default::default()
             };
-            let reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
-            if input.parts.is_some() {
+            if !review {
+                reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
+            }
+            if !isolated && input.parts.is_some() {
                 let kind = if self.foreground && input.create {
                     "octet-pending"
                 } else {
@@ -474,8 +559,26 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            (run, input, reply, intro)
+            (run, input, reply, intro, review, isolated)
         };
+
+        struct TempSession(Option<PathBuf>);
+        impl Drop for TempSession {
+            fn drop(&mut self) {
+                if let Some(path) = &self.0 {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _temp = TempSession(isolated.then(|| input.path.clone()));
+
+        let prev_timeout = self.request.timeout_ms;
+        let prev_tools = self.request.tools.clone();
+        self.review_notice = None;
+        if review {
+            self.request.timeout_ms = Some(120_000);
+            self.request.tools.push(review_tool_schema());
+        }
 
         let mut buffer = ReplyBuffer {
             message: reply,
@@ -504,10 +607,56 @@ impl Runtime {
             )
             .await
         };
-        buffer.flush(&state)?;
+        self.request.timeout_ms = prev_timeout;
+        self.request.tools = prev_tools;
+        if !review {
+            buffer.flush(&state)?;
+        }
         let mut reply = buffer.message;
+        let voiced = run.trigger == "message";
+        if review {
+            match result {
+                Ok(_) => {
+                    reply.parts = Some(
+                        self.review_notice
+                            .take()
+                            .filter(|t| !t.is_empty())
+                            .map(|t| vec![text_part(t)])
+                            .unwrap_or_default(),
+                    );
+                    reply.status = "done".to_owned();
+                    run.status = "completed".to_owned();
+                    run.summary = "Reply complete".to_owned();
+                    run.outcome = Some("reply".to_owned());
+                }
+                Err(error) => {
+                    let (code, description, detail) = failure(error.as_ref());
+                    reply.status = "error".to_owned();
+                    reply.error = Some(ChatError {
+                        code: code.to_owned(),
+                        message: description.to_owned(),
+                        ..Default::default()
+                    });
+                    run.status = "failed".to_owned();
+                    run.summary = "Reply failed".to_owned();
+                    run.error = Some(ChatError {
+                        code: code.to_owned(),
+                        message: description.to_owned(),
+                        detail: detail.to_owned(),
+                    });
+                }
+            }
+            let mut store = state.lock().unwrap();
+            run.activity.clear();
+            run.finished_at = Some(store.timestamp()?);
+            run.tool_id = None;
+            store.finalize_review(&mut reply, &mut run)?;
+            store.presence(thread, false)?;
+            store.finish_job(job)?;
+            return Ok(());
+        }
         let event = match result.and_then(|(answer, usage)| {
-            completed_text(answer, buffer.text, usage, &mut reply, !intro)
+            completed_text(answer, buffer.text, usage, &mut reply, voiced)
         }) {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
@@ -555,14 +704,18 @@ impl Runtime {
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
         run.tool_id = None;
-        if self.foreground && input.create {
+        if self.foreground && input.create && !isolated {
             store.forget_pending_octet(thread, &input.path.to_string_lossy())?;
         }
-        store.finalize_direct_text(event, reply, &mut run)?;
+        if run.trigger == "message" || intro {
+            store.finalize_direct_text(event, reply, &mut run)?;
+        } else {
+            store.finalize_turn(event, reply, &mut run)?;
+        }
         store.presence(thread, false)?;
         store.finish_job(job)?;
         #[cfg(unix)]
-        if let Some(data) = &self.prompt_receipt {
+        if !isolated && let Some(data) = &self.prompt_receipt {
             let mut stopped = false;
             if let Some(receipt) = receipt {
                 let committed = store.run(&run.id)?;
@@ -767,6 +920,7 @@ impl Runtime {
             return Ok(TurnInput {
                 path: self.saved_path(&saved?)?,
                 create: false,
+                isolated: false,
                 parts: None,
             });
         }
@@ -800,6 +954,7 @@ impl Runtime {
                 return Ok(TurnInput {
                     path: self.saved_path(&path)?,
                     create: false,
+                    isolated: false,
                     parts: Some(parts),
                 });
             }
@@ -822,6 +977,7 @@ impl Runtime {
         Ok(TurnInput {
             path,
             create: true,
+            isolated: false,
             parts: Some(parts),
         })
     }
@@ -972,28 +1128,33 @@ impl Runtime {
         run: &Run,
         clients: &Clients,
         auth: Option<&Auth>,
+        isolated: bool,
     ) -> Result<TurnInput> {
-        let saved = store.session(&work.message.thread_id);
+        let saved = if isolated {
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        } else {
+            store.session(&work.message.thread_id)
+        };
         if run.status == "resuming" {
             return Ok(TurnInput {
                 path: self.saved_path(&saved?)?,
                 create: false,
+                isolated: false,
                 parts: None,
             });
         }
         if work.parent_run_id.is_some() {
             return Err("Octet fixture needs a direct message".into());
         }
-        let intro = work.trigger == "created";
         // Go omits the peer roster and open work here. Foreground Octet has no role
         // prompt, fresh memory, or ask_user support.
-        let mut parts = if intro {
-            Vec::new()
-        } else {
+        let mut parts = if work.trigger == "message" {
             store.direct_text_context(&work.message.thread_id, &work.message.id)?
+        } else {
+            Vec::new()
         };
         if let Some(context) = clients.context(&work.device_id, auth) {
-            let position = usize::from(!intro);
+            let position = usize::from(!parts.is_empty());
             parts.insert(position, context);
         }
         let prefix = parts.len();
@@ -1007,6 +1168,9 @@ impl Runtime {
         if parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
         }
+        if matches!(work.trigger.as_str(), "routine" | "review" | "event") {
+            parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
+        }
         // PiG puts the quote ahead of every other block.
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
@@ -1016,6 +1180,7 @@ impl Runtime {
                 return Ok(TurnInput {
                     path: self.saved_path(&path)?,
                     create: false,
+                    isolated: false,
                     parts: Some(parts),
                 });
             }
@@ -1027,7 +1192,12 @@ impl Runtime {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
-        let filename = if self.foreground {
+        let filename = if isolated {
+            format!(
+                "iso-{}.jsonl",
+                run.id.strip_prefix("run:").ok_or("invalid run ID")?
+            )
+        } else if self.foreground {
             format!(
                 "sess-{}.jsonl",
                 run.id.strip_prefix("run:").ok_or("invalid run ID")?
@@ -1036,12 +1206,16 @@ impl Runtime {
             "sess-1.jsonl".to_owned()
         };
         let path = self.sessions.join(filename);
+        if isolated {
+            let _ = fs::remove_file(&path);
+        }
         if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
             return Err("fresh Octet fixture needs an unused local transcript path".into());
         }
         Ok(TurnInput {
             path,
             create: true,
+            isolated,
             parts: Some(parts),
         })
     }
@@ -1101,7 +1275,7 @@ impl Runtime {
         let _ended = match worker.id() {
             Some(pid) => {
                 self.turns
-                    .began_agent(&run.conversation_id, &run.agent_id, pid);
+                    .began_run(&run.conversation_id, &run.agent_id, Some(&run.id), pid);
                 Some(Ended {
                     turns: self.turns.clone(),
                     pid,
@@ -1130,13 +1304,15 @@ impl Runtime {
             return Err(WRONG_WORKER.into());
         }
         let create = turn.create;
-        let session_commit = self.foreground && create;
+        let session_commit = self.foreground && create && !turn.isolated;
         #[cfg(unix)]
-        let prompt_data = self.prompt_receipt.as_ref().filter(|_| {
-            run.source_message_id.is_some() && turn.parts.is_some()
-        });
+        let prompt_data = self
+            .prompt_receipt
+            .as_ref()
+            .filter(|_| !turn.isolated && run.source_message_id.is_some() && turn.parts.is_some())
+            .cloned();
         #[cfg(not(unix))]
-        let prompt_data: Option<&Path> = None;
+        let prompt_data: Option<PathBuf> = None;
         if self.foreground && hello.data["features"]["stop_on_host_eof"] != true {
             return Err(HOST_EOF_UNSUPPORTED.into());
         }
@@ -1220,7 +1396,7 @@ impl Runtime {
         }
         deadline = Instant::now() + silence;
         #[cfg(unix)]
-        let prompt_parts = prompt_data.map(|_| request["input_parts"].clone());
+        let prompt_parts = prompt_data.as_ref().map(|_| request["input_parts"].clone());
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
@@ -1256,7 +1432,7 @@ impl Runtime {
             seq += 1;
         }
         #[cfg(unix)]
-        if let (Some(data), Some(parts)) = (prompt_data, prompt_parts) {
+        if let (Some(data), Some(parts)) = (prompt_data.as_deref(), prompt_parts) {
             let raw: Value = serde_json::from_str(&wire(timeout_at(deadline, output.next_line()).await??)?)?;
             check_session_frame(&raw, session)?;
             let checkpoint = frame(raw, "run", seq)?;
@@ -1277,6 +1453,13 @@ impl Runtime {
             }
             if raw["type"] == "tool_call" {
                 let result = self.dispatch_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
+                if run.trigger == "review" && self.review_notice.is_some() {
+                    // Go's finish_review returns Terminate: true, ending the turn without another model call.
+                    drop(input);
+                    let _ = worker.kill().await;
+                    let _ = worker.wait().await;
+                    return Ok((String::new(), usage));
+                }
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
                 continue;
@@ -1303,7 +1486,9 @@ impl Runtime {
                 "model_delta" if event.data["channel"] == "text" => {
                     let delta = event.data["text"].as_str().ok_or("missing text delta")?;
                     deadline = Instant::now() + silence;
-                    buffer.push(state, delta)?;
+                    if run.trigger != "review" {
+                        buffer.push(state, delta)?;
+                    }
                 }
                 "model_step" => {
                     let stats = &event.data["run_usage"];
@@ -1344,12 +1529,14 @@ impl Runtime {
     }
 
     async fn dispatch_tool(
-        &self,
+        &mut self,
         state: &State,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        let finish_review =
+            call.name == "finish_review" && run.status == "running" && run.trigger == "review";
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1363,12 +1550,15 @@ impl Runtime {
                 && run.trigger == "message"
                 && run.agent_id == run.conversation_id
         });
-        if !(reaction || image.is_some() || call.allowed(self.request.fixture_effect))
-            || !run.tools.is_empty()
-            || !buffer.text.is_empty()
+        if !(finish_review
+            || reaction
+            || image.is_some()
+            || call.allowed(self.request.fixture_effect))
+            || (!finish_review && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
         }
+        let tool_idx = run.tools.len();
         let mut tool = ToolActivity {
             id: call.call_id,
             run_id: run.id.clone(),
@@ -1384,7 +1574,7 @@ impl Runtime {
             run.tool_id = Some(tool.id.clone());
             run.tools.push(tool.clone());
             store.run_tool_event(run, "tool.start", &tool)?;
-            if image.is_none() {
+            if image.is_none() && !finish_review {
                 buffer.message.parts.get_or_insert_default().push(Part {
                     kind: "tool".to_owned(),
                     name: Some(tool.name.clone()),
@@ -1399,7 +1589,30 @@ impl Runtime {
             }
         }
         let mut reserved = self.request.fixture_effect_ledger;
-        let result = if let Some(client) = image {
+        let result = if finish_review {
+            #[derive(Deserialize)]
+            struct ReviewArgs {
+                notify: bool,
+                #[serde(default)]
+                text: String,
+            }
+            match serde_json::from_str::<ReviewArgs>(call.args.get()) {
+                Err(err) => Err(err.into()),
+                Ok(args) => {
+                    let text = args.text.trim();
+                    if text.len() > 4096 || (args.notify && text.is_empty()) {
+                        Err("invalid review notice".into())
+                    } else {
+                        self.review_notice = Some(if args.notify {
+                            text.to_owned()
+                        } else {
+                            String::new()
+                        });
+                        Ok("Review finished".to_owned())
+                    }
+                }
+            }
+        } else if let Some(client) = image {
             match media::Input::parse(call.args) {
                 Err(err) => Err(err),
                 Ok(input) => match client.approve(state, run, &tool.id, call.args).await {
@@ -1444,7 +1657,7 @@ impl Runtime {
         run.activity = "generating".to_owned();
         run.summary = "Composing reply".to_owned();
         run.tool_id = None;
-        run.tools[0] = tool.clone();
+        run.tools[tool_idx] = tool.clone();
         let mut store = state.lock().unwrap();
         if reserved {
             store.end_effect(&run.id, &tool.id, failed)?;
@@ -1456,6 +1669,22 @@ impl Runtime {
             "is_error": failed,
         }))
     }
+}
+
+fn review_tool_schema() -> Value {
+    json!({
+        "name": "finish_review",
+        "description": "End this review quietly with notify=false, or deliver one concise useful new finding/next step with notify=true and text. Never send a generic check-in or an acknowledgement.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "notify": {"type": "boolean"},
+                "text": {"type": "string", "maxLength": 4096}
+            },
+            "required": ["notify"]
+        }
+    })
 }
 
 fn quote(reply: &ReplyContext) -> Result<String> {

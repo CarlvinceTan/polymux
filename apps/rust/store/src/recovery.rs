@@ -14,6 +14,7 @@ use std::{
 };
 
 mod group;
+mod schedule;
 pub use group::{Invite, Member, wrap};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -914,6 +915,9 @@ impl Store {
         message: Message,
         run: &mut Run,
     ) -> Result<(), JournalError> {
+        if run.trigger == "routine" && run.status == "failed" {
+            self.routine_notice(run)?;
+        }
         let tx = self.recovery_tx()?;
         let status: String =
             tx.query_row("SELECT status FROM runs WHERE id=?", [&run.id], |row| {
@@ -921,6 +925,15 @@ impl Store {
             })?;
         if runs::terminal(&status) {
             return Ok(());
+        }
+        if run.trigger == "routine"
+            && run.status == "completed"
+            && let Some(routine_id) = &run.routine_id
+        {
+            tx.execute(
+                "DELETE FROM routine_failures WHERE routine_id=?",
+                [routine_id],
+            )?;
         }
         if message.status != "silent" {
             tx.execute("UPDATE messages SET seq=(SELECT last_seq+1 FROM threads WHERE id=?1) WHERE id=?2

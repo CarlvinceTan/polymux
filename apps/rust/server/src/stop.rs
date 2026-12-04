@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Active {
-    pids: Vec<(String, String, u32)>,
+    pids: Vec<(String, String, Option<String>, u32)>,
     cancels: Vec<(String, Arc<Cancel>)>,
 }
 
@@ -64,16 +64,21 @@ pub(crate) struct Turns(Mutex<Active>);
 
 impl Turns {
     pub(crate) fn began_agent(&self, thread: &str, agent: &str, pid: u32) {
-        self.0
-            .lock()
-            .unwrap()
-            .pids
-            .push((thread.to_owned(), agent.to_owned(), pid));
+        self.began_run(thread, agent, None, pid);
+    }
+
+    pub(crate) fn began_run(&self, thread: &str, agent: &str, run: Option<&str>, pid: u32) {
+        self.0.lock().unwrap().pids.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            run.map(str::to_owned),
+            pid,
+        ));
     }
 
     pub(crate) fn ended_pid(&self, pid: u32) {
         let mut active = self.0.lock().unwrap();
-        active.pids.retain(|(_, _, item)| *item != pid);
+        active.pids.retain(|(_, _, _, item)| *item != pid);
     }
 
     pub(crate) fn track_turn(self: &Arc<Self>, thread: &str) -> (Arc<Cancel>, CancelGuard) {
@@ -92,6 +97,15 @@ impl Turns {
         )
     }
 
+    pub(crate) fn halt_run(&self, run_id: &str) {
+        let active = self.0.lock().unwrap();
+        for (_, _, run, pid) in &active.pids {
+            if run.as_deref() == Some(run_id) {
+                unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
+            }
+        }
+    }
+
     pub(crate) fn halt(&self, thread: &str) {
         let active = self.0.lock().unwrap();
         for (id, cancel) in &active.cancels {
@@ -99,7 +113,7 @@ impl Turns {
                 cancel.trip();
             }
         }
-        for (id, agent, pid) in &active.pids {
+        for (id, agent, _, pid) in &active.pids {
             if id == thread || agent == thread {
                 // The owning task reaps this child; the kernel releases its writer lock at death.
                 unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };

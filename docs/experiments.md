@@ -1290,9 +1290,13 @@ group chats in the same roster mode: group creation, ambiguous and non-member
 mention refusals, auto-routing on the lead member's model, `@everyone` with
 `NO_RESPONSE` silence, `@Name` handoff relays with `group.handoff` events and
 delivery receipts, `POST /threads/{id}/stop?queued=1` on a running group, and
-restart persistence. Like the selector modes, roster turns send no system
-prompt or tools yet, and routine, trigger, child and peer jobs still need their
-own runtimes.
+restart persistence. `TestRustServeSchedule` compares live scheduling and
+isolated turns for routines (including failure streak tracking and
+`routine_failed` notices), proactivity reviews (`finish_review` notice delivery
+and deduplication, pausing/cancelling queued and running turns), and trigger
+events (`POST /triggers/{id}/events`). Like the selector modes, roster turns
+send no system prompt or general agent tools yet, and child, peer, and task
+thread jobs still need their own runtimes.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.

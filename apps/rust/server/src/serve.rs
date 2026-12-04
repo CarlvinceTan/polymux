@@ -554,17 +554,35 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         });
     }
     {
-        // Go prunes settled and stale notification rows hourly, first at startup.
-        let state = http.state.clone();
+        // Go schedules due routines and reviews every 15s (when live) and prunes notices hourly.
+        let http = http.clone();
         let mut stop = stop.clone();
         workers.spawn(async move {
-            let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
-            hourly.tick().await;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+            tick.tick().await;
+            let mut pruned: Option<std::time::Instant> = None;
             loop {
-                let _ = state.lock().unwrap().prune_notices();
+                let run_tick = |state: &State, pruned: &mut Option<std::time::Instant>| {
+                    if http.dynamic {
+                        let _ = state.lock().unwrap().schedule();
+                    }
+                    if pruned.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600))
+                    {
+                        *pruned = Some(std::time::Instant::now());
+                        let _ = state.lock().unwrap().prune_notices();
+                    }
+                };
+                if let Some(m) = &http.maintenance {
+                    let _ = m.claim(|| {
+                        run_tick(&http.state, &mut pruned);
+                        Ok::<Option<()>, rusqlite::Error>(None)
+                    });
+                } else {
+                    run_tick(&http.state, &mut pruned);
+                }
                 tokio::select! {
                     _ = stop.wait_for(|stopped| *stopped) => return Ok(()),
-                    _ = hourly.tick() => {}
+                    _ = tick.tick() => {}
                 }
             }
         });
@@ -1106,6 +1124,7 @@ impl Http {
             if let Some(target) = route.write_target() {
                 return agents_api::write(
                     &self.state,
+                    &self.turns,
                     &self.settings,
                     &self.secrets,
                     &self.vault,
@@ -1115,7 +1134,12 @@ impl Http {
                 )
                 .await;
             }
-            return agents_api::Route::reply(&self.state, request.uri().query(), route);
+            return agents_api::Route::reply(
+                &self.state,
+                &self.turns,
+                request.uri().query(),
+                route,
+            );
         }
         if let Some(target) = threads_api::parse(request.method(), request.uri().path()) {
             return threads_api::reply(self, &device, target, request).await;

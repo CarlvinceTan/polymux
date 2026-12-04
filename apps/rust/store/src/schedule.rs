@@ -18,6 +18,60 @@ pub(crate) fn valid_zone(name: &str) -> bool {
         .is_ok_and(|zone| cfg!(target_os = "macos") || zone.iana_name() == Some(name))
 }
 
+/// Port of Go's nextRoutineFire: keeps local wall-clock time across DST for whole-day intervals.
+pub(crate) fn next_routine_fire(due: i64, interval: i64, timezone: Option<&str>, now: i64) -> i64 {
+    let elapsed = due + ((now - due) / interval + 1) * interval;
+    let Some(zone_name) = timezone else {
+        return elapsed;
+    };
+    if interval % 86_400 != 0 {
+        return elapsed;
+    }
+    let Some(zone) = zone_for(Some(zone_name)) else {
+        return elapsed;
+    };
+    let days = interval / 86_400;
+    let Ok(ts) = Timestamp::from_second(due) else {
+        return elapsed;
+    };
+    let mut local = ts.to_zoned(zone.clone());
+    if local.timestamp().as_second() > now {
+        return local.timestamp().as_second();
+    }
+    let steps = (now - due) / interval;
+    if steps > 1 {
+        let base_days = days_from_civil(
+            i64::from(local.year()),
+            i64::from(local.month()),
+            i64::from(local.day()),
+        ) + steps * days;
+        let (y, m, d) = civil_from_days(base_days);
+        if let (Ok(y), Ok(m), Ok(d)) = (i16::try_from(y), i8::try_from(m), i8::try_from(d))
+            && let Some(jumped) =
+                go_date(&zone, y, m, d, local.hour(), local.minute(), local.second())
+        {
+            local = jumped;
+        }
+    }
+    while local.timestamp().as_second() <= now {
+        let base_days = days_from_civil(
+            i64::from(local.year()),
+            i64::from(local.month()),
+            i64::from(local.day()),
+        ) + days;
+        let (y, m, d) = civil_from_days(base_days);
+        let (Ok(y), Ok(m), Ok(d)) = (i16::try_from(y), i8::try_from(m), i8::try_from(d)) else {
+            return elapsed;
+        };
+        let Some(next) = go_date(&zone, y, m, d, local.hour(), local.minute(), local.second())
+        else {
+            return elapsed;
+        };
+        local = next;
+    }
+    local.timestamp().as_second()
+}
+
 fn zone_for(name: Option<&str>) -> Option<TimeZone> {
     match name {
         // Go's time.LoadLocation maps "", "UTC" and "Local" without a lookup.
