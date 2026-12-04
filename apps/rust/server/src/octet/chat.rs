@@ -34,6 +34,10 @@ pub(super) struct State {
     pub(super) wall_bounced: bool,
     pub(super) parrot_bounced: bool,
     pub(super) style_bounced: bool,
+    /// The message that started this turn, whose sequence bounds history.
+    pub(super) trigger_seq: i64,
+    /// Work items parked waiting on the user, which make the outcome waiting_input.
+    pub(super) waits: std::collections::HashSet<String>,
 }
 
 impl State {

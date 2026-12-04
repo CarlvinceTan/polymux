@@ -32,6 +32,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 mod chat;
 mod chat_prompt;
+mod core;
 #[cfg(unix)]
 pub(crate) mod prompt;
 mod tools;
@@ -60,6 +61,10 @@ pub(crate) struct Runtime {
     pub(crate) ids: i64,
     foreground: bool,
     pub(crate) turns: Arc<Turns>,
+    /// Go's `Server.memory`: the durable memory store shared by every actor.
+    pub(crate) memory: Arc<std::sync::Mutex<polymux_store::MemoryStore>>,
+    /// Go's `userZone` for this turn: the sending device's zone, else the last used.
+    zone: String,
     review_notice: Option<String>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
@@ -286,6 +291,13 @@ impl Runtime {
             ids: 0,
             foreground: false,
             turns: Arc::new(Turns::default()),
+            memory: Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
+                fs::canonicalize(db)?
+                    .parent()
+                    .ok_or("expected fixture database directory")?
+                    .join("memory"),
+            ))),
+            zone: String::new(),
             review_notice: None,
             #[cfg(unix)]
             prompt_receipt: None,
@@ -346,6 +358,11 @@ impl Runtime {
         }
         runtime.foreground = true;
         runtime.definition = Some(definition.clone());
+        if let Some(data) = fs::canonicalize(db)?.parent() {
+            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
+                data.join("memory"),
+            )));
+        }
         Ok(runtime)
     }
 
@@ -369,7 +386,18 @@ impl Runtime {
         } else if review {
             vec!["finish_review"]
         } else {
-            vec![chat::STATUS, chat::SEND, chat::ASK, chat::REACT]
+            vec![
+                chat::STATUS,
+                chat::SEND,
+                chat::ASK,
+                chat::REACT,
+                "track_work",
+                "recall_history",
+                "save_memory",
+                "recall_memory",
+                "forget_memory",
+                "manage_routines",
+            ]
         };
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
@@ -384,6 +412,7 @@ impl Runtime {
             automatic,
         })?;
         let mut tools = tools::schemas(&names);
+        tools.extend(core::declared(&names));
         if review {
             tools = vec![review_tool_schema()];
         }
@@ -476,9 +505,10 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<()> {
-        let (mut run, input, reply, intro, review, isolated, trigger) = {
+        let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
+            self.zone = clients.zone(&work.device_id, work.trigger == "message");
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
             let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
@@ -625,7 +655,16 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            (run, input, reply, intro, review, isolated, work.message.id)
+            (
+                run,
+                input,
+                reply,
+                intro,
+                review,
+                isolated,
+                work.message.id,
+                work.message.seq,
+            )
         };
 
         struct TempSession(Option<PathBuf>);
@@ -649,6 +688,7 @@ impl Runtime {
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
         let mut chat_state = chat::State::direct(intro, &trigger);
+        chat_state.trigger_seq = trigger_seq;
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
@@ -742,17 +782,25 @@ impl Runtime {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
                 run.status = "completed".to_owned();
-                run.summary = "Reply complete".to_owned();
-                run.outcome = Some(
-                    if intro {
-                        "introduced"
-                    } else if silent {
-                        "silent"
-                    } else {
-                        "reply"
-                    }
-                    .to_owned(),
-                );
+                // A parked task waiting on the user keeps independent work going.
+                let waiting = !chat_state.waits.is_empty();
+                if waiting {
+                    run.outcome = Some("waiting_input".to_owned());
+                    run.summary =
+                        "Waiting for your input; independent work can continue".to_owned();
+                } else {
+                    run.summary = "Reply complete".to_owned();
+                    run.outcome = Some(
+                        if intro {
+                            "introduced"
+                        } else if silent {
+                            "silent"
+                        } else {
+                            "reply"
+                        }
+                        .to_owned(),
+                    );
+                }
                 reply_event("message.done", &reply, Some(usage))
             }
             Err(error) => {
@@ -917,6 +965,7 @@ impl Runtime {
             last_flush: None,
         };
         let mut chat_state = chat::State::group(thread, &work.message.id);
+        chat_state.trigger_seq = work.message.seq;
         if run.status == "resuming" {
             // Go seeds the post count from a resumed group run's finished
             // bubbles, so its pacing and silence rules continue where it stopped.
@@ -1648,6 +1697,10 @@ impl Runtime {
             call.name == "finish_review" && run.status == "running" && run.trigger == "review";
         let chat_tool =
             run.status == "running" && self.definition.is_some() && chat_state.handles(&call.name);
+        let core_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && self.core_handles(&call.name);
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1663,15 +1716,22 @@ impl Runtime {
         });
         if !(finish_review
             || chat_tool
+            || core_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
-            || (!finish_review && !chat_tool && (!run.tools.is_empty() || !buffer.text.is_empty()))
+            || (!finish_review
+                && !chat_tool
+                && !core_tool
+                && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
         }
         if chat_tool {
             return self.chat_tool(state, run, buffer, chat_state, call).await;
+        }
+        if core_tool {
+            return self.core_tool(state, run, buffer, chat_state, call).await;
         }
         let tool_idx = run.tools.len();
         let mut tool = ToolActivity {
@@ -1842,6 +1902,88 @@ impl Runtime {
         if status {
             return Ok(tool_result(&tool.id, result));
         }
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+}
+
+impl Runtime {
+    /// Whether a declared core tool can run in this turn.
+    fn core_handles(&self, name: &str) -> bool {
+        core::handles(name)
+    }
+
+    /// Go's `userZone`: the sending device's zone, else the last used device's.
+    fn user_zone(&self) -> String {
+        self.zone.clone()
+    }
+
+    /// Runs one core tool, mirroring Go's stream bookkeeping: a tool row with
+    /// its bounded excerpt, and a chip in the reply.
+    async fn core_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        // Go's `stream.endStep` keeps text written before a work tool.
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+        }
+        let result = {
+            let zone = self.user_zone();
+            let mut store = state.lock().unwrap();
+            let mut memory = self.memory.lock().unwrap();
+            let mut tool_core = core::Core {
+                store: &mut store,
+                memory: &mut memory,
+                run,
+                waits: &mut chat_state.waits,
+                message_seq: chat_state.trigger_seq,
+                zone,
+                turns: &self.turns,
+            };
+            tool_core.execute(&tool.id, &tool.name, call.args)
+        };
         let failed = result.is_err();
         let mut done = tool.clone();
         done.status = if failed { "failed" } else { "completed" }.to_owned();

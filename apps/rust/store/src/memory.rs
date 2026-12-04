@@ -3,7 +3,7 @@
 //! a file Rust wrote and the reverse.
 use crate::clock;
 use ring::digest::{SHA256, digest};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -167,7 +167,14 @@ impl MemoryStore {
         }
         self.deleted.insert(owner.to_owned(), true);
         self.owners.remove(owner);
-        fs::remove_dir_all(self.root.join(owner)).map_err(|_| MemoryError::Failed)
+        // Go's os.RemoveAll returns nil for a path that is already gone.
+        match fs::remove_dir_all(self.root.join(owner)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(MemoryError::Failed);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Go's `Close`: release every opened owner database.
@@ -193,7 +200,7 @@ impl MemoryStore {
             let path = self.root.join(owner).join("memory.sqlite");
             fs::create_dir_all(path.parent().expect("owner directory"))
                 .map_err(|_| MemoryError::Failed)?;
-            let mut db = rusqlite::Connection::open(&path)?;
+            let db = rusqlite::Connection::open(&path)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
             db.pragma_update(None, "journal_mode", "WAL")?;
             durable_schema(&db)?;
@@ -213,7 +220,7 @@ impl MemoryStore {
                 [quoted(&key)],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         match value {
             Some(value) => {
                 #[derive(Deserialize)]
@@ -252,7 +259,7 @@ impl MemoryStore {
                 params![quoted(KIND), quoted(&key)],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         let seq: i64 = tx.query_row(
             "SELECT next_seq FROM durable_metadata WHERE singleton=1",
             [],
@@ -318,7 +325,7 @@ impl MemoryStore {
                 params![quoted(&key), quoted(KIND)],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .ok();
+            .optional()?;
         let Some((id, created)) = found else {
             tx.commit().map_err(|_| MemoryError::Failed)?;
             return Ok(());

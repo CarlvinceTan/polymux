@@ -946,6 +946,10 @@ impl Store {
         let valid_interval =
             input.interval_seconds == 0 || (60..=31_536_000).contains(&input.interval_seconds);
         let valid_prompt = !input.prompt.trim().is_empty() && input.prompt.len() <= 4096;
+        let status = input.status.as_deref().unwrap_or("active");
+        if !matches!(status, "pending" | "active") {
+            return Err(WriteError::Schedule);
+        }
         let timezone = match input.timezone.as_deref() {
             Some(zone) => {
                 let zone = zone.trim();
@@ -1001,9 +1005,11 @@ impl Store {
         let created = crate::clock::utc_nanos(&self.0)?;
         let routine = RoutineData {
             at: at_text.clone(),
-            next_at: Some(at_text),
+            // Go leaves nextAt set on the row but NULLs the due column for a
+            // pending routine, so only an active one is scheduled.
+            next_at: Some(at_text.clone()),
             interval_seconds: interval,
-            status: "active".into(),
+            status: status.to_owned(),
             created_at: created,
             id: id.to_owned(),
             agent_id: agent.to_owned(),
@@ -1045,9 +1051,10 @@ impl Store {
             return Err(WriteError::Failed);
         }
         let data = polymux_settings::to_json(&routine).ok_or(WriteError::Failed)?;
+        let due = (routine.status == "active").then_some(at);
         tx.execute(
             "INSERT INTO routines(id,agent_id,next_at,data) VALUES(?,?,?,?)",
-            params![id, agent, at, data],
+            params![id, agent, due, data],
         )?;
         journal::append_activity(
             &tx,
@@ -1288,6 +1295,9 @@ pub struct RoutineInput {
     pub timezone: Option<String>,
     pub crons: Vec<String>,
     pub watch: Option<WatchInput>,
+    /// Go's status: active for a create, pending for a proposal. Defaults to
+    /// active, which is what the HTTP create route asks for.
+    pub status: Option<String>,
 }
 
 pub struct WatchInput {

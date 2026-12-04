@@ -292,6 +292,7 @@ pub(super) async fn write(
                     .into_iter()
                     .map(|item| item.0)
                     .collect(),
+                status: None,
                 watch: input.watch.map(|item| WatchInput {
                     url: item.0.url,
                     pointers: item

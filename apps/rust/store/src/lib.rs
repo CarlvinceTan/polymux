@@ -1,5 +1,6 @@
 //! Storage compatibility for the server's `polymux.db` format.
 
+mod activity;
 mod agents;
 mod attachments;
 mod choice;

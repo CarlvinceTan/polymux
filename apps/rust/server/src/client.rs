@@ -263,6 +263,19 @@ impl Clients {
         }
     }
 
+    /// Go's `userZone`: the given device's zone for a message turn, else the
+    /// last device the user used.
+    pub(crate) fn zone(&self, source: &str, message: bool) -> String {
+        let hub = self.hub.lock().unwrap();
+        if message && let Some(state) = hub.states.get(source) {
+            return state.timezone.clone();
+        }
+        hub.states
+            .get(&hub.last)
+            .map(|state| state.timezone.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn context(&self, source: &str, auth: Option<&Auth>) -> Option<String> {
         self.context_at(source, auth, Timestamp::now())
     }

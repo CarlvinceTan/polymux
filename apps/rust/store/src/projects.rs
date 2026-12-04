@@ -1,6 +1,6 @@
 //! Go's `projects` and `project_members` tables: a named memory space bots join.
 use crate::{JournalError, Store};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
