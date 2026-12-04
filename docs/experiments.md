@@ -1317,14 +1317,33 @@ results, stored rows and the turn outcome with Go, then fires
 `memory.sqlite` format (current-only base revisions, the metadata counters and
 retire) byte for byte, so either server reopens the other's file; the store
 tests round-trip a file both ways. Skills, the card reference, MCP sections,
-`tool_search` and the remaining tools (tasks, vault, files, secrets) are still
-gaps, and child, peer, and task thread jobs still need their own runtimes.
+`tool_search` and the remaining tools (vault, files, secrets) are still gaps.
 `manage_projects` and `manage_triggers` are reachable in Go only through
 `tool_search`, which Rust does not port; Rust declares and dispatches both
 directly instead, a deliberate divergence, so the eval runs those two calls on
 the Rust turn and seeds Go's rows to match. Go's turn-start memory context is
 likewise not injected here: Go rebuilds it per model request and Rust has no
 request-time hook, so memory is reachable only through `recall_memory`.
+
+Coordination runs as it does in Go: every bot has a sibling child worker loop
+that runs `task` subagents beside its own turns, so a parent that waits for one
+never blocks it, and a parent that fails or is stopped cancels its descendant
+tree. Child turns run Go's worker prompt in a fresh session (no client, open-work
+or memory context) and record `subagent.started` / `subagent.finished` cards.
+A direct chat offers `message_agent`, a group chat `handoff_agent`; a peer
+request queues a `peer` turn in the target chat, records the delivery and its
+`agent.messaged` activity, and the target's receipt starts the sender's
+`follow_up` turn. A group handoff appends `Handed off to <name>.`, ends the
+stage with outcome `handoff` and replaces the target's pending turn. Durable
+tasks run through `manage_tasks`: a checkpoint seals the stage and the 15-second
+scheduler queues the continuation from `tasks` when the thread is idle; the
+context carries parked and `needs_review` tasks. The task-thread trio
+`create_task`, `read_task` and `update_task` starts a task thread on the same
+worker loop, whose worker prompt is Go's task context. `GET
+/agents/{id}/history/{peerID}` replays a pair's explicit exchanges.
+`TestRustServeCoordination` drives all of it through the model and compares
+child runs and cards, the peer delivery and follow-up, the group handoff text,
+the durable task row, the task thread and the peer history with Go.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.
