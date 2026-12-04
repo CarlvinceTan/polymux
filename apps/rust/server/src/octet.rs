@@ -650,7 +650,10 @@ impl Runtime {
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
         let mut chat_state = chat::State::direct(intro);
-        self.turn = Some(self.turn_profile(None, intro, automatic, review)?);
+        // Go scopes an automatic turn to its conversation, which drops the
+        // direct-chat voice guides from the prompt.
+        let scope = automatic.then(|| run.conversation_id.as_str());
+        self.turn = Some(self.turn_profile(scope, intro, automatic, review)?);
 
         let mut buffer = ReplyBuffer {
             message: reply,
