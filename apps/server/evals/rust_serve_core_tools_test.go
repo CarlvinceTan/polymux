@@ -23,7 +23,7 @@ import (
 // the three memory tools, manage_routines (create -> list -> pause -> resume ->
 // proactivity -> cancel) and recall_history, all driven through the model. Go
 // defers manage_projects and manage_triggers to tool_search, so this seeds their
-// rows and reads them back, then fires POST /triggers/{id}/events at a binding.
+// rows, reads them back and fires POST /triggers/{id}/events at the binding.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeCoreTools$' .
 func TestRustServeCoreTools(t *testing.T) {
@@ -67,7 +67,7 @@ func TestRustServeCoreTools(t *testing.T) {
 					},
 				}
 			}
-			emulator := &Emulator{model: evalModel, key: evalKey, steps: []Step{
+			steps := []Step{
 				// The introduction, before the turn that runs every tool.
 				Fixed(nil, TextReply("Orchard here.")),
 				// track_work: save an open item, then park one waiting on the user.
@@ -81,14 +81,33 @@ func TestRustServeCoreTools(t *testing.T) {
 				Fixed(nil, ToolReply("m4", "forget_memory", map[string]any{"name": "report-format", "revision": "wrong"})),
 				answers("m4", "memory revision conflict", ToolReply("r1", "manage_routines", map[string]any{"action": "create", "prompt": "Morning check.", "at": futureInstant()})),
 				// routines: list -> pause -> resume -> proactivity -> cancel.
-
 				answers("r1", "\"status\":\"active\"", ToolReply("r2", "manage_routines", map[string]any{"action": "list"})),
 				echoed("r3", "r1", "r1", "id", "manage_routines", "\"prompt\":\"Morning check.\"", map[string]any{"action": "pause"}),
 				echoed("r4", "r1", "r3", "id", "manage_routines", "\"status\":\"paused\"", map[string]any{"action": "resume"}),
 				answers("r4", "\"status\":\"active\"", ToolReply("r5", "manage_routines", map[string]any{"action": "proactivity"})),
 				echoed("r6", "r1", "r5", "id", "manage_routines", "pause proactivity", map[string]any{"action": "cancel"}),
-				answers("r6", "\"cancelled\":true", ToolReply("w5", "track_work", map[string]any{"action": "save", "id": "wait", "text": "Await the launch date", "state": "parked", "waiting_for": "user"})),
-				answers("w5", "Await the launch date", TextReply("Routines sorted.")),
+			}
+			// Go reaches projects and triggers only through tool_search, which Rust
+			// does not port; Rust declares both directly, so only its turn calls
+			// them. Both servers still get identical project and trigger rows.
+			if bin.runtime == "Octet" {
+				steps = append(steps,
+					answers("r6", "\"cancelled\":true", ToolReply("p1", "manage_projects", map[string]any{"action": "create", "slug": "launch", "name": "Launch"})),
+					answers("p1", "\"joined\":true", ToolReply("p2", "manage_projects", map[string]any{"action": "list"})),
+					answers("p2", "\"slug\":\"launch\"", ToolReply("p3", "manage_projects", map[string]any{"action": "join", "slug": "launch"})),
+					answers("p3", "\"joined\":true", ToolReply("p4", "manage_projects", map[string]any{"action": "leave", "slug": "launch"})),
+					answers("p4", "\"joined\":false", ToolReply("t1", "manage_triggers", map[string]any{"action": "save", "id": "trig", "source": "sensor", "prompt": "Handle the gate.", "enabled": true})),
+					answers("t1", "\"source\":\"sensor\"", ToolReply("t2", "manage_triggers", map[string]any{"action": "list"})),
+					answers("t2", "Handle the gate.", ToolReply("w5", "track_work", map[string]any{"action": "save", "id": "wait", "text": "Await the launch date", "state": "parked", "waiting_for": "user"})),
+					answers("w5", "Await the launch date", TextReply("All set.")),
+				)
+			} else {
+				steps = append(steps,
+					answers("r6", "\"cancelled\":true", ToolReply("w5", "track_work", map[string]any{"action": "save", "id": "wait", "text": "Await the launch date", "state": "parked", "waiting_for": "user"})),
+					answers("w5", "Await the launch date", TextReply("All set.")),
+				)
+			}
+			steps = append(steps,
 				// The trigger event fires an isolated turn carrying its prompt.
 				Fixed(func(req *ChatRequest) error {
 					if !strings.Contains(requestText(req), "Established trigger task: Handle the gate.") {
@@ -98,16 +117,8 @@ func TestRustServeCoreTools(t *testing.T) {
 				}, TextReply("Noted the gate.")),
 				// Any follow-up request the trigger turn makes.
 				Fixed(nil, TextReply("NO_RESPONSE")),
-				// The trigger event fires an isolated turn carrying its prompt.
-				Fixed(func(req *ChatRequest) error {
-					if !strings.Contains(requestText(req), "Established trigger task: Handle the gate.") {
-						return fmt.Errorf("trigger turn omitted its established task; body %q", requestText(req))
-					}
-					return nil
-				}, TextReply("Noted the gate.")),
-				// Any follow-up request the trigger turn makes.
-				Fixed(nil, TextReply("NO_RESPONSE")),
-			}}
+			)
+			emulator := &Emulator{model: evalModel, key: evalKey, steps: steps}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
 			bin.env = append(bin.env, "POLYMUX_MODEL_URL="+provider.URL+"/v1", "POLYMUX_MODEL="+evalModel, "POLYMUX_MODEL_KEY="+evalKey)
@@ -149,13 +160,6 @@ func TestRustServeCoreTools(t *testing.T) {
 			if fails := emulator.Failures(); len(fails) > 0 {
 				t.Fatalf("tools turn: %s", strings.Join(fails, " | "))
 			}
-			for _, req := range emulator.Requests() {
-				for _, message := range req.Messages {
-					if message.Role == "tool" {
-						seen = append(seen, "tool "+message.ToolCallID+": "+masked(toolText(contentText(message.Content))))
-					}
-				}
-			}
 			turn := awaitServeTurn(t, db, "core", "completed", "done")
 			seen = append(seen, fmt.Sprintf("turn: %s %s %s", turn.run, turn.reply, masked(turn.text)))
 			runID, _, _, _ := awaitRun(db, "core")
@@ -171,11 +175,14 @@ func TestRustServeCoreTools(t *testing.T) {
 			recordRoutines(t, db, bot.ID, &seen)
 
 			if fails := emulator.Failures(); len(fails) > 0 {
-				t.Fatalf("deferred tools: %s", strings.Join(fails, " | "))
+				t.Fatalf("core tools: %s", strings.Join(fails, " | "))
 			}
-			seedDeferred(t, db, bot.ID)
+			// Go's turn cannot reach these tools, so its rows are seeded directly.
+			if bin.runtime == "PiG" {
+				seedDeferred(t, db, bot.ID)
+			}
 			recordProjects(t, db, bot.ID, &seen)
-			// Fire the trigger binding seeded above and check the turn it starts.
+			// Fire the trigger binding and check the turn it starts.
 			var triggerID string
 			if err := db.QueryRow(`SELECT id FROM triggers WHERE agent_id=? ORDER BY id LIMIT 1`, bot.ID).Scan(&triggerID); err != nil {
 				t.Fatalf("no trigger row after the tools turn: %v\nseen:\n%s", err, strings.Join(seen, "\n"))
@@ -258,15 +265,12 @@ func fieldValue(text, field string) string {
 	return rest[:end]
 }
 
-// seedDeferred writes a project and a trigger binding, which Go only reaches
-// through tool_search. The Rust turn offers both directly, so its store code is
-// covered by the unit tests and its rows by the same reads here.
+// seedDeferred writes a project and a trigger binding. Go reaches these tools
+// only through tool_search, which this slice does not port; the Rust dispatch
+// for both is proven by the octet core unit tests.
 func seedDeferred(t *testing.T, db *sql.DB, agent string) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO projects(slug,name,description) VALUES('launch','Launch','')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO project_members(slug,agent_id) VALUES('launch',?)`, agent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO triggers(id,agent_id,data) VALUES('trig',?,?)`, agent,

@@ -405,6 +405,8 @@ impl Runtime {
                 "manage_routines",
             ]);
             if !child {
+                names.push("manage_projects");
+                names.push("manage_triggers");
                 names.push(coordinate::MESSAGE);
                 names.push(coordinate::HANDOFF);
                 names.push(coordinate::MANAGE_TASKS);

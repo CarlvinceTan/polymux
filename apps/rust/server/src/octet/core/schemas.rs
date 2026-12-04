@@ -12,16 +12,18 @@ pub(super) const HISTORY: &str = "recall_history";
 pub(super) const PROJECTS: &str = "manage_projects";
 
 /// Every core tool name, in the order a roster turn offers them.
-/// The tools a roster turn declares. Go defers manage_projects and
-/// manage_triggers to tool_search, which this slice does not port, so they stay
-/// out of the turn here too; their store code is unit-tested.
-pub(super) const HANDLED: [&str; 6] = [
+/// The tools a roster turn declares. Go registers manage_projects and
+/// manage_triggers but defers them behind tool_search, which this slice does not
+/// port; Rust offers them directly instead (a documented divergence).
+pub(super) const HANDLED: [&str; 8] = [
     WORK,
     HISTORY,
     SAVE_MEMORY,
     RECALL_MEMORY,
     FORGET_MEMORY,
     ROUTINES,
+    PROJECTS,
+    TRIGGERS,
 ];
 
 /// The memory scopes one turn may touch.
