@@ -90,7 +90,7 @@ pub(super) fn execute(manage: &mut Manage<'_>, call_id: &str, args: &RawValue) -
         .metadata()
         .map(|info| info.len() as i64)
         .unwrap_or_default();
-    let mime = crate::serve::attachment::upload::mime::content_type(&name, "");
+    let mime = output_mime(&name, &stored);
     let media = mime.split('/').next().unwrap_or_default();
     let kind = match media {
         "image" | "video" | "audio" => media,
@@ -115,6 +115,20 @@ pub(super) fn execute(manage: &mut Manage<'_>, call_id: &str, args: &RawValue) -
         return Err(error);
     }
     receipt(&attachment)
+}
+
+/// Go's output MIME: the extension's type, else the file's first 512 bytes.
+fn output_mime(name: &str, path: &Path) -> String {
+    use crate::serve::attachment::upload::mime;
+    let typed = mime::content_type(name, "");
+    if typed != "application/octet-stream" {
+        return typed;
+    }
+    let mut prefix = Vec::new();
+    if let Ok(mut file) = File::open(path) {
+        let _ = file.read_to_end(&mut prefix);
+    }
+    mime::detect(&prefix)
 }
 
 fn same_bytes(left: &Path, right: &str) -> bool {

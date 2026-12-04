@@ -92,6 +92,86 @@ pub(crate) fn content_type(filename: &str, declared: &str) -> String {
     declared.split(';').next().unwrap().to_owned()
 }
 
+/// Go's `http.DetectContentType`: the MIME sniff of at most 512 leading bytes.
+pub(crate) fn detect(data: &[u8]) -> String {
+    let data = &data[..data.len().min(512)];
+    let mut first = 0;
+    while first < data.len() && matches!(data[first], b'\t' | b'\n' | 0x0c | b'\r' | b' ') {
+        first += 1;
+    }
+    let text = &data[first..];
+    for (tag, kind) in [
+        (&b"<!DOCTYPE HTML"[..], "text/html"),
+        (&b"<HTML"[..], "text/html"),
+        (&b"<HEAD"[..], "text/html"),
+        (&b"<SCRIPT"[..], "text/html"),
+        (&b"<IFRAME"[..], "text/html"),
+        (&b"<H1"[..], "text/html"),
+        (&b"<DIV"[..], "text/html"),
+        (&b"<FONT"[..], "text/html"),
+        (&b"<TABLE"[..], "text/html"),
+        (&b"<A"[..], "text/html"),
+        (&b"<STYLE"[..], "text/html"),
+        (&b"<TITLE"[..], "text/html"),
+        (&b"<B"[..], "text/html"),
+        (&b"<BODY"[..], "text/html"),
+        (&b"<BR"[..], "text/html"),
+        (&b"<P"[..], "text/html"),
+        (&b"<!--"[..], "text/html"),
+    ] {
+        if html_sig(text, tag) {
+            return kind.to_owned();
+        }
+    }
+    if text.starts_with(b"<?xml") {
+        return "text/xml".to_owned();
+    }
+    for (sig, kind) in [
+        (&b"%PDF-"[..], "application/pdf"),
+        (&b"%!PS-Adobe-"[..], "application/postscript"),
+        (&b"\x00\x00\x01\x00"[..], "image/x-icon"),
+        (&b"\x00\x00\x02\x00"[..], "image/x-icon"),
+        (&b"BM"[..], "image/bmp"),
+        (&b"GIF87a"[..], "image/gif"),
+        (&b"GIF89a"[..], "image/gif"),
+        (&b"\x89PNG\x0d\x0a\x1a\x0a"[..], "image/png"),
+        (&b"\xff\xd8\xff"[..], "image/jpeg"),
+        (&b"\x1f\x8b\x08"[..], "application/x-gzip"),
+        (&b"PK\x03\x04"[..], "application/zip"),
+        (&b"Rar!\x1a\x07\x00"[..], "application/x-rar-compressed"),
+        (&b"Rar!\x1a\x07\x01\x00"[..], "application/x-rar-compressed"),
+        (&b"\x00\x61\x73\x6d"[..], "application/wasm"),
+        (&b"\x1a\x45\xdf\xa3"[..], "video/webm"),
+    ] {
+        if data.starts_with(sig) {
+            return kind.to_owned();
+        }
+    }
+    // Any binary control byte means not text.
+    for byte in &text[..text.len().min(512)] {
+        if matches!(*byte, 0x00..=0x08 | 0x0b | 0x0e..=0x1a | 0x1c..=0x1f) {
+            return "application/octet-stream".to_owned();
+        }
+    }
+    "text/plain".to_owned()
+}
+
+fn html_sig(data: &[u8], tag: &[u8]) -> bool {
+    if data.len() < tag.len() + 1 {
+        return false;
+    }
+    for (index, expected) in tag.iter().enumerate() {
+        let mut actual = data[index];
+        if expected.is_ascii_uppercase() {
+            actual &= 0xdf;
+        }
+        if *expected != actual {
+            return false;
+        }
+    }
+    matches!(data[tag.len()], b' ' | b'>')
+}
+
 fn load_types() -> HashMap<String, String> {
     let mut types: HashMap<_, _> = BUILTINS
         .iter()
@@ -213,4 +293,20 @@ fn quoted(value: &str) -> Option<(String, &str)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect;
+
+    #[test]
+    fn sniffs_the_leading_bytes_like_go() {
+        assert_eq!(detect(b"\x89PNG\x0d\x0a\x1a\x0a more"), "image/png");
+        assert_eq!(detect(b"\xff\xd8\xff\xe0"), "image/jpeg");
+        assert_eq!(detect(b"  <!doctype html><title>x"), "text/html");
+        assert_eq!(detect(b"PK\x03\x04zip"), "application/zip");
+        assert_eq!(detect(b"plain report\n"), "text/plain");
+        assert_eq!(detect(b"\x00\x01\x02binary"), "application/octet-stream");
+        assert_eq!(detect(b""), "text/plain");
+    }
 }

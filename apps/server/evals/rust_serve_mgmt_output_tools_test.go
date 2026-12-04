@@ -64,7 +64,12 @@ func TestRustServeMgmtOutputTools(t *testing.T) {
 					"path": "report.txt",
 					"name": "Release report.txt",
 				})),
-				answers("f1", "Attached Release report.txt", TextReply("Everything is done.")),
+				// attach_file sniffs a file with no extension by its leading bytes.
+				answers("f1", "Attached Release report.txt", ToolReply("f2", "attach_file", map[string]any{
+					"path": "snapshot",
+					"name": "snapshot",
+				})),
+				answers("f2", "Attached snapshot", TextReply("Everything is done.")),
 			}}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
@@ -107,6 +112,11 @@ func TestRustServeMgmtOutputTools(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(agents, "report.txt"), []byte(report), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A file with no extension, so attach_file sniffs its leading bytes.
+			png := []byte("\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR")
+			if err := os.WriteFile(filepath.Join(agents, "snapshot"), png, 0600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -155,8 +165,8 @@ func TestRustServeMgmtOutputTools(t *testing.T) {
 				kinds = append(kinds, kind)
 			}
 			rows.Close()
-			if !reflect.DeepEqual(kinds, []string{"file", "html"}) {
-				t.Fatalf("attachments = %v, want [file html]", kinds)
+			if !reflect.DeepEqual(kinds, []string{"file", "html", "image"}) {
+				t.Fatalf("attachments = %v, want [file html image]", kinds)
 			}
 			if _, err := os.Stat(filepath.Join(data, "attachments")); err != nil {
 				t.Fatal(err)

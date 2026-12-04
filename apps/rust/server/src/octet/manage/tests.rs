@@ -10,11 +10,11 @@ use serde_json::value::to_raw_value;
 use std::path::{Path, PathBuf};
 
 fn data_dir() -> PathBuf {
-    let home = std::env::temp_dir().join(format!(
-        "polymux-manage-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut suffix = [0u8; 8];
+    let _ = SystemRandom::new().fill(&mut suffix);
+    let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
+    let home = std::env::temp_dir().join(format!("polymux-manage-{}-{suffix}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let data = home.join("data");
     std::fs::create_dir_all(&data).unwrap();
