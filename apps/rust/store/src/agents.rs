@@ -51,18 +51,22 @@ struct AnimationBlock {
 }
 
 fn duration_json<S: Serializer>(duration: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-    // Go's JSON encoder uses fixed notation in this range and trims a whole number's fraction.
-    let magnitude = duration.abs();
-    let number = if magnitude >= 1e21 {
-        format!("{duration:e}").replace('e', "e+")
-    } else if magnitude == 0.0 || magnitude >= 1e-6 {
-        duration.to_string()
-    } else {
-        format!("{duration:e}")
-    };
-    RawValue::from_string(number)
+    RawValue::from_string(float_text(*duration))
         .map_err(serde::ser::Error::custom)?
         .serialize(serializer)
+}
+
+/// Go's JSON float notation: fixed within readable range, whole fractions trimmed.
+pub fn float_text(duration: f64) -> String {
+    // Go's JSON encoder uses fixed notation in this range and trims a whole number's fraction.
+    let magnitude = duration.abs();
+    if magnitude >= 1e21 {
+        return format!("{duration:e}").replace('e', "e+");
+    }
+    if magnitude == 0.0 || magnitude >= 1e-6 {
+        return duration.to_string();
+    }
+    format!("{duration:e}")
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -244,12 +248,16 @@ impl Store {
                 |row| row.get(0),
             )?;
             let data = if missing {
-                // Go defaults the avatar on the configured agent only; the stored
-                // definition keeps its null avatar, and Register writes the row.
+                // Go's startup UpdateAvatar: the default lands on the stored
+                // definition and the profile, not just the running actor.
+                tx.execute(
+                    "UPDATE agent_definitions SET data=json_set(data,'$.agent.avatar',json(?1)) WHERE agent_id=?2",
+                    params![DEFAULT_AVATAR, id],
+                )?;
                 tx.query_row(
-                    "SELECT json_set(?1,'$.agent.avatar',json(?2))",
-                    params![data, DEFAULT_AVATAR],
-                    |row| row.get(0),
+                    "SELECT data FROM agent_definitions WHERE agent_id=?1",
+                    [&id],
+                    |row| row.get::<_, String>(0),
                 )?
             } else {
                 data
@@ -265,9 +273,17 @@ impl Store {
             if deleted != 0 {
                 continue;
             }
+            // Go's Register marshals the agent struct, so the row re-reads in
+            // Go's field order with Go's escapes.
+            let text: String =
+                tx.query_row("SELECT json_extract(?1,'$.agent')", [&data], |row| {
+                    row.get(0)
+                })?;
+            let mut agent: Agent = serde_json::from_str(&text).map_err(JournalError::Decode)?;
+            agent.active = false;
+            let data = journal::encoded(&agent)?;
             tx.execute(
-                "INSERT INTO agents(id,data) VALUES(?1,json_set(json_extract(?2,'$.agent'),'$.active',json('false'))) \
-                 ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                "INSERT INTO agents(id,data) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
                 params![id, data],
             )?;
             tx.execute(
@@ -309,6 +325,85 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Go's Store.ConfigureAgent: patches the stored definition in place and
+    /// hands back the saved document; no definition row is no rows.
+    pub fn configure_agent(
+        &mut self,
+        id: &str,
+        workspace: Option<&str>,
+        tools: Option<&[String]>,
+        skills: Option<&[String]>,
+    ) -> Result<Option<String>, JournalError> {
+        let tx = self.0.transaction()?;
+        let listed = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_definitions WHERE agent_id=?)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !listed {
+            return Ok(None);
+        }
+        if let Some(workspace) = workspace {
+            tx.execute(
+                "UPDATE agent_definitions SET data=json_set(data,'$.workspace',?1,'$.workspaceSet',json('true')) WHERE agent_id=?2",
+                params![workspace, id],
+            )?;
+        }
+        if let Some(tools) = tools {
+            let text = serde_json::to_string(tools).map_err(|_| JournalError::Encode)?;
+            tx.execute(
+                "UPDATE agent_definitions SET data=json_set(data,'$.tools',json(?1)) WHERE agent_id=?2",
+                params![text, id],
+            )?;
+        }
+        if let Some(skills) = skills {
+            let text = serde_json::to_string(skills).map_err(|_| JournalError::Encode)?;
+            tx.execute(
+                "UPDATE agent_definitions SET data=json_set(data,'$.skills',json(?1)) WHERE agent_id=?2",
+                params![text, id],
+            )?;
+        }
+        let saved = tx.query_row(
+            "SELECT data FROM agent_definitions WHERE agent_id=?",
+            [id],
+            |row| row.get::<_, String>(0),
+        )?;
+        tx.commit()?;
+        Ok(Some(saved))
+    }
+
+    /// Go's Store.UpdateAvatar: rewrites the avatar on both documents and
+    /// answers with the profile row as its stored JSON reads back.
+    pub fn update_avatar(
+        &mut self,
+        id: &str,
+        avatar: &str,
+    ) -> Result<Option<String>, JournalError> {
+        let tx = self.0.transaction()?;
+        let Some(updated) = tx
+            .query_row(
+                "UPDATE agents SET data=json_set(data,'$.avatar',json(?1)) WHERE id=?2 RETURNING data",
+                params![avatar, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if tx
+            .execute(
+                "UPDATE agent_definitions SET data=json_set(data,'$.agent.avatar',json(?1)) WHERE agent_id=?2",
+                params![avatar, id],
+            )?
+            == 0
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        tx.commit()?;
+        let agent: Agent = serde_json::from_str(&updated).map_err(JournalError::Decode)?;
+        Ok(Some(journal::encoded(&agent)?))
     }
 
     pub fn proactivity_data(&self, id: &str) -> Result<Option<String>, JournalError> {

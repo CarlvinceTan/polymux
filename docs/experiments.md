@@ -1146,6 +1146,15 @@ journal events are dumped and compared. The credential answer, voice tasks and
 the agent write family wait for their runtime slices: the secrets vault, the
 actor runtime and the providers.
 
+The agent write family is now partly real. `TestRustServeAgentWrites` drives
+`PATCH /agents/{id}/configuration` and `PATCH /agents/{id}/avatar`: Go's
+browser gate on the configuration route, every rejection code and message, the
+definition-row gate for the actor, and the stored documents afterwards — the
+patched definition, the profile row, and startup's default-avatar backfill, all
+byte-compared including Go's HTML escapes. The full agent edit stays behind the
+providers port, the credential answer behind the secrets vault and voice behind
+both.
+
 The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
 GET but never invents OPTIONS, and an OPTIONS request to a registered path is
 a method mismatch like any other method Go does not register.

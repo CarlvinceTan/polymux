@@ -17,6 +17,8 @@ pub(super) enum Route<'a> {
     Runs(&'a str, &'a str),
     Cancel(&'a str, &'a str),
     SetProactivity(&'a str),
+    SetConfiguration(&'a str),
+    SetAvatar(&'a str),
     History(&'a str, &'a str),
     MCP(&'a str),
     MCPStatus(&'a str),
@@ -29,6 +31,8 @@ impl Route<'_> {
             Route::CreateRoutine(id) => Some(Write::Create(decode(id))),
             Route::PatchRoutine(id, routine) => Some(Write::Patch(decode(id), decode(routine))),
             Route::SetProactivity(id) => Some(Write::Proactivity(decode(id))),
+            Route::SetConfiguration(id) => Some(Write::Configuration(decode(id))),
+            Route::SetAvatar(id) => Some(Write::Avatar(decode(id))),
             _ => None,
         }
     }
@@ -38,18 +42,22 @@ pub(super) enum Write {
     Create(String),
     Patch(String, String),
     Proactivity(String),
+    Configuration(String),
+    Avatar(String),
 }
 
 pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
     let parts: Vec<_> = path.split('/').collect();
     let id = match parts.as_slice() {
-        ["", "agents", id, "configuration"] => {
-            if matches!(*method, Method::GET | Method::HEAD) {
-                Route::Configuration(id)
-            } else {
-                return None;
-            }
-        }
+        ["", "agents", id, "configuration"] => match *method {
+            Method::GET | Method::HEAD => Route::Configuration(id),
+            Method::PATCH => Route::SetConfiguration(id),
+            _ => return None,
+        },
+        ["", "agents", id, "avatar"] => match *method {
+            Method::PATCH => Route::SetAvatar(id),
+            _ => return None,
+        },
         ["", "agents", id, "proactivity"] => match *method {
             Method::GET | Method::HEAD => Route::Proactivity(id),
             Method::PATCH => Route::SetProactivity(id),
@@ -126,9 +134,11 @@ impl Route<'_> {
                 reply
             }
             // The write routes read the body: they arrive at write() instead.
-            Route::CreateRoutine(_) | Route::PatchRoutine(..) | Route::SetProactivity(_) => {
-                server_error()
-            }
+            Route::CreateRoutine(_)
+            | Route::PatchRoutine(..)
+            | Route::SetProactivity(_)
+            | Route::SetConfiguration(_)
+            | Route::SetAvatar(_) => server_error(),
         }
     }
 }
@@ -307,6 +317,169 @@ pub(super) async fn write(
                 }
             }
         }
+        Write::Configuration(id) => {
+            let mut reply = configure(state, &id, request).await;
+            no_store(&mut reply);
+            reply
+        }
+        Write::Avatar(id) => avatar(state, &id, request).await,
+    }
+}
+
+// Go's configureAgent: the browser gate, then the patch fields, then the
+// actor; the answer is the configuration as stored, not as sent.
+async fn configure(state: &State, id: &str, request: Request<Incoming>) -> Response<Body> {
+    if ["origin", "sec-fetch-site"].into_iter().any(|name| {
+        request
+            .headers()
+            .get(name)
+            .is_some_and(|value| !value.is_empty())
+    }) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "native_only",
+            "Use the Polymux app to manage settings and speech.",
+        );
+    }
+    let patch = match body::object::<ConfigurationRequest>(request).await {
+        Ok(patch) => patch,
+        Err(reply) => return reply,
+    };
+    if patch.workspace.is_none() && patch.tools.is_none() && patch.skills.is_none() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_configuration",
+            "Choose a configuration field to update.",
+        );
+    }
+    let workspace = match patch.workspace.as_deref().map(str::trim) {
+        Some(value)
+            if value.len() > 4096
+                || value.contains(['\0', '\r', '\n'])
+                || (!value.is_empty() && !value.starts_with('/')) =>
+        {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_workspace",
+                "Enter an absolute repository path on the server.",
+            );
+        }
+        other => other,
+    };
+    if let Some(tools) = patch.tools.as_ref() {
+        let mut seen = std::collections::HashSet::new();
+        for tool in tools {
+            if !["read", "write", "edit", "bash", "find", "ls"].contains(&tool.as_str())
+                || !seen.insert(tool.as_str())
+            {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_tools",
+                    "Choose different supported command tools.",
+                );
+            }
+        }
+    }
+    if let Some(skills) = patch.skills.as_ref() {
+        if skills.len() > 64 {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_skills",
+                "Choose up to sixty-four skill files.",
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for path in skills {
+            if !path.starts_with('/')
+                || path.len() > 2048
+                || path.contains(['\0', '\r', '\n'])
+                || !is_markdown(path)
+                || !seen.insert(path.as_str())
+            {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_skills",
+                    "Choose different absolute Markdown skill paths.",
+                );
+            }
+            if !std::fs::metadata(path).is_ok_and(|info| info.is_file()) {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_skills",
+                    "A selected skill file is unavailable.",
+                );
+            }
+        }
+    }
+    let listed = {
+        let store = state.lock().unwrap();
+        store.definition_data(id).map_err(drop).ok().flatten()
+    };
+    let Some(data) = listed else {
+        return missing_agent();
+    };
+    // Go's actors hold only definitions that parsed at startup.
+    if serde_json::from_str::<Value>(&data).is_err() {
+        return missing_agent();
+    }
+    let saved = {
+        let mut store = state.lock().unwrap();
+        store.configure_agent(
+            id,
+            workspace,
+            patch.tools.as_deref(),
+            patch.skills.as_deref(),
+        )
+    };
+    let Ok(Some(saved)) = saved else {
+        return server_error();
+    };
+    match configuration_of(&saved) {
+        Ok(value) => match polymux_settings::to_json(&value) {
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        },
+        Err(()) => server_error(),
+    }
+}
+
+// Go's updateAvatar: the design must be whole, and the answer is the stored
+// profile row with the new avatar woven in.
+async fn avatar(state: &State, id: &str, request: Request<Incoming>) -> Response<Body> {
+    let mut design = match body::object::<AvatarDesign>(request).await {
+        Ok(design) => design,
+        Err(reply) => return reply,
+    };
+    if !valid_avatar(&design) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_avatar",
+            "Choose a valid avatar and animation sequence.",
+        );
+    }
+    if design.blocks.is_none() {
+        design.blocks = Some(Vec::new());
+    }
+    let listed = {
+        let store = state.lock().unwrap();
+        store.definition_data(id).map_err(drop).ok().flatten()
+    };
+    let Some(data) = listed else {
+        return missing_agent();
+    };
+    if serde_json::from_str::<Value>(&data).is_err() {
+        return missing_agent();
+    }
+    let Some(text) = polymux_settings::to_json(&design) else {
+        return server_error();
+    };
+    let saved = {
+        let mut store = state.lock().unwrap();
+        store.update_avatar(id, &text)
+    };
+    match saved {
+        Ok(Some(agent)) => read::json_reply(agent),
+        _ => server_error(),
     }
 }
 
@@ -381,6 +554,16 @@ struct Configuration {
 }
 
 fn configuration(state: &State, id: &str) -> Result<Configuration, Response<Body>> {
+    let data = state
+        .lock()
+        .unwrap()
+        .definition_data(id)
+        .map_err(|_| server_error())?
+        .ok_or_else(missing_agent)?;
+    configuration_of(&data).map_err(|()| server_error())
+}
+
+fn configuration_of(data: &str) -> Result<Configuration, ()> {
     #[derive(serde::Deserialize)]
     struct Stored {
         #[serde(default)]
@@ -390,13 +573,7 @@ fn configuration(state: &State, id: &str) -> Result<Configuration, Response<Body
         #[serde(default)]
         skills: Vec<String>,
     }
-    let data = state
-        .lock()
-        .unwrap()
-        .definition_data(id)
-        .map_err(|_| server_error())?
-        .ok_or_else(missing_agent)?;
-    let stored: Stored = serde_json::from_str(&data).map_err(|_| server_error())?;
+    let stored: Stored = serde_json::from_str(data).map_err(|_| ())?;
     Ok(Configuration {
         workspace: stored.workspace,
         tools: stored.tools,
@@ -739,3 +916,257 @@ fn mcp_status(state: &State, id: &str) -> Result<Vec<MCPStatus>, Response<Body>>
         })
         .collect())
 }
+
+// contract.ConfigurationPatch as the route decodes it: absent and null are
+// both no field, exactly as Go's nil slices read.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConfigurationRequest {
+    workspace: Option<String>,
+    tools: Option<Vec<String>>,
+    skills: Option<Vec<String>>,
+}
+
+// contract.AvatarDesign, serialized in Go's field order and float form.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct AvatarDesign {
+    shape: String,
+    color: String,
+    expression: String,
+    follow_cursor: bool,
+    animates: bool,
+    play_sequence: bool,
+    blocks: Option<Vec<AvatarBlock>>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+struct AvatarBlock {
+    id: String,
+    state: String,
+    #[serde(serialize_with = "duration_json")]
+    duration: f64,
+}
+
+fn duration_json<S: serde::Serializer>(duration: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    serde_json::value::RawValue::from_string(polymux_store::float_text(*duration))
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+// filepath.Ext == ".md"
+fn is_markdown(path: &str) -> bool {
+    let name = &path[path.rfind('/').map_or(0, |index| index + 1)..];
+    name.rfind('.').is_some_and(|dot| &name[dot..] == ".md")
+}
+
+// validAvatar with Go's shape, colour, expression and duration tables.
+fn valid_avatar(design: &AvatarDesign) -> bool {
+    if !SHAPES.contains(&design.shape.as_str())
+        || !COLORS.contains(&design.color.as_str())
+        || !EXPRESSIONS.contains(&design.expression.as_str())
+        || design
+            .blocks
+            .as_ref()
+            .is_some_and(|blocks| blocks.len() > 200)
+    {
+        return false;
+    }
+    let mut ids = std::collections::HashSet::new();
+    for block in design.blocks.iter().flatten() {
+        let Some(minimum) = DURATIONS
+            .iter()
+            .find(|(state, _)| *state == block.state.as_str())
+            .map(|(_, minimum)| *minimum)
+        else {
+            return false;
+        };
+        if block.id.trim().is_empty()
+            || block.id.len() > 128
+            || !ids.insert(block.id.as_str())
+            || !(minimum <= block.duration && block.duration <= 10.0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+const SHAPES: &[&str] = &[
+    "cercle",
+    "galet",
+    "squircle",
+    "capsule",
+    "triangle",
+    "hexagone",
+    "nuage",
+    "goutte",
+    "star",
+    "clover",
+    "flower",
+    "burst",
+    "pentagon",
+    "square",
+    "sparkle",
+    "heart",
+    "tablet",
+    "wedge",
+    "house",
+    "pumpkin",
+    "apple",
+    "pear",
+    "strawberry",
+    "bun",
+    "toast",
+    "cupcake",
+    "cat",
+    "dog",
+    "bear",
+    "rabbit",
+    "fox",
+    "hamster",
+    "capybara",
+    "otter",
+    "pig",
+    "deer",
+    "sheep",
+    "alpaca",
+    "cow",
+    "squirrel",
+    "tiger",
+    "lion",
+    "hedgehog",
+    "seal",
+    "beaver",
+    "guinea_pig",
+    "chinchilla",
+    "ferret",
+    "monkey",
+    "chick",
+    "duck",
+    "penguin",
+    "owl",
+    "parrot",
+    "goose",
+    "whale",
+    "bull",
+    "moon",
+    "wave",
+    "blossom",
+    "gumdrop",
+    "peanut",
+    "saucer",
+    "beacon",
+    "plus",
+    "magnet",
+    "acorn",
+    "pebbles",
+    "cushion",
+    "ring",
+    "gem",
+    "banana",
+    "carrot",
+    "pizza",
+    "sushi",
+    "ice_cream",
+    "sun",
+    "leaf",
+    "tree",
+    "cactus",
+    "mushroom",
+    "mountain",
+    "volcano",
+    "rainbow",
+    "snowflake",
+    "rocket",
+    "robot",
+    "camera",
+    "clock",
+    "key",
+    "bell",
+    "book",
+    "teapot",
+    "lemon",
+    "orange_fruit",
+    "watermelon",
+    "avocado",
+    "cherry",
+    "cookie",
+    "cheese",
+    "egg",
+    "candy",
+    "donut",
+    "tulip",
+    "rose",
+    "sprout",
+    "fern",
+    "pinecone",
+    "shell",
+    "coral",
+    "crystal",
+    "comet",
+    "planet",
+    "mug",
+    "lantern",
+    "gift",
+    "pencil",
+    "paintbrush",
+    "umbrella",
+    "backpack",
+    "headphones",
+    "guitar",
+    "telescope",
+];
+
+const COLORS: &[&str] = &[
+    "encre",
+    "brun",
+    "rouge",
+    "orange",
+    "ambre",
+    "vert",
+    "turquoise",
+    "bleu",
+    "violet",
+    "rose",
+    "gris",
+    "creme",
+];
+
+const EXPRESSIONS: &[&str] = &[
+    "neutre",
+    "attentif",
+    "surpris",
+    "excite",
+    "heureux",
+    "hilare",
+    "colere",
+    "triste",
+    "effraye",
+    "mefiant",
+    "confus",
+    "curieux",
+    "fier",
+    "timide",
+    "blase",
+    "somnolent",
+];
+
+const DURATIONS: &[(&str, f64)] = &[
+    ("idle", 0.6),
+    ("thinking", 0.6),
+    ("wink", 0.6),
+    ("wide", 0.6),
+    ("alert", 2.0),
+    ("notify", 0.6),
+    ("exclaim", 0.6),
+    ("sleep", 0.6),
+    ("egg", 0.6),
+    ("hexagon", 0.6),
+    ("play", 0.6),
+    ("orbit", 2.5),
+    ("burst", 2.4),
+    ("comet", 2.4),
+    ("swirl", 1.3),
+];

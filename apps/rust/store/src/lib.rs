@@ -29,7 +29,7 @@ mod threads;
 mod transcripts;
 mod vector;
 mod wake;
-pub use agents::{Agent, AgentProfile, RoutineInput, WatchInput, WriteError};
+pub use agents::{Agent, AgentProfile, RoutineInput, WatchInput, WriteError, float_text};
 
 // new_id mirrors server.ID: sixteen random bytes, hex encoded.
 pub fn new_id() -> String {
