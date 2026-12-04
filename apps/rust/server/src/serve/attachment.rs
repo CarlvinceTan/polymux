@@ -22,7 +22,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 #[path = "upload/mod.rs"]
-mod upload;
+pub(super) mod upload;
 
 pub(super) use upload::upload_path;
 

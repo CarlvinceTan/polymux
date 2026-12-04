@@ -1,14 +1,19 @@
-// Go's vaultRoutes: management of the KeePass vault and device fill. Import,
-// private cards, sync changes and browser use are not ported.
-use super::{Http, body, provider::native_denial};
+// Go's vaultRoutes: management of the KeePass vault, import, private cards and
+// device fill. Sync changes and browser use are not ported.
+use super::{Http, attachment::upload::multipart::Form, body, provider::native_denial};
 use crate::{Body, fail, full, read, response};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use percent_encoding::percent_decode_str;
 use polymux_settings::to_json;
 use polymux_store::Fill;
-use polymux_vault::{Code, Error, FileKeys, Item, Keys, MacKeys, Store};
+use polymux_store::VaultCard;
+use polymux_vault::{
+    Code, Error, FileKeys, IMPORT_LIMIT, ImportError, Imported, Item, KDBX_LIMIT, KEY_FILE_LIMIT,
+    Keys, MacKeys, Store,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -43,6 +48,9 @@ pub(super) enum Route {
     SetBrowser,
     Sync,
     Fill(String),
+    Import,
+    CardSave(String),
+    CardImport(String),
 }
 
 pub(super) fn parse(method: &Method, path: &str) -> Option<Route> {
@@ -61,6 +69,13 @@ pub(super) fn parse(method: &Method, path: &str) -> Option<Route> {
         ["", "vault", "browser"] if read => Route::Browser,
         ["", "vault", "browser"] if method == Method::PUT => Route::SetBrowser,
         ["", "vault", "sync"] if read => Route::Sync,
+        ["", "vault", "import"] if method == Method::POST => Route::Import,
+        ["", "vault", "cards", id, "save"] if method == Method::POST => {
+            Route::CardSave(decoded(id)?)
+        }
+        ["", "vault", "cards", id, "import"] if method == Method::POST => {
+            Route::CardImport(decoded(id)?)
+        }
         _ => return None,
     })
 }
@@ -300,7 +315,197 @@ async fn handle(
             json(&serde_json::json!({"location": "", "state": "off", "syncedAt": 0}))
         }),
         Route::Fill(id) => fill(http, device, &id, request).await,
+        Route::Import => match items(request, &VaultCard::default()).await {
+            Ok(items) => with(http, |vault| vault.import(items, || Ok(())))
+                .map_or_else(failed, |result| json(&result)),
+            Err(err) => import_failed(err),
+        },
+        Route::CardSave(id) => save_card(http, &id, request).await,
+        Route::CardImport(id) => import_card(http, &id, request).await,
     }
+}
+
+fn card(http: &Http, id: &str, action: &str) -> Result<(String, VaultCard), Response<Body>> {
+    http.state
+        .lock()
+        .unwrap()
+        .vault_card(id)
+        .and_then(|card| {
+            let reference = card.parts?.into_iter().next()?.vault?;
+            (reference.action == action).then_some((card.id, reference))
+        })
+        .ok_or_else(|| {
+            fail(
+                StatusCode::CONFLICT,
+                "vault_card",
+                "This private card is unavailable.",
+            )
+        })
+}
+
+fn finish<'a>(http: &'a Http, id: &'a str) -> impl FnOnce() -> Result<(), Error> + 'a {
+    move || {
+        http.state
+            .lock()
+            .unwrap()
+            .finish_vault(id)
+            .map_err(|_| Error::Io)
+    }
+}
+
+async fn save_card(http: &Http, id: &str, request: Request<Incoming>) -> Response<Body> {
+    let (card_id, reference) = match card(http, id, "edit") {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
+    let input = match body::object_limited::<WireItem>(request, LIMIT).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    let (item, removed) = input.split();
+    if item.id != reference.item_id || item.kind != reference.kind {
+        return failed(Error::Invalid);
+    }
+    if reference.status == "done" {
+        return with(http, |vault| vault.get(&reference.item_id))
+            .map_or_else(failed, |item| json(&hidden(item)));
+    }
+    with(http, |vault| {
+        vault.edit_with(item, &removed, finish(http, &card_id))
+    })
+    .map_or_else(failed, |item| json(&hidden(item)))
+}
+
+async fn import_card(http: &Http, id: &str, request: Request<Incoming>) -> Response<Body> {
+    let (card_id, reference) = match card(http, id, "import") {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
+    if reference.status == "done" {
+        return json(&Imported::default());
+    }
+    match items(request, &reference).await {
+        Ok(items) => with(http, |vault| vault.import(items, finish(http, &card_id)))
+            .map_or_else(failed, |result| json(&result)),
+        Err(err) => import_failed(err),
+    }
+}
+
+fn import_failed(err: ImportError) -> Response<Body> {
+    let message = err.message();
+    response(
+        StatusCode::BAD_REQUEST,
+        "application/json",
+        full(format!(
+            "{}\n",
+            to_json(&serde_json::json!({"code": "vault_import", "message": message}))
+                .unwrap_or_default()
+        )),
+    )
+}
+
+#[derive(Default)]
+struct Files {
+    file: Vec<u8>,
+    key: Vec<u8>,
+    password: String,
+}
+
+async fn upload(request: Request<Incoming>) -> Result<Files, ImportError> {
+    let bad = |_| ImportError::Form;
+    let mut form = Form::new(request).await.map_err(bad)?;
+    let mut files = Files::default();
+    let mut seen = Vec::new();
+    while let Some(part) = form.next().await.map_err(bad)? {
+        if seen.contains(&part.name) {
+            return Err(ImportError::Form);
+        }
+        let limit = match part.name.as_str() {
+            "file" => KDBX_LIMIT,
+            "keyfile" => KEY_FILE_LIMIT,
+            "password" => 1024,
+            _ => return Err(ImportError::Form),
+        };
+        let mut data = Vec::new();
+        while let Some(bytes) = form.chunk().await.map_err(bad)? {
+            if data.len() + bytes.len() > limit {
+                return Err(ImportError::Form);
+            }
+            data.extend_from_slice(&bytes);
+        }
+        match part.name.as_str() {
+            "file" => files.file = data,
+            "keyfile" => files.key = data,
+            _ => files.password = String::from_utf8_lossy(&data).into_owned(),
+        }
+        seen.push(part.name);
+    }
+    Ok(files)
+}
+
+// Only a regular file of bounded size, never blocking on a pipe.
+fn read_regular(file: &str, limit: usize) -> Result<Vec<u8>, ImportError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)
+        .map_err(|_| ImportError::Form)?;
+    let mut data = Vec::new();
+    let regular = file
+        .metadata()
+        .is_ok_and(|info| info.is_file() && info.len() <= limit as u64);
+    if !regular || file.take(limit as u64 + 1).read_to_end(&mut data).is_err() || data.len() > limit
+    {
+        return Err(ImportError::Form);
+    }
+    Ok(data)
+}
+
+// Go's importItems: a multipart upload is a KDBX file, anything else CSV or JSON.
+async fn items(
+    request: Request<Incoming>,
+    reference: &VaultCard,
+) -> Result<Vec<Item>, ImportError> {
+    let multipart = request
+        .headers()
+        .get(hyper::header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"multipart/form-data"));
+    if !multipart {
+        let data = Limited::new(request.into_body(), IMPORT_LIMIT + 1)
+            .collect()
+            .await
+            .map_err(|_| ImportError::Content)?
+            .to_bytes();
+        if data.len() > IMPORT_LIMIT {
+            return Err(ImportError::Content);
+        }
+        if polymux_vault::is_kdbx(&data) {
+            return Err(ImportError::Kdbx);
+        }
+        return tokio::task::block_in_place(|| polymux_vault::parse_import(&data));
+    }
+    let mut files = upload(request).await?;
+    if files.file.is_empty()
+        && let Some(path) = reference.path.as_deref().filter(|path| !path.is_empty())
+    {
+        files.file = read_regular(path, KDBX_LIMIT)?;
+    }
+    if files.file.is_empty() {
+        return Err(ImportError::Form);
+    }
+    if files.key.is_empty()
+        && let Some(path) = reference
+            .key_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+    {
+        files.key = read_regular(path, KEY_FILE_LIMIT)?;
+    }
+    tokio::task::block_in_place(|| {
+        polymux_vault::parse_kdbx(&files.file, &files.password, &files.key)
+    })
 }
 
 #[derive(Serialize)]

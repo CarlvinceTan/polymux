@@ -3,13 +3,14 @@ use crate::{
     item::{identifier, kind_fields, now},
     origin, otp, strict_origin, summarize, validate,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use keepass::{
     Database, DatabaseKey,
     config::{CompressionConfig, DatabaseVersion, InnerCipherConfig, KdfConfig, OuterCipherConfig},
-    db::{Entry, EntryId, GroupRef, History, Value},
+    db::{CustomDataItem, CustomDataValue, Entry, EntryId, GroupRef, History, Value},
 };
 use ring::{
-    digest,
+    digest, hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
@@ -470,6 +471,60 @@ fn save_item(db: &mut Database, mut item: Item) -> Result<Item, Error> {
     Ok(item)
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Imported {
+    pub added: i64,
+    pub skipped: i64,
+}
+
+// Keys import fingerprints; it lives in the vault so every device dedupes alike.
+fn import_key(db: &mut Database) -> Result<Vec<u8>, Error> {
+    const NAME: &str = "polymux.import";
+    // The reader takes any base64-looking string as bytes; writing restores it.
+    let saved = db
+        .meta
+        .custom_data
+        .get(NAME)
+        .and_then(|item| item.value.as_ref())
+        .map(|value| match value {
+            CustomDataValue::String(text) => text.clone(),
+            CustomDataValue::Binary(bytes) => STANDARD.encode(bytes),
+        });
+    if let Some(text) = saved
+        && text.len() == 64
+        && text.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return (0..64)
+            .step_by(2)
+            .map(|n| u8::from_str_radix(&text[n..n + 2], 16).map_err(|_| Error::Invalid))
+            .collect();
+    }
+    let mut key = vec![0u8; 32];
+    SystemRandom::new()
+        .fill(&mut key)
+        .map_err(|_| Error::Unavailable)?;
+    db.meta.custom_data.insert(
+        NAME.to_owned(),
+        CustomDataItem {
+            value: Some(CustomDataValue::String(hex(&key))),
+            last_modification_time: None,
+        },
+    );
+    Ok(key)
+}
+
+// Over the same bytes Go marshals, so either server recognises an entry.
+fn fingerprint(key: &[u8], item: &Item) -> Result<String, Error> {
+    let mut item = item.clone();
+    item.id = "import".into();
+    item.revision = 0;
+    let plain = polymux_settings::to_json(&item).ok_or(Error::Invalid)?;
+    let mut digest = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, key));
+    digest.update(b"polymux-vault-import-v1");
+    digest.update(plain.as_bytes());
+    Ok(format!("import_{}", hex(digest.sign().as_ref())))
+}
+
 impl Store {
     pub fn new(dir: PathBuf, keys: Box<dyn Keys>) -> Self {
         Self {
@@ -578,6 +633,14 @@ impl Store {
         &mut self,
         change: impl FnOnce(&mut Database) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.mutate_with(change, || Ok(()))
+    }
+
+    fn mutate_with<T>(
+        &mut self,
+        change: impl FnOnce(&mut Database) -> Result<T, Error>,
+        complete: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<T, Error> {
         let result = match change(&mut self.load()?.db) {
             Ok(result) => result,
             Err(err) => {
@@ -585,7 +648,13 @@ impl Store {
                 return Err(err);
             }
         };
+        let previous = fs::read(self.file()).inspect_err(|_| self.open = None)?;
         self.write()?;
+        if let Err(err) = complete() {
+            self.open = None;
+            write_atomic(&self.file(), &previous)?;
+            return Err(err);
+        }
         Ok(result)
     }
 
@@ -619,8 +688,47 @@ impl Store {
         self.mutate(|db| save_item(db, item))
     }
 
+    /// Atomic, skipping identical source entries without overwriting later
+    /// edits. `complete` runs after the entries are saved.
+    pub fn import(
+        &mut self,
+        items: Vec<Item>,
+        complete: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Imported, Error> {
+        if items.is_empty() || items.len() > 1000 || items.iter().any(|i| validate(i).is_err()) {
+            return Err(Error::Invalid);
+        }
+        self.mutate_with(
+            |db| {
+                let key = import_key(db)?;
+                let mut result = Imported::default();
+                for mut item in items {
+                    item.id = fingerprint(&key, &item)?;
+                    item.revision = 0;
+                    if find(db, &item.id).is_some() {
+                        result.skipped += 1;
+                        continue;
+                    }
+                    save_item(db, item)?;
+                    result.added += 1;
+                }
+                Ok(result)
+            },
+            complete,
+        )
+    }
+
     /// Preserves hidden values unless replaced or explicitly removed.
-    pub fn edit(&mut self, mut item: Item, removed: &[String]) -> Result<Item, Error> {
+    pub fn edit(&mut self, item: Item, removed: &[String]) -> Result<Item, Error> {
+        self.edit_with(item, removed, || Ok(()))
+    }
+
+    pub fn edit_with(
+        &mut self,
+        mut item: Item,
+        removed: &[String],
+        complete: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Item, Error> {
         if item.revision > 0 {
             let previous = self.get(&item.id)?;
             if previous.revision != item.revision {
@@ -653,7 +761,8 @@ impl Store {
         if let Some(codes) = &mut item.codes {
             codes.retain(|code| !code.value.is_empty());
         }
-        self.save(item)
+        validate(&item)?;
+        self.mutate_with(|db| save_item(db, item), complete)
     }
 
     pub fn delete(&mut self, id: &str, revision: i64) -> Result<(), Error> {

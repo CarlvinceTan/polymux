@@ -371,54 +371,7 @@ impl Store {
                 Some(build()),
             )?;
             let seq = start.message.as_ref().unwrap().seq;
-            let job = format!("credential-answer:{id}");
-            let sequence: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?",
-                [thread],
-                |row| row.get(0),
-            )?;
-            tx.execute(
-                "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq) VALUES(?,?,?,?,?,?,?)",
-                params![
-                    job,
-                    thread,
-                    "{}",
-                    journal::encoded(&Work {
-                        trigger: "message".to_owned(),
-                        message: Message { seq, ..build() },
-                        targets: Some(vec![agent.clone()]),
-                        routing: "explicit".to_owned(),
-                        ..Default::default()
-                    })?,
-                    "queued",
-                    "queue",
-                    sequence
-                ],
-            )?;
-            let mut run = new_run(&tx, &job, thread, &agent, "message")?;
-            run.source_message_id = Some(job);
-            let created_at = clock::utc(&tx)?;
-            run.seq = journal::next_seq(&tx, thread)?;
-            run.updated_at = created_at.clone();
-            put_run(&tx, &run, &journal::encoded(&run)?)?;
-            let run_event = MessageEvent {
-                seq: run.seq,
-                conversation_id: thread.to_owned(),
-                kind: "run.start".to_owned(),
-                agent_id: Some(agent),
-                created_at,
-                run_id: Some(run.id.clone()),
-                run: Some(run),
-                ..Default::default()
-            };
-            tx.execute(
-                "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
-                params![
-                    run_event.conversation_id,
-                    run_event.seq,
-                    journal::encoded(&run_event)?
-                ],
-            )?;
+            queue_answer(&tx, &agent, thread, seq, build)?;
         }
         tx.commit()?;
         self.2.events.notify(thread);
@@ -427,4 +380,170 @@ impl Store {
         }
         Ok(card)
     }
+}
+
+// Queues the bot's next turn for a card's answer message.
+fn queue_answer(
+    tx: &rusqlite::Transaction<'_>,
+    agent: &str,
+    thread: &str,
+    seq: i64,
+    build: impl Fn() -> Message,
+) -> Result<(), ChoiceError> {
+    let job = build().id;
+    let sequence: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?",
+        [thread],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+            "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq) VALUES(?,?,?,?,?,?,?)",
+            params![
+                job,
+                thread,
+                "{}",
+                journal::encoded(&Work {
+                    trigger: "message".to_owned(),
+                    message: Message { seq, ..build() },
+                    targets: Some(vec![agent.to_owned()]),
+                    routing: "explicit".to_owned(),
+                    ..Default::default()
+                })?,
+                "queued",
+                "queue",
+                sequence
+            ],
+        )?;
+    let mut run = new_run(tx, &job, thread, agent, "message")?;
+    run.source_message_id = Some(job);
+    let created_at = clock::utc(tx)?;
+    run.seq = journal::next_seq(tx, thread)?;
+    run.updated_at = created_at.clone();
+    put_run(tx, &run, &journal::encoded(&run)?)?;
+    let run_event = MessageEvent {
+        seq: run.seq,
+        conversation_id: thread.to_owned(),
+        kind: "run.start".to_owned(),
+        agent_id: Some(agent.to_owned()),
+        created_at,
+        run_id: Some(run.id.clone()),
+        run: Some(run),
+        ..Default::default()
+    };
+    tx.execute(
+        "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
+        params![
+            run_event.conversation_id,
+            run_event.seq,
+            journal::encoded(&run_event)?
+        ],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Go's Store.VaultCard: a private card of a bot that is still a member.
+    pub fn vault_card(&self, id: &str) -> Option<Message> {
+        let data: String = self
+            .0
+            .query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        let card: Message = serde_json::from_str(&data).ok()?;
+        let agent = vault_agent(&card)?;
+        self.is_member(&agent, &card.thread_id)
+            .ok()?
+            .then_some(card)
+    }
+
+    /// Go's FinishVault: writes only an acknowledgement, never vault values.
+    /// A card that is already done is left alone.
+    pub fn finish_vault(&mut self, id: &str) -> Result<(), ChoiceError> {
+        let tx = self.0.transaction()?;
+        let data: String = tx.query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
+            row.get(0)
+        })?;
+        let mut card: Message = serde_json::from_str(&data).map_err(|_| ChoiceError::Choice)?;
+        let agent = vault_agent(&card).ok_or(ChoiceError::Choice)?;
+        let thread = card.thread_id.clone();
+        let Some(reference) = card
+            .parts
+            .as_mut()
+            .and_then(|parts| parts[0].vault.as_mut())
+        else {
+            return Err(ChoiceError::Choice);
+        };
+        if reference.status == "done" {
+            return Ok(());
+        }
+        reference.status = "done".to_owned();
+        let mut text = format!(
+            "Private vault action completed ({}). Continue using vault references; never request or inspect secret values.",
+            reference.action
+        );
+        if !reference.item_id.is_empty() {
+            text += &format!(" Item: {}", reference.item_id);
+        }
+        let member: i64 = tx.query_row(
+            "SELECT count(*) FROM thread_members WHERE thread_id=? AND agent_id=?",
+            params![thread, agent],
+            |row| row.get(0),
+        )?;
+        if member != 1 {
+            return Err(ChoiceError::Choice);
+        }
+        let event = journal::append(
+            &tx,
+            MessageEvent {
+                conversation_id: thread.clone(),
+                kind: "message.done".to_owned(),
+                agent_id: Some(agent.clone()),
+                ..Default::default()
+            },
+            Some(card),
+        )?;
+        let card = event.message.unwrap_or_default();
+        let created_at = clock::utc(&tx)?;
+        let build = || Message {
+            id: format!("vault-answer:{id}"),
+            thread_id: thread.clone(),
+            role: "user".to_owned(),
+            parts: Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some(text.clone()),
+                ..Default::default()
+            }]),
+            created_at: created_at.clone(),
+            status: "done".to_owned(),
+            reply_to_id: Some(card.id.clone()),
+            ..Default::default()
+        };
+        let start = journal::append(
+            &tx,
+            MessageEvent {
+                conversation_id: thread.clone(),
+                kind: "message.start".to_owned(),
+                ..Default::default()
+            },
+            Some(build()),
+        )?;
+        let seq = start.message.as_ref().map_or(0, |message| message.seq);
+        queue_answer(&tx, &agent, &thread, seq, build)?;
+        tx.commit()?;
+        self.2.events.notify(&thread);
+        self.2.jobs.notify(&thread);
+        Ok(())
+    }
+}
+
+// The asking bot of a well-formed private card.
+fn vault_agent(card: &Message) -> Option<String> {
+    let parts = card.parts.as_deref()?;
+    (card.role == "assistant"
+        && parts.len() == 1
+        && parts[0].kind == "vault"
+        && parts[0].vault.is_some())
+    .then(|| card.agent_id.clone())
+    .flatten()
 }

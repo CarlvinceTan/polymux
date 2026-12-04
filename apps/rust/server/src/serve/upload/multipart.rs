@@ -8,10 +8,10 @@ const PART_LIMIT: usize = 1000;
 const HEADER_LIMIT: usize = 10_000;
 const LINE_LIMIT: usize = 4096;
 
-pub(super) struct Invalid;
+pub(in crate::serve) struct Invalid;
 type Result<T> = std::result::Result<T, Invalid>;
 
-pub(super) struct Form {
+pub(in crate::serve) struct Form {
     body: Limited<Incoming>,
     buffer: Vec<u8>,
     boundary: Vec<u8>,
@@ -26,15 +26,15 @@ pub(super) struct Form {
     headers: usize,
 }
 
-pub(super) struct Part {
-    pub(super) name: String,
-    pub(super) filename: String,
-    pub(super) content_type: String,
-    pub(super) quoted_printable: bool,
+pub(in crate::serve) struct Part {
+    pub(in crate::serve) name: String,
+    pub(in crate::serve) filename: String,
+    pub(in crate::serve) content_type: String,
+    pub(in crate::serve) quoted_printable: bool,
 }
 
 impl Form {
-    pub(super) async fn new(request: Request<Incoming>) -> Result<Self> {
+    pub(in crate::serve) async fn new(request: Request<Incoming>) -> Result<Self> {
         let (media, params) =
             mime::parse(value(request.headers(), header::CONTENT_TYPE)).ok_or(Invalid)?;
         let boundary = params.get("boundary").ok_or(Invalid)?;
@@ -79,7 +79,7 @@ impl Form {
         }
     }
 
-    pub(super) async fn next(&mut self) -> Result<Option<Part>> {
+    pub(in crate::serve) async fn next(&mut self) -> Result<Option<Part>> {
         debug_assert!(self.part_done);
         if self.ended {
             // Count the epilogue too, including when the client does not send Content-Length.
@@ -171,7 +171,7 @@ impl Form {
         Ok(())
     }
 
-    pub(super) fn charge_file(&mut self, size: usize) -> Result<()> {
+    pub(in crate::serve) fn charge_file(&mut self, size: usize) -> Result<()> {
         if size <= self.file_memory {
             self.file_memory -= size;
             self.charge(size)?;
@@ -179,7 +179,7 @@ impl Form {
         Ok(())
     }
 
-    pub(super) async fn discard(&mut self, value: bool, file: bool) -> Result<()> {
+    pub(in crate::serve) async fn discard(&mut self, value: bool, file: bool) -> Result<()> {
         let mut size = 0;
         while let Some(bytes) = self.chunk().await? {
             size += bytes.len();
@@ -195,7 +195,7 @@ impl Form {
         Ok(())
     }
 
-    pub(super) async fn chunk(&mut self) -> Result<Option<Vec<u8>>> {
+    pub(in crate::serve) async fn chunk(&mut self) -> Result<Option<Vec<u8>>> {
         if self.part_done {
             return Ok(None);
         }

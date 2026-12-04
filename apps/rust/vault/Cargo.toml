@@ -9,8 +9,10 @@ base64 = "0.22"
 chrono = "0.4"
 keepass = { version = "=0.15.0", features = ["save_kdbx4"] }
 percent-encoding = "2"
+polymux-settings = { path = "../settings" }
 psl = "2"
 ring = "0.17"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

@@ -282,7 +282,8 @@ KeePass file as `packages/vault`: item mapping, revisions, history, deletion
 records, TOTP, origins, recovery-code reservation and device release. The
 fixture server serves `GET /vault`, `/vault/items` (list, read, save, delete),
 `/vault/browser`, `GET /vault/sync`, `POST /vault/items/{id}/fill` with its
-limits, and `{{vault:id:field}}` in MCP headers.
+limits, `POST /vault/import` (CSV, JSON, Bitwarden, KDBX), both private card
+routes, and `{{vault:id:field}}` in MCP headers.
 
 `TestRustServeVault` compares those routes, then has each side read what the
 other wrote. Go runs in process, and `POLYMUX_VAULT_TEST_KEYS` points Rust at a
@@ -294,7 +295,12 @@ POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
   go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeVault$'
 ```
 
-Not ported: `POST /vault/import`, both private card routes, `PUT /vault/sync`
+Imports fingerprint entries as Go does, so either server skips what the other
+imported. Identity and mapped extras are written to notes in a fixed order
+where Go's map order varies. Explicit CSV column mappings belong to the unported
+agent tool.
+
+Not ported: `PUT /vault/sync`
 (a vault that already syncs is reported unavailable), the vault agent tools,
 outbound requests and Chromium fill and passkeys. Unlike Go, a Rust save writes
 KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may

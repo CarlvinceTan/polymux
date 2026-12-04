@@ -1,14 +1,18 @@
 //! Go's `packages/vault`: a KeePass file holding items other apps can also read.
-//! Sync, merge, import, outbound requests and browser use are not ported.
+//! Sync, merge, outbound requests and browser use are not ported.
 
+mod import;
 mod item;
 mod keys;
 mod store;
 mod totp;
 
+pub use import::{
+    IMPORT_LIMIT, ImportError, KDBX_LIMIT, KEY_FILE_LIMIT, is_kdbx, parse_import, parse_kdbx,
+};
 pub use item::{Code, Item, Summary, origin, strict_origin, summarize, validate};
 pub use keys::{FileKeys, Keys, MacKeys};
-pub use store::{Status, Store};
+pub use store::{Imported, Status, Store, ValuesError};
 pub use totp::otp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
