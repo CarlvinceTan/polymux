@@ -418,6 +418,7 @@ type metaFilter struct {
 type metaProvider struct {
 	ID       string       `json:"id"`
 	Name     string       `json:"name"`
+	BaseURL  string       `json:"baseURL,omitempty"`
 	OAuth    *metaAuth    `json:"oauth,omitempty"`
 	APIKey   *string      `json:"apiKey,omitempty"`
 	Models   []metaModel  `json:"models"`
@@ -437,7 +438,9 @@ func goldMeta() metaDocument {
 		if len(all) == 0 {
 			continue
 		}
-		entry := metaProvider{ID: provider.ID, Name: provider.Name, Models: []metaModel{}}
+		entry := metaProvider{
+			ID: provider.ID, Name: provider.Name, BaseURL: provider.BaseURL, Models: []metaModel{},
+		}
 		if provider.Auth.OAuth != nil {
 			entry.OAuth = &metaAuth{Name: provider.Auth.OAuth.Name, Subscription: provider.Auth.OAuth.IsSubscription}
 		}

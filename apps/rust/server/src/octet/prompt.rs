@@ -211,7 +211,9 @@ fn private(info: &fs::Metadata) -> bool {
 }
 
 fn owned(info: &fs::Metadata) -> bool {
-    info.uid() == unsafe { libc::geteuid() } && info.mode() & 0o022 == 0
+    // Directories get the process umask; Debian's 0002 makes them
+    // group-writable, which must not block recovery of our own profile.
+    info.uid() == unsafe { libc::geteuid() } && (info.is_dir() || info.mode() & 0o022 == 0)
 }
 
 fn read_receipt(path: &Path) -> Result<Receipt> {

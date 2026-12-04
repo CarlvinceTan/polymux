@@ -1089,6 +1089,11 @@ impl Http {
         ) {
             return reply;
         }
+        if let Some(scope) = provider::scope::Scope::parse(request.method(), request.uri().path())
+            && (scope.reads() || self.first.is_none() && self.maintenance.is_some())
+        {
+            return scope.reply(self, request).await;
+        }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             if self.first.is_some() {
                 if request.method() == Method::POST

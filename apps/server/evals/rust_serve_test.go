@@ -247,6 +247,17 @@ func TestRustServeLifecycle(t *testing.T) {
 	})
 }
 
+// reactionBinaries reports the experimental pair the reaction and serve
+// families run against.
+func reactionBinaries(t *testing.T) (string, string) {
+	t.Helper()
+	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if binary == "" || worker == "" {
+		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
+	}
+	return binary, worker
+}
+
 type serveBinary struct {
 	file, runtime string
 	flags         []string

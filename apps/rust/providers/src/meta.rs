@@ -37,6 +37,9 @@ pub struct OAuthMeta {
 pub struct ProviderMeta {
     pub id: String,
     pub name: String,
+    /// PiG's endpoint for the provider, pinned into a saved provider's URL.
+    #[serde(rename = "baseURL", default)]
+    pub base_url: String,
     /// The OAuth option, when the provider offers sign-in.
     #[serde(default)]
     pub oauth: Option<OAuthMeta>,

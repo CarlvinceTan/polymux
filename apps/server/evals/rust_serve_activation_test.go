@@ -313,13 +313,6 @@ func stageRollback(t *testing.T, home, data string, goServer, rustServer serveBi
 	return serveBinary{file: installed, runtime: rustServer.runtime, env: []string{"POLYMUX_LISTEN=" + listen}}, previous
 }
 
-type activationStatus struct {
-	Instance string
-	State    string
-	Active   int
-	Blocked  int
-}
-
 func decodeActivationStatus(t *testing.T, body []byte) activationStatus {
 	t.Helper()
 	var status activationStatus

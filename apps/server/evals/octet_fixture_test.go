@@ -123,16 +123,6 @@ func (s *octetSession) Resume(ctx context.Context, _ int64, emit func(agentrunti
 	return s.turn(ctx, nil, emit, true)
 }
 
-type octetFrame struct {
-	Version   int             `json:"protocol_version"`
-	RequestID string          `json:"request_id"`
-	RunID     string          `json:"run_id"`
-	SessionID string          `json:"session_id"`
-	Seq       int             `json:"seq"`
-	Type      string          `json:"type"`
-	Data      json.RawMessage `json:"data"`
-}
-
 type octetTool struct {
 	name, description string
 	schema            map[string]any

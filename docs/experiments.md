@@ -127,6 +127,16 @@ The catalogue uses recorded PiG metadata; live provider discovery,
 OAuth login and refresh, and macOS Keychain migration are not covered.
 Credential decode error wording is not compared.
 
+`TestRustServeProviderScope` compares the provider write and login routes on
+two real servers, on macOS and Linux. It byte-compares create, patch, delete,
+test and connection replies with stored settings, including Go's patch merge
+onto stored connections, discovery headers and every pre-engine refusal.
+Valid OAuth starts still need PiG's login engine: Rust answers `login_runtime`
+after the same refusals, and GetLogin/AnswerLogin/CancelLogin remain a known
+404 gap. The Linux runs also fixed two environment-dependent checks: IANA zone
+names are case-sensitive off APFS, and Stop recovery accepts the group-writable
+directories produced by umask `0002`.
+
 ### SQLite
 
 [`apps/rust/store`](../apps/rust/store/) opens a Go-written `polymux.db`

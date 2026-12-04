@@ -8,7 +8,14 @@ use jiff::tz::TimeZone;
 pub(crate) struct Schedule;
 
 pub(crate) fn valid_zone(name: &str) -> bool {
-    matches!(name, "Local" | "UTC") || TimeZone::get(name).is_ok()
+    if matches!(name, "Local" | "UTC") {
+        return true;
+    }
+    // Go's LoadLocation looks up the zoneinfo path, so it resolves case
+    // variants only where the filesystem is case-insensitive (macOS).
+    // jiff resolves them everywhere, so pin the exact name elsewhere.
+    TimeZone::get(name)
+        .is_ok_and(|zone| cfg!(target_os = "macos") || zone.iana_name() == Some(name))
 }
 
 fn zone_for(name: Option<&str>) -> Option<TimeZone> {

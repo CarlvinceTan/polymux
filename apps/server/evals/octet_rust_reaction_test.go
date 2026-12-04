@@ -211,15 +211,6 @@ func TestRustServerOctetReactionRecovery(t *testing.T) {
 	}
 }
 
-func reactionBinaries(t *testing.T) (string, string) {
-	t.Helper()
-	binary, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
-	if binary == "" || worker == "" {
-		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST to the experimental binaries")
-	}
-	return binary, worker
-}
-
 func reactionDB(t *testing.T) (string, *store.Store, agentruntime.Definition) {
 	t.Helper()
 	dir := absoluteOctetPath(t, t.TempDir())

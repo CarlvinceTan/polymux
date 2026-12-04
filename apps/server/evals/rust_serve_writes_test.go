@@ -103,7 +103,13 @@ func TestRustServeWrites(t *testing.T) {
 			create("cron", `{"prompt":"Daily","crons":["0 9 * * *"],"timezone":"America/New_York"}`, 201)
 			create("cron-naive", `{"prompt":"Naive","crons":["30 6 * * 1-5"]}`, 201)
 			create("cron-fold", `{"prompt":"Fold","crons":["30 1 * * *"],"timezone":"America/New_York"}`, 201)
-			create("cron-case", `{"prompt":"Case","crons":["0 9 * * *"],"timezone":"america/new_york"}`, 201)
+			// Go resolves zoneinfo paths through the filesystem, so mixed-case
+			// names work only where the lookup is case-insensitive.
+			caseWant := 201
+			if _, err := time.LoadLocation("america/new_york"); err != nil {
+				caseWant = 400
+			}
+			create("cron-case", `{"prompt":"Case","crons":["0 9 * * *"],"timezone":"america/new_york"}`, caseWant)
 			create("cron-blank-zone", `{"prompt":"Local","crons":["0 9 * * *"],"timezone":"  "}`, 201)
 			create("cron-bad-zone", `{"prompt":"Nope","crons":["0 9 * * *"],"timezone":"Mars/Olympus"}`, 400)
 			create("cron-long-zone", `{"prompt":"Long","crons":["0 9 * * *"],"timezone":"`+strings.Repeat("z", 65)+`"}`, 400)
@@ -172,9 +178,13 @@ func TestRustServeWrites(t *testing.T) {
 				}
 			}
 
-			// The 64-routine cap: eight live creations plus the seeded pending
-			// row count, fill to 64, then the next create fails whole.
-			for count := 9; count < 64; count++ {
+			// The 64-routine cap: live creations (one fewer where the mixed-case
+			// zone is refused) plus the seeded pending row fill to 64.
+			live := 9
+			if caseWant == 400 {
+				live = 8
+			}
+			for count := live; count < 64; count++ {
 				value := script.raw("POST", routines, `{"prompt":"Fill `+strconv.Itoa(count)+`","at":"2100-01-01T00:00:00Z"}`, 201)
 				if object, ok := value.(map[string]any); ok {
 					if id, _ := object["id"].(string); id != "" {

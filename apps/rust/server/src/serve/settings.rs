@@ -354,6 +354,16 @@ impl<T: Default> Default for StructList<T> {
 }
 
 impl<T: Default> StructList<T> {
+    /// Starts from an existing slice, the way Go's update decodes onto a saved
+    /// provider: JSON elements merge into the ones already there.
+    pub(super) fn seeded(list: GoList<T>) -> Self {
+        let length = list.0.as_ref().map(Vec::len);
+        Self {
+            items: list.0.unwrap_or_default(),
+            length,
+        }
+    }
+
     pub(super) fn merge(
         &mut self,
         value: &RawValue,
