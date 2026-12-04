@@ -31,23 +31,62 @@ pub struct AgentProfile {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-struct Avatar {
-    shape: String,
-    color: String,
-    expression: String,
-    follow_cursor: bool,
-    animates: bool,
-    play_sequence: bool,
-    blocks: Option<Vec<AnimationBlock>>,
+pub struct Avatar {
+    pub shape: String,
+    pub color: String,
+    pub expression: String,
+    pub follow_cursor: bool,
+    pub animates: bool,
+    pub play_sequence: bool,
+    pub blocks: Option<Vec<AnimationBlock>>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct AnimationBlock {
-    id: String,
-    state: String,
+pub struct AnimationBlock {
+    pub id: String,
+    pub state: String,
     #[serde(serialize_with = "duration_json")]
-    duration: f64,
+    pub duration: f64,
+}
+
+/// Go's defaultAvatar: the fourteen-block sequence on reserved identifiers.
+pub fn default_avatar() -> Avatar {
+    const STATES: [(&str, f64); 14] = [
+        ("idle", 2.4),
+        ("thinking", 2.6),
+        ("wink", 1.6),
+        ("wide", 1.8),
+        ("alert", 2.4),
+        ("notify", 2.2),
+        ("exclaim", 2.0),
+        ("sleep", 2.4),
+        ("egg", 1.8),
+        ("hexagon", 1.6),
+        ("play", 2.0),
+        ("orbit", 3.4),
+        ("burst", 2.6),
+        ("comet", 2.4),
+    ];
+    Avatar {
+        shape: "cercle".into(),
+        color: "encre".into(),
+        expression: "neutre".into(),
+        follow_cursor: true,
+        animates: true,
+        play_sequence: false,
+        blocks: Some(
+            STATES
+                .iter()
+                .enumerate()
+                .map(|(index, (state, duration))| AnimationBlock {
+                    id: format!("00000000-0000-4000-8000-{:012}", index + 1),
+                    state: (*state).into(),
+                    duration: *duration,
+                })
+                .collect(),
+        ),
+    }
 }
 
 fn duration_json<S: Serializer>(duration: &f64, serializer: S) -> Result<S::Ok, S::Error> {
@@ -95,6 +134,52 @@ pub struct AgentEdit<'a> {
     pub model: Option<&'a str>,
     pub reasoning: Option<&'a str>,
     pub fallback: Option<Fallback>,
+}
+
+/// The validated pieces of a bot being created: Go's addAgent ladder has
+/// already filled the defaults, so nothing here can still be rejected.
+pub struct NewAgent {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub prompt: String,
+    pub provider: String,
+    pub model: String,
+    pub reasoning: String,
+    pub avatar: Avatar,
+}
+
+/// Why Go's create route answers something other than 201.
+#[derive(Debug)]
+pub enum CreateError {
+    /// The named section does not exist: Go's 404 section_not_found.
+    SectionMissing,
+    /// The identifier is a deleted agent's tombstone: Go's sql.ErrNoRows.
+    Tombstone,
+    Failed(JournalError),
+}
+
+impl From<JournalError> for CreateError {
+    fn from(error: JournalError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<rusqlite::Error> for CreateError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<crate::sections::SidebarError> for CreateError {
+    fn from(error: crate::sections::SidebarError) -> Self {
+        use crate::sections::SidebarError;
+        match error {
+            SidebarError::Db(error) => Self::Failed(error.into()),
+            // sidebar_commit can only otherwise fail to encode.
+            _ => Self::Failed(JournalError::Encode),
+        }
+    }
 }
 
 // agentruntime.Definition as a stored document: the shape Go re-marshals
@@ -577,6 +662,136 @@ impl Store {
             tx.commit()?;
         }
         Ok(Some(saved))
+    }
+
+    /// Go's CreateDefinition for the user's create route: the profile, the
+    /// definition, the direct chat and its placement land in one commit, with
+    /// the hidden introduction or the initial task queued behind it.
+    pub fn create_agent(
+        &mut self,
+        new: NewAgent,
+        task: Option<&str>,
+        section: Option<&str>,
+    ) -> Result<String, CreateError> {
+        let prompt = new.prompt;
+        let agent = Agent {
+            id: new.id,
+            name: new.name,
+            role: new.role,
+            model: new.model,
+            active: false,
+            avatar: Some(new.avatar),
+            provider: new.provider,
+            reasoning: new.reasoning,
+            fallback: None,
+            created_by: String::new(),
+        };
+        let id = agent.id.clone();
+        let profile = journal::encoded(&agent)?;
+        let definition = journal::encoded(&Definition {
+            agent,
+            prompt,
+            tools: Some(
+                ["read", "write", "edit", "bash", "find", "ls"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            ..Default::default()
+        })?;
+        let tx = self.0.transaction()?;
+        let before = crate::sections::snapshot(&tx)?;
+        if let Some(section) = section {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?)",
+                [section],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Err(CreateError::SectionMissing);
+            }
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deleted_agents WHERE id=?)",
+            [&id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(CreateError::Tombstone);
+        }
+        tx.execute(
+            "INSERT INTO agents(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            params![id, profile],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO threads(id,agent_id) VALUES(?1,?1)",
+            [&id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO thread_members(thread_id,agent_id,position) VALUES(?1,?1,0)",
+            [&id],
+        )?;
+        tx.execute(
+            "INSERT INTO agent_definitions(agent_id,data) VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET data=excluded.data",
+            params![id, definition],
+        )?;
+        tx.execute(
+            "UPDATE threads SET section_id=?1,
+             section_order=(SELECT COALESCE(max(section_order)+1,0) FROM threads WHERE section_id IS ?1)
+             WHERE id=?2",
+            params![section, id],
+        )?;
+        match task {
+            Some(text) if !text.trim().is_empty() => {
+                let job = format!("initial:{id}");
+                let message = Message {
+                    id: job.clone(),
+                    thread_id: id.clone(),
+                    role: "user".into(),
+                    status: "done".into(),
+                    created_at: clock::utc(&tx)?,
+                    parts: Some(vec![Part {
+                        kind: "text".into(),
+                        text: Some(text.to_owned()),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                };
+                let appended = journal::append(
+                    &tx,
+                    crate::journal::MessageEvent {
+                        conversation_id: id.clone(),
+                        kind: "message.start".into(),
+                        message_id: Some(job.clone()),
+                        ..Default::default()
+                    },
+                    Some(message),
+                )?;
+                let message = appended.message.ok_or(JournalError::Encode)?;
+                let work = Work {
+                    trigger: "message".into(),
+                    message,
+                    ..Default::default()
+                };
+                start_job(&tx, &id, "message", work, Some(&job))?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
+                     VALUES (?1,unixepoch('now','+4 hours'),
+                         json_object('enabled',json('true'),'intervalSeconds',14400,
+                         'nextAt',strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 hours')))",
+                    [&id],
+                )?;
+            }
+            _ => queue_intro(&tx, &id)?,
+        }
+        let changed = crate::sections::sidebar_commit(&tx, before, None, &[])?;
+        tx.commit()?;
+        self.2.jobs.notify(&id);
+        for thread in &changed {
+            self.2.events.notify(thread);
+        }
+        self.2.events.notify(&id);
+        self.2.events.notify("");
+        Ok(profile)
     }
 
     pub fn proactivity_data(&self, id: &str) -> Result<Option<String>, JournalError> {
@@ -1088,6 +1303,19 @@ fn queue_intro(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError> {
         },
         ..Default::default()
     };
+    start_job(tx, id, "created", work, None)
+}
+
+// start_job mirrors Go's queueTx: the job, its queued run and the run.start
+// card, all inside the caller's transaction.
+fn start_job(
+    tx: &Transaction<'_>,
+    id: &str,
+    trigger: &str,
+    work: Work,
+    source: Option<&str>,
+) -> Result<(), JournalError> {
+    let job = work.message.id.clone();
     tx.execute(
         "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq)
          VALUES(?1,?2,'{}',?3,'queued','queue',
@@ -1095,7 +1323,8 @@ fn queue_intro(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError> {
         params![job, id, journal::encoded(&work)?],
     )?;
 
-    let mut run = runs::new_run(tx, &job, id, id, "created")?;
+    let mut run = runs::new_run(tx, &job, id, id, trigger)?;
+    run.source_message_id = source.map(str::to_owned);
     // The job ID is unique, but Go's journal also checks for an orphaned run.
     if let Some(data) = tx
         .query_row("SELECT data FROM runs WHERE id=?", [&run.id], |row| {
@@ -1151,6 +1380,7 @@ fn publish_placement(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError>
     struct Section {
         id: String,
         name: String,
+        #[serde(serialize_with = "duration_json")]
         order: f64,
         collapsed: bool,
         created_at: String,
@@ -1165,6 +1395,7 @@ fn publish_placement(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError>
         pinned: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         pin_order: Option<f64>,
+        #[serde(serialize_with = "duration_json")]
         section_order: f64,
     }
     let placement = tx.query_row(

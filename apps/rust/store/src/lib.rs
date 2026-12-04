@@ -30,8 +30,8 @@ mod transcripts;
 mod vector;
 mod wake;
 pub use agents::{
-    Agent, AgentEdit, AgentProfile, Fallback, FallbackModel, RoutineInput, WatchInput, WriteError,
-    float_text,
+    Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
+    NewAgent, RoutineInput, WatchInput, WriteError, default_avatar, float_text,
 };
 
 // new_id mirrors server.ID: sixteen random bytes, hex encoded.

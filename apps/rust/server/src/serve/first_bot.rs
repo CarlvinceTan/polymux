@@ -270,7 +270,7 @@ impl Input {
     }
 }
 
-fn bot_id() -> Result<String> {
+pub(super) fn bot_id() -> Result<String> {
     let mut id = [0; 16];
     SystemRandom::new()
         .fill(&mut id)

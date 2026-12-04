@@ -1146,17 +1146,20 @@ journal events are dumped and compared. The credential answer, voice tasks and
 the agent write family wait for their runtime slices: the secrets vault, the
 actor runtime and the providers.
 
-The agent write family is now largely real. `TestRustServeAgentWrites` drives
-`PATCH /agents/{id}`, `PATCH /agents/{id}/configuration` and
-`PATCH /agents/{id}/avatar`: Go's browser gate on the configuration route,
-every rejection code and message, the definition-row gate for the actor, and
-the stored documents afterwards — the patched definition, the profile row,
-the instructions card a prompt edit leaves in the journal, and startup's
-default-avatar backfill, all byte-compared including Go's HTML escapes. The
-model checks port Go's provider rules over the settings list; no runtime
-factory implements the fallback endpoint today, so it always serves. The
-credential answer stays behind the secrets vault and voice behind the
-providers.
+The agent write family is now largely real. `TestRustServeAgentWrites`
+drives `POST /agents` beside `PATCH /agents/{id}`, its configuration route
+and its avatar route: Go's browser gate on the configuration route, every
+rejection code and message, the definition-row gate for the actor, and the
+stored documents afterwards — the patched definition, the profile row, the
+instructions card a prompt edit leaves in the journal, startup's
+default-avatar backfill, and what a create commits for each new bot (its
+definition, profile, chat, placement, initial task and the sidebar event,
+ids, run hashes, clocks and the drawn name masked). Creating through the API
+does not yet start an actor here, so a fresh bot's queued work waits for the
+runtime port; Go's actor would claim it at once. The model checks port Go's
+provider rules over the settings list; no runtime factory implements the
+fallback endpoint today, so it always serves. The credential answer stays
+behind the secrets vault and voice behind the providers.
 
 The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
 GET but never invents OPTIONS, and an OPTIONS request to a registered path is

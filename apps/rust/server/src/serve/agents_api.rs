@@ -2,7 +2,10 @@ use super::body::{self, Document, Element};
 use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
-use polymux_store::{AgentEdit, Fallback, FallbackModel, RoutineInput, WatchInput, WriteError};
+use polymux_store::{
+    AgentEdit, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel, NewAgent,
+    RoutineInput, WatchInput, WriteError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -10,6 +13,7 @@ use serde_json::value::RawValue;
 // Reads over stored agent state: the Go server answers these from the startup
 // actor definitions and the proactivity, routine and MCP tables.
 pub(super) enum Route<'a> {
+    Create,
     SetAgent(&'a str),
     Configuration(&'a str),
     Proactivity(&'a str),
@@ -30,6 +34,7 @@ impl Route<'_> {
     // The write routes as owned pieces, so the request can move into write().
     pub(super) fn write_target(&self) -> Option<Write> {
         match self {
+            Route::Create => Some(Write::Add),
             Route::SetAgent(id) => Some(Write::Agent(decode(id))),
             Route::CreateRoutine(id) => Some(Write::Create(decode(id))),
             Route::PatchRoutine(id, routine) => Some(Write::Patch(decode(id), decode(routine))),
@@ -42,6 +47,7 @@ impl Route<'_> {
 }
 
 pub(super) enum Write {
+    Add,
     Agent(String),
     Create(String),
     Patch(String, String),
@@ -53,6 +59,10 @@ pub(super) enum Write {
 pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
     let parts: Vec<_> = path.split('/').collect();
     let id = match parts.as_slice() {
+        ["", "agents"] => match *method {
+            Method::POST => Route::Create,
+            _ => return None,
+        },
         ["", "agents", id] => match *method {
             Method::PATCH => Route::SetAgent(id),
             _ => return None,
@@ -142,7 +152,8 @@ impl Route<'_> {
                 reply
             }
             // The write routes read the body: they arrive at write() instead.
-            Route::SetAgent(_)
+            Route::Create
+            | Route::SetAgent(_)
             | Route::CreateRoutine(_)
             | Route::PatchRoutine(..)
             | Route::SetProactivity(_)
@@ -228,6 +239,7 @@ pub(super) async fn write(
     request: Request<Incoming>,
 ) -> Response<Body> {
     match target {
+        Write::Add => create(state, settings, request).await,
         Write::Agent(id) => edit(state, settings, &id, request).await,
         Write::Create(id) => {
             if let Some(reply) = owner_missing(state, &id) {
@@ -1488,4 +1500,192 @@ struct CurrentFallback {
 struct ListedModel {
     provider: String,
     model: String,
+}
+
+// Go's createAgent: a nameless bot picks a friendly name, the profile sizes
+// and the avatar gate the request, the model ladder defaults to the settings
+// pick, and the created bot answers with its stored profile.
+async fn create(
+    state: &State,
+    settings: &super::settings::Settings,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    let patch = match body::object::<CreateRequest>(request).await {
+        Ok(patch) => patch,
+        Err(reply) => return reply,
+    };
+    let name = patch.name.trim().to_owned();
+    let name = if name.is_empty() { random_name() } else { name };
+    let role = patch.role.trim().to_owned();
+    let prompt = patch.prompt.trim().to_owned();
+    if name.len() > 128
+        || role.len() > 256
+        || prompt.len() > 64000
+        || patch
+            .initial_task
+            .as_deref()
+            .is_some_and(|task| task.len() > 64000)
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_agent",
+            "Enter an agent name and keep its profile within the size limit.",
+        );
+    }
+    if patch
+        .avatar
+        .as_ref()
+        .is_some_and(|design| !valid_avatar(design))
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_agent",
+            "Choose a valid avatar and animation sequence.",
+        );
+    }
+    // Go normalizes a missing blocks list to an empty one, never null.
+    let avatar = match patch.avatar {
+        Some(mut design) => {
+            if design.blocks.is_none() {
+                design.blocks = Some(Vec::new());
+            }
+            Avatar {
+                shape: design.shape,
+                color: design.color,
+                expression: design.expression,
+                follow_cursor: design.follow_cursor,
+                animates: design.animates,
+                play_sequence: design.play_sequence,
+                blocks: design.blocks.map(|blocks| {
+                    blocks
+                        .into_iter()
+                        .map(|block| AnimationBlock {
+                            id: block.id,
+                            state: block.state,
+                            duration: block.duration,
+                        })
+                        .collect()
+                }),
+            }
+        }
+        None => polymux_store::default_avatar(),
+    };
+    let (mut provider, mut model, reasoning) = default_model(settings);
+    if let Some(raw) = patch.model.as_deref() {
+        // An explicit model runs on the fallback endpoint, as before providers existed.
+        provider.clear();
+        model = raw.trim().to_owned();
+        if model.is_empty() || model.len() > 256 {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_agent",
+                "Enter a valid model identifier.",
+            );
+        }
+        if let Some(candidate) = patch.provider.as_deref().filter(|c| !c.is_empty()) {
+            if !enabled_model(settings, candidate, &model) {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_agent",
+                    "Choose a model that a configured provider has enabled.",
+                );
+            }
+            provider = candidate.to_owned();
+        } else if !fallback() {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_agent",
+                "Choose a model that a configured provider has enabled.",
+            );
+        }
+    }
+    let Ok(id) = super::first_bot::bot_id() else {
+        return server_error();
+    };
+    let saved = {
+        let mut store = state.lock().unwrap();
+        store.create_agent(
+            NewAgent {
+                id,
+                name,
+                role,
+                prompt,
+                provider,
+                model,
+                reasoning,
+                avatar,
+            },
+            patch.initial_task.as_deref(),
+            patch.section_id.as_deref(),
+        )
+    };
+    match saved {
+        Ok(agent) => read::json_status(StatusCode::CREATED, agent),
+        Err(CreateError::SectionMissing) => fail(
+            StatusCode::NOT_FOUND,
+            "section_not_found",
+            "The section could not be found.",
+        ),
+        Err(CreateError::Tombstone) => missing_agent(),
+        Err(_) => server_error(),
+    }
+}
+
+// Server.defaultModel: the settings default while its provider still serves
+// it, otherwise no model, which leaves the bot Not set.
+fn default_model(settings: &super::settings::Settings) -> (String, String, String) {
+    let snapshot = settings.store.snapshot();
+    if !snapshot.default_provider.is_empty()
+        && enabled_model(
+            settings,
+            &snapshot.default_provider,
+            &snapshot.default_model,
+        )
+    {
+        return (
+            snapshot.default_provider,
+            snapshot.default_model,
+            snapshot.default_reasoning,
+        );
+    }
+    (String::new(), String::new(), snapshot.default_reasoning)
+}
+
+// server.randomName: the friendly pool a nameless bot draws from.
+fn random_name() -> String {
+    const NAMES: [&str; 86] = [
+        "Adam", "Aidan", "Alex", "Alice", "Alma", "Amir", "Anika", "Arlo", "Asher", "Avery",
+        "Beau", "Blake", "Cora", "Daisy", "Dana", "Daria", "Eden", "Elena", "Elise", "Ella",
+        "Ellis", "Emil", "Emma", "Enzo", "Erin", "Esme", "Ezra", "Felix", "Finn", "Flora", "Hugo",
+        "Iris", "Ivan", "Jade", "Jamie", "Jesse", "Jude", "Julia", "Kian", "Kira", "Lara", "Leah",
+        "Leon", "Levi", "Liam", "Lila", "Luca", "Lucy", "Luna", "Maia", "Mara", "Maya", "Mila",
+        "Milo", "Mira", "Myra", "Nash", "Nico", "Nina", "Noah", "Nora", "Nova", "Omar", "Opal",
+        "Owen", "Remi", "Remy", "Rhea", "Riley", "Robin", "Rosa", "Ruby", "Ryan", "Sage", "Sara",
+        "Sean", "Skye", "Tara", "Theo", "Toby", "Vera", "Wren", "Yara", "Zane", "Zara", "Zora",
+    ];
+    let random = ring::rand::SystemRandom::new();
+    let mut value = [0u8; 4];
+    if ring::rand::SecureRandom::fill(&random, &mut value).is_err() {
+        return NAMES[0].to_owned();
+    }
+    NAMES[u32::from_le_bytes(value) as usize % NAMES.len()].to_owned()
+}
+
+// contract.CreateAgentRequest: Go reads a null text field as its zero value.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct CreateRequest {
+    #[serde(deserialize_with = "nul")]
+    name: String,
+    #[serde(deserialize_with = "nul")]
+    role: String,
+    #[serde(deserialize_with = "nul")]
+    prompt: String,
+    model: Option<String>,
+    provider: Option<String>,
+    avatar: Option<AvatarDesign>,
+    #[serde(rename = "sectionID")]
+    section_id: Option<String>,
+    #[serde(rename = "initialTask")]
+    initial_task: Option<String>,
 }

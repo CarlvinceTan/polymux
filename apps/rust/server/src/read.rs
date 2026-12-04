@@ -42,6 +42,10 @@ pub(crate) fn profile(state: &State, id: &str) -> Response<Body> {
 }
 
 pub(crate) fn json_reply(json: String) -> Response<Body> {
+    json_status(StatusCode::OK, json)
+}
+
+pub(crate) fn json_status(status: StatusCode, json: String) -> Response<Body> {
     let text = format!("{json}\n");
     // net/http only supplies a length for replies that fit its 2 KiB buffer.
     let body = if text.len() <= 2048 {
@@ -52,7 +56,7 @@ pub(crate) fn json_reply(json: String) -> Response<Body> {
         })
         .boxed_unsync()
     };
-    response(StatusCode::OK, "application/json", body)
+    response(status, "application/json", body)
 }
 
 pub(crate) async fn acknowledge(state: State, id: &str, req: Request<Incoming>) -> Response<Body> {

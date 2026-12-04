@@ -3,18 +3,34 @@ use crate::clock;
 use crate::journal;
 use crate::wake::Wake;
 use rusqlite::{Transaction, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
 pub const UNASSIGNED: &str = "__unassigned__";
 
+// Go encodes a float64 in its shortest form, so an order of zero is 0, not 0.0.
+fn go_float<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    RawValue::from_string(crate::agents::float_text(*value))
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+fn go_option_float<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => go_float(value, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[serde(serialize_with = "go_float")]
     pub(crate) order: f64,
     pub(crate) collapsed: bool,
     pub(crate) created_at: String,
@@ -28,11 +44,17 @@ pub struct Placement {
     #[serde(rename = "threadID")]
     pub(crate) thread_id: String,
     pub(crate) pinned: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        serialize_with = "go_option_float",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) pin_order: Option<f64>,
     #[serde(rename = "sectionID", skip_serializing_if = "Option::is_none")]
     pub(crate) section_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        serialize_with = "go_option_float",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) section_order: Option<f64>,
 }
 
