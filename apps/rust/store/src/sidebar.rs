@@ -9,6 +9,12 @@ pub struct SidebarSnapshot {
     placements: Vec<Placement>,
 }
 
+impl SidebarSnapshot {
+    pub fn cursor(&self) -> i64 {
+        self.cursor
+    }
+}
+
 impl Store {
     pub fn sidebar(&mut self) -> rusqlite::Result<SidebarSnapshot> {
         let tx = self.0.transaction()?;

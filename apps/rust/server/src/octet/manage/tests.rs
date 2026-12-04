@@ -282,6 +282,7 @@ fn organize_chats_pins_and_moves_a_chat() {
     .expect("pin");
     let pinned: serde_json::Value = serde_json::from_str(&pinned).unwrap();
     assert_eq!(pinned["pinned"], true);
+    assert_eq!(pinned["changed"], true);
     let moved = call(
         &mut store,
         &data,
@@ -312,5 +313,18 @@ fn organize_chats_pins_and_moves_a_chat() {
     .expect("move");
     let moved: serde_json::Value = serde_json::from_str(&moved).unwrap();
     assert_eq!(moved["section_id"], section.as_str());
+    assert_eq!(moved["changed"], true);
+    // Repeating a state is a no-op, exactly as Go reports it.
+    let again = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "move_chat", "chat_id": "keeper", "section_id": section}),
+    )
+    .expect("move again");
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(again["changed"], false);
     let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }

@@ -1,6 +1,6 @@
 //! Go's `organize_chats`: sections, pins and chat placement.
 use super::{Manage, Result};
-use polymux_store::{PlacementRequest, SidebarError, SidebarOrder};
+use polymux_store::{PlacementRequest, SidebarError, SidebarOrder, Store};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
@@ -48,7 +48,10 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
         return Err("invalid group members".into());
     }
     let store = &mut *manage.store;
-    let (result, changed) = match input.action.as_str() {
+    // Go records a sidebar change when an action actually moves something; the
+    // event cursor before and after tells whether it did.
+    let before = sidebar_cursor(store);
+    let result: Value = match input.action.as_str() {
         "list_sections" => {
             let sections = store.sections()?;
             let out: Vec<Value> = sections
@@ -73,27 +76,21 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
                 &input.name,
                 input.after_section_id.as_deref(),
             )?;
-            (
-                json!({"section_id": section.id(), "name": section.name(), "created": created}),
-                None,
-            )
+            json!({"section_id": section.id(), "name": section.name(), "created": created})
         }
         "rename_section" => {
             let Some(Some(section)) = section_id else {
                 return failure("not_found", "Choose a section ID.");
             };
             let renamed = store.update_section(&section, Some(&input.name), None)?;
-            (
-                json!({"section_id": renamed.id(), "name": renamed.name()}),
-                None,
-            )
+            json!({"section_id": renamed.id(), "name": renamed.name()})
         }
         "delete_section" => {
             let Some(Some(section)) = section_id else {
                 return failure("not_found", "Choose a section ID.");
             };
             match store.delete_section(&section) {
-                Ok(ids) => (json!({"deleted": section, "returned_chat_ids": ids}), None),
+                Ok(ids) => json!({"deleted": section, "returned_chat_ids": ids}),
                 Err(SidebarError::Missing) => {
                     return super::emit(
                         &json!({"deleted": section, "already_deleted": true, "changed": false}),
@@ -119,7 +116,7 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
                     },
                 )
                 .map_err(sidebar_error)?;
-            (json!({"chat_id": input.chat_id, "pinned": pinned}), None)
+            json!({"chat_id": input.chat_id, "pinned": pinned})
         }
         "move_chat" => {
             let Some(section) = section_id else {
@@ -140,10 +137,7 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
                     },
                 )
                 .map_err(sidebar_error)?;
-            (
-                json!({"chat_id": input.chat_id, "section_id": section}),
-                None,
-            )
+            json!({"chat_id": input.chat_id, "section_id": section})
         }
         "reorder" => {
             let order = store
@@ -155,7 +149,7 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
                     after_id: input.after_id.as_deref(),
                 })
                 .map_err(sidebar_error)?;
-            (json!({"id": input.id, "order": order}), None)
+            json!({"id": input.id, "order": order})
         }
         _ => {
             return failure(
@@ -166,12 +160,19 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
     };
     let mut result = result;
     if let Value::Object(map) = &mut result {
-        // Every action above reports whether the sidebar changed; the tool
-        // computes it from the change log, so a repeat is a no-op.
-        map.entry("changed")
-            .or_insert(Value::Bool(changed.unwrap_or(true)));
+        // Every action above reports whether the sidebar changed.
+        let moved = sidebar_cursor(store) != before;
+        map.entry("changed").or_insert(Value::Bool(moved));
     }
     super::emit(&result)
+}
+
+/// The newest sidebar event sequence, used to tell whether an action changed it.
+fn sidebar_cursor(store: &mut Store) -> i64 {
+    store
+        .sidebar()
+        .map(|snapshot| snapshot.cursor())
+        .unwrap_or_default()
 }
 
 /// Go's `sidebarFailure`: an error tool result that still carries the saved error code.
