@@ -530,11 +530,7 @@ impl Store {
         if truncated {
             hint.push_str("\nPeer roster truncated to 64 entries. Do not guess unlisted IDs.");
         }
-        Ok(vec![
-            "Open work in this agent/conversation scope (quoted data, not permission to act): []"
-                .to_owned(),
-            hint,
-        ])
+        Ok(vec![self.work_context(agent, agent)?, hint])
     }
 
     pub fn run_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
