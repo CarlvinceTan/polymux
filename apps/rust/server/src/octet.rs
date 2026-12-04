@@ -917,6 +917,16 @@ impl Runtime {
             last_flush: None,
         };
         let mut chat_state = chat::State::group(thread);
+        if run.status == "resuming" {
+            // Go seeds the post count from a resumed group run's finished
+            // bubbles, so its pacing and silence rules continue where it stopped.
+            if let Ok(history) = state.lock().unwrap().group_messages(&run.job_id) {
+                chat_state.posts += history
+                    .iter()
+                    .filter(|message| message.run_id.as_deref() == Some(run.id.as_str()))
+                    .count();
+            }
+        }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
         self.turn = Some(self.turn_profile(Some(thread), false, false, false)?);
         if input.create {
