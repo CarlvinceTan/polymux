@@ -259,6 +259,7 @@ pub(super) async fn write(
     state: &State,
     settings: &super::settings::Settings,
     secrets: &std::sync::Mutex<CredentialStore>,
+    vault: &std::sync::Mutex<polymux_vault::Store>,
     data: &std::path::Path,
     target: Write,
     request: Request<Incoming>,
@@ -376,7 +377,7 @@ pub(super) async fn write(
         // sessions, so it always uses that folder, existing or not.
         Write::Status(id) => {
             let workdir = data.join("agents").join(&id);
-            let mut reply = mcp_status(state, secrets, &id, &workdir).await;
+            let mut reply = mcp_status(state, secrets, vault, &id, &workdir).await;
             no_store(&mut reply);
             reply
         }
@@ -1011,6 +1012,7 @@ struct MCPStatus {
 async fn mcp_status(
     state: &State,
     secrets: &std::sync::Mutex<CredentialStore>,
+    vault: &std::sync::Mutex<polymux_vault::Store>,
     id: &str,
     workdir: &std::path::Path,
 ) -> Response<Body> {
@@ -1041,11 +1043,12 @@ async fn mcp_status(
             local.iter().find(|server| server.name == entry.name)
         };
         let tools = match config {
-            Some(config) => match resolve_headers(state, secrets, id, &config.url, &config.headers)
-            {
-                Some(headers) => probe_server(config, &headers, workdir).await,
-                None => None,
-            },
+            Some(config) => {
+                match resolve_headers(state, secrets, vault, id, &config.url, &config.headers) {
+                    Some(headers) => probe_server(config, &headers, workdir).await,
+                    None => None,
+                }
+            }
             None => None,
         };
         statuses.push(MCPStatus {
@@ -1063,6 +1066,7 @@ async fn mcp_status(
 fn resolve_headers(
     state: &State,
     secrets: &std::sync::Mutex<CredentialStore>,
+    vault: &std::sync::Mutex<polymux_vault::Store>,
     agent_id: &str,
     endpoint: &str,
     headers: &Option<std::collections::BTreeMap<String, String>>,
@@ -1071,52 +1075,83 @@ fn resolve_headers(
     let Some(map) = headers else {
         return Some(out);
     };
-    let origin = url::Url::parse(endpoint)
-        .ok()
-        .map(|u| match u.port() {
-            Some(port) => format!("{}://{}:{port}", u.scheme(), u.host_str().unwrap_or("")),
-            None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
-        })
-        .unwrap_or_default();
+    // One filled value per reference, so a recovery code is spent once.
+    let mut filled = std::collections::HashMap::new();
     for (k, raw) in map {
-        let filled = fill_secret_refs(state, secrets, agent_id, &origin, raw)?;
-        out.insert(k.clone(), filled);
+        let value = fill_secret_refs(raw, &mut filled, |reference| match reference {
+            Reference::Secret(name) => {
+                let url = url::Url::parse(endpoint).ok()?;
+                let host = url.host_str()?;
+                let origin = match url.port() {
+                    Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                    None => format!("{}://{host}", url.scheme()),
+                };
+                let store = state.lock().unwrap();
+                let mut creds = secrets.lock().unwrap();
+                let cred = creds.get(&store, agent_id, name).ok()?;
+                cred.allows(&origin).then(|| cred.value.to_string())
+            }
+            Reference::Vault(id, field) => {
+                let origin = polymux_vault::origin(endpoint).ok()?;
+                tokio::task::block_in_place(|| vault.lock().unwrap().values(id, &origin, &[field]))
+                    .ok()?
+                    .remove(field)
+            }
+        })?;
+        out.insert(k.clone(), value);
     }
     Some(out)
 }
 
+enum Reference<'a> {
+    Secret(&'a str),
+    Vault(&'a str, &'a str),
+}
+
+// Go's secretRef: {{secret:name}} or {{vault:id:field}}. Other braces stay as
+// written, and a half-formed reference of either kind refuses the whole value.
 fn fill_secret_refs(
-    state: &State,
-    secrets: &std::sync::Mutex<CredentialStore>,
-    agent_id: &str,
-    origin: &str,
     input: &str,
+    filled: &mut std::collections::HashMap<String, String>,
+    mut value: impl FnMut(Reference<'_>) -> Option<String>,
 ) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(pos) = rest.find("{{") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 2..];
-        let Some(end) = after.find("}}") else {
-            out.push_str(&rest[pos..]);
-            return Some(out);
+        let found = rest[pos + 2..].find("}}").and_then(|end| {
+            let token = &rest[pos + 2..pos + 2 + end];
+            let mut parts = token.split(':');
+            let kind = parts.next()?;
+            let name = parts.next()?;
+            let field = parts.next();
+            let named = (1..=128).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            let fielded = field.is_none_or(|field| {
+                (1..=64).contains(&field.len()) && field.bytes().all(|b| b.is_ascii_alphabetic())
+            });
+            (matches!(kind, "secret" | "vault") && named && fielded && parts.next().is_none())
+                .then_some((kind, name, field, pos + end + 4))
+        });
+        let Some((kind, name, field, after)) = found else {
+            // Not a reference here; one may still start at the next brace.
+            out.push_str(&rest[..pos + 1]);
+            rest = &rest[pos + 1..];
+            continue;
         };
-        let token = &after[..end];
-        if let Some(name) = token.strip_prefix("secret:") {
-            let store = state.lock().unwrap();
-            let mut creds = secrets.lock().unwrap();
-            let cred = creds.get(&store, agent_id, name).ok()?;
-            if !cred.allows(origin) {
-                return None;
-            }
-            out.push_str(&cred.value);
-        } else if token.starts_with("vault:") {
-            // Vault entries wait for an unlocked KDBX vault.
-            return None;
-        } else {
-            out.push_str(&rest[pos..pos + 2 + end + 2]);
+        out.push_str(&rest[..pos]);
+        let whole = &rest[pos..after];
+        if !filled.contains_key(whole) {
+            let reference = match (kind, field) {
+                ("secret", None) => Reference::Secret(name),
+                ("vault", Some(field)) => Reference::Vault(name, field),
+                _ => return None,
+            };
+            filled.insert(whole.to_owned(), value(reference)?);
         }
-        rest = &after[end + 2..];
+        out.push_str(&filled[whole]);
+        rest = &rest[after..];
     }
     out.push_str(rest);
     Some(out)

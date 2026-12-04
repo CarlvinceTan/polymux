@@ -275,6 +275,31 @@ POLYMUX_RUST_DB_MERGE="$PWD/apps/rust/store/target/debug/examples/merge_fixture"
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/store -run '^TestRustMergeParity$'
 ```
 
+### Vault
+
+[`apps/rust/vault`](../apps/rust/vault/) opens, creates and edits the same
+KeePass file as `packages/vault`: item mapping, revisions, history, deletion
+records, TOTP, origins, recovery-code reservation and device release. The
+fixture server serves `GET /vault`, `/vault/items` (list, read, save, delete),
+`/vault/browser`, `GET /vault/sync`, `POST /vault/items/{id}/fill` with its
+limits, and `{{vault:id:field}}` in MCP headers.
+
+`TestRustServeVault` compares those routes, then has each side read what the
+other wrote. Go runs in process, and `POLYMUX_VAULT_TEST_KEYS` points Rust at a
+password folder, so neither touches the Keychain; the Keychain adapter itself
+is therefore unverified.
+
+```sh
+POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
+  go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeVault$'
+```
+
+Not ported: `POST /vault/import`, both private card routes, `PUT /vault/sync`
+(a vault that already syncs is reported unavailable), the vault agent tools,
+outbound requests and Chromium fill and passkeys. Unlike Go, a Rust save writes
+KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
+drop XML the `keepass` crate does not model.
+
 ### HTTP restart fixture
 
 `apps/rust/server` is an opt-in loopback server for disposable databases.

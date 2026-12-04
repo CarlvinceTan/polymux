@@ -65,6 +65,7 @@ mod sidebar;
 mod speech;
 mod threads_api;
 mod trigger_api;
+mod vault_api;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
@@ -459,6 +460,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let secrets =
         CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?;
     let state = Arc::new(Mutex::new(store));
+    let vault = vault_api::open(&data, key_root);
     let publish = plugin_service::Publish {
         api: public
             .as_ref()
@@ -509,6 +511,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         sweep_wake,
         move_key: Mutex::new(None),
         secrets: Mutex::new(secrets),
+        vault,
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
@@ -862,6 +865,7 @@ pub(crate) struct Http {
     sweep_wake: tokio::sync::mpsc::Sender<()>,
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
     secrets: Mutex<CredentialStore>,
+    vault: Mutex<polymux_vault::Store>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
@@ -1075,6 +1079,7 @@ impl Http {
                     &self.state,
                     &self.settings,
                     &self.secrets,
+                    &self.vault,
                     &self.data,
                     target,
                     request,
@@ -1104,6 +1109,12 @@ impl Http {
             return plugins_api::reply(&self.state, &self.data, &self.plugins, route, request)
                 .await;
         }
+        if let Some(route) = vault_api::parse(request.method(), request.uri().path())
+            && (matches!(*request.method(), Method::GET | Method::HEAD)
+                || self.maintenance.is_some())
+        {
+            return vault_api::reply(self, &device, route, request).await;
+        }
         if matches!(*request.method(), Method::GET | Method::HEAD)
             && request.uri().path() == "/speech/live"
         {
@@ -1115,9 +1126,7 @@ impl Http {
             )
             .await;
         }
-        if let Some(reply) =
-            misc_api::reply(request.method(), request.uri(), &self.state, &self.data)
-        {
+        if let Some(reply) = misc_api::reply(request.method(), request.uri(), &self.state) {
             return reply;
         }
         if let Some(scope) = provider::scope::Scope::parse(request.method(), request.uri().path())

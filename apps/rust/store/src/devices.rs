@@ -66,6 +66,14 @@ pub fn new_token() -> Result<String, DeviceError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
 }
 
+/// The outcome of asking to fill from the vault.
+pub enum Fill {
+    Begun(i64),
+    /// True when this request tripped the limit.
+    Locked(bool),
+    Denied,
+}
+
 pub enum Redemption {
     Accepted,
     Used,
@@ -390,6 +398,81 @@ impl DeviceStore {
         self.0.execute(
             "UPDATE devices SET client='' WHERE client=? AND revoked=1",
             [client],
+        )?;
+        Ok(())
+    }
+
+    /// device.BeginFill: checks the grant and limits and records the request
+    /// before anything is released. Going past a limit removes the grant.
+    pub fn begin_fill(
+        &mut self,
+        id: &str,
+        item: &str,
+        origin: &str,
+        fields: &[String],
+    ) -> Result<Fill, DeviceError> {
+        const GRANT: &str = "vault-fill";
+        let tx = self.0.transaction()?;
+        let found: Option<(String, i64, bool)> = tx
+            .query_row(
+                "SELECT capabilities, fill_since, fill_locked FROM devices WHERE id=? AND revoked=0",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((raw, since, locked)) = found else {
+            return Ok(Fill::Denied);
+        };
+        let caps: Option<Vec<String>> = serde_json::from_str(&raw)?;
+        let mut caps = caps.unwrap_or_default();
+        if !caps.iter().any(|cap| cap == GRANT) {
+            return Ok(if locked {
+                Fill::Locked(false)
+            } else {
+                Fill::Denied
+            });
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let count = |window: i64| {
+            tx.query_row(
+                "SELECT count(*) FROM vault_fills WHERE device=?1 AND id>?2 AND at>?3 AND outcome!='locked'",
+                rusqlite::params![id, since, now - window],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let over = count(60)? >= 10 || count(86400)? >= 100;
+        if over {
+            caps.retain(|cap| cap != GRANT);
+            tx.execute(
+                "UPDATE devices SET capabilities=?, fill_locked=1 WHERE id=?",
+                [serde_json::to_string(&caps)?, id.to_owned()],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO vault_fills(device,at,item,origin,fields,outcome) VALUES(?,?,?,?,?,?)",
+            rusqlite::params![
+                id,
+                now,
+                item,
+                origin,
+                fields.join(","),
+                if over { "locked" } else { "pending" }
+            ],
+        )?;
+        let row = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(if over {
+            Fill::Locked(true)
+        } else {
+            Fill::Begun(row)
+        })
+    }
+
+    /// Records whether a begun request released values.
+    pub fn end_fill(&mut self, row: i64, released: bool) -> Result<(), DeviceError> {
+        self.0.execute(
+            "UPDATE vault_fills SET outcome=? WHERE id=? AND outcome='pending'",
+            rusqlite::params![if released { "released" } else { "refused" }, row],
         )?;
         Ok(())
     }

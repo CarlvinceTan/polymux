@@ -52,7 +52,8 @@ pub use attachments::{Attachment, AttachmentError};
 pub use choice::ChoiceError;
 pub use delete::DeleteError;
 pub use devices::{
-    Device, DeviceStore, Enrollment, Identity, Pairing, Peer, PeerRecord, Redemption, new_token,
+    Device, DeviceStore, Enrollment, Fill, Identity, Pairing, Peer, PeerRecord, Redemption,
+    new_token,
 };
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};

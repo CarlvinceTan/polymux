@@ -13,6 +13,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/providers/{id}/connections/{connection}"),
     ("DELETE", "/sections/{id}"),
     ("DELETE", "/threads/{id}"),
+    ("DELETE", "/vault/items/{id}"),
     ("GET", "/agents"),
     ("GET", "/agents/probe/mcp/status"),
     ("GET", "/agents/{id}"),
@@ -60,6 +61,11 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/threads/{id}/stream"),
     ("GET", "/threads/{id}/tool-runs"),
     ("GET", "/transports"),
+    ("GET", "/vault"),
+    ("GET", "/vault/browser"),
+    ("GET", "/vault/items"),
+    ("GET", "/vault/items/{id}"),
+    ("GET", "/vault/sync"),
     ("PATCH", "/agents/{id}"),
     ("PATCH", "/agents/{id}/avatar"),
     ("PATCH", "/agents/{id}/configuration"),
@@ -111,6 +117,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/threads/{id}/stop"),
     ("POST", "/threads/{id}/voice"),
     ("POST", "/triggers/{id}/events"),
+    ("POST", "/vault/items/{id}/fill"),
     ("PUT", "/client"),
     ("PUT", "/network/devices/{id}/vault-fill"),
     ("PUT", "/network/icon"),
@@ -121,6 +128,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/providers/{id}/connections/{connection}/key"),
     ("PUT", "/threads/{id}/draft"),
     ("PUT", "/threads/{id}/messages/{messageID}/reaction"),
+    ("PUT", "/vault/browser"),
+    ("PUT", "/vault/items/{id}"),
 ];
 
 pub(super) enum Lookup {

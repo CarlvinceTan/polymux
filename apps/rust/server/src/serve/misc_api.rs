@@ -3,14 +3,9 @@ use hyper::{Method, StatusCode, Uri};
 use serde_json::Value;
 use std::path::Path;
 
-// Go's activityObject, thread search gate and vault status:
+// Go's activityObject and thread search gate:
 // the single reads that answer fully without the runtime slices.
-pub(super) fn reply(
-    method: &Method,
-    uri: &Uri,
-    state: &State,
-    data: &Path,
-) -> Option<hyper::Response<Body>> {
+pub(super) fn reply(method: &Method, uri: &Uri, state: &State) -> Option<hyper::Response<Body>> {
     let path = uri.path();
     let parts: Vec<_> = path.split('/').collect();
     if !matches!(*method, Method::GET | Method::HEAD) {
@@ -34,7 +29,6 @@ pub(super) fn reply(
         ["", "threads", id, "activity", seq] => activity(state, &decoded(id), seq),
         ["", "threads", id, "search"] => search_api::thread(state, &decoded(id), query("q")),
         ["", "search"] => search_api::global(state, query("q"), query("type"), query("thread")),
-        ["", "vault"] => vault(data),
         _ => return None,
     };
     Some(reply)
@@ -159,29 +153,6 @@ fn message_text(message: &Value) -> String {
         }
     }
     parts.join("\n")
-}
-
-fn vault(data: &Path) -> hyper::Response<Body> {
-    let created = data
-        .join("vault")
-        .join("vault.kdbx")
-        .metadata()
-        .is_ok_and(|meta| meta.is_file());
-    // Opening a KDBX vault waits for the vault slice, so an existing vault
-    // reports unavailable, the state Go shows when it cannot open it.
-    let protection = if cfg!(target_os = "macos") {
-        "keychain"
-    } else {
-        "owner-only file"
-    };
-    read::json_reply(
-        serde_json::json!({
-            "created": created,
-            "available": false,
-            "protection": protection,
-        })
-        .to_string(),
-    )
 }
 
 fn missing(message: &str) -> hyper::Response<Body> {

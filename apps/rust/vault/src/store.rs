@@ -1,0 +1,813 @@
+use crate::{
+    Code, Error, Item, Keys, Summary,
+    item::{identifier, kind_fields, now},
+    origin, otp, strict_origin, summarize, validate,
+};
+use keepass::{
+    Database, DatabaseKey,
+    config::{CompressionConfig, DatabaseVersion, InnerCipherConfig, KdfConfig, OuterCipherConfig},
+    db::{Entry, EntryId, GroupRef, History, Value},
+};
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+use uuid::Uuid;
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub created: bool,
+    pub available: bool,
+    pub protection: &'static str,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Config {
+    #[serde(default)]
+    browser: Browser,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    sync: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Browser {
+    #[serde(default)]
+    endpoint: String,
+}
+
+type Stamp = (u64, Option<SystemTime>);
+
+struct Open {
+    db: Database,
+    password: String,
+    stamp: Option<Stamp>,
+}
+
+/// vault.Store over the embedded copy. A vault with a sync location is refused
+/// until sync is ported, so no change is made that Go would have to reconcile.
+pub struct Store {
+    dir: PathBuf,
+    keys: Box<dyn Keys>,
+    open: Option<Open>,
+    config: Option<Config>,
+}
+
+fn stamp_of(file: &Path) -> Option<Stamp> {
+    let info = fs::metadata(file).ok()?;
+    info.is_file().then(|| (info.len(), info.modified().ok()))
+}
+
+fn write_atomic(file: &Path, data: &[u8]) -> Result<(), Error> {
+    let name = file.file_name().and_then(|n| n.to_str()).ok_or(Error::Io)?;
+    let temporary = file.with_file_name(format!(".{name}-{}", Uuid::new_v4()));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut out| out.write_all(data).and_then(|()| out.sync_all()))
+        .and_then(|()| fs::rename(&temporary, file));
+    let _ = fs::remove_file(&temporary);
+    Ok(written?)
+}
+
+fn new_database() -> Database {
+    let mut db = Database::new();
+    db.config.outer_cipher_config = OuterCipherConfig::ChaCha20;
+    db.config.compression_config = CompressionConfig::GZip;
+    db.config.inner_cipher_config = InnerCipherConfig::ChaCha20;
+    if let KdfConfig::Argon2 { version, .. } = db.config.kdf_config {
+        db.config.kdf_config = KdfConfig::Argon2 {
+            iterations: 3,
+            memory: 64 << 20,
+            parallelism: 2,
+            version,
+        };
+    }
+    db.root_mut().name = "Vault".into();
+    db.meta.database_name = Some("Vault".into());
+    db.meta.generator = Some("Polymux".into());
+    db.meta.history_max_items = Some(10);
+    db
+}
+
+// Each item field lives under the key other KeePass apps use for it.
+const FIELDS: &[(&str, &str, &[&str], bool)] = &[
+    ("username", "UserName", &["Username", "Login"], false),
+    ("password", "Password", &[], true),
+    ("totp", "otp", &["otpauth", "TOTP Seed", "TOTP"], true),
+    ("notes", "Notes", &[], false),
+    (
+        "token",
+        "Token",
+        &["API Token", "API Key", "Access Token"],
+        true,
+    ),
+    (
+        "holder",
+        "cardholder",
+        &["Cardholder Name", "Holder", "Name on Card"],
+        false,
+    ),
+    (
+        "number",
+        "number",
+        &["Card Number", "Credit Card Number"],
+        true,
+    ),
+    (
+        "expiry",
+        "expiry",
+        &["Expiration", "Expiry Date", "Expiration Date"],
+        false,
+    ),
+    ("cvc", "cvc", &["CVV", "Security Code", "Card Code"], true),
+    ("pin", "pin", &[], true),
+    ("ssid", "SSID", &["Network Name"], false),
+    (
+        "security",
+        "Security",
+        &["Encryption", "Wi-Fi Security", "WiFi Security"],
+        false,
+    ),
+    ("rpID", "KPEX_PASSKEY_RELYING_PARTY", &[], false),
+    ("credentialID", "KPEX_PASSKEY_CREDENTIAL_ID", &[], false),
+    ("userHandle", "KPEX_PASSKEY_USER_HANDLE", &[], false),
+    ("privateKey", "KPEX_PASSKEY_PRIVATE_KEY_PEM", &[], true),
+    ("signCount", "VAULT_PASSKEY_SIGN_COUNT", &[], false),
+];
+
+fn find_key<'a>(entry: &'a Entry, name: &str) -> Option<&'a str> {
+    if let Some((key, _)) = entry.fields.get_key_value(name) {
+        return Some(key);
+    }
+    entry
+        .fields
+        .keys()
+        .filter(|key| key.to_lowercase() == name.to_lowercase())
+        .min()
+        .map(String::as_str)
+}
+
+fn value<'a>(entry: &'a Entry, names: &[&str]) -> &'a str {
+    names
+        .iter()
+        .find_map(|name| find_key(entry, name))
+        .and_then(|key| entry.get(key))
+        .unwrap_or_default()
+}
+
+fn set_value(entry: &mut Entry, key: &str, content: &str, protected: bool) {
+    let standard = ["Title", "URL", "UserName", "Password", "Notes"].contains(&key);
+    if content.is_empty() && !standard {
+        entry.fields.remove(key);
+    } else if !content.is_empty() || entry.fields.contains_key(key) {
+        let value = if protected {
+            Value::protected(content.to_owned())
+        } else {
+            Value::unprotected(content.to_owned())
+        };
+        entry.fields.insert(key.to_owned(), value);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn entry_id(entry: &Entry) -> String {
+    let id = value(entry, &["polymux.id"]);
+    if identifier(id) {
+        id.to_owned()
+    } else {
+        hex(entry.id().uuid().as_bytes())
+    }
+}
+
+fn revision_of(entry: &Entry) -> i64 {
+    value(entry, &["polymux.revision"])
+        .parse()
+        .ok()
+        .filter(|revision| *revision >= 1)
+        .unwrap_or(1)
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Usage {
+    id: String,
+    used: bool,
+    hash: String,
+}
+
+fn code_hash(code: &str) -> String {
+    let sum = digest::digest(
+        &digest::SHA256,
+        format!("polymux-recovery-code:{code}").as_bytes(),
+    );
+    hex(&sum.as_ref()[..8])
+}
+
+fn entry_codes(entry: &Entry) -> Vec<Code> {
+    let usage: Vec<Usage> =
+        serde_json::from_str(value(entry, &["polymux.codes"])).unwrap_or_default();
+    let mut codes: Vec<Code> = Vec::new();
+    for line in value(entry, &["recovery.codes", "Recovery Codes"]).split('\n') {
+        let line = line.trim();
+        if line.is_empty() || codes.iter().any(|code| code.value == line) {
+            continue;
+        }
+        let hash = code_hash(line);
+        let found = usage.iter().find(|u| u.hash == hash);
+        let mut code = Code {
+            id: found.map(|u| u.id.clone()).unwrap_or_default(),
+            value: line.to_owned(),
+            used: found.is_some_and(|u| u.used),
+        };
+        if code.id.is_empty() {
+            code.id = format!("code_{hash}");
+        }
+        codes.push(code);
+    }
+    codes
+}
+
+fn entry_kind(entry: &Entry, all: &HashMap<&str, String>, codes: &[Code]) -> String {
+    let saved = value(entry, &["polymux.kind"]);
+    if kind_fields(saved).is_some() {
+        return saved.to_owned();
+    }
+    let has = |names: &[&str]| names.iter().any(|name| all.contains_key(name));
+    let url = !value(entry, &["URL"]).is_empty();
+    let kind = if has(&["credentialID"]) && has(&["privateKey"]) && has(&["rpID"]) {
+        "passkey"
+    } else if has(&["number", "cvc", "pin"]) || has(&["holder"]) && has(&["expiry"]) {
+        "card"
+    } else if has(&["ssid"]) {
+        "wifi"
+    } else if has(&["token"]) && !has(&["username", "password"]) {
+        "api"
+    } else if has(&["totp"]) && !has(&["username", "password"]) && !url && codes.is_empty() {
+        "totp"
+    } else if !codes.is_empty() && !has(&["username", "password", "totp"]) && !url {
+        "recovery"
+    } else if !has(&["username", "password", "totp", "token"]) && !url && codes.is_empty() {
+        "note"
+    } else {
+        "login"
+    };
+    kind.to_owned()
+}
+
+/// The item view of an entry. Values it can't represent stay in the entry untouched.
+fn entry_item(entry: &Entry) -> Item {
+    let mut all: HashMap<&str, String> = HashMap::new();
+    for (field, key, aliases, _) in FIELDS {
+        let mut names = vec![*key];
+        names.extend_from_slice(aliases);
+        let found = value(entry, &names);
+        if !found.is_empty() {
+            all.insert(field, found.to_owned());
+        }
+    }
+    if !all.contains_key("username") {
+        let passkey = value(entry, &["KPEX_PASSKEY_USERNAME"]);
+        if !passkey.is_empty() {
+            all.insert("username", passkey.to_owned());
+        }
+    }
+    if all
+        .get("totp")
+        .is_some_and(|seed| otp(seed, now()).is_err())
+    {
+        all.remove("totp");
+    }
+    let codes = entry_codes(entry);
+    let kind = entry_kind(entry, &all, &codes);
+    let fields: BTreeMap<String, String> = kind_fields(&kind)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|field| all.get(field).map(|v| ((*field).to_owned(), v.clone())))
+        .collect();
+    let mut url = value(entry, &["URL"]).trim().to_owned();
+    if !url.is_empty() && !url.contains("://") {
+        url = format!("https://{url}");
+    }
+    if origin(&url).is_err() {
+        url.clear();
+    }
+    if kind == "passkey" && url.is_empty() {
+        url = format!("https://{}", fields.get("rpID").map_or("", String::as_str));
+    }
+    let title = value(entry, &["Title"]).trim();
+    let mut origins: Vec<String> = Vec::new();
+    for line in value(entry, &["polymux.origins"]).split('\n') {
+        if let Ok(exact) = strict_origin(line.trim())
+            && !origins.contains(&exact)
+        {
+            origins.push(exact);
+        }
+    }
+    Item {
+        id: entry_id(entry),
+        title: if title.is_empty() { "Untitled" } else { title }.to_owned(),
+        kind,
+        url,
+        fields: Some(fields),
+        codes: Some(codes),
+        revision: revision_of(entry),
+        origins: Some(origins),
+    }
+}
+
+/// Writes only what differs from `before`, the entry's previous view.
+fn apply_item(entry: &mut Entry, before: &Item, item: &Item) {
+    if item.title != before.title {
+        set_value(entry, "Title", &item.title, false);
+    }
+    if item.url != before.url {
+        set_value(entry, "URL", &item.url, false);
+    }
+    let allowed = kind_fields(&item.kind).unwrap_or_default();
+    for (field, key, aliases, protected) in FIELDS {
+        let (new, old) = (item.field(field), before.field(field));
+        if new != old && (allowed.contains(field) || !old.is_empty()) {
+            // An existing alias keeps its name.
+            let name = std::iter::once(key)
+                .chain(aliases.iter())
+                .find_map(|name| find_key(entry, name))
+                .unwrap_or(key)
+                .to_owned();
+            set_value(entry, &name, new, *protected);
+        }
+    }
+    if item.kind == "passkey" && item.field("username") != before.field("username") {
+        set_value(
+            entry,
+            "KPEX_PASSKEY_USERNAME",
+            item.field("username"),
+            false,
+        );
+    }
+    let codes = item.codes.as_deref().unwrap_or_default();
+    if codes != before.codes.as_deref().unwrap_or_default() {
+        let values: Vec<&str> = codes.iter().map(|code| code.value.as_str()).collect();
+        let usage: Vec<Usage> = codes
+            .iter()
+            .map(|code| Usage {
+                id: code.id.clone(),
+                used: code.used,
+                hash: code_hash(&code.value),
+            })
+            .collect();
+        set_value(entry, "recovery.codes", &values.join("\n"), true);
+        let data = if usage.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&usage).unwrap_or_default()
+        };
+        set_value(entry, "polymux.codes", &data, false);
+    }
+    // None keeps the saved list; an empty list clears it.
+    if let Some(origins) = &item.origins
+        && origins.as_slice() != before.origins.as_deref().unwrap_or_default()
+    {
+        set_value(entry, "polymux.origins", &origins.join("\n"), false);
+    }
+    if item.kind != before.kind || !value(entry, &["polymux.kind"]).is_empty() {
+        set_value(entry, "polymux.kind", &item.kind, false);
+    }
+    if item.id != hex(entry.id().uuid().as_bytes()) {
+        set_value(entry, "polymux.id", &item.id, false);
+    }
+    set_value(entry, "polymux.revision", &item.revision.to_string(), false);
+}
+
+// Live entries, leaving out the recycle bin: a group's own entries, then its groups.
+fn live(db: &Database) -> Vec<EntryId> {
+    fn walk(group: GroupRef<'_>, recycle: Option<Uuid>, out: &mut Vec<EntryId>) {
+        if recycle.is_some_and(|id| !id.is_nil() && group.id().uuid() == id) {
+            return;
+        }
+        out.extend(group.entry_ids());
+        for child in group.groups() {
+            walk(child, recycle, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(db.root(), db.meta.recyclebin_uuid, &mut out);
+    out
+}
+
+fn find(db: &Database, id: &str) -> Option<EntryId> {
+    live(db)
+        .into_iter()
+        .find(|entry| db.entry(*entry).is_some_and(|e| entry_id(&e) == id))
+}
+
+fn save_item(db: &mut Database, mut item: Item) -> Result<Item, Error> {
+    let existing = find(db, &item.id);
+    let at = chrono::Utc::now().naive_utc();
+    let empty = Item {
+        fields: Some(BTreeMap::new()),
+        ..Item::default()
+    };
+    if item.revision == 0 {
+        if existing.is_some() {
+            return Err(Error::Conflict);
+        }
+        // A 32 digit ID becomes the entry's own UUID.
+        let uuid = (item.id.len() == 32 && item.id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u128::from_str_radix(&item.id, 16).ok())
+            .flatten()
+            .map(Uuid::from_u128)
+            .unwrap_or_else(Uuid::new_v4);
+        item.revision = 1;
+        let mut root = db.root_mut();
+        let mut entry = root
+            .add_entry_with_id(EntryId::from_uuid(uuid))
+            .map_err(|_| Error::Conflict)?;
+        apply_item(&mut entry, &empty, &item);
+        entry.times.last_modification = Some(at);
+        return Ok(item);
+    }
+    let id = existing.ok_or(Error::Conflict)?;
+    let limit = db.meta.history_max_items.unwrap_or(0);
+    let mut entry = db.entry_mut(id).ok_or(Error::Conflict)?;
+    let before = entry_item(&entry);
+    if before.revision != item.revision {
+        return Err(Error::Conflict);
+    }
+    let mut versions: Vec<Entry> = entry
+        .history
+        .as_ref()
+        .map(|history| history.get_entries().clone())
+        .unwrap_or_default();
+    let mut snapshot: Entry = (*entry).clone();
+    snapshot.history = None;
+    versions.push(snapshot);
+    if limit >= 0 && versions.len() > limit as usize {
+        versions.drain(..versions.len() - limit as usize);
+    }
+    let mut history = History::default();
+    // add_entry prepends, so the oldest goes in last.
+    for version in versions.into_iter().rev() {
+        history.add_entry(version);
+    }
+    entry.history = Some(history);
+    item.revision += 1;
+    apply_item(&mut entry, &before, &item);
+    entry.times.last_modification = Some(at);
+    Ok(item)
+}
+
+impl Store {
+    pub fn new(dir: PathBuf, keys: Box<dyn Keys>) -> Self {
+        Self {
+            dir,
+            keys,
+            open: None,
+            config: None,
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("vault.kdbx")
+    }
+
+    fn config(&mut self) -> Result<Config, Error> {
+        if let Some(config) = &self.config {
+            return Ok(config.clone());
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        let config = match fs::read(self.dir.join("config.json")) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(err) => return Err(err.into()),
+        };
+        self.config = Some(config);
+        self.config()
+    }
+
+    // Opens the embedded vault, creating it on first use.
+    fn load(&mut self) -> Result<&mut Open, Error> {
+        if !self.config()?.sync.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let current = stamp_of(&self.file());
+        let fresh = self
+            .open
+            .as_ref()
+            .is_some_and(|open| current.is_some() && open.stamp == current);
+        if !fresh {
+            match current {
+                None => self.create()?,
+                Some(_) => {
+                    let password = self.keys.load().map_err(|_| Error::Unavailable)?;
+                    let password = String::from_utf8(password).map_err(|_| Error::Unavailable)?;
+                    if password.is_empty() {
+                        return Err(Error::Unavailable);
+                    }
+                    let data = fs::read(self.file()).map_err(|_| Error::Unavailable)?;
+                    let mut db =
+                        Database::parse(&data, DatabaseKey::new().with_password(&password))
+                            .map_err(|_| Error::Unavailable)?;
+                    // Go writes KDBX 4.0; the writer here only emits 4.1, which Go reads.
+                    if matches!(db.config.version, DatabaseVersion::KDB4(_)) {
+                        db.config.version = DatabaseVersion::KDB4(1);
+                    }
+                    self.open = Some(Open {
+                        db,
+                        password,
+                        stamp: current,
+                    });
+                }
+            }
+        }
+        self.open.as_mut().ok_or(Error::Unavailable)
+    }
+
+    fn create(&mut self) -> Result<(), Error> {
+        let mut key = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut key)
+            .map_err(|_| Error::Unavailable)?;
+        let password = hex(&key);
+        self.keys
+            .save(password.as_bytes())
+            .map_err(|_| Error::Unavailable)?;
+        self.open = Some(Open {
+            db: new_database(),
+            password,
+            stamp: None,
+        });
+        self.write()
+    }
+
+    fn write(&mut self) -> Result<(), Error> {
+        let file = self.file();
+        let open = self.open.as_mut().ok_or(Error::Unavailable)?;
+        let mut data = Vec::new();
+        let written = open
+            .db
+            .save(&mut data, DatabaseKey::new().with_password(&open.password))
+            .map_err(|_| Error::Io)
+            .and_then(|()| write_atomic(&file, &data));
+        match written {
+            Ok(()) => open.stamp = stamp_of(&file),
+            Err(_) => self.open = None,
+        }
+        written
+    }
+
+    /// Applies a change and saves it, then runs the caller's acknowledgement,
+    /// restoring the previous file if that fails.
+    fn mutate<T>(
+        &mut self,
+        change: impl FnOnce(&mut Database) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let result = match change(&mut self.load()?.db) {
+            Ok(result) => result,
+            Err(err) => {
+                self.open = None;
+                return Err(err);
+            }
+        };
+        self.write()?;
+        Ok(result)
+    }
+
+    pub fn status(&mut self) -> Status {
+        let created = stamp_of(&self.file()).is_some();
+        Status {
+            created,
+            available: created && self.load().is_ok(),
+            protection: self.keys.protection(),
+        }
+    }
+
+    pub fn list(&mut self) -> Result<Vec<Summary>, Error> {
+        let db = &self.load()?.db;
+        let mut items: Vec<Summary> = live(db)
+            .into_iter()
+            .filter_map(|id| db.entry(id).map(|e| summarize(&entry_item(&e))))
+            .collect();
+        items.sort_by(|a, b| a.title.cmp(&b.title));
+        Ok(items)
+    }
+
+    pub fn get(&mut self, id: &str) -> Result<Item, Error> {
+        let db = &self.load()?.db;
+        let entry = find(db, id).and_then(|id| db.entry(id));
+        entry.map(|e| entry_item(&e)).ok_or(Error::Missing)
+    }
+
+    pub fn save(&mut self, item: Item) -> Result<Item, Error> {
+        validate(&item)?;
+        self.mutate(|db| save_item(db, item))
+    }
+
+    /// Preserves hidden values unless replaced or explicitly removed.
+    pub fn edit(&mut self, mut item: Item, removed: &[String]) -> Result<Item, Error> {
+        if item.revision > 0 {
+            let previous = self.get(&item.id)?;
+            if previous.revision != item.revision {
+                return Err(Error::Conflict);
+            }
+            let mut fields = previous.fields.unwrap_or_default();
+            for (key, value) in item.fields.take().unwrap_or_default() {
+                if !value.is_empty() {
+                    fields.insert(key, value);
+                }
+            }
+            for key in removed {
+                fields.remove(key);
+            }
+            item.fields = Some(fields);
+            if item.codes.is_none() {
+                item.codes = previous.codes.clone();
+            }
+            if item.origins.is_none() {
+                item.origins = previous.origins;
+            }
+            for code in item.codes.iter_mut().flatten() {
+                if code.value.is_empty()
+                    && let Some(old) = previous.codes.iter().flatten().find(|c| c.id == code.id)
+                {
+                    code.value = old.value.clone();
+                }
+            }
+        }
+        if let Some(codes) = &mut item.codes {
+            codes.retain(|code| !code.value.is_empty());
+        }
+        self.save(item)
+    }
+
+    pub fn delete(&mut self, id: &str, revision: i64) -> Result<(), Error> {
+        self.mutate(|db| {
+            let entry = find(db, id)
+                .filter(|e| {
+                    db.entry(*e)
+                        .is_some_and(|e| entry_item(&e).revision == revision)
+                })
+                .ok_or(Error::Conflict)?;
+            db.entry_mut(entry).ok_or(Error::Conflict)?.remove();
+            db.deleted_objects
+                .insert(entry.uuid(), Some(chrono::Utc::now().naive_utc()));
+            Ok(())
+        })
+    }
+
+    /// Values for a trusted adapter; a recovery code is reserved before dispatch.
+    pub fn values(
+        &mut self,
+        id: &str,
+        want: &str,
+        fields: &[&str],
+    ) -> Result<HashMap<String, String>, ValuesError> {
+        let mut item = self.get(id)?;
+        if origin(&item.url).ok().as_deref() != Some(want) {
+            return Err(ValuesError::Store(Error::Origin));
+        }
+        let mut values = HashMap::new();
+        let mut recovery = None;
+        for field in fields {
+            let found = match *field {
+                "privateKey" | "totpSeed" | "credentialID" | "userHandle" | "rpID"
+                | "signCount" => return Err(ValuesError::Dedicated),
+                "totp" => otp(item.field("totp"), now())?.0,
+                "recovery" => {
+                    let unused = item
+                        .codes
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .find(|(_, code)| !code.used);
+                    match unused {
+                        Some((n, code)) => {
+                            recovery = Some(n);
+                            code.value.clone()
+                        }
+                        None => String::new(),
+                    }
+                }
+                name => item.field(name).to_owned(),
+            };
+            if found.is_empty() {
+                return Err(ValuesError::Store(Error::Field));
+            }
+            values.insert((*field).to_owned(), found);
+        }
+        if let Some(code) = recovery.and_then(|n| item.codes.as_mut().map(|codes| &mut codes[n])) {
+            code.used = true;
+            self.mutate(|db| save_item(db, item))?;
+        }
+        Ok(values)
+    }
+
+    /// Login values for a paired client at one exact origin.
+    pub fn release(
+        &mut self,
+        id: &str,
+        want: &str,
+        fields: &[String],
+    ) -> Result<HashMap<String, String>, Error> {
+        let want = strict_origin(want)?;
+        let item = self.get(id)?;
+        let bound = origin(&item.url)
+            .ok()
+            .filter(|_| !item.url.is_empty())
+            .ok_or(Error::Unbound)?;
+        if want != bound && !item.origins.iter().flatten().any(|o| *o == want) {
+            return Err(Error::Origin);
+        }
+        let mut values = HashMap::new();
+        for field in fields {
+            let found = match field.as_str() {
+                "code" => otp(item.field("totp"), now()).map_err(|_| Error::Field)?.0,
+                "username" | "password" => item.field(field).to_owned(),
+                _ => return Err(Error::Invalid),
+            };
+            if found.is_empty() {
+                return Err(Error::Field);
+            }
+            values.insert(field.clone(), found);
+        }
+        Ok(values)
+    }
+
+    pub fn browser(&mut self) -> Result<String, Error> {
+        self.load()?;
+        Ok(self.config()?.browser.endpoint)
+    }
+
+    /// Accepts only an explicit loopback debugging endpoint, or an empty one.
+    pub fn set_browser(&mut self, endpoint: &str) -> Result<(), Error> {
+        if !endpoint.is_empty() && !loopback_endpoint(endpoint) {
+            return Err(Error::Invalid);
+        }
+        self.load()?;
+        let mut next = self.config()?;
+        next.browser.endpoint = endpoint.to_owned();
+        let data = serde_json::to_vec(&next).map_err(|_| Error::Io)?;
+        write_atomic(&self.dir.join("config.json"), &data)?;
+        self.config = Some(next);
+        Ok(())
+    }
+}
+
+fn loopback_endpoint(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return false;
+    };
+    if raw.contains(['?', '#', '@']) || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let local = host == "localhost"
+        || bare.map_or_else(
+            || {
+                host.parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            },
+            |ip| {
+                ip.parse::<std::net::Ipv6Addr>()
+                    .is_ok_and(|ip| std::net::IpAddr::V6(ip).to_canonical().is_loopback())
+            },
+        );
+    local
+        && matches!(path, "" | "/")
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ValuesError {
+    Store(Error),
+    Dedicated,
+}
+
+impl From<Error> for ValuesError {
+    fn from(err: Error) -> Self {
+        Self::Store(err)
+    }
+}
