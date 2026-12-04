@@ -13,10 +13,13 @@ mod inbox;
 mod ingest;
 mod journal;
 mod mcp;
+mod memory;
 mod merge;
 mod migrate;
 mod notices;
+mod open_work;
 mod plugins;
+mod projects;
 mod reactions;
 mod recovery;
 mod repair;
@@ -29,16 +32,21 @@ mod sidebar;
 mod sqlite;
 mod threads;
 mod transcripts;
+mod triggers;
 mod vector;
 mod wake;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
-    McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WriteError, default_avatar,
-    float_text,
+    McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WatchStatus, WriteError,
+    default_avatar, float_text,
 };
 
+pub use open_work::{WorkError, WorkItem};
+
 pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};
+pub use memory::{Document, MemoryError, MemoryStore, NOTE_FADE_SECONDS, tier_rank};
 pub use plugins::PluginRecord;
+pub use projects::{Project, ProjectError, valid_slug};
 
 // new_id mirrors server.ID: sixteen random bytes, hex encoded.
 pub fn new_id() -> String {
@@ -80,6 +88,7 @@ pub use sections::{
 };
 pub use threads::ThreadError;
 pub use transcripts::Cleanup;
+pub use triggers::{Trigger, TriggerError};
 pub use wake::Wake;
 
 use rusqlite::{Connection, OpenFlags, params};

@@ -1675,3 +1675,221 @@ mod tests {
         assert!(store.profile("absent").unwrap().is_none());
     }
 }
+
+impl Store {
+    // Mirrors Store.Routine: one stored routine by its owner's ID.
+    pub fn routine_data(&self, agent: &str, routine: &str) -> Result<Option<String>, JournalError> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT data FROM routines WHERE agent_id=? AND id=?",
+                params![agent, routine],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    // activate_routine mirrors Store.ActivateRoutine through confirmRoutine: an
+    // active or finished routine is already confirmed, a pending one within the
+    // day is scheduled now, and anything else is a schedule error.
+    pub fn activate_routine(&mut self, agent: &str, id: &str) -> Result<String, WriteError> {
+        use crate::schedule::{cron_next, parse_rfc3339, rfc3339};
+        let now = crate::clock::millis() / 1000;
+        let tx = self.0.transaction()?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT data FROM routines WHERE agent_id=? AND id=?",
+                params![agent, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut routine: RoutineData = serde_json::from_str(&raw.ok_or(WriteError::Schedule)?)
+            .map_err(|_| WriteError::Failed)?;
+        if routine.status == "active" || routine.status == "finished" {
+            return Ok(polymux_settings::to_json(&routine).ok_or(WriteError::Failed)?);
+        }
+        // Go parses the nano timestamp before checking the status, so a bad
+        // createdAt is a plain error rather than a schedule one.
+        let created = parse_rfc3339_nano(&routine.created_at).ok_or(WriteError::Failed)?;
+        if routine.status != "pending" || now - created > 86_400 {
+            return Err(WriteError::Schedule);
+        }
+        let at = if !routine.crons.is_empty() {
+            cron_next(&routine.crons, routine.timezone.as_deref(), now)
+                .map_err(|_| WriteError::Failed)?
+        } else if routine.watch.is_some() {
+            now
+        } else {
+            parse_rfc3339(&routine.at).ok_or(WriteError::Failed)?
+        };
+        routine.status = "active".into();
+        routine.next_at = Some(rfc3339(at));
+        let data = polymux_settings::to_json(&routine).ok_or(WriteError::Failed)?;
+        tx.execute(
+            "UPDATE routines SET next_at=?,data=? WHERE id=?",
+            params![at, data, id],
+        )?;
+        tx.commit()?;
+        Ok(data)
+    }
+
+    // watch_status mirrors Store.WatchStatus: the last check, error and pending flag.
+    pub fn watch_status(&self, agent: &str, id: &str) -> rusqlite::Result<WatchStatus> {
+        self.0.query_row(
+            "SELECT w.checked_at,w.error,w.pending!='' FROM routine_watches w
+             JOIN routines r ON r.id=w.routine_id WHERE r.agent_id=? AND r.id=?",
+            params![agent, id],
+            |row| {
+                Ok(WatchStatus {
+                    checked_at: row.get(0)?,
+                    error: row.get(1)?,
+                    pending: row.get(2)?,
+                })
+            },
+        )
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub checked_at: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    pub pending: bool,
+}
+
+// parse_rfc3339_nano reads Go's RFC3339Nano, whose fraction is optional and
+// may carry up to nine digits. Only its second resolution is used here.
+fn parse_rfc3339_nano(text: &str) -> Option<i64> {
+    let (head, rest) = match text.find('.') {
+        Some(at) => (&text[..at], &text[at..]),
+        None => (text, ""),
+    };
+    let fraction_len = rest
+        .strip_prefix('.')
+        .map(|digits| {
+            digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len())
+        })
+        .unwrap_or(0);
+    if rest.is_empty() {
+        return crate::schedule::parse_rfc3339(head);
+    }
+    if fraction_len == 0 {
+        return None;
+    }
+    crate::schedule::parse_rfc3339(&format!("{head}{}", &rest[fraction_len..]))
+}
+
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+
+    // A store with the routine tables Go's schema creates, plus one agent row.
+    fn store() -> Store {
+        let store = Store::new(rusqlite::Connection::open_in_memory().unwrap());
+        store
+            .0
+            .execute_batch(
+                "CREATE TABLE agents(id TEXT PRIMARY KEY,data TEXT);
+                 CREATE TABLE routines(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,next_at INTEGER,data TEXT NOT NULL);
+                 CREATE TABLE routine_watches(routine_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL DEFAULT '',pending TEXT NOT NULL DEFAULT '',changed_at INTEGER,
+                    checked_at TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '');
+                 INSERT INTO agents VALUES('a','{\"id\":\"a\"}');",
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn activate_confirms_pending_and_keeps_active() {
+        let now = crate::clock::millis() / 1000;
+        let at = crate::schedule::rfc3339(now + 3600);
+        let created = crate::schedule::rfc3339(now);
+        let mut store = store();
+        let pending = format!(
+            r#"{{"at":"{at}","nextAt":"{at}","intervalSeconds":0,"status":"pending","createdAt":"{created}","id":"r1","agentID":"a","trigger":"once","prompt":"Check the gate."}}"#
+        );
+        store
+            .0
+            .execute(
+                "INSERT INTO routines(id,agent_id,next_at,data) VALUES('r1','a',NULL,?)",
+                [&pending],
+            )
+            .unwrap();
+        let activated = store.activate_routine("a", "r1").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&activated).unwrap();
+        assert_eq!(value["status"], "active");
+        assert_eq!(value["nextAt"], at.as_str());
+        // A second activation is a no-op that returns the same row.
+        assert_eq!(store.activate_routine("a", "r1").unwrap(), activated);
+
+        // A pending routine older than a day cannot be activated.
+        let stale = pending.replace(&created, &crate::schedule::rfc3339(now - 90_000));
+        store
+            .0
+            .execute(
+                "INSERT INTO routines(id,agent_id,next_at,data) VALUES('r2','a',NULL,?)",
+                [&stale.replace("\"id\":\"r1\"", "\"id\":\"r2\"")],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.activate_routine("a", "r2"),
+            Err(WriteError::Schedule)
+        ));
+        assert!(matches!(
+            store.activate_routine("a", "absent"),
+            Err(WriteError::Schedule)
+        ));
+    }
+
+    #[test]
+    fn watch_status_reports_the_last_check() {
+        let mut store = store();
+        let at = crate::schedule::rfc3339(crate::clock::millis() / 1000);
+        let row = format!(
+            r#"{{"at":"{at}","nextAt":"{at}","intervalSeconds":900,"status":"active","createdAt":"{at}","id":"w","agentID":"a","trigger":"watch","prompt":"Watch it.","watch":{{"url":"https://a.b"}}}}"#
+        );
+        store
+            .0
+            .execute(
+                "INSERT INTO routines(id,agent_id,next_at,data) VALUES('w','a',0,?)",
+                [&row],
+            )
+            .unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO routine_watches(routine_id,checked_at,error,pending) VALUES('w','2026-01-01T00:00:00Z','', 'x')",
+                [],
+            )
+            .unwrap();
+        let status = store.watch_status("a", "w").unwrap();
+        assert_eq!(status.checked_at, "2026-01-01T00:00:00Z");
+        assert!(status.error.is_empty());
+        assert!(status.pending);
+        assert!(store.watch_status("a", "absent").is_err());
+    }
+
+    #[test]
+    fn routine_data_reads_by_owner() {
+        let mut store = store();
+        let at = crate::schedule::rfc3339(crate::clock::millis() / 1000);
+        let row = format!(
+            r#"{{"at":"{at}","nextAt":"{at}","intervalSeconds":0,"status":"active","createdAt":"{at}","id":"r","agentID":"a","trigger":"once","prompt":"Go."}}"#
+        );
+        store
+            .0
+            .execute(
+                "INSERT INTO routines(id,agent_id,next_at,data) VALUES('r','a',0,?)",
+                [&row],
+            )
+            .unwrap();
+        assert_eq!(store.routine_data("a", "r").unwrap(), Some(row));
+        assert_eq!(store.routine_data("b", "r").unwrap(), None);
+    }
+}
