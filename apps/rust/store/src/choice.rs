@@ -1,5 +1,5 @@
 use crate::inbox::Work;
-use crate::journal::{self, Message, MessageEvent, Part, ReplyContext};
+use crate::journal::{self, JournalError, Message, MessageEvent, Part, ReplyContext};
 use crate::runs::{new_run, put_run};
 use crate::{Store, clock};
 use rusqlite::{OptionalExtension, params};
@@ -213,6 +213,43 @@ impl Store {
         }
         tx.commit()?;
         Ok(card)
+    }
+
+    /// Go's `Store.DismissChoices`: a message sent instead of an answer marks
+    /// every question card still waiting in this chat as skipped, in one
+    /// transaction with one message.done event each.
+    pub fn dismiss_choices(&mut self, thread: &str) -> Result<(), JournalError> {
+        let cards: Vec<String> = {
+            let mut statement = self.0.prepare(
+                "SELECT data FROM messages WHERE thread_id=? AND role='assistant'
+                 AND json_extract(data,'$.parts[0].kind')='choice'
+                 AND json_extract(data,'$.parts[0].answerID') IS NULL",
+            )?;
+            let rows = statement.query_map([thread], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.transaction()?;
+        for data in cards {
+            let mut card: Message = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+            if let Some(part) = card.parts.as_mut().and_then(|parts| parts.first_mut()) {
+                part.answer_id = Some(DISMISSED.to_owned());
+            }
+            journal::append(
+                &tx,
+                MessageEvent {
+                    conversation_id: thread.to_owned(),
+                    kind: "message.done".to_owned(),
+                    agent_id: card.agent_id.clone(),
+                    ..Default::default()
+                },
+                Some(card),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Reads the approval card Go's ApprovalCard accepts: an assistant

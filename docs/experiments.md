@@ -1294,9 +1294,18 @@ restart persistence. `TestRustServeSchedule` compares live scheduling and
 isolated turns for routines (including failure streak tracking and
 `routine_failed` notices), proactivity reviews (`finish_review` notice delivery
 and deduplication, pausing/cancelling queued and running turns), and trigger
-events (`POST /triggers/{id}/events`). Like the selector modes, roster turns
-send no system prompt or general agent tools yet, and child, peer, and task
-thread jobs still need their own runtimes.
+events (`POST /triggers/{id}/events`). Roster turns now send Go's system
+prompt and the four core chat tools: `set_status`, `send_to_user`, `ask_user`
+and `react_to_message`. The prompt carries Go's verbatim default instructions,
+identity line, Polymux policy and the guides its offered tools gate, and sends
+the default agent prompt from the stored definition; an introduction offers only
+`ask_user`. `send_to_user` and `ask_user` tidy through `polymux-chatstyle`,
+split paragraphs into bubbles with Go's message IDs, and observe the group byte
+budget, and a direct chat whose bot spoke that way drops its final text.
+`TestRustServeTools` compares all of it with Go, including the provider request's
+prompt text and tool declarations. Skills, the card reference, MCP sections and
+the remaining tools (tasks, memory, vault, files) are still gaps, and child,
+peer, and task thread jobs still need their own runtimes.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.

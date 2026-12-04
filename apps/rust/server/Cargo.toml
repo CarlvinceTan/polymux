@@ -25,6 +25,7 @@ polymux-settings = { path = "../settings" }
 polymux-store = { path = "../store" }
 polymux-vault = { path = "../vault" }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring", "x509-parser", "zeroize"] }
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ring = "0.17"
 rusqlite = "0.43"

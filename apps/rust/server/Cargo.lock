@@ -1185,6 +1185,7 @@ dependencies = [
  "polymux-store",
  "polymux-vault",
  "rcgen",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

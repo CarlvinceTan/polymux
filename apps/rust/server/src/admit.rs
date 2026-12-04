@@ -185,6 +185,12 @@ pub(crate) async fn post(
     {
         clients.touch(device);
     }
+    if result.is_ok() {
+        // A message instead of an answer settles any question still waiting in this chat.
+        if let Err(error) = store.dismiss_choices(target) {
+            eprintln!("Octet fixture dismiss questions failed: {error}");
+        }
+    }
     let (status, body) = match result {
         Ok(DirectAdmission::Accepted(body)) => (StatusCode::ACCEPTED, body),
         Ok(DirectAdmission::Replayed(body)) => (StatusCode::OK, body),

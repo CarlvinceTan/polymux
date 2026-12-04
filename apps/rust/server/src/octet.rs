@@ -30,8 +30,11 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+mod chat;
+mod chat_prompt;
 #[cfg(unix)]
 pub(crate) mod prompt;
+mod tools;
 
 pub(crate) struct Runtime {
     #[cfg(unix)]
@@ -48,6 +51,10 @@ pub(crate) struct Runtime {
     provider_ca: Option<String>,
     image_input: bool,
     request: RequestProfile,
+    /// The definition a roster turn prompts from.
+    definition: Option<polymux_store::StoredDefinition>,
+    /// Built for the current roster turn: its prompt and tool schemas.
+    turn: Option<TurnProfile>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -78,7 +85,10 @@ struct RequestProfile {
 
 struct ReplyBuffer {
     message: Message,
+    /// Everything the model wrote this turn, as Go's `st.content`.
     text: String,
+    /// The text since the last work tool, as Go's `st.step`.
+    step: String,
     pending: String,
     visible: bool,
     last_flush: Option<Instant>,
@@ -112,6 +122,12 @@ impl ToolCall<'_> {
             && serde_json::from_str::<serde_json::Map<String, Value>>(self.args.get())
                 .is_ok_and(|args| args.is_empty())
     }
+}
+
+/// The prompt and tool schemas one roster turn sends.
+struct TurnProfile {
+    prompt: String,
+    tools: Vec<Value>,
 }
 
 struct TurnInput {
@@ -260,6 +276,8 @@ impl Runtime {
             provider_ca: None,
             image_input: false,
             request,
+            definition: None,
+            turn: None,
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -279,6 +297,7 @@ impl Runtime {
         db: &Path,
         worker: OsString,
         config: crate::model::Model,
+        definition: &polymux_store::StoredDefinition,
     ) -> Result<Self> {
         let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
         // Check the worker's URL grammar before opening the configured key.
@@ -326,7 +345,54 @@ impl Runtime {
             runtime.context_window = config.context_window;
         }
         runtime.foreground = true;
+        runtime.definition = Some(definition.clone());
         Ok(runtime)
+    }
+
+    /// Builds the prompt and tool schemas one roster turn sends, or the
+    /// fixture's request profile when the runtime has no definition.
+    fn turn_profile(
+        &self,
+        scope: Option<&str>,
+        intro: bool,
+        automatic: bool,
+        review: bool,
+    ) -> Result<TurnProfile> {
+        let Some(definition) = &self.definition else {
+            return Ok(TurnProfile {
+                prompt: self.request.system_prompt.clone(),
+                tools: self.request.tools.clone(),
+            });
+        };
+        let names: Vec<&str> = if intro {
+            vec![chat::ASK]
+        } else if review {
+            vec!["finish_review"]
+        } else {
+            vec![chat::STATUS, chat::SEND, chat::ASK, chat::REACT]
+        };
+        let prompt = chat_prompt::build(&chat_prompt::Prompt {
+            agent: chat_prompt::Agent {
+                id: &definition.agent.id(),
+                name: definition.agent.name(),
+                role: definition.agent.role(),
+                prompt: &definition.prompt,
+            },
+            tools: &names,
+            scope,
+            intro,
+            automatic,
+        })?;
+        let mut tools = tools::schemas(&names);
+        if review {
+            tools = vec![review_tool_schema()];
+        }
+        if self.prompt_receipt.is_some() {
+            // The prompt-checkpoint fixture requires a tool-free turn, and the
+            // worker refuses to checkpoint a request that declares tools.
+            tools.clear();
+        }
+        Ok(TurnProfile { prompt, tools })
     }
 
     #[cfg(unix)]
@@ -573,16 +639,23 @@ impl Runtime {
         let _temp = TempSession(isolated.then(|| input.path.clone()));
 
         let prev_timeout = self.request.timeout_ms;
-        let prev_tools = self.request.tools.clone();
         self.review_notice = None;
         if review {
             self.request.timeout_ms = Some(120_000);
-            self.request.tools.push(review_tool_schema());
         }
+        let automatic = matches!(
+            run.trigger.as_str(),
+            "routine" | "review" | "event" | "follow_up"
+        );
+        // Go's `voiced`: a direct message turn speaks only through send_to_user.
+        let voiced = !isolated && run.trigger != "created";
+        let mut chat_state = chat::State::direct(intro);
+        self.turn = Some(self.turn_profile(None, intro, automatic, review)?);
 
         let mut buffer = ReplyBuffer {
             message: reply,
             text: String::new(),
+            step: String::new(),
             pending: String::new(),
             visible: false,
             last_flush: None,
@@ -602,18 +675,17 @@ impl Runtime {
                 &input,
                 &mut run,
                 &mut buffer,
+                &mut chat_state,
                 #[cfg(unix)]
                 &mut receipt,
             )
             .await
         };
         self.request.timeout_ms = prev_timeout;
-        self.request.tools = prev_tools;
         if !review {
             buffer.flush(&state)?;
         }
         let mut reply = buffer.message;
-        let voiced = run.trigger == "message";
         if review {
             match result {
                 Ok(_) => {
@@ -656,7 +728,14 @@ impl Runtime {
             return Ok(());
         }
         let event = match result.and_then(|(answer, usage)| {
-            completed_text(answer, buffer.text, usage, &mut reply, voiced)
+            completed(
+                answer,
+                buffer.text.clone(),
+                usage,
+                &mut reply,
+                voiced,
+                &chat_state,
+            )
         }) {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
@@ -830,10 +909,14 @@ impl Runtime {
         let mut buffer = ReplyBuffer {
             message: reply,
             text: String::new(),
+            step: String::new(),
             pending: String::new(),
             visible: false,
             last_flush: None,
         };
+        let mut chat_state = chat::State::group(thread);
+        // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
+        self.turn = Some(self.turn_profile(Some(thread), false, false, false)?);
         if input.create {
             self.ids += 1;
         }
@@ -847,6 +930,7 @@ impl Runtime {
                 &input,
                 &mut run,
                 &mut buffer,
+                &mut chat_state,
                 #[cfg(unix)]
                 &mut receipt,
             )
@@ -858,7 +942,7 @@ impl Runtime {
         let mut answer_len = 0;
         let event = match result.and_then(|(answer, usage)| {
             answer_len = answer.len();
-            completed_text(answer, buffer.text, usage, &mut reply, false)
+            completed(answer, buffer.text, usage, &mut reply, false, &chat_state)
         }) {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
@@ -1247,6 +1331,7 @@ impl Runtime {
         turn: &TurnInput,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
         #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let dir = turn
@@ -1326,11 +1411,18 @@ impl Runtime {
             let hex: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             headers.insert(self.session_header.clone(), format!("polymux-{hex}"));
         }
+        let profile = self
+            .turn
+            .take()
+            .unwrap_or_else(|| TurnProfile {
+                prompt: self.request.system_prompt.clone(),
+                tools: self.request.tools.clone(),
+            });
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":self.context_window,"api_key":self.api_key.as_str(),
-            "display_text":"","system_prompt":self.request.system_prompt,"tools":self.request.tools,
+            "display_text":"","system_prompt":profile.prompt,"tools":profile.tools,
         });
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
@@ -1452,7 +1544,9 @@ impl Runtime {
                 check_session_frame(&raw, session)?;
             }
             if raw["type"] == "tool_call" {
-                let result = self.dispatch_tool(state, run, buffer, serde_json::from_str(&line)?).await?;
+                let result = self
+                    .dispatch_tool(state, run, buffer, chat_state, serde_json::from_str(&line)?)
+                    .await?;
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
                     drop(input);
@@ -1533,10 +1627,13 @@ impl Runtime {
         state: &State,
         run: &mut Run,
         buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let finish_review =
             call.name == "finish_review" && run.status == "running" && run.trigger == "review";
+        let chat_tool =
+            run.status == "running" && self.definition.is_some() && chat_state.handles(&call.name);
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1551,12 +1648,16 @@ impl Runtime {
                 && run.agent_id == run.conversation_id
         });
         if !(finish_review
+            || chat_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
-            || (!finish_review && (!run.tools.is_empty() || !buffer.text.is_empty()))
+            || (!finish_review && !chat_tool && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
+        }
+        if chat_tool {
+            return self.chat_tool(state, run, buffer, chat_state, call).await;
         }
         let tool_idx = run.tools.len();
         let mut tool = ToolActivity {
@@ -1669,6 +1770,127 @@ impl Runtime {
             "is_error": failed,
         }))
     }
+
+    /// Runs one of the four chat tools, mirroring Go's stream bookkeeping:
+    /// `set_status` reports a tool.start and no row, while the others keep a
+    /// tool row with their excerpt, and `react_to_message` leaves a chip.
+    async fn chat_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        // Go's `stream.endStep` keeps text written before a work tool, and
+        // its `beforeTool` ends a reply burst for every tool that reports a
+        // chip: `react_to_message` lets the final text through again.
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let status = call.name == chat::STATUS;
+        if !status && call.name == chat::REACT {
+            chat_state.spoke = false;
+            chat_state.bubbles = 0;
+            chat_state.wall_bounced = false;
+        }
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            if !status {
+                run.activity = "tool".to_owned();
+                run.summary = format!("Using {}", tool.name);
+                run.tool_id = Some(tool.id.clone());
+                run.tools.push(tool.clone());
+            }
+            store.run_tool_event(run, "tool.start", &tool)?;
+            if !status && call.name == chat::REACT {
+                buffer.message.parts.get_or_insert_default().push(Part {
+                    kind: "tool".to_owned(),
+                    name: Some(tool.name.clone()),
+                    ..Default::default()
+                });
+                let event = reply_event("message.tool_call", &buffer.message, None);
+                buffer.message =
+                    store.append_message(event, std::mem::take(&mut buffer.message))?;
+            }
+        }
+        let result = {
+            let mut store = state.lock().unwrap();
+            chat::execute(&mut store, run, chat_state, &tool.id, &tool.name, call.args)
+        };
+        if status {
+            return Ok(tool_result(&tool.id, result));
+        }
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_ref()
+                .map(|text| excerpt(text))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+}
+
+/// Go's `toolResult` content and the worker frame carrying it.
+fn tool_result(call_id: &str, result: Result<String>) -> Value {
+    let failed = result.is_err();
+    json!({
+        "type": "tool_result", "call_id": call_id,
+        "content": result.unwrap_or_else(|err| err.to_string()),
+        "is_error": failed,
+    })
+}
+
+/// Go's `toolExcerpt`: the result text, secret-redacted and bounded to 2048 bytes.
+fn excerpt(text: &str) -> String {
+    clip(redact(text), 2048)
+}
+
+/// Go's `clip`: a byte bound, trimming to a character boundary and marking the cut.
+fn clip(text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit.saturating_sub(3);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Go's `redact`: the shapes of tokens a chat row must never show whole.
+fn redact(text: &str) -> String {
+    static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        vec![
+            regex::Regex::new(r"(?i)\b(?:sk-|ghp_|github_pat_|xox[baprs]-|ntn_|secret_)[A-Za-z0-9_-]{12,}").unwrap(),
+            regex::Regex::new(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+").unwrap(),
+            regex::Regex::new(r#"(?i)["']?(?:api[_-]?key|(?:access[_-]?)?token|secret|password|passwd|authorization)["']?\s*[=:]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)"#).unwrap(),
+            regex::Regex::new(r"(?i)bearer\s+\S+").unwrap(),
+        ]
+    });
+    let mut out = text.to_owned();
+    for pattern in patterns {
+        out = pattern.replace_all(&out, "[redacted]").into_owned();
+    }
+    out
 }
 
 fn review_tool_schema() -> Value {
@@ -1794,6 +2016,7 @@ fn write_effect(path: &Path) -> std::io::Result<()> {
 impl ReplyBuffer {
     fn push(&mut self, state: &State, delta: &str) -> Result<()> {
         self.text.push_str(delta);
+        self.step.push_str(delta);
         if self.text.len() > 64 << 10 {
             return Err("reply output budget exhausted".into());
         }
@@ -1832,45 +2055,77 @@ impl ReplyBuffer {
     }
 }
 
-fn completed_text(
+/// Go's `execute` completion: the voiced rules a direct chat applies to the
+/// model's final text, its private scratchpad, and the bubbles it streamed.
+fn completed(
     answer: String,
     text: String,
     usage: Usage,
     reply: &mut Message,
     voiced: bool,
+    state: &chat::State,
 ) -> Result<(bool, Usage)> {
-    let final_text = if answer.is_empty() { text } else { answer };
-    if final_text.len() > 64 << 10 {
+    let mut answer = answer;
+    let mut text = text;
+    if answer.len() > 64 << 10 {
         return Err("reply output budget exhausted".into());
     }
-    let silent = final_text.trim() == "NO_RESPONSE";
-    let parts = if silent {
-        Vec::new()
-    } else if !voiced && !final_text.is_empty() {
-        // Introductions and group replies are unvoiced in Go and keep their original text in one part.
-        vec![text_part(final_text)]
-    } else if final_text.contains("```") {
-        vec![text_part(polymux_chatstyle::tidy(&final_text))]
-    } else {
-        final_text
-            .split("\n\n")
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .map(|part| text_part(polymux_chatstyle::tidy(part)))
-            .collect()
-    };
-    let current = reply.parts.get_or_insert_default();
-    if silent {
-        current.clear();
-    } else if let Some(pos) = current.iter().position(|part| part.kind == "text") {
-        current.splice(pos..=pos, parts);
-    } else {
-        current.extend(parts);
+    // What follows the last send_to_user stays private to a direct chat.
+    if state.spoke && voiced {
+        answer.clear();
+        text.clear();
     }
-    if !silent && current.is_empty() {
+    // Text the bot wrote beside its work streamed to the user already, so a
+    // reply with nothing of its own keeps that ahead of its final words.
+    let kept = state.kept.trim();
+    if voiced && !state.messaged && !kept.is_empty() && !answer.contains(kept) {
+        let final_text = answer.trim();
+        let mut joined = kept.to_owned();
+        if !final_text.is_empty() && final_text != "NO_RESPONSE" {
+            joined.push_str("\n\n");
+            joined.push_str(final_text);
+        }
+        answer = joined;
+    }
+    let parts = reply.parts.get_or_insert_default();
+    let mut silent = answer.trim() == "NO_RESPONSE"
+        || answer.is_empty() && text.trim() == "NO_RESPONSE"
+        || answer.is_empty() && text.is_empty() && state.posts > 0;
+    if silent {
+        // Cards the bot published still reach the chat.
+        answer.clear();
+        parts.retain(|part| part.attachment.is_some());
+        silent = parts.is_empty();
+    }
+    if !silent && !answer.is_empty() && answer != text {
+        set_text(parts, answer.clone());
+    }
+    // Models that skip send_to_user still reach the chat as separate messages,
+    // tidied as send_to_user would.
+    if !silent && voiced {
+        let mut beats = chat::split_beats(std::mem::take(parts));
+        for part in &mut beats {
+            if part.kind == "text"
+                && let Some(text) = &mut part.text
+            {
+                *text = polymux_chatstyle::tidy(text);
+            }
+        }
+        *parts = beats;
+    }
+    if !silent && parts.is_empty() {
         return Err("empty Octet reply".into());
     }
     Ok((silent, usage))
+}
+
+/// Go's `setText`: replace the reply's first text part, or append one.
+fn set_text(parts: &mut Vec<Part>, text: String) {
+    if let Some(part) = parts.iter_mut().find(|part| part.kind == "text") {
+        part.text = Some(text);
+    } else {
+        parts.push(text_part(text));
+    }
 }
 
 const PROVIDER_400: &str = "the agent did not answer (model_error): 400: ";

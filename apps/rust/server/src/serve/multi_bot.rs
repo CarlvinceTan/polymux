@@ -60,7 +60,10 @@ pub(super) async fn prepare(
             .map_err(|_| "multi-bot mode requires uncustomized tool-free agent definitions")?;
         let mut model = Model::registered_agent(&settings.key_dir, &definition, &providers)?;
         model.validate_profile()?;
-        let mut runtime = Runtime::for_serve(db, worker.clone().into_os_string(), model)?;
+        let stored = store
+            .stored_definition(id)?
+            .ok_or("missing bot definition")?;
+        let mut runtime = Runtime::for_serve(db, worker.clone().into_os_string(), model, &stored)?;
         let pointer = match store.session(id) {
             Ok(pointer) => Some(pointer),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,

@@ -256,6 +256,58 @@ impl Store {
         tx.commit()?;
         Ok(event)
     }
+
+    /// Go's `Store.PostMessage`: publishes a tool's visible message once, answering
+    /// the stored row on a retry. A row owned by another chat is a conflict.
+    pub fn post_message(&mut self, message: Message) -> Result<Message, JournalError> {
+        let tx = self.0.transaction()?;
+        let stored = tx
+            .query_row(
+                "SELECT data FROM messages WHERE id=?",
+                [&message.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(data) = stored {
+            let old: Message = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+            tx.commit()?;
+            if old.thread_id != message.thread_id
+                || old.agent_id.as_deref().unwrap_or_default()
+                    != message.agent_id.as_deref().unwrap_or_default()
+            {
+                return Err(JournalError::Conflict(message.id));
+            }
+            return Ok(old);
+        }
+        let event = MessageEvent {
+            conversation_id: message.thread_id.clone(),
+            kind: "message.start".to_owned(),
+            message_id: Some(message.id.clone()),
+            agent_id: message.agent_id.clone(),
+            run_id: message.run_id.clone(),
+            ..Default::default()
+        };
+        let event = append_waking(&tx, event, Some(message), Some(&self.2.events))?;
+        tx.commit()?;
+        Ok(event.message.unwrap_or_default())
+    }
+
+    /// Go's `Store.Text`: every text part and attachment name joined, one per line.
+    pub fn message_text(message: &Message) -> String {
+        let mut parts = Vec::new();
+        for part in message.parts.iter().flatten() {
+            if let Some(text) = &part.text {
+                parts.push(text.clone());
+            }
+            if let Some(file) = &part.attachment {
+                parts.push(file.name.clone());
+                if let Some(text) = &file.extracted_text {
+                    parts.push(text.clone());
+                }
+            }
+        }
+        parts.join("\n")
+    }
 }
 
 pub(crate) fn encoded(value: &impl Serialize) -> Result<String, JournalError> {

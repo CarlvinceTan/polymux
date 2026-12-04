@@ -33,7 +33,8 @@ mod vector;
 mod wake;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
-    McpServer, NewAgent, RoutineInput, WatchInput, WriteError, default_avatar, float_text,
+    McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WriteError, default_avatar,
+    float_text,
 };
 
 pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};

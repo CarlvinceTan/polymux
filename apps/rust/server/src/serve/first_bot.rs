@@ -65,8 +65,11 @@ impl FirstBot {
             .map_err(|_| "first-bot mode requires an empty or owned profile")?
         {
             store.check_text_worker(&id)?;
-            let definition = store.agent_model(&id)?;
-            let mut runtime = first.runtime(settings, &definition)?;
+            let agent = store.agent_model(&id)?;
+            let definition = store
+                .stored_definition(&id)?
+                .ok_or("missing bot definition")?;
+            let mut runtime = first.runtime(settings, &agent, &definition)?;
             runtime.check_session(store, &id, false).await?;
             store.reset_presence(&id)?;
             store.recover()?;
@@ -180,7 +183,10 @@ impl FirstBot {
         let Ok(agent) = serde_json::from_value::<Agent>(value.clone()) else {
             return server_error();
         };
-        let Ok(runtime) = self.runtime(&http.settings, &agent) else {
+        // The stored definition lands with the introduction below, so the runtime
+        // that answers it starts from the model's own agent and this slice's tools.
+        let definition = polymux_store::StoredDefinition::for_agent(agent.clone(), &[]);
+        let Ok(runtime) = self.runtime(&http.settings, &agent, &definition) else {
             return fail(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unsupported_model",
@@ -230,11 +236,21 @@ impl FirstBot {
             .unwrap_or_else(super::updating)
     }
 
-    fn runtime(&self, settings: &super::settings::Settings, agent: &Agent) -> Result<Runtime> {
+    fn runtime(
+        &self,
+        settings: &super::settings::Settings,
+        agent: &Agent,
+        definition: &polymux_store::StoredDefinition,
+    ) -> Result<Runtime> {
         let mut model =
             Model::registered_agent(&settings.key_dir, agent, &settings.store.providers())?;
         model.validate_profile()?;
-        Runtime::for_serve(&self.db, self.worker.clone().into_os_string(), model)
+        Runtime::for_serve(
+            &self.db,
+            self.worker.clone().into_os_string(),
+            model,
+            definition,
+        )
     }
 }
 

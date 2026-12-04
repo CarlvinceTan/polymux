@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, value::RawValue};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agent {
     pub(crate) id: String,
@@ -24,8 +24,20 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn provider(&self) -> &str {
         &self.provider
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
     }
 }
 
@@ -35,7 +47,26 @@ pub struct AgentProfile {
     pub prompt: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+/// A stored agent definition as a turn reads it.
+#[derive(Clone)]
+pub struct StoredDefinition {
+    pub agent: Agent,
+    pub prompt: String,
+    pub tools: Vec<String>,
+}
+
+impl StoredDefinition {
+    /// A definition for a bot whose stored document does not exist yet.
+    pub fn for_agent(agent: Agent, tools: &[&str]) -> Self {
+        Self {
+            agent,
+            prompt: String::new(),
+            tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Avatar {
     pub shape: String,
@@ -47,7 +78,7 @@ pub struct Avatar {
     pub blocks: Option<Vec<AnimationBlock>>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AnimationBlock {
     pub id: String,
@@ -503,6 +534,24 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// The stored definition a roster turn prompts from.
+    pub fn stored_definition(&self, id: &str) -> Result<Option<StoredDefinition>, JournalError> {
+        let data = self.definition_data(id)?;
+        data.map(|data| {
+            let mut definition: Definition =
+                serde_json::from_str(&data).map_err(JournalError::Decode)?;
+            if definition.agent.id.is_empty() {
+                definition.agent.id = id.to_owned();
+            }
+            Ok(StoredDefinition {
+                agent: definition.agent,
+                prompt: definition.prompt,
+                tools: definition.tools.unwrap_or_default(),
+            })
+        })
+        .transpose()
     }
 
     /// Go's Store.ConfigureAgent: patches the stored definition in place and

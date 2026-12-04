@@ -433,7 +433,20 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         let model = crate::model::Model::load(&data, || {
             crate::model::Model::registered(&data, &settings.key_dir, &store, &agent)
         })?;
-        let mut runtime = Runtime::for_serve(&db, worker, model)?;
+        // The single-worker fixture seeds only an agent profile, as Go's
+        // agents.json does, so a missing definition falls back to a tool-free one.
+        let definition = match store.stored_definition(&agent)? {
+            Some(definition) => definition,
+            None => {
+                let registered = store
+                    .agents()?
+                    .into_iter()
+                    .find(|registered| registered.id() == agent)
+                    .ok_or("missing registered agent")?;
+                polymux_store::StoredDefinition::for_agent(registered, &[])
+            }
+        };
+        let mut runtime = Runtime::for_serve(&db, worker, model, &definition)?;
         runtime.prompt_receipt = prompt_receipt.then(|| data.clone());
         runtime
             .check_session(&store, &agent, config.import_pig)

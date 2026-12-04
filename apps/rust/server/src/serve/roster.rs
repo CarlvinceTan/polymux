@@ -205,7 +205,15 @@ impl Roster {
             let definition = store.agent_model(agent)?;
             Model::registered_agent(&settings.key_dir, &definition, &settings.store.providers())
         })?;
-        Runtime::for_serve(&self.db, self.worker.clone().into_os_string(), model)
+        let definition = store
+            .stored_definition(agent)?
+            .ok_or("missing bot definition")?;
+        Runtime::for_serve(
+            &self.db,
+            self.worker.clone().into_os_string(),
+            model,
+            &definition,
+        )
     }
 }
 
