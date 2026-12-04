@@ -88,6 +88,15 @@ func TestRustServeTools(t *testing.T) {
 				// A reaction is a post on its own, so this turn is silent rather than empty.
 				asks("Rate the plums.", ToolReply("call-5", "react_to_message", map[string]any{"emoji": "👍"})),
 				asks("Rate the plums.", TextReply("NO_RESPONSE")),
+				// The second bot's introduction, before the group turn.
+				asks("You were just created.", TextReply("Grove here.")),
+				// A group turn: both bubbles thread to the user's message.
+				asks("Basket update.", ToolReply("call-0", "send_to_user", map[string]any{"text": "Basket ready."})),
+				asks("Basket update.", ToolReply("call-1", "ask_user", map[string]any{
+					"question": "Deliver now?",
+					"options":  []map[string]any{{"id": "a", "label": "Now"}, {"id": "b", "label": "Later"}},
+				})),
+				asks("Basket update.", TextReply("NO_RESPONSE")),
 			}}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
@@ -117,18 +126,20 @@ func TestRustServeTools(t *testing.T) {
 			}
 			recordStored := func(label, thread, runID string) {
 				t.Helper()
-				rows, err := db.Query(`SELECT id, role, status, COALESCE(json_extract(data,'$.parts'),'[]')
+				rows, err := db.Query(`SELECT id, role, status, COALESCE(json_extract(data,'$.replyToID'),''),
+						COALESCE(json_extract(data,'$.parts'),'[]')
 					FROM messages WHERE thread_id=? AND id<>? AND id NOT LIKE 'created:%' ORDER BY seq`, thread, "reply:"+runID)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer rows.Close()
 				for rows.Next() {
-					var id, role, status, parts string
-					if err := rows.Scan(&id, &role, &status, &parts); err != nil {
+					var id, role, status, replyTo, parts string
+					if err := rows.Scan(&id, &role, &status, &replyTo, &parts); err != nil {
 						t.Fatal(err)
 					}
-					seen = append(seen, fmt.Sprintf("%s message: %s %s %s %s", label, masked(id), role, status, masked(parts)))
+					seen = append(seen, fmt.Sprintf("%s message: %s %s %s replyTo=%s %s",
+						label, masked(id), role, status, masked(replyTo), masked(parts)))
 				}
 			}
 			recordRun := func(label, job, thread string) {
@@ -148,6 +159,56 @@ func TestRustServeTools(t *testing.T) {
 				recordStored(label, thread, got.run[strings.LastIndex(got.run, "run:")+4:])
 			}
 
+			// recordGroup lists a group job's runs and the bubbles its member posted,
+			// including each bubble's reply target.
+			recordGroup := func(label, job, thread string) {
+				t.Helper()
+				deadline := time.Now().Add(12 * time.Second)
+				for {
+					var state string
+					if err := db.QueryRow(`SELECT state FROM jobs WHERE id=?`, job).Scan(&state); err == nil && state == "done" {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s: job %s did not finish", label, job)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				rows, err := db.Query(`SELECT COALESCE(r.agent_id,''), COALESCE(r.status,''),
+						COALESCE(json_extract(r.data,'$.outcome'),''), COALESCE(m.id,''),
+						COALESCE(json_extract(m.data,'$.replyToID'),''), COALESCE(json_extract(m.data,'$.parts'),'[]')
+					FROM runs r LEFT JOIN messages m ON m.id=json_extract(r.data,'$.messageID')
+					WHERE r.job_id=? ORDER BY r.rowid`, job)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var agent, status, outcome, reply, replyTo, parts string
+					if err := rows.Scan(&agent, &status, &outcome, &reply, &replyTo, &parts); err != nil {
+						t.Fatal(err)
+					}
+					seen = append(seen, fmt.Sprintf("%s run: %s %s %s %s replyTo=%s %s",
+						label, masked(agent), status, outcome, masked(reply), masked(replyTo), masked(parts)))
+				}
+				bubbles, err := db.Query(`SELECT id, COALESCE(json_extract(data,'$.replyToID'),''),
+						COALESCE(json_extract(data,'$.parts'),'[]')
+					FROM messages WHERE thread_id=? AND role='assistant'
+					AND (id LIKE 'send_to_user:%' OR id LIKE 'ask_user:%') ORDER BY seq`, thread)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer bubbles.Close()
+				for bubbles.Next() {
+					var id, replyTo, parts string
+					if err := bubbles.Scan(&id, &replyTo, &parts); err != nil {
+						t.Fatal(err)
+					}
+					seen = append(seen, fmt.Sprintf("%s bubble: %s replyTo=%s %s",
+						label, masked(id), masked(replyTo), masked(parts)))
+				}
+			}
+
 			var bot struct{ ID string }
 			if err := json.Unmarshal(call("create", "POST", "/agents", `{"name":"Orchard","role":"Keeper"}`, 201), &bot); err != nil || bot.ID == "" {
 				t.Fatalf("create: %v", err)
@@ -162,6 +223,21 @@ func TestRustServeTools(t *testing.T) {
 				call(turn.id, "POST", "/threads/"+bot.ID+"/messages", fmt.Sprintf(`{"id":%q,"text":%q}`, turn.id, turn.text), 202)
 				recordRun(turn.id, turn.id, bot.ID)
 			}
+
+			// A group member's send_to_user and ask_user thread to the user's message
+			// and share the group's byte budget.
+			var group struct{ ID string }
+			second := struct{ ID string }{}
+			if err := json.Unmarshal(call("second", "POST", "/agents", `{"name":"Grove"}`, 201), &second); err != nil || second.ID == "" {
+				t.Fatalf("second bot: %v", err)
+			}
+			awaitServeTurn(t, db, "created:"+second.ID, "completed", "done")
+			if err := json.Unmarshal(call("group", "POST", "/threads",
+				fmt.Sprintf(`{"title":"Orchard group","agentIDs":[%q,%q]}`, bot.ID, second.ID), 201), &group); err != nil || group.ID == "" {
+				t.Fatalf("group: %v", err)
+			}
+			call("group send", "POST", "/threads/"+group.ID+"/messages", `{"id":"g-basket","text":"@Orchard Basket update."}`, 202)
+			recordGroup("group", "g-basket", group.ID)
 
 			// The introduction offers only ask_user; a message turn offers the four.
 			seen = append(seen, "intro tools: "+strings.Join(filter(introTools, chatTools), ","))
