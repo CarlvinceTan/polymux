@@ -1,17 +1,19 @@
-use super::body::{self, Element};
+use super::body::{self, Element, nul};
 use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
-use polymux_store::ThreadError;
+use polymux_store::{ChoiceError, ThreadError};
 use serde::Deserialize;
 
 // The thread write routes: creating a group chat, renaming or pinning one,
-// and editing a task thread. Go starts a group worker after creation; this
-// serve runs no workers, so a new group only answers reads for now.
+// editing a task thread, and answering a question card. Go starts a group
+// worker after creation; this serve runs no workers, so a new group only
+// answers reads for now.
 pub(crate) enum Target {
     Create,
     Update(String),
     Task(String),
+    Answer(String, String),
 }
 
 pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
@@ -20,6 +22,9 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
         ["", "threads"] if *method == Method::POST => Target::Create,
         ["", "threads", id, "task"] if *method == Method::PATCH => Target::Task(decode(id)),
         ["", "threads", id] if *method == Method::PATCH => Target::Update(decode(id)),
+        ["", "threads", id, "messages", message, "answer"] if *method == Method::POST => {
+            Target::Answer(decode(id), decode(message))
+        }
         _ => return None,
     })
 }
@@ -33,7 +38,18 @@ pub(crate) async fn reply(
         Target::Create => create(state, request).await,
         Target::Update(id) => update(state, &id, request).await,
         Target::Task(id) => task(state, &id, request).await,
+        Target::Answer(id, message) => answer(state, &id, &message, request).await,
     }
+}
+
+// contract.ChoiceAnswer: text is a pointer, so null clears it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChoiceAnswer {
+    #[serde(rename = "optionID", default, deserialize_with = "nul")]
+    option_id: String,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 // contract.CreateThreadRequest: agentIDs is required by the member check, and
@@ -232,6 +248,53 @@ async fn task(state: &State, id: &str, request: Request<Incoming>) -> Response<B
             "Choose open or done.",
         ),
         Err(ThreadError::NotFound) => fail(StatusCode::NOT_FOUND, "not_found", "Task not found."),
+        Err(_) => server_error(),
+    }
+}
+
+// answer closes a question card. Go then asks the plugin host to adopt a
+// plugin install; this serve has no plugin host, so an install choice always
+// fails confirmation exactly as it does on a machine without that plugin.
+async fn answer(
+    state: &State,
+    thread_id: &str,
+    message: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    match state.lock().unwrap().thread(thread_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return fail(StatusCode::NOT_FOUND, "not_found", "Conversation not found."),
+        Err(_) => return server_error(),
+    }
+    let input = match body::object::<ChoiceAnswer>(request).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    let answered = state.lock().unwrap().answer_choice(
+        thread_id,
+        message,
+        &input.option_id,
+        input.text.as_deref(),
+    );
+    match answered {
+        Ok(card) => {
+            if card.id.starts_with("install_plugin:") && input.option_id == "_install" {
+                return fail(
+                    StatusCode::CONFLICT,
+                    "plugin",
+                    "This plugin can't be installed.",
+                );
+            }
+            match polymux_settings::to_json(&card) {
+                Some(json) => read::json_reply(json),
+                None => server_error(),
+            }
+        }
+        Err(ChoiceError::Choice) => fail(
+            StatusCode::CONFLICT,
+            "choice",
+            "This question is unavailable or has already been answered.",
+        ),
         Err(_) => server_error(),
     }
 }

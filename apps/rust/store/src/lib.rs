@@ -2,6 +2,7 @@
 
 mod agents;
 mod attachments;
+mod choice;
 mod clock;
 mod delete;
 mod devices;
@@ -39,6 +40,7 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 pub use attachments::{Attachment, AttachmentError};
+pub use choice::ChoiceError;
 pub use delete::DeleteError;
 pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};

@@ -1098,6 +1098,16 @@ from the trigger 400. The enabled, foreign-source, thirty-two-job and text
 bounds refuse with Go's message. The route admits jobs for chats whose agents
 have no definitions, which is also how Go leaves them: nothing dispatches.
 
+`TestRustServeChoiceAnswer` answers question cards. An option closes the card
+with a message.done event and the chosen label continues as a user message
+that queues a deterministic run; dismissals stop at the card, free text lands
+only where the card offers it, and replays answer from the stored card, down
+to a blank-text replay matching an answer that stored nothing. A card whose
+asking bot left the chat rolls back whole, so the retry still sees it open.
+Install cards commit and then fail Go's plugin-adoption refusal, which is what
+a machine without that plugin answers; adoption itself waits for the plugin
+slice.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
