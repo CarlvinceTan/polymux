@@ -19,11 +19,11 @@ import (
 )
 
 // TestRustServeCoreTools compares the core server tools between Go and Rust:
-// track_work (open -> parked waiting_for=user, which makes the turn
-// waiting_input -> remove), the three memory tools, manage_routines
-// (create -> list -> pause -> resume -> proactivity -> cancel), manage_triggers
-// (save -> list, then POST /triggers/{id}/events fires a turn), recall_history,
-// and manage_projects (create -> list -> join -> leave).
+// track_work (open -> park waiting_for=user, which makes the turn waiting_input),
+// the three memory tools, manage_routines (create -> list -> pause -> resume ->
+// proactivity -> cancel) and recall_history, all driven through the model. Go
+// defers manage_projects and manage_triggers to tool_search, so this seeds their
+// rows and reads them back, then fires POST /triggers/{id}/events at a binding.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeCoreTools$' .
 func TestRustServeCoreTools(t *testing.T) {
