@@ -1301,9 +1301,12 @@ identity line, Polymux policy and the guides its offered tools gate, and sends
 the default agent prompt from the stored definition; an introduction offers only
 `ask_user`. `send_to_user` and `ask_user` tidy through `polymux-chatstyle`,
 split paragraphs into bubbles with Go's message IDs, and observe the group byte
-budget, and a direct chat whose bot spoke that way drops its final text.
-`TestRustServeTools` compares all of it with Go, including the provider request's
-prompt text and tool declarations. Skills, the card reference, MCP sections and
+budget, and a direct chat whose bot spoke that way drops its final text. A
+reaction defaults to the turn's own message and counts as a post, so a
+reaction-only turn is silent, and a question card is dismissed when the user
+sends a message instead of answering. `TestRustServeTools` compares all of it
+with Go, including the provider request's prompt text and tool declarations,
+group bubbles and their reply targets, and reaction-only turns. Skills, the card reference, MCP sections and
 the remaining tools (tasks, memory, vault, files) are still gaps, and child,
 peer, and task thread jobs still need their own runtimes.
 
