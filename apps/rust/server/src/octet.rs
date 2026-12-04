@@ -48,7 +48,7 @@ pub(crate) struct Runtime {
     request: RequestProfile,
     approval: Option<GateClient>,
     sessions: PathBuf,
-    ids: i64,
+    pub(crate) ids: i64,
     foreground: bool,
     pub(crate) turns: Arc<Turns>,
     #[cfg(unix)]

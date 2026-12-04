@@ -56,7 +56,7 @@ impl Store {
     pub fn check_text_workers(&self, threads: &[String]) -> Result<(), JournalError> {
         let threads: Vec<_> = threads.iter().map(String::as_str).collect();
         let admitted: BTreeSet<_> = threads.iter().copied().collect();
-        if admitted.is_empty() || admitted.contains("") || admitted.len() != threads.len() {
+        if admitted.contains("") || admitted.len() != threads.len() {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         let snapshot = self.0.unchecked_transaction()?;

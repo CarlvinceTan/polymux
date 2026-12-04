@@ -1274,6 +1274,17 @@ lists registry rows by their stored column name without decoding the document
 (an unreadable row only skews status, as in Go), and each probe runs in the
 agent's own folder under the data directory.
 
+`--octet-worker` with no agent selector runs one actor for every stored agent
+definition, on a disposable data directory. A bot created through the API
+answers its introduction at once, a model or provider edit applies to its next
+turn, and deleting it kills its live turn and retires the actor. A bot whose
+model cannot be built keeps its messages queued, where Go would fail the run.
+`TestRustServeRoster` compares create, turns, rename, Stop, delete during a
+turn and restart from an empty profile. Like the selector modes, it sends no
+system prompt or tools, and group chats, quoted replies, mentions, trigger and
+routine jobs have no actor yet; a queued job of an unsupported kind still ends
+the process.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

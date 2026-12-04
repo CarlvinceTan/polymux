@@ -327,6 +327,21 @@ impl Store {
         Ok(true)
     }
 
+    pub fn defined_agents(&self) -> rusqlite::Result<Vec<String>> {
+        self.0
+            .prepare("SELECT agent_id FROM agent_definitions ORDER BY agent_id")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
+    pub fn has_definition(&self, id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_definitions WHERE agent_id=?)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
     pub fn agent_model(&self, id: &str) -> Result<Agent, JournalError> {
         self.read_agent(id, false)
     }

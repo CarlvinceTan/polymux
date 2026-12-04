@@ -97,7 +97,7 @@ pub(super) async fn prepare(
     Ok(workers)
 }
 
-fn file_identity(sessions: &Path, pointer: &str) -> Result<Option<(u64, u64)>> {
+pub(super) fn file_identity(sessions: &Path, pointer: &str) -> Result<Option<(u64, u64)>> {
     let (pending, file) = match pointer.split_once(':') {
         Some(("octet", file)) => (false, file),
         Some(("octet-pending", file)) => (true, file),

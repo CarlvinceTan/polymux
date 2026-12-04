@@ -59,6 +59,7 @@ mod plugin_service;
 mod plugins_api;
 mod provider;
 mod reaction;
+mod roster;
 mod search_api;
 mod settings;
 mod sidebar;
@@ -72,7 +73,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH (--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot)) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH [--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot]) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -85,6 +86,7 @@ struct Config {
     worker: Option<(OsString, String)>,
     multi: Option<(OsString, Vec<String>)>,
     first_bot: Option<OsString>,
+    roster: Option<OsString>,
     import_pig: bool,
 }
 
@@ -178,8 +180,13 @@ impl Config {
         if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
+        let mut roster = None;
         let (worker, first_bot, multi) = match (bootstrap, first_bot, worker, agent, agents) {
             (true, false, None, None, None) => (None, None, None),
+            (false, false, Some(worker), None, None) if !import_pig => {
+                roster = Some(worker);
+                (None, None, None)
+            }
             (false, false, Some(worker), Some(agent), None)
                 if !agent.is_empty() && !agent.contains(['/', '\\', '.']) =>
             {
@@ -252,6 +259,7 @@ impl Config {
             worker,
             multi,
             first_bot,
+            roster,
             import_pig,
         }))
     }
@@ -291,6 +299,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     if config.first_bot.is_some()
         || config.multi.is_some()
+        || config.roster.is_some()
         || bound_update.is_some()
         || prompt_receipt
     {
@@ -310,6 +319,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let data = config.data.canonicalize()?;
     if config.first_bot.is_some()
         || config.multi.is_some()
+        || config.roster.is_some()
         || bound_update.is_some()
         || prompt_receipt
     {
@@ -328,7 +338,10 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut incoming = data.as_os_str().to_owned();
     incoming.push(".incoming");
     let maintenance_marker = data.join("maintenance");
-    let octet = config.worker.is_some() || config.first_bot.is_some() || config.multi.is_some();
+    let octet = config.worker.is_some()
+        || config.first_bot.is_some()
+        || config.multi.is_some()
+        || config.roster.is_some();
     let unsupported = (!octet).then_some(maintenance_marker.clone());
     for marker in [
         data.join(".move-unknown"),
@@ -440,6 +453,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         Vec::new()
     };
+    let roster = match config.roster {
+        Some(worker) => Some(Arc::new(
+            roster::Roster::open(&db, worker, &mut store).await?,
+        )),
+        None => None,
+    };
     let turns = Arc::new(Turns::default());
     for (runtime, _) in runtimes.iter_mut() {
         runtime.turns = turns.clone();
@@ -494,6 +513,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         port: address.port(),
         agents,
         first,
+        dynamic: roster.is_some(),
         clients: Clients::default(),
         admission: stop.clone(),
         maintenance,
@@ -518,6 +538,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
+    }
+    if let Some(roster) = roster {
+        workers.spawn(roster.run(http.clone(), stop.clone()));
     }
     if http.first.is_some() {
         workers.spawn(first_bot::FirstBot::run(http.clone(), stop.clone()));
@@ -852,6 +875,8 @@ pub(crate) struct Http {
     port: u16,
     agents: Vec<Arc<str>>,
     first: Option<first_bot::FirstBot>,
+    /// Every stored bot has an actor, so turn routes accept any of them.
+    dynamic: bool,
     clients: Clients,
     admission: watch::Receiver<bool>,
     pub(crate) maintenance: Option<Maintenance>,
@@ -978,7 +1003,7 @@ impl Http {
             return first.create(self, request).await;
         }
         let first_agent = self.first_agent();
-        if !self.agents.is_empty() || first_agent.is_some() {
+        if self.dynamic || !self.agents.is_empty() || first_agent.is_some() {
             if stop::target(request.uri().path()).is_some() {
                 if request.method() != Method::POST {
                     return stop::mismatch();
@@ -1001,7 +1026,8 @@ impl Http {
                 let Some(id) = admit::target(&request) else {
                     return admit::missing();
                 };
-                if first_agent.as_deref() != Some(id.as_ref())
+                if !self.dynamic
+                    && first_agent.as_deref() != Some(id.as_ref())
                     && !self
                         .agents
                         .iter()
