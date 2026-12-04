@@ -22,6 +22,7 @@ pub(super) fn execute(core: &mut Core<'_>, call_id: &str, args: &RawValue) -> Re
     #[serde(default, rename_all = "camelCase")]
     struct Watch {
         url: String,
+        #[serde(rename = "jsonPointers")]
         pointers: Option<Vec<String>>,
     }
     let input: Input = serde_json::from_str(args.get())?;
