@@ -986,7 +986,9 @@ impl Runtime {
         }
         store.finalize_turn(event, reply.clone(), &mut run)?;
         store.presence(agent, false)?;
-        Ok((run, reply, answer_len.max(streamed_len)))
+        // Go's chain spends streamed and final text plus the bytes send_to_user
+        // posted, so the group's shared output includes this member's bubbles.
+        Ok((run, reply, answer_len.max(streamed_len) + chat_state.spent))
     }
 
     fn group_turn_input(

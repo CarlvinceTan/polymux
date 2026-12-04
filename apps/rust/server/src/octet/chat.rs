@@ -27,8 +27,8 @@ pub(super) struct State {
     pub(super) posts: usize,
     pub(super) bubbles: usize,
     pub(super) spoke: bool,
-    /// Bytes this group has spent, mirroring Go's `chainState.output`.
-    spent: usize,
+    /// Bytes this group turn posted, which Go's `chainState` also counts.
+    pub(super) spent: usize,
     pub(super) wall_bounced: bool,
     pub(super) parrot_bounced: bool,
     pub(super) style_bounced: bool,
