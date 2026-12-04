@@ -643,10 +643,9 @@ impl Runtime {
         if review {
             self.request.timeout_ms = Some(120_000);
         }
-        let automatic = matches!(
-            run.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up"
-        );
+        // Go marks a turn automatic only when it runs isolated; a follow-up
+        // runs in the chat's own session and keeps the direct-chat prompt.
+        let automatic = matches!(run.trigger.as_str(), "routine" | "review" | "event");
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
         let mut chat_state = chat::State::direct(intro);
