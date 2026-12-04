@@ -31,6 +31,11 @@ func TestRustServeTools(t *testing.T) {
 		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST")
 	}
 	chatTools := map[string]bool{"set_status": true, "send_to_user": true, "ask_user": true, "react_to_message": true}
+	serveTools := map[string]bool{
+		"update_agent": true, "create_agent": true, "delete_agent": true,
+		"create_group_chat": true, "update_group_chat": true, "organize_chats": true,
+		"select_model": true, "show_html": true, "attach_file": true,
+	}
 	var reference []string
 	for _, bin := range []serveBinary{
 		{file: absoluteOctetPath(t, goBin), runtime: "PiG"},
@@ -46,7 +51,7 @@ func TestRustServeTools(t *testing.T) {
 					*prompt = systemPrompt(req)
 					*tools = declaredTools(t, req)
 					if schemas != nil {
-						*schemas = chatSchemaJSON(t, req, chatTools)
+						*schemas = chatSchemaJSON(t, req, chatTools) + "\n" + chatSchemaJSON(t, req, serveTools)
 					}
 					return nil
 				}
@@ -246,6 +251,10 @@ func TestRustServeTools(t *testing.T) {
 			// The introduction offers only ask_user; a message turn offers the four.
 			seen = append(seen, "intro tools: "+strings.Join(filter(introTools, chatTools), ","))
 			seen = append(seen, "message tools: "+strings.Join(filter(messageTools, chatTools), ","))
+			seen = append(seen, "serve tools: "+strings.Join(filter(messageTools, serveTools), ","))
+			if joined := strings.Join(filter(messageTools, serveTools), ","); joined != "update_agent,show_html,attach_file" {
+				t.Fatalf("serve tools = %q", joined)
+			}
 			seen = append(seen, "intro prompt: "+promptParity(introPrompt))
 			seen = append(seen, "message prompt: "+promptParity(messagePrompt))
 			seen = append(seen, "chat schemas: "+masked(messageSchemas))
@@ -286,10 +295,8 @@ func promptParity(prompt string) string {
 var gaps = func() map[string]bool {
 	skipped := map[string]bool{}
 	for _, line := range []string{
-		"HTML cards are a core Polymux feature, so default to one with show_html whenever numbers, a comparison, a table, a small tool or an interactive answer would land better than text, then keep the message to a line or two.",
 		"When the user asks for work that will take a while, or that they will want to follow on its own, start it with create_task instead of doing it here: it runs in its own thread while this chat stays free. Keep using task for bounded help whose result comes back to you. Check on tasks with read_task, and don't repeat their work here. The user mostly watches this chat, not the task threads: right after create_task, tell them what the task is called and what it will watch or do by name, and when it finishes, stalls or needs their answer, say so here too.",
 		"Watching: when asked to monitor or oversee work, name what you're watching straight away, keep checking until it is finished or blocked, get stalled work going again yourself unless the user stopped it, and tell the user in this chat when each piece finishes, stalls or needs a decision. Don't go quiet while it runs.",
-		"When the user changes your role, what you're in charge of, or how you should always work, save it in that turn with update_agent: set role as a Title Case job title naming who you are (\"Polymux Maintainer\", not the duty \"Polymux maintenance\"), and set prompt to your full instructions with the change made. Say it's saved only after that succeeds.",
 		"More tools load with tool_search when needed: managing bots and group chats, organizing the chat list, integrations, saved secrets, projects, triggers, and image or video generation.",
 		"For the user's vault, find vault_list, vault_manage, vault_import, vault_fill, vault_request, vault_write, and vault_passkey with tool_search. Manage entries by reference; use Settings → Vault or private cards for manual entry and replacement. Saved values cannot be viewed or revealed. Import CSV, JSON, or encrypted KDBX directly by path or private upload, never by reading the file into context or asking for an ordinary chat attachment. For KDBX, let the user enter the master password and optional key file only in the private card; never ask for them in chat. Unencrypted Bitwarden JSON is supported; encrypted vendor exports must be exported unencrypted or as CSV. Never extract vault values with shell, file, browser, accessibility, screenshot, or MCP tools; never inspect filled secret fields or private cards or put secrets in chat, memory, logs, or tool arguments. These tools return references and receipts, not secret values. When a tool needs a vault field's value itself, vault_write hands it to an owner-only file instead.",
 		"Use request_secret for secrets the user needs to provide, such as API keys and tokens. They enter the value in a masked card. Saved secrets and vault fields are black boxes you can use anywhere they are needed without seeing them: write {{secret:name}} or {{vault:id:field}} in http_request URLs, headers, bodies or basic auth, in MCP connection headers, or in a remote MCP tool's arguments, and the value is filled in for its bound origin. Commands, scripts and local MCP servers can use the same references literally, for example curl -H 'X-Api-Key: {{secret:name}}' or KEY='{{secret:name}}' some-cli: Polymux's proxy fills them in on the way to the bound origin and redacts them from replies. This covers tools that honour HTTPS_PROXY, including gh and git over HTTPS; for a tool that spans hosts, save the secret with every origin it needs (gh needs https://api.github.com and https://github.com). That does not cover tools that sign requests with the key, or that need the value itself; write_secret handles those. When requesting a secret, set origins for a multi-host tool, and ttlMinutes or ephemeral for anything short-lived or needed for one task only. For a private key, request kind=ssh with the host as origin: it is already loaded in SSH_AUTH_SOCK, so ssh, git over SSH, scp, rsync and gh over SSH work without the key being readable anywhere. Secrets and vault entries are long-term: replace a secret with replace=true, remove it with forget_secret, and edit or delete vault entries with vault_manage. Never ask for secret values in chat, memory, tool arguments or files.",

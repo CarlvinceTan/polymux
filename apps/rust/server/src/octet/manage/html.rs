@@ -161,11 +161,19 @@ fn publish(manage: &mut Manage<'_>, attachment: Attachment, path: &str) -> Resul
         attachment: Some(attachment.clone()),
         ..Default::default()
     };
-    manage
+    match manage
         .store
         .publish_attachment(&attachment, path, event, Some(next))
-        .map_err(|_| "show visual card")?;
-    Ok(())
+    {
+        Ok(published) => {
+            // Keep the published parts on the live reply, as Go's stream does.
+            if let Some(message) = published.message {
+                *manage.reply = message;
+            }
+            Ok(())
+        }
+        Err(_) => Err("show visual card".into()),
+    }
 }
 
 fn receipt(attachment: &Attachment) -> Result<String> {

@@ -1317,7 +1317,7 @@ results, stored rows and the turn outcome with Go, then fires
 `memory.sqlite` format (current-only base revisions, the metadata counters and
 retire) byte for byte, so either server reopens the other's file; the store
 tests round-trip a file both ways. Skills, the card reference, MCP sections,
-`tool_search` and the remaining tools (vault, files, secrets) are still gaps.
+`tool_search` and the remaining tools (vault, secrets) are still gaps.
 `manage_projects` and `manage_triggers` are reachable in Go only through
 `tool_search`, which Rust does not port; Rust declares and dispatches both
 directly instead, a deliberate divergence, so the eval runs those two calls on
@@ -1344,6 +1344,25 @@ worker loop, whose worker prompt is Go's task context. `GET
 `TestRustServeCoordination` drives all of it through the model and compares
 child runs and cards, the peer delivery and follow-up, the group handoff text,
 the durable task row, the task thread and the peer history with Go.
+
+The bot, group and output tools Go declares without deferral are ported.
+`update_agent` patches the bot's own or a named bot's name, role, prompt,
+workspace, avatar and task delegation, writing the `agents` and
+`agent_definitions` rows and the `instructions.updated` card, and
+`TestRustServeMgmtOutputTools` compares the stored profile and definition with
+Go. `select_model` lists the enabled chat models, the bot's own and the
+settings default, and is declared only while a provider offers models, as in Go.
+`show_html` validates the card markup and size, saves the HTML under
+`<data>/attachments/`, records its `attachments` row, publishes the part onto
+the streaming reply, and makes the turn's outcome `artifact`; `attach_file`
+copies one regular workspace file up to 128 MB into the same folder, records
+its row and attaches it. The eval compares the card and file rows, the message
+parts, the run outcome and the stored bytes with Go. `create_agent`,
+`delete_agent`, `create_group_chat`, `update_group_chat` and `organize_chats`
+are deferred behind `tool_search` in Go, which this slice does not port; Rust
+dispatches them and covers them with unit tests, but does not declare them to
+the model. A `delete_agent` scheduled mid-turn is erased after the reply
+finishes, as Go's work loop does.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.
