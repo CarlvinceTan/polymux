@@ -577,6 +577,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             loop {
                 let run_tick = |state: &State, pruned: &mut Option<std::time::Instant>| {
                     if http.dynamic {
+                        let _ = state.lock().unwrap().schedule_tasks();
                         let _ = state.lock().unwrap().schedule();
                     }
                     if pruned.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600))

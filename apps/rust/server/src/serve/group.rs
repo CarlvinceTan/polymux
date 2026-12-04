@@ -320,7 +320,8 @@ pub(super) async fn actor(
         let (wake, changed) = {
             let store = http.state.lock().unwrap();
             let changed = store.sidebar_changed();
-            let exists = store.thread(&thread)?.is_some_and(|t| t.is_group());
+            // A task thread runs its owner here too, as Go's startGroup does.
+            let exists = store.thread(&thread)?.is_some_and(|t| t.is_shared());
             if !exists {
                 break;
             }
@@ -372,7 +373,7 @@ async fn turn(
         let Some(info) = store.thread(thread)? else {
             return Ok(());
         };
-        if !info.is_group() {
+        if !info.is_shared() {
             return Ok(());
         }
         let (req_text, req_mentions) = store.job_request(job).unwrap_or_default();
@@ -380,6 +381,8 @@ async fn turn(
         let members = store.member_cards(thread)?;
         let mut targets = work.targets.clone().unwrap_or_default();
         match work.routing.as_str() {
+            // A task thread and an assignment run its owner alone, never the group.
+            "explicit" if work.targets.is_some() => {}
             "all" | "auto" => {
                 targets = members.iter().map(|m| m.id.clone()).collect();
             }

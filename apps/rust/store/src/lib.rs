@@ -87,7 +87,7 @@ pub use sections::{
     Placement, PlacementRequest, Section, SidebarError, SidebarImport, SidebarOrder, SidebarReport,
     SourceSection, UNASSIGNED,
 };
-pub use threads::ThreadError;
+pub use threads::{TaskEdit, TaskInfo, Thread, ThreadError};
 pub use transcripts::Cleanup;
 pub use triggers::{Trigger, TriggerError};
 pub use wake::Wake;

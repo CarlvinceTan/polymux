@@ -113,6 +113,13 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>
     Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
+impl Run {
+    /// Go's `store.Terminal`: a run that has ended.
+    pub fn terminal(status: &str) -> bool {
+        terminal(status)
+    }
+}
+
 impl Store {
     pub fn new_run(
         &self,

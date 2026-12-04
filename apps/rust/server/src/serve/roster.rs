@@ -57,6 +57,7 @@ impl Roster {
         mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
         let mut actors = JoinSet::new();
+        let mut children = JoinSet::new();
         let mut running_agents = HashSet::new();
         let mut running_groups = HashSet::new();
         loop {
@@ -66,19 +67,35 @@ impl Roster {
                 (
                     store.sidebar_changed(),
                     store.defined_agents()?,
-                    store.group_threads()?,
+                    // Go runs group and task threads on the same worker loop.
+                    {
+                        let mut shared = store.group_threads()?;
+                        shared.extend(store.task_threads()?);
+                        shared
+                    },
                 )
             };
             for id in ids {
                 if !*stop.borrow() && running_agents.insert(id.clone()) {
                     let me = self.clone();
-                    let http = http.clone();
-                    let stop = stop.clone();
+                    let actor_http = http.clone();
+                    let actor_stop = stop.clone();
+                    let actor_id = id.clone();
                     actors.spawn(async move {
-                        let id = me.actor(http, id.into(), stop).await?;
+                        let id = me.actor(actor_http, actor_id.into(), actor_stop).await?;
                         Ok::<(bool, Arc<str>), Box<dyn std::error::Error + Send + Sync>>((
                             false, id,
                         ))
+                    });
+                    // Go's workChildren: a sibling loop runs child tasks as they are
+                    // queued, so a parent that waits for one never blocks its own turn.
+                    let me = self.clone();
+                    let child_http = http.clone();
+                    let child_stop = stop.clone();
+                    let child_id = id.clone();
+                    children.spawn(async move {
+                        let _ = me.children(child_http, child_id.into(), child_stop).await;
+                        Ok::<(), ()>(())
                     });
                 }
             }
@@ -106,9 +123,109 @@ impl Roster {
                 }
                 _ = changed.notified() => {}
             }
+            // A child worker exits when its bot is deleted or has nothing queued.
+            while let Some(ended) = children.try_join_next() {
+                if let Err(error) = ended {
+                    eprintln!("child worker ended: {error}");
+                }
+            }
         }
         while let Some(ended) = actors.join_next().await {
             ended??;
+        }
+        while let Some(ended) = children.join_next().await {
+            if let Err(error) = ended {
+                eprintln!("child worker ended: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs one bot's queued child tasks, each on its own worker loop.
+    async fn children(
+        self: Arc<Self>,
+        http: Arc<Http>,
+        agent: Arc<str>,
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<()> {
+        let Some(maintenance) = http.maintenance.as_ref() else {
+            return Ok(());
+        };
+        let mut changes = maintenance.changes();
+        let mut submissions = 0;
+        while !*stop.borrow() {
+            let (wake, changed) = {
+                let store = http.state.lock().unwrap();
+                let changed = store.sidebar_changed();
+                if !store.has_definition(&agent).unwrap_or(false) {
+                    break;
+                }
+                (store.job_queued(&agent), changed)
+            };
+            let claim = maintenance.claim(|| {
+                let store = http.state.lock().unwrap();
+                if !store.has_queued_child(&agent)? {
+                    return Ok(None);
+                }
+                let runtime = self
+                    .runtime(&http.settings, &store, &agent)
+                    .map_err(|error| unbuilt(&http.settings, &store, &agent, error));
+                match store.child_job(&agent) {
+                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                    job => job.map(|job| Some((job, runtime))),
+                }
+            });
+            let claim = match claim {
+                Ok(claim) => claim,
+                Err(error) => {
+                    eprintln!("child worker for {agent} could not claim: {error}");
+                    break;
+                }
+            };
+            let Some(((job, runtime), _permit)) = claim else {
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => break,
+                    _ = changes.changed() => {}
+                    _ = wake.notified() => {}
+                    _ = changed.notified() => {}
+                }
+                continue;
+            };
+            let mut runtime = match runtime {
+                Ok(runtime) => runtime,
+                Err((error, summary)) => {
+                    eprintln!("child task {job} on {agent} cannot run: {}", error.detail);
+                    refuse(&http, &agent, &job, error, summary)?;
+                    continue;
+                }
+            };
+            runtime.turns = http.turns.clone();
+            runtime.ids = submissions;
+            let result = runtime
+                .execute(
+                    http.state.clone(),
+                    &agent,
+                    &job,
+                    &http.clients,
+                    Some(&http.auth),
+                )
+                .await;
+            submissions = runtime.ids;
+            if let Err(error) = result {
+                if !http
+                    .state
+                    .lock()
+                    .unwrap()
+                    .has_definition(&agent)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                eprintln!("child task {job} on {agent} failed: {error}");
+                let failed = failed(error.to_string());
+                refuse(&http, &agent, &job, failed, "Reply failed")?;
+            }
         }
         Ok(())
     }

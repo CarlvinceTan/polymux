@@ -55,17 +55,30 @@ impl Thread {
     pub fn is_direct_or_task(&self) -> bool {
         self.id == self.agent_id || self.task.is_some()
     }
+
+    /// A group or task thread: anything whose id is not its own lead agent.
+    pub fn is_shared(&self) -> bool {
+        self.id != self.agent_id
+    }
+
+    pub fn task(&self) -> Option<&TaskInfo> {
+        self.task.as_ref()
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskInfo {
-    description: String,
-    status: String,
+pub struct TaskInfo {
+    pub description: String,
+    pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pinned_at: Option<String>,
-    updated_at: String,
-    workers: i64,
+    pub updated_at: String,
+    pub workers: i64,
 }
 
 const THREAD_COLUMNS: &str = "t.id,t.agent_id,t.last_read_seq,t.last_seq,
@@ -214,6 +227,22 @@ pub enum ThreadError {
     Task,
     NotFound,
 }
+
+impl std::fmt::Display for ThreadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ThreadError::Failed => "the thread could not be saved",
+            ThreadError::Members => "choose between two and sixteen different agents",
+            ThreadError::Section => "that section does not exist",
+            ThreadError::PinLimit => "too many pinned chats",
+            ThreadError::PinOrder => "invalid pin order",
+            ThreadError::Task => "choose a name and description, and open or done",
+            ThreadError::NotFound => "not found",
+        })
+    }
+}
+
+impl std::error::Error for ThreadError {}
 
 impl From<rusqlite::Error> for ThreadError {
     fn from(_: rusqlite::Error) -> Self {

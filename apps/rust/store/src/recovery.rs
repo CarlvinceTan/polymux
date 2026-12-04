@@ -1311,11 +1311,15 @@ fn append_run_tool(
     if run.trigger == "message" {
         journal::turn_notice(tx, run)?;
     }
-    if kind == "run.done"
-        && run.trigger == "child"
+    if run.trigger == "child"
         && let Some(parent) = &run.parent_run_id
     {
-        child_finished(tx, run, parent)?;
+        // Go's childActivity publishes started on run.start and finished on run.done.
+        match kind {
+            "run.start" => child_activity(tx, run, parent, "subagent.started", "Started")?,
+            "run.done" => child_activity(tx, run, parent, "subagent.finished", "Finished")?,
+            _ => {}
+        }
     }
     if runs::terminal(&run.status) {
         if matches!(run.status.as_str(), "failed" | "cancelled" | "interrupted") {
@@ -2140,7 +2144,13 @@ struct Activity<'a> {
     agent_ids: Option<[&'a str; 2]>,
 }
 
-fn child_finished(tx: &RecoveryTx<'_>, run: &Run, parent: &str) -> Result<(), JournalError> {
+fn child_activity(
+    tx: &RecoveryTx<'_>,
+    run: &Run,
+    parent: &str,
+    kind: &'static str,
+    verb: &'static str,
+) -> Result<(), JournalError> {
     let name = tx
         .query_row(
             "SELECT json_extract(data,'$.name') FROM agents WHERE id=?",
@@ -2152,8 +2162,8 @@ fn child_finished(tx: &RecoveryTx<'_>, run: &Run, parent: &str) -> Result<(), Jo
     let mut label = name.split_whitespace().collect::<Vec<_>>().join(" ");
     label.truncate(label.floor_char_boundary(160));
     let payload = Activity {
-        kind: "subagent.finished",
-        verb: "Finished",
+        kind,
+        verb,
         object_id: &run.id,
         object_label: label,
         icon_or_agent_id: "arrow.triangle.branch",

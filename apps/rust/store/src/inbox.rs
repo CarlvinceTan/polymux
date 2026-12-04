@@ -133,6 +133,16 @@ impl Store {
         self.claim_job(thread, false)
     }
 
+    /// Whether a child job is queued alongside the bot's own turns.
+    pub fn has_queued_child(&self, thread: &str) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE thread_id=? AND state='queued'
+             AND json_extract(input,'$.trigger')='child')",
+            [thread],
+            |row| row.get(0),
+        )
+    }
+
     pub fn child_job(&self, thread: &str) -> rusqlite::Result<String> {
         self.claim_job(thread, true)
     }

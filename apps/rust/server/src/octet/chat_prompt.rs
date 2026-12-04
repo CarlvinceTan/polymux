@@ -25,6 +25,20 @@ pub(super) fn system_prompt(prompt: &str) -> &str {
     }
 }
 
+/// Go's `WorkerPrompt`: what a task or subagent is told, a plain agent rather
+/// than a chat persona.
+pub(super) fn worker_prompt(role: &str) -> String {
+    let mut text = "You are working on a task for the user's bot".to_owned();
+    let role = role.trim();
+    if !role.is_empty() {
+        text.push_str(&format!(" ({role})"));
+    }
+    text.push_str(
+        ". Do the work with your tools, check the result yourself, and keep going until it is done or you are blocked.\nReport in plain, complete sentences: what you did, the evidence it worked (output, hashes, paths), and what remains or blocks you. Name real things (sessions, files, commits) rather than summarising them.\nPost a short progress note with send_to_user at each real milestone, and a final report when you finish. Don't go quiet during long work. Ask the user only for a decision you can't look up or undo; say exactly what you need.",
+    );
+    text
+}
+
 /// The facts one prompt build depends on.
 pub(crate) struct Prompt<'a> {
     pub(crate) agent: Agent<'a>,
@@ -34,6 +48,8 @@ pub(crate) struct Prompt<'a> {
     pub(crate) scope: Option<&'a str>,
     pub(crate) intro: bool,
     pub(crate) automatic: bool,
+    /// A task or subagent runs with the worker instructions, not the bot's.
+    pub(crate) worker: bool,
 }
 
 /// Go's `CorePrompt` plus `buildPrompt` for the tools Rust offers.
@@ -122,7 +138,11 @@ pub(crate) fn build(p: &Prompt<'_>) -> super::Result<String> {
         }
     }
     prompt.push_str("\n\n");
-    prompt.push_str(system_prompt(p.agent.prompt));
+    if p.worker {
+        prompt.push_str(&worker_prompt(p.agent.role));
+    } else {
+        prompt.push_str(system_prompt(p.agent.prompt));
+    }
     Ok(prompt)
 }
 

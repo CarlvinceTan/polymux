@@ -32,6 +32,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 mod chat;
 mod chat_prompt;
+mod coord;
+mod coordinate;
 mod core;
 #[cfg(unix)]
 pub(crate) mod prompt;
@@ -374,6 +376,7 @@ impl Runtime {
         intro: bool,
         automatic: bool,
         review: bool,
+        trigger: &str,
     ) -> Result<TurnProfile> {
         let Some(definition) = &self.definition else {
             return Ok(TurnProfile {
@@ -381,24 +384,40 @@ impl Runtime {
                 tools: self.request.tools.clone(),
             });
         };
+        let child = trigger == "child";
+        let group = scope.is_some();
+        let direct = !group;
         let names: Vec<&str> = if intro {
             vec![chat::ASK]
         } else if review {
             vec!["finish_review"]
         } else {
-            vec![
-                chat::STATUS,
-                chat::SEND,
-                chat::ASK,
-                chat::REACT,
+            let mut names = vec![chat::SEND, chat::ASK, chat::REACT];
+            if !child {
+                names.insert(0, chat::STATUS);
+            }
+            names.extend([
                 "track_work",
                 "recall_history",
                 "save_memory",
                 "recall_memory",
                 "forget_memory",
                 "manage_routines",
-            ]
+            ]);
+            if !child {
+                names.push(coordinate::MESSAGE);
+                names.push(coordinate::HANDOFF);
+                names.push(coordinate::MANAGE_TASKS);
+                names.push(coordinate::READ_TASK);
+                names.push(coordinate::UPDATE_TASK);
+            }
+            if direct {
+                names.push(coordinate::CREATE_TASK);
+            }
+            names.push(coordinate::TASK);
+            names
         };
+        let worker = child || trigger == "task";
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
                 id: &definition.agent.id(),
@@ -410,9 +429,11 @@ impl Runtime {
             scope,
             intro,
             automatic,
+            worker,
         })?;
         let mut tools = tools::schemas(&names);
         tools.extend(core::declared(&names));
+        tools.extend(coordinate::schemas(&names, group, false));
         if review {
             tools = vec![review_tool_schema()];
         }
@@ -512,19 +533,20 @@ impl Runtime {
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
             let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
-            let auto = self.foreground
-                && matches!(
-                    work.trigger.as_str(),
-                    "routine" | "review" | "event" | "follow_up"
-                );
+            // A child task, peer delivery, follow-up or durable task runs its own
+            // isolated or automatic turn in exactly one agent's chat.
+            let isolated_work = matches!(
+                work.trigger.as_str(),
+                "child" | "task" | "routine" | "review" | "event" | "assigned"
+            );
+            let peer_work = matches!(work.trigger.as_str(), "peer" | "follow_up");
+            let supported = work.trigger == "message" || intro || isolated_work || peer_work;
             if run.job_id != job
                 || run.trigger != work.trigger
-                || !(work.trigger == "message" || intro || auto)
+                || !supported
                 || run.conversation_id != thread
                 || run.agent_id != thread
-                || run.task_id.is_some()
-                || !work.task_id.is_empty()
-                || !work.delivery_id.is_empty()
+                || run.task_id.is_some() && work.task_id.is_empty()
                 || work.message.id != job
                 || work.message.thread_id != thread
             {
@@ -544,7 +566,14 @@ impl Runtime {
                 return Err("Octet supports only queued or resumed direct text work".into());
             }
             let review = work.trigger == "review";
-            let isolated = matches!(work.trigger.as_str(), "routine" | "review" | "event");
+            let isolated = matches!(
+                work.trigger.as_str(),
+                "routine" | "review" | "event" | "child" | "task" | "assigned"
+            );
+            if work.trigger == "task" {
+                // A due continuation takes ownership of its durable task.
+                store.start_task(&work)?;
+            }
             run.routine_id.clone_from(&work.routine_id);
             let cancelled = if work.trigger == "routine" {
                 let rid = work
@@ -684,7 +713,10 @@ impl Runtime {
         }
         // Go marks a turn automatic only when it runs isolated; a follow-up
         // runs in the chat's own session and keeps the direct-chat prompt.
-        let automatic = matches!(run.trigger.as_str(), "routine" | "review" | "event");
+        let automatic = matches!(
+            run.trigger.as_str(),
+            "routine" | "review" | "event" | "follow_up" | "task"
+        );
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
         let mut chat_state = chat::State::direct(intro, &trigger);
@@ -692,7 +724,7 @@ impl Runtime {
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
-        self.turn = Some(self.turn_profile(scope, intro, automatic, review)?);
+        self.turn = Some(self.turn_profile(scope, intro, automatic, review, &run.trigger)?);
 
         let mut buffer = ReplyBuffer {
             message: reply,
@@ -705,6 +737,7 @@ impl Runtime {
         if input.create {
             self.ids += 1;
         }
+        let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
         let result = if self.foreground && input.parts.is_none() {
@@ -718,6 +751,7 @@ impl Runtime {
                 &mut run,
                 &mut buffer,
                 &mut chat_state,
+                &mut coord,
                 #[cfg(unix)]
                 &mut receipt,
             )
@@ -769,6 +803,25 @@ impl Runtime {
             store.finish_job(job)?;
             return Ok(());
         }
+        // Go appends the handoff line after the model's own words, then ends the stage.
+        let handed = coord.handoff.take();
+        if let Some(target) = &handed {
+            let label = state
+                .lock()
+                .unwrap()
+                .agents()
+                .ok()
+                .and_then(|agents| {
+                    agents
+                        .into_iter()
+                        .find(|agent| agent.id() == target)
+                        .map(|agent| agent.name().to_owned())
+                })
+                .unwrap_or_else(|| target.clone());
+            let text = format!("Handed off to {}.", bounded(&label, 128));
+            reply.parts.get_or_insert_default().push(text_part(text));
+        }
+        let checkpoint = coord.checkpoint.clone();
         let event = match result.and_then(|(answer, usage)| {
             completed(
                 answer,
@@ -784,7 +837,13 @@ impl Runtime {
                 run.status = "completed".to_owned();
                 // A parked task waiting on the user keeps independent work going.
                 let waiting = !chat_state.waits.is_empty();
-                if waiting {
+                if checkpoint.is_some() {
+                    run.outcome = Some("checkpoint".to_owned());
+                    run.summary = "Task checkpoint saved".to_owned();
+                } else if handed.is_some() {
+                    run.outcome = Some("handoff".to_owned());
+                    run.summary = "Reply complete".to_owned();
+                } else if waiting {
                     run.outcome = Some("waiting_input".to_owned());
                     run.summary =
                         "Waiting for your input; independent work can continue".to_owned();
@@ -839,7 +898,9 @@ impl Runtime {
         if run.trigger == "message" || intro {
             store.finalize_direct_text(event, reply, &mut run)?;
         } else {
-            store.finalize_turn(event, reply, &mut run)?;
+            let tools = chat_state.posts as i64;
+            let output = buffer.text.len() as i64;
+            store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
         }
         store.presence(thread, false)?;
         store.finish_job(job)?;
@@ -964,6 +1025,7 @@ impl Runtime {
             visible: false,
             last_flush: None,
         };
+        let mut coord = coord::State::default();
         let mut chat_state = chat::State::group(thread, &work.message.id);
         chat_state.trigger_seq = work.message.seq;
         if run.status == "resuming" {
@@ -977,7 +1039,7 @@ impl Runtime {
             }
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
-        self.turn = Some(self.turn_profile(Some(thread), false, false, false)?);
+        self.turn = Some(self.turn_profile(Some(thread), false, false, false, &work.trigger)?);
         if input.create {
             self.ids += 1;
         }
@@ -992,6 +1054,7 @@ impl Runtime {
                 &mut run,
                 &mut buffer,
                 &mut chat_state,
+                &mut coord,
                 #[cfg(unix)]
                 &mut receipt,
             )
@@ -1290,22 +1353,38 @@ impl Runtime {
                 parts: None,
             });
         }
-        if work.parent_run_id.is_some() {
-            return Err("Octet fixture needs a direct message".into());
-        }
-        // Go omits the peer roster and open work here. Foreground Octet has no role
-        // prompt, fresh memory, or ask_user support.
+        let child = work.trigger == "child";
         let mut parts = if work.trigger == "message" {
             store.direct_text_context(&work.message.thread_id, &work.message.id)?
+        } else if matches!(work.trigger.as_str(), "peer" | "follow_up") {
+            vec![store.peer_context(work)?]
+        } else if work.trigger == "task" {
+            vec![store.work_context(&work.message.thread_id, &work.message.thread_id)?]
+        } else if work.trigger == "assigned" {
+            store
+                .task_context(&work.message.thread_id)?
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         };
-        if let Some(context) = clients.context(&work.device_id, auth) {
+        if child {
+            // A child runs as an isolated worker: no client context, work list or memory.
+            let text = work
+                .message
+                .parts
+                .iter()
+                .flatten()
+                .filter_map(|part| part.text.clone())
+                .collect::<Vec<_>>();
+            parts.extend(text);
+        }
+        if !child && let Some(context) = clients.context(&work.device_id, auth) {
             let position = usize::from(!parts.is_empty());
             parts.insert(position, context);
         }
         let prefix = parts.len();
-        for part in work.message.parts.iter().flatten() {
+        for part in work.message.parts.iter().flatten().filter(|_| !child) {
             let text = part.text.as_ref().filter(|text| !text.is_empty());
             if part.kind != "text" || text.is_none() {
                 return Err("fresh Octet fixture accepts only nonempty text parts".into());
@@ -1315,9 +1394,13 @@ impl Runtime {
         if parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
         }
-        if matches!(work.trigger.as_str(), "routine" | "review" | "event") {
+        if matches!(
+            work.trigger.as_str(),
+            "routine" | "review" | "event" | "follow_up" | "task"
+        ) {
             parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
         }
+
         // PiG puts the quote ahead of every other block.
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
@@ -1395,6 +1478,7 @@ impl Runtime {
         run: &mut Run,
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
+        coord: &mut coord::State,
         #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let dir = turn
@@ -1608,7 +1692,7 @@ impl Runtime {
             }
             if raw["type"] == "tool_call" {
                 let result = self
-                    .dispatch_tool(state, run, buffer, chat_state, serde_json::from_str(&line)?)
+                    .dispatch_tool(state, run, buffer, chat_state, coord, serde_json::from_str(&line)?)
                     .await?;
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
@@ -1691,6 +1775,7 @@ impl Runtime {
         run: &mut Run,
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
+        coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let finish_review =
@@ -1701,6 +1786,10 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && self.core_handles(&call.name);
+        let coord_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && coordinate::HANDLED.contains(&call.name.as_str());
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1717,12 +1806,14 @@ impl Runtime {
         if !(finish_review
             || chat_tool
             || core_tool
+            || coord_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
             || (!finish_review
                 && !chat_tool
                 && !core_tool
+                && !coord_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
@@ -1732,6 +1823,11 @@ impl Runtime {
         }
         if core_tool {
             return self.core_tool(state, run, buffer, chat_state, call).await;
+        }
+        if coord_tool {
+            return self
+                .coord_tool(state, run, buffer, chat_state, coord, call)
+                .await;
         }
         let tool_idx = run.tools.len();
         let mut tool = ToolActivity {
@@ -1928,6 +2024,68 @@ impl Runtime {
         core::handles(name)
     }
 
+    /// Runs one coordination tool with the same tool-row and chip bookkeeping as
+    /// a core tool, plus Go's sequential-tool `Terminate` for `checkpoint`.
+    async fn coord_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+        }
+        let result = {
+            let mut store = state.lock().unwrap();
+            coord::execute(&mut store, run, coord, &tool.id, &tool.name, call.args)
+        };
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        // Go's checkpoint tool terminates the stage: no further tools can run.
+        let terminate =
+            !failed && call.name == coordinate::MANAGE_TASKS && coord.checkpoint.is_some();
+        Ok(tool_result_with(&tool.id, result, terminate))
+    }
+
     /// Go's `userZone`: the sending device's zone, else the last used device's.
     fn user_zone(&self) -> String {
         self.zone.clone()
@@ -2006,11 +2164,17 @@ impl Runtime {
 
 /// Go's `toolResult` content and the worker frame carrying it.
 fn tool_result(call_id: &str, result: Result<String>) -> Value {
+    tool_result_with(call_id, result, false)
+}
+
+/// Go's `AgentToolResult`: the worker frame also carries `Terminate`.
+fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> Value {
     let failed = result.is_err();
     json!({
         "type": "tool_result", "call_id": call_id,
         "content": result.unwrap_or_else(|err| err.to_string()),
         "is_error": failed,
+        "terminate": terminate,
     })
 }
 
