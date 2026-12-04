@@ -872,8 +872,7 @@ fn missing_routine() -> Response<Body> {
     fail(StatusCode::NOT_FOUND, "not_found", "Routine not found.")
 }
 
-// peerHistory: the Go server replays peer deliveries; the Rust serve has no
-// delivery writer yet, so a paired peer's history is always empty.
+// peerHistory: the explicit exchanges between two bots, newest first.
 fn history(state: &State, query: Option<&str>, id: &str, peer: &str) -> Response<Body> {
     let (id, peer) = (decode(id), decode(peer));
     let found = {
@@ -903,8 +902,17 @@ fn history(state: &State, query: Option<&str>, id: &str, peer: &str) -> Response
         },
         None => 0,
     };
-    let _ = before;
-    read::json_reply("[]".to_owned())
+    let messages = {
+        let store = state.lock().unwrap();
+        store.peer_history(&id, &peer, before)
+    };
+    match messages {
+        Ok(messages) => match polymux_settings::to_json(&messages) {
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        },
+        Err(_) => server_error(),
+    }
 }
 
 // One agent's local MCP definitions, as the stored document holds them.

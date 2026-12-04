@@ -248,7 +248,8 @@ impl Store {
         Ok(delivery)
     }
 
-    /// Go's `PeerHistory`: explicit exchanges between two bots, newest first.
+    /// Go's `PeerHistory`: explicit exchanges between two bots with their
+    /// receipts, newest first. Handoffs carry group context, not private text.
     pub fn peer_history(
         &self,
         first: &str,
@@ -262,33 +263,36 @@ impl Store {
              AND (?3=0 OR rowid<?3) ORDER BY rowid DESC LIMIT 50",
         )?;
         let mut rows = query.query(params![first, second, before])?;
-        let mut messages = Vec::new();
+        let mut exchanges = Vec::new();
         while let Some(row) = rows.next()? {
-            let delivery: PeerDelivery = decode(&row.get::<_, String>(1)?)?;
-            let work: Work = decode(&row.get::<_, String>(2)?)?;
-            let Some(text) = work
-                .message
-                .parts
-                .as_ref()
-                .and_then(|parts| parts.iter().find_map(|part| part.text.clone()))
-            else {
-                continue;
-            };
-            messages.push(Message {
-                id: delivery.id.clone(),
-                thread_id: work.message.thread_id.clone(),
-                role: "assistant".to_owned(),
-                agent_id: Some(delivery.source_agent_id.clone()),
-                created_at: delivery.created_at.clone(),
-                status: "done".to_owned(),
-                seq: row.get(0)?,
-                parts: Some(vec![Part {
-                    kind: "text".to_owned(),
-                    text: Some(text),
-                    ..Default::default()
-                }]),
-                ..Default::default()
-            });
+            exchanges.push((
+                row.get::<_, i64>(0)?,
+                decode::<PeerDelivery>(&row.get::<_, String>(1)?)?,
+                decode::<Work>(&row.get::<_, String>(2)?)?,
+            ));
+        }
+        let mut messages = Vec::new();
+        for (seq, delivery, work) in exchanges {
+            let receipt: Option<String> = self
+                .0
+                .query_row(
+                    "SELECT data FROM messages WHERE id=?",
+                    [format!("receipt:{}", delivery.id)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(data) = receipt {
+                let mut reply: Message = decode(&data)?;
+                reply.seq = seq;
+                messages.push(reply);
+            }
+            let mut request = work.message;
+            request.id = format!("peer:{}", delivery.id);
+            request.role = "assistant".to_owned();
+            request.agent_id = Some(delivery.source_agent_id.clone());
+            request.status = "done".to_owned();
+            request.seq = seq;
+            messages.push(request);
         }
         Ok(messages)
     }
@@ -443,5 +447,89 @@ mod tests {
         let saved = store.deliver(delivery, &work, true).unwrap();
         assert_eq!(saved.status, "queued");
         assert_eq!(saved.run_id.as_deref().map(|v| v.len() > 4), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn peer_history_pairs_each_request_with_its_receipt() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}'),('b','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a'),('b','b');
+             INSERT INTO thread_members(thread_id,agent_id,position) VALUES('a','a',0),('b','b',0);",
+        ).unwrap();
+        let mut store = Store::new(db);
+        let mut parent = store.new_run("first", "a", "a", "message").unwrap();
+        parent.status = "running".to_owned();
+        store.run_event(&mut parent, "run.start").unwrap();
+        let id = "delivery:first:call".to_owned();
+        let work = Work {
+            trigger: "peer".to_owned(),
+            message: Message {
+                id: id.clone(),
+                thread_id: "b".to_owned(),
+                parts: Some(vec![Part {
+                    kind: "text".to_owned(),
+                    text: Some("Is it settled?".to_owned()),
+                    ..Default::default()
+                }]),
+                created_at: store.timestamp().unwrap(),
+                ..Default::default()
+            },
+            parent_run_id: Some(parent.id.clone()),
+            delivery_id: id.clone(),
+            task: "Is it settled?".to_owned(),
+            hops: 1,
+            from_agent_id: "a".to_owned(),
+            ..Default::default()
+        };
+        let delivery = PeerDelivery {
+            id: id.clone(),
+            source_agent_id: "a".to_owned(),
+            target_agent_id: "b".to_owned(),
+            conversation_id: "b".to_owned(),
+            parent_run_id: parent.id.clone(),
+            intent: "question".to_owned(),
+            status: "queued".to_owned(),
+            created_at: store.timestamp().unwrap(),
+            hops: Some(1),
+            ..Default::default()
+        };
+        store.deliver(delivery, &work, true).unwrap();
+        let reply = Message {
+            id: format!("receipt:{id}"),
+            thread_id: "b".to_owned(),
+            role: "assistant".to_owned(),
+            agent_id: Some("b".to_owned()),
+            status: "done".to_owned(),
+            parts: Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some("Settled.".to_owned()),
+                ..Default::default()
+            }]),
+            created_at: store.timestamp().unwrap(),
+            ..Default::default()
+        };
+        store
+            .append_message(
+                MessageEvent {
+                    conversation_id: "b".to_owned(),
+                    kind: "message.start".to_owned(),
+                    message_id: Some(reply.id.clone()),
+                    ..Default::default()
+                },
+                reply,
+            )
+            .unwrap();
+        let history = store.peer_history("a", "b", 0).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, format!("receipt:{id}"));
+        assert_eq!(history[1].id, format!("peer:{id}"));
+        assert_eq!(history[1].agent_id.as_deref(), Some("a"));
     }
 }

@@ -270,6 +270,37 @@ func TestRustServeCoordination(t *testing.T) {
 			var receipt string
 			_ = db.QueryRow(`SELECT COALESCE(json_extract(data,'$.parts[0].text'),'') FROM messages WHERE id LIKE 'receipt:%' ORDER BY rowid DESC LIMIT 1`).Scan(&receipt)
 			seen = append(seen, "receipt: "+masked(receipt))
+			// The paired peers' shared history replays the request and its receipt.
+			var history []struct {
+				ID      string `json:"id"`
+				AgentID string `json:"agentID"`
+				Status  string `json:"status"`
+				Parts   []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			}
+			if err := json.Unmarshal(call("history", "GET", "/agents/"+orchard+"/history/"+notebook, "", 200), &history); err != nil {
+				t.Fatalf("peer history: %v", err)
+			}
+			var exchanges []string
+			for _, message := range history {
+				text := ""
+				if len(message.Parts) > 0 {
+					text = message.Parts[0].Text
+				}
+				exchanges = append(exchanges, fmt.Sprintf("%s %s", message.Status, masked(text)))
+			}
+			// Go may retry a turn, so the count differs; the shape does not.
+			var request, reply bool
+			for _, message := range history {
+				switch message.Parts[0].Text {
+				case "Is the ledger settled?":
+					request = true
+				case "Peer work completed without a text result.":
+					reply = true
+				}
+			}
+			seen = append(seen, fmt.Sprintf("peer history: request=%t reply=%t", request, reply))
 
 			// 3. handoff_agent in a group: Orchard hands the stage to Notebook and
 			// ends with the handoff line; Notebook runs the explicit stage.
