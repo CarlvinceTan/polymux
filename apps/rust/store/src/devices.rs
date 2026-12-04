@@ -48,6 +48,24 @@ pub struct Peer {
     pub ticket: String,
 }
 
+/// device.Peer with its stored bearer token for outbound peer calls.
+pub struct PeerRecord {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub ticket: String,
+    pub token: String,
+}
+
+/// Generates a 32-byte base64url credential matching Go's device.NewToken.
+pub fn new_token() -> Result<String, DeviceError> {
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_| std::io::Error::other("token randomness unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
+}
+
 pub enum Redemption {
     Accepted,
     Used,
@@ -120,6 +138,16 @@ fn valid_token(value: &str) -> bool {
 
 impl DeviceStore {
     pub fn issue_invite(&mut self, role: &str) -> Result<zeroize::Zeroizing<String>, DeviceError> {
+        self.issue_grant(role, "", "")
+    }
+
+    /// IssueGrant creates an expiring invitation carrying a known role, client ID and name.
+    pub fn issue_grant(
+        &mut self,
+        role: &str,
+        client: &str,
+        name: &str,
+    ) -> Result<zeroize::Zeroizing<String>, DeviceError> {
         if !matches!(role, "" | "peer") {
             return Err("invitations cannot carry that role".into());
         }
@@ -138,8 +166,8 @@ impl DeviceStore {
             .map_err(|_| std::io::Error::other("invitation randomness unavailable"))?;
         let code = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
         tx.execute(
-            "INSERT INTO invitations(hash,expires,role) VALUES(?,?,?)",
-            (hash(code.as_bytes()), now + 180, role),
+            "INSERT INTO invitations(hash,expires,role,client,name) VALUES(?,?,?,?,?)",
+            (hash(code.as_bytes()), now + 180, role, client, name),
         )?;
         tx.commit()?;
         Ok(code)
@@ -510,6 +538,94 @@ impl DeviceStore {
             })
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// Saves the network's name; with first set, only names an unnamed network.
+    pub fn name_network(&mut self, name: &str, first: bool) -> Result<()> {
+        let query = if first {
+            "INSERT OR IGNORE INTO network_name VALUES(1,?)"
+        } else {
+            "INSERT INTO network_name VALUES(1,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name"
+        };
+        self.0.execute(query, [name])?;
+        Ok(())
+    }
+
+    /// Saves the network's icon; empty clears it.
+    pub fn set_network_icon(&mut self, icon: &str) -> Result<()> {
+        if icon.is_empty() {
+            self.0.execute("DELETE FROM network_icon WHERE id=1", [])?;
+        } else {
+            self.0.execute(
+                "INSERT INTO network_icon VALUES(1,?) ON CONFLICT(id) DO UPDATE SET icon=excluded.icon",
+                [icon],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Re-admits a revoked device that kept a stable client ID.
+    pub fn allow(&mut self, id: &str) -> Result<(), DeviceError> {
+        let changed = self.0.execute(
+            "UPDATE devices SET revoked=0 WHERE id=? AND revoked=1 AND client!=''",
+            [id],
+        )?;
+        (changed == 1)
+            .then_some(())
+            .ok_or("device not found".into())
+    }
+
+    /// Returns one pairing row by ID, revoked or not, matching Go's store.Device.
+    pub fn device(&self, id: &str) -> Result<Option<Pairing>> {
+        Ok(self.list()?.into_iter().find(|item| item.id == id))
+    }
+
+    /// Issues an independent local device credential ahead of a move.
+    pub fn own(&mut self, host: &Pairing) -> Result<String, DeviceError> {
+        let id = new_token()?;
+        let token = new_token()?;
+        self.0.execute(
+            "INSERT INTO devices(id,name,label,agent,capabilities,token_hash,paired,client) VALUES(?,?,?,'local','[]',?,1,?)",
+            (id, &host.name, &host.label, hash(token.as_bytes()), &host.client),
+        )?;
+        Ok(token)
+    }
+
+    /// Looks up one linked peer with its outbound token.
+    pub fn peer(&self, id: &str) -> Result<Option<PeerRecord>> {
+        self.0
+            .query_row(
+                "SELECT id,name,url,ticket,token FROM peers WHERE id=?",
+                [id],
+                |row| {
+                    Ok(PeerRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        url: row.get(2)?,
+                        ticket: row.get(3)?,
+                        token: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Saves or updates a linked peer.
+    pub fn save_peer(&mut self, peer: &PeerRecord) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO peers VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,ticket=excluded.ticket,token=excluded.token",
+            (&peer.id, &peer.name, &peer.url, &peer.ticket, &peer.token),
+        )?;
+        Ok(())
+    }
+
+    /// Records where a peer moved.
+    pub fn relocate(&mut self, id: &str, url: &str, ticket: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE peers SET url=?,ticket=? WHERE id=?",
+            (url, ticket, id),
+        )?;
+        Ok(())
     }
 
     /// Opens an existing pairing database without creating it.

@@ -490,6 +490,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         settle: prompt_receipt.then(|| data.clone()),
         data: data.clone(),
         sweep_wake,
+        move_key: Mutex::new(None),
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -835,6 +836,7 @@ pub(crate) struct Http {
     settle: Option<PathBuf>,
     data: PathBuf,
     sweep_wake: tokio::sync::mpsc::Sender<()>,
+    move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
 }
 
 impl Http {
@@ -1061,19 +1063,7 @@ impl Http {
             return approval_api::reply(&self.state, &thread_id, &message, request).await;
         }
         if let Some(target) = network_api::parse(request.method(), request.uri().path()) {
-            return network_api::reply(
-                &self.auth,
-                self.pairing,
-                &self.data,
-                &self.state,
-                &self.clients,
-                &self.settings,
-                &self.server_id,
-                &device,
-                target,
-                request,
-            )
-            .await;
+            return network_api::reply(self, &device, target, request).await;
         }
         if let Some(route) = plugins_api::parse(request.method(), request.uri().path()) {
             return plugins_api::reply(&self.state, &self.data, route, request).await;

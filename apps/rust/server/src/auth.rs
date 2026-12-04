@@ -104,6 +104,16 @@ impl Auth {
         reply
     }
 
+    #[cfg(unix)]
+    pub(crate) fn issue_grant(
+        &self,
+        role: &str,
+        client: &str,
+        name: &str,
+    ) -> Result<zeroize::Zeroizing<String>, Box<dyn std::error::Error + Send + Sync>> {
+        self.store.lock().unwrap().issue_grant(role, client, name)
+    }
+
     pub(crate) fn device_name(&self, id: &str) -> Option<String> {
         self.store.lock().unwrap().device_name(id).ok().flatten()
     }
@@ -166,7 +176,8 @@ impl Auth {
             .ok()
             .flatten()
             .ok_or(Refused::Unauthorized)?;
-        if device.peer {
+        let peer_route = req.uri().path().starts_with("/network/peer/");
+        if device.peer != peer_route {
             return Err(Refused::Peer);
         }
         Ok(device.id)

@@ -51,7 +51,9 @@ pub fn new_id() -> String {
 pub use attachments::{Attachment, AttachmentError};
 pub use choice::ChoiceError;
 pub use delete::DeleteError;
-pub use devices::{Device, DeviceStore, Enrollment, Identity, Pairing, Peer, Redemption};
+pub use devices::{
+    Device, DeviceStore, Enrollment, Identity, Pairing, Peer, PeerRecord, Redemption, new_token,
+};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::{DirectAdmission, Work};

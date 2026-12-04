@@ -1144,6 +1144,19 @@ validates `devices/identity.ed25519` like Go does, and its fingerprint is the
 server's network ID. A device counts as online while it holds a call stream
 open and checked in within Go's thirty-second window.
 
+`TestRustServeNetworkPeersAndMove` covers the remaining network, peer and move
+routes: network naming (`PATCH /network` with `first` guard), network icon
+(`PUT /network/icon`), re-admitting restricted devices
+(`POST /network/devices/{id}/allow`), issuing own-device tokens ahead of a move
+(`POST /network/move/own`), two-server peer linking (`POST /network/peers`,
+`GET /network/peer/state`, `POST /network/peer/link`) with bidirectional
+`/network/peer/` route isolation, move and merge previews (`GET /network/move`),
+move blocker refusals (`POST /network/move`), peer address relocation
+(`POST /network/peer/address`), and X25519 + HKDF-SHA256 + AES-256-GCM sealed
+tar.gz archive receipt (`POST /network/peer/move/{check,receive,commit,abort}`)
+with SQLite `PRAGMA quick_check`. Live mover execution and server-side merge
+commit wait for the host mover slice.
+
 The search index worker makes both search routes real. Once a second it carries
 finished messages into Go's keyword corpus, reads text-like attachments straight
 from disk, and fails every other media type exactly as a Go server without an
