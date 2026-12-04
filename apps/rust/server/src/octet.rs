@@ -2015,6 +2015,10 @@ fn write_effect(path: &Path) -> std::io::Result<()> {
 
 impl ReplyBuffer {
     fn push(&mut self, state: &State, delta: &str) -> Result<()> {
+        if self.step.is_empty() && !self.text.is_empty() && !self.text.ends_with('\n') {
+            // A new step's text starts its own paragraph, as Go's `stream.text` does.
+            self.text.push_str("\n\n");
+        }
         self.text.push_str(delta);
         self.step.push_str(delta);
         if self.text.len() > 64 << 10 {
