@@ -1,6 +1,6 @@
 use crate::{
-    ChatError, JournalError, Message, MessageEvent, Part, Run, Store, ToolActivity, Work, clock,
-    journal, runs, sqlite,
+    ChatError, JournalError, Message, MessageEvent, Part, ReplyContext, Run, Store, ToolActivity,
+    Work, clock, journal, runs, sqlite,
 };
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -170,7 +170,6 @@ impl Store {
             }
             if work.message.id != id
                 || work.message.thread_id != thread
-                || work.message.reply_to_id.is_some()
                 || !work.task_id.is_empty()
                 || !work.delivery_id.is_empty()
                 || !work.message.parts.as_ref().is_some_and(|parts| {
@@ -578,12 +577,15 @@ impl Store {
         attachments: Option<&[String]>,
         device: Option<&str>,
         queue_only: bool,
+        (reply_to, reply_part): (Option<&str>, Option<i64>),
     ) -> Result<crate::DirectAdmission, JournalError> {
         use crate::DirectAdmission::*;
         let request = journal::encoded(&crate::inbox::DirectRequest {
             id,
             text,
             attachments,
+            reply_to,
+            reply_part,
         })?;
         let tx = self.recovery_tx()?;
         let previous = tx.query_row(
@@ -613,8 +615,20 @@ impl Store {
         if queued >= 64 {
             return Ok(QueueFull);
         }
+        let reply = match reply_to {
+            None if reply_part.is_none() => None,
+            Some(target) if !target.is_empty() && target.len() <= 128 => {
+                match quoted(&tx, thread, target, reply_part)? {
+                    Some(reply) => Some(reply),
+                    None => return Ok(ReplyTarget),
+                }
+            }
+            _ => return Ok(ReplyTarget),
+        };
         let mut message = Message {
             id: id.to_owned(),
+            reply_to_id: reply_to.map(str::to_owned),
+            reply,
             thread_id: thread.to_owned(),
             role: "user".to_owned(),
             status: "done".to_owned(),
@@ -1322,6 +1336,58 @@ fn job_work(db: &Connection, job: &str) -> Result<Work, JournalError> {
         .map(decode)
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+/// What a reply quotes: one part of the target, or all its text and first attachment.
+fn quoted(
+    tx: &RecoveryTx<'_>,
+    thread: &str,
+    id: &str,
+    part: Option<i64>,
+) -> Result<Option<ReplyContext>, JournalError> {
+    let data: Option<String> = tx
+        .query_row(
+            "SELECT data FROM messages WHERE id=?1 AND thread_id=?2",
+            params![id, thread],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let target: Message = decode(&data)?;
+    let mut reply = ReplyContext {
+        message_id: target.id,
+        role: target.role,
+        agent_id: target.agent_id,
+        part_index: part,
+        ..Default::default()
+    };
+    let parts = target.parts.unwrap_or_default();
+    match part {
+        Some(index) => {
+            let Some(part) = usize::try_from(index)
+                .ok()
+                .and_then(|index| parts.into_iter().nth(index))
+            else {
+                return Ok(None);
+            };
+            match (part.kind.as_str(), part.text, part.attachment) {
+                ("text", Some(text), _) if !text.is_empty() => reply.text = text,
+                ("attachment", _, Some(attachment)) => reply.attachment = Some(attachment),
+                _ => return Ok(None),
+            }
+        }
+        None => {
+            let mut texts = Vec::new();
+            for part in parts {
+                texts.extend(part.text);
+                reply.attachment = reply.attachment.or(part.attachment);
+            }
+            reply.text = texts.join("\n");
+        }
+    }
+    Ok(Some(reply))
 }
 
 fn withdraw_direct_jobs(tx: &RecoveryTx<'_>, thread: &str) -> Result<(), JournalError> {
@@ -2163,7 +2229,7 @@ mod tests {
         .unwrap();
         let mut store = Store::new(db);
         store
-            .admit_text("a", "first", "First", Some(&[]), None, false)
+            .admit_text("a", "first", "First", Some(&[]), None, false, (None, None))
             .unwrap();
         let run = store.new_run("first", "a", "a", "message").unwrap();
         assert!(store.check_maintenance_seal().unwrap());
@@ -2193,14 +2259,14 @@ mod tests {
         let mut store = Store::new(db);
         assert!(matches!(
             store
-                .admit_text("a", "first", "First", Some(&[]), None, false)
+                .admit_text("a", "first", "First", Some(&[]), None, false, (None, None))
                 .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
         assert_eq!(store.job("a").unwrap(), "first");
         assert!(matches!(
             store
-                .admit_text("a", "next", "Next", Some(&[]), None, false)
+                .admit_text("a", "next", "Next", Some(&[]), None, false, (None, None))
                 .unwrap(),
             crate::DirectAdmission::Accepted(_)
         ));
@@ -2285,7 +2351,7 @@ mod tests {
         let mut store = Store::new(db);
         for (thread, job) in [("a", "first"), ("b", "second")] {
             store
-                .admit_text(thread, job, job, None, None, false)
+                .admit_text(thread, job, job, None, None, false, (None, None))
                 .unwrap();
         }
         if legacy {
@@ -2343,7 +2409,7 @@ mod tests {
         let run = first_run(&store);
         assert_eq!(store.work("first").unwrap().message.id, "first");
         store
-            .admit_text("a", "next", "Next", None, None, true)
+            .admit_text("a", "next", "Next", None, None, true, (None, None))
             .unwrap();
         let next = store.new_run("next", "a", "a", "message").unwrap();
         assert!(
@@ -2371,7 +2437,7 @@ mod tests {
         assert_eq!(store.run(&run.id).unwrap().status, "cancelled");
         assert_eq!(job_state(&store, "first"), "done");
         store
-            .admit_text("a", "third", "third", None, None, false)
+            .admit_text("a", "third", "third", None, None, false, (None, None))
             .unwrap();
         assert_eq!(job_state(&store, "third"), "queued");
         assert!(!store.stop_direct("a", false).unwrap());
@@ -2387,7 +2453,7 @@ mod tests {
             let mut store = text_profile();
             let run = first_run(&store);
             store
-                .admit_text("a", "next", "Next", None, None, true)
+                .admit_text("a", "next", "Next", None, None, true, (None, None))
                 .unwrap();
             let next = store.new_run("next", "a", "a", "message").unwrap().id;
             let reply = run.message_id.as_deref().unwrap();
@@ -2483,7 +2549,7 @@ mod tests {
         let mut store = text_profile();
         let run = first_run(&store);
         store
-            .admit_text("a", "next", "Next", None, None, true)
+            .admit_text("a", "next", "Next", None, None, true, (None, None))
             .unwrap();
         let reply_id = run.message_id.as_deref().unwrap();
         store
@@ -2511,7 +2577,7 @@ mod tests {
     fn withdrawal_does_not_close_a_job_with_a_live_resume() {
         let mut store = text_profile();
         store
-            .admit_text("a", "next", "Next", None, None, true)
+            .admit_text("a", "next", "Next", None, None, true, (None, None))
             .unwrap();
         let mut run = store.new_run("next", "a", "a", "message").unwrap();
         run.status = "resuming".to_owned();
@@ -2566,7 +2632,7 @@ mod tests {
             );
         }
         store
-            .admit_text("a", "next", "Next", None, None, true)
+            .admit_text("a", "next", "Next", None, None, true, (None, None))
             .unwrap();
         let mut later = store.new_run("next", "a", "a", "message").unwrap();
         assert_eq!(outcome(&store), Some(PromptSettlement::Stopped));
@@ -2667,7 +2733,7 @@ mod tests {
         let mut store = text_profile();
         let run = first_run(&store);
         store
-            .admit_text("a", "next", "Next", None, None, true)
+            .admit_text("a", "next", "Next", None, None, true, (None, None))
             .unwrap();
         let next = store.new_run("next", "a", "a", "message").unwrap().id;
         let events = store.event_records("a", 0, 100).unwrap();

@@ -82,8 +82,6 @@ pub(crate) async fn post(
             .mentions
             .as_ref()
             .is_some_and(|items| !items.is_empty())
-        || request.reply_to.is_some()
-        || request.reply_part.is_some()
         || request.text.trim().starts_with("confirm routine ")
         || ["pause proactivity", "resume proactivity"]
             .iter()
@@ -110,6 +108,7 @@ pub(crate) async fn post(
         request.attachments.as_deref(),
         device,
         shutdown.is_some(),
+        (request.reply_to.as_deref(), request.reply_part),
     );
     if matches!(&result, Ok(DirectAdmission::Accepted(_)))
         && let Some(device) = device
@@ -138,6 +137,13 @@ pub(crate) async fn post(
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",
                 "This conversation has too many queued messages.",
+            );
+        }
+        Ok(DirectAdmission::ReplyTarget) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "reply_target",
+                "The selected message or part is not available in this conversation.",
             );
         }
         Err(error) => {

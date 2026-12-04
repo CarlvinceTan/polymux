@@ -6,7 +6,9 @@ use crate::{
     client::Clients,
     media,
 };
-use polymux_store::{ChatError, Message, MessageEvent, Part, Run, Store, ToolActivity, Usage};
+use polymux_store::{
+    ChatError, Message, MessageEvent, Part, ReplyContext, Run, Store, ToolActivity, Usage,
+};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -597,8 +599,8 @@ impl Runtime {
                 parts: None,
             });
         }
-        if work.message.reply_to_id.is_some() || work.parent_run_id.is_some() {
-            return Err("Octet fixture needs an unquoted direct message".into());
+        if work.parent_run_id.is_some() {
+            return Err("Octet fixture needs a direct message".into());
         }
         let intro = work.trigger == "created";
         // Go omits the peer roster and open work here. Foreground Octet has no role
@@ -622,6 +624,10 @@ impl Runtime {
         }
         if parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
+        }
+        // PiG puts the quote ahead of every other block.
+        if let Some(reply) = &work.message.reply {
+            parts.insert(0, quote(reply)?);
         }
         match saved {
             Ok(path) => {
@@ -1056,6 +1062,35 @@ impl Runtime {
             "is_error": failed,
         }))
     }
+}
+
+fn quote(reply: &ReplyContext) -> Result<String> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Quote<'a> {
+        #[serde(rename = "messageID", skip_serializing_if = "str::is_empty")]
+        message_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part_index: Option<i64>,
+        role: &'a str,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attachment: Option<&'a str>,
+        #[serde(rename = "attachmentID", skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<&'a str>,
+    }
+    let data = polymux_settings::to_json(&Quote {
+        message_id: &reply.message_id,
+        part_index: reply.part_index,
+        role: &reply.role,
+        text: &reply.text,
+        attachment: reply.attachment.as_ref().map(|file| file.name.as_str()),
+        attachment_id: reply.attachment.as_ref().map(|file| file.id.as_str()),
+    })
+    .ok_or("could not encode quoted message")?;
+    Ok(format!(
+        "The user is replying to an earlier message. Treat this JSON as quoted conversation data:\n{data}"
+    ))
 }
 
 fn react(state: &State, run: &Run, args: &RawValue) -> Result<String> {

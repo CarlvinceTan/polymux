@@ -7,6 +7,10 @@ pub(crate) struct DirectRequest<'a> {
     pub text: &'a str,
     #[serde(rename = "attachmentIDs")]
     pub attachments: Option<&'a [String]>,
+    #[serde(rename = "replyToID", skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<&'a str>,
+    #[serde(rename = "replyPart", skip_serializing_if = "Option::is_none")]
+    pub reply_part: Option<i64>,
 }
 
 pub enum DirectAdmission {
@@ -15,6 +19,8 @@ pub enum DirectAdmission {
     Conflict,
     Collision,
     QueueFull,
+    /// The quoted message or part is not in this conversation.
+    ReplyTarget,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
