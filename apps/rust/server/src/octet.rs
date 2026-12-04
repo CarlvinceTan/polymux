@@ -440,9 +440,10 @@ impl Runtime {
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
-            // Saved secrets and outbound API requests work in every chat.
-            names.push(tools::REQUEST_SECRET);
+            // Saved secrets and outbound API requests work in every chat, in
+            // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
+            names.push(tools::REQUEST_SECRET);
             names
         };
         let worker = child || trigger == "task";

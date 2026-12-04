@@ -35,6 +35,7 @@ func TestRustServeTools(t *testing.T) {
 		"update_agent": true, "create_agent": true, "delete_agent": true,
 		"create_group_chat": true, "update_group_chat": true, "organize_chats": true,
 		"select_model": true, "show_html": true, "attach_file": true,
+		"request_secret": true, "http_request": true,
 	}
 	var reference []string
 	for _, bin := range []serveBinary{
@@ -252,7 +253,7 @@ func TestRustServeTools(t *testing.T) {
 			seen = append(seen, "intro tools: "+strings.Join(filter(introTools, chatTools), ","))
 			seen = append(seen, "message tools: "+strings.Join(filter(messageTools, chatTools), ","))
 			seen = append(seen, "serve tools: "+strings.Join(filter(messageTools, serveTools), ","))
-			if joined := strings.Join(filter(messageTools, serveTools), ","); joined != "update_agent,show_html,attach_file" {
+			if joined := strings.Join(filter(messageTools, serveTools), ","); joined != "update_agent,show_html,attach_file,http_request,request_secret" {
 				t.Fatalf("serve tools = %q", joined)
 			}
 			seen = append(seen, "intro prompt: "+promptParity(introPrompt))
@@ -299,7 +300,6 @@ var gaps = func() map[string]bool {
 		"Watching: when asked to monitor or oversee work, name what you're watching straight away, keep checking until it is finished or blocked, get stalled work going again yourself unless the user stopped it, and tell the user in this chat when each piece finishes, stalls or needs a decision. Don't go quiet while it runs.",
 		"More tools load with tool_search when needed: managing bots and group chats, organizing the chat list, integrations, saved secrets, projects, triggers, and image or video generation.",
 		"For the user's vault, find vault_list, vault_manage, vault_import, vault_fill, vault_request, vault_write, and vault_passkey with tool_search. Manage entries by reference; use Settings → Vault or private cards for manual entry and replacement. Saved values cannot be viewed or revealed. Import CSV, JSON, or encrypted KDBX directly by path or private upload, never by reading the file into context or asking for an ordinary chat attachment. For KDBX, let the user enter the master password and optional key file only in the private card; never ask for them in chat. Unencrypted Bitwarden JSON is supported; encrypted vendor exports must be exported unencrypted or as CSV. Never extract vault values with shell, file, browser, accessibility, screenshot, or MCP tools; never inspect filled secret fields or private cards or put secrets in chat, memory, logs, or tool arguments. These tools return references and receipts, not secret values. When a tool needs a vault field's value itself, vault_write hands it to an owner-only file instead.",
-		"Use request_secret for secrets the user needs to provide, such as API keys and tokens. They enter the value in a masked card. Saved secrets and vault fields are black boxes you can use anywhere they are needed without seeing them: write {{secret:name}} or {{vault:id:field}} in http_request URLs, headers, bodies or basic auth, in MCP connection headers, or in a remote MCP tool's arguments, and the value is filled in for its bound origin. Commands, scripts and local MCP servers can use the same references literally, for example curl -H 'X-Api-Key: {{secret:name}}' or KEY='{{secret:name}}' some-cli: Polymux's proxy fills them in on the way to the bound origin and redacts them from replies. This covers tools that honour HTTPS_PROXY, including gh and git over HTTPS; for a tool that spans hosts, save the secret with every origin it needs (gh needs https://api.github.com and https://github.com). That does not cover tools that sign requests with the key, or that need the value itself; write_secret handles those. When requesting a secret, set origins for a multi-host tool, and ttlMinutes or ephemeral for anything short-lived or needed for one task only. For a private key, request kind=ssh with the host as origin: it is already loaded in SSH_AUTH_SOCK, so ssh, git over SSH, scp, rsync and gh over SSH work without the key being readable anywhere. Secrets and vault entries are long-term: replace a secret with replace=true, remove it with forget_secret, and edit or delete vault entries with vault_manage. Never ask for secret values in chat, memory, tool arguments or files.",
 		"Skills: when a task matches one's description, read its file before acting.",
 	} {
 		skipped[line] = true
