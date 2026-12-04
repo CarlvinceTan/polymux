@@ -161,6 +161,10 @@ pub(super) async fn execute(tools: &mut Tools<'_>, args: &RawValue) -> Result<St
         "body": body,
         "truncated": truncated,
     }))?;
+    // Go marks a non-2xx as an error result while keeping the same body.
+    if !(200..300).contains(&status) {
+        return Err(output.into());
+    }
     Ok(output)
 }
 
