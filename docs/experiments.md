@@ -1316,8 +1316,8 @@ results, stored rows and the turn outcome with Go, then fires
 `POST /triggers/{id}/events`. Memory reproduces Go's durable
 `memory.sqlite` format (current-only base revisions, the metadata counters and
 retire) byte for byte, so either server reopens the other's file; the store
-tests round-trip a file both ways. Skills, the card reference, MCP sections,
-`tool_search` and the remaining tools (vault, secrets) are still gaps.
+tests round-trip a file both ways. Skills, the card reference, MCP sections and
+`tool_search` are still gaps.
 `manage_projects` and `manage_triggers` are reachable in Go only through
 `tool_search`, which Rust does not port; Rust declares and dispatches both
 directly instead, a deliberate divergence, so the eval runs those two calls on
@@ -1363,6 +1363,31 @@ are deferred behind `tool_search` in Go, which this slice does not port; Rust
 dispatches them and covers them with unit tests, but does not declare them to
 the model. A `delete_agent` scheduled mid-turn is erased after the reply
 finishes, as Go's work loop does.
+
+Saved secrets and outbound API requests work in every roster turn. `request_secret`
+posts a masked credential card and starts a fresh turn when the user answers it
+through `POST /threads/{id}/messages/{msgID}/credential`, which seals the value
+into `credentials`. `http_request` substitutes `{{secret:name}}` and
+`{{vault:id:field}}` in its URL, headers, body and basic auth only at the origin
+the value is bound to, refuses an unbound origin and every supplied value's URL-
+and JSON-escaped forms from the response body and headers. `list_secrets`,
+`forget_secret` and `write_secret` (an owner-only `0600` file, never the value in
+the result) round out the secret tools. `TestRustServeSecretsWatch` compares the
+card flow (a posted card, a sealed credential, no leak into chat), the bound and
+refused requests, and the content-watch worker with Go: a due watch polls every
+15 seconds under admission, four at a time, bounds the response to 1 MiB of UTF-8,
+selects `jsonPointers` or extracts visible HTML and plain text, and its first
+reading is a quiet baseline. The `manage_routines` schema and the watch input now
+agree on `jsonPointers`, so a watch the model creates actually selects its
+pointers. Go's vault tools (`vault_list`,
+`vault_manage`, `vault_import`, `vault_request`, `vault_write`, and
+`vault_reveal`/`vault_fill`/`vault_passkey` refusals) are declared and dispatched
+too, backed by `polymux-vault`; `vault_reveal` refuses, and fill/passkey refuse
+without an attached Chromium page. As with `manage_projects`, Go defers these
+vault tools and the non-request secret tools behind `tool_search`; Rust declares
+them directly, the same deliberate divergence, and unit tests cover them.
+`tool_search` itself is not ported, so the prompt carries the `request_secret`
+guide (the tools gate it) but drops the `tool_search` and vault guides.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.
