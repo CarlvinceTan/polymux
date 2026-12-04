@@ -34,7 +34,8 @@ func TestRustServeNotifications(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			now := time.Now().UTC()
+			// Seeded at second granularity, so both runs must land in the same second.
+			now := time.Now().UTC().Truncate(time.Second)
 			recent := now.Add(-time.Hour).Format(time.RFC3339)
 			stale := now.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 			_, err = db.DB.ExecContext(t.Context(),
