@@ -3,7 +3,8 @@
 //! `apps/server/internal/agentruntime/prompt.go`; regenerate rather than edit.
 //!
 //! Gaps kept out of this slice: the skills list, the card reference and MCP
-//! sections. They depend on tools Rust does not offer yet, so `build` omits them.
+//! sections, plus the guides for tools Rust does not offer yet. They arrive with
+//! those tools.
 //!
 #![allow(dead_code)]
 

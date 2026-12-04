@@ -86,7 +86,7 @@ pub(super) fn execute(
         STATUS => status(store, run, args),
         SEND => chat(store, run, state, call_id, args, false),
         ASK => chat(store, run, state, call_id, args, true),
-        REACT => react(store, run, args),
+        REACT => react(store, run, state, args),
         _ => Err("unsupported chat tool".into()),
     }
 }
@@ -147,9 +147,12 @@ fn status(store: &mut Store, run: &mut Run, args: &RawValue) -> Result<String> {
     if text.is_empty() {
         return Err("status is empty".into());
     }
-    run.status_text = Some(text.clone());
-    run.summary.clone_from(&text);
-    store.run_event(run, "run.update")?;
+    // Go's `stream.setStatus` ignores a repeat, so an unchanged line writes no event.
+    if run.status_text.as_deref() != Some(text.as_str()) {
+        run.status_text = Some(text.clone());
+        run.summary.clone_from(&text);
+        store.run_event(run, "run.update")?;
+    }
     Ok(json!({ "status": text }).to_string())
 }
 
@@ -276,7 +279,7 @@ fn budget(state: &mut State, beat: &Part) -> Result<bool> {
     Ok(state.spent > GROUP_OUTPUT_BUDGET)
 }
 
-fn react(store: &mut Store, run: &mut Run, args: &RawValue) -> Result<String> {
+fn react(store: &mut Store, run: &mut Run, state: &mut State, args: &RawValue) -> Result<String> {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Input {
@@ -304,6 +307,9 @@ fn react(store: &mut Store, run: &mut Run, args: &RawValue) -> Result<String> {
             input.remove,
         )?
         .ok_or("reaction is unavailable")?;
+    // Go's reactionTool counts the reaction as a post, so a reaction on its
+    // own is a silent turn rather than an empty reply.
+    state.posts += 1;
     #[derive(serde::Serialize)]
     struct ReactionResult {
         message_id: String,

@@ -85,6 +85,9 @@ func TestRustServeTools(t *testing.T) {
 				// A spoken direct reply keeps no final text; this answer is discarded.
 				asks("Price the plums.", ToolReply("call-4", "send_to_user", map[string]any{"text": "Two dollars."})),
 				asks("Price the plums.", TextReply("This text must not reach the chat.")),
+				// A reaction is a post on its own, so this turn is silent rather than empty.
+				asks("Rate the plums.", ToolReply("call-5", "react_to_message", map[string]any{"emoji": "👍"})),
+				asks("Rate the plums.", TextReply("NO_RESPONSE")),
 			}}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
@@ -154,6 +157,7 @@ func TestRustServeTools(t *testing.T) {
 				{"plums", "Count the plums."},
 				{"fruit", "Name the fruit."},
 				{"price", "Price the plums."},
+				{"rate", "Rate the plums."},
 			} {
 				call(turn.id, "POST", "/threads/"+bot.ID+"/messages", fmt.Sprintf(`{"id":%q,"text":%q}`, turn.id, turn.text), 202)
 				recordRun(turn.id, turn.id, bot.ID)
