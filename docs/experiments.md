@@ -1089,6 +1089,15 @@ lookup and answers the row as re-read. Each write leaves the same sidebar
 event stream, which the eval compares. Starting the group worker waits for
 the actor-runtime slice.
 
+`TestRustServeTriggerIngest` takes the adapter event route. A browser
+fingerprint is refused before the body is read; a valid event queues a system
+job and a run-start event with Go's deterministic job and run ids, replays
+the stored job for an identical digest, and answers 500 for a conflicting
+digest or a missing binding, as Go's responder maps every store error apart
+from the trigger 400. The enabled, foreign-source, thirty-two-job and text
+bounds refuse with Go's message. The route admits jobs for chats whose agents
+have no definitions, which is also how Go leaves them: nothing dispatches.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

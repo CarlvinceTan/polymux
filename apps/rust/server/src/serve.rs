@@ -56,6 +56,7 @@ mod reaction;
 mod settings;
 mod sidebar;
 mod threads_api;
+mod trigger_api;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
@@ -990,6 +991,9 @@ impl Http {
         }
         if let Some(target) = threads_api::parse(request.method(), request.uri().path()) {
             return threads_api::reply(&self.state, target, request).await;
+        }
+        if let Some(id) = trigger_api::parse(request.method(), request.uri().path()) {
+            return trigger_api::reply(&self.state, id, request).await;
         }
         if let Some(reply) = misc_api::reply(
             request.method(),

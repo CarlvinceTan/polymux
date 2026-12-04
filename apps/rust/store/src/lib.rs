@@ -9,6 +9,7 @@ mod effects;
 mod files;
 mod history;
 mod inbox;
+mod ingest;
 mod journal;
 mod merge;
 mod migrate;
@@ -43,6 +44,7 @@ pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::{DirectAdmission, Work};
+pub use ingest::{IngestError, TriggerEvent};
 pub use journal::{
     Approval, ApprovalOption, ChatError, ChoiceOption, CredentialRequest, JournalError, Message,
     MessageEvent, Part, Reaction, ReplyContext, Usage, VaultCard,
