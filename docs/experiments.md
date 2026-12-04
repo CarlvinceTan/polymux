@@ -1285,10 +1285,14 @@ the routine case. Rust-only model limits (such as built-in providers) fail the
 same way with Go's generic provider error, and no routine failure notice is
 posted.
 `TestRustServeRoster` compares create, turns, rename, Stop, delete during a
-turn and restart from an empty profile. Like the selector modes, it sends no
-system prompt or tools, and group chats, mentions, trigger,
-routine, child and peer jobs have no runtime yet. Group and child jobs stay
-queued.
+turn and restart from an empty profile. `TestRustServeGroup` compares live
+group chats in the same roster mode: group creation, ambiguous and non-member
+mention refusals, auto-routing on the lead member's model, `@everyone` with
+`NO_RESPONSE` silence, `@Name` handoff relays with `group.handoff` events and
+delivery receipts, `POST /threads/{id}/stop?queued=1` on a running group, and
+restart persistence. Like the selector modes, roster turns send no system
+prompt or tools yet, and routine, trigger, child and peer jobs still need their
+own runtimes.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.

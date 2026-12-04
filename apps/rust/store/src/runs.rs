@@ -63,7 +63,7 @@ pub struct Run {
     pub external: Option<ExternalAgent>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ExternalAgent {
     #[serde(

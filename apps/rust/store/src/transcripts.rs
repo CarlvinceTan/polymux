@@ -82,6 +82,38 @@ impl Store {
         Ok(())
     }
 
+    pub fn commit_octet_group_session(&self, thread: &str, agent: &str, path: &str) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE group_sessions SET path=?1 WHERE thread_id=?2 AND agent_id=?3 AND path=?4",
+            params![
+                format!("octet:{path}"),
+                thread,
+                agent,
+                format!("octet-pending:{path}")
+            ],
+        )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    pub fn forget_pending_octet_group(&self, thread: &str, agent: &str, path: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM group_sessions WHERE thread_id=?1 AND agent_id=?2 AND path=?3",
+            params![thread, agent, format!("octet-pending:{path}")],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_all_pending_octet_groups(&self) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM group_sessions WHERE path GLOB 'octet-pending:*'",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn saved_sessions(&self) -> Result<Vec<String>> {
         let mut query = self
             .0

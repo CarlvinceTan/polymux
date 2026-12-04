@@ -43,6 +43,7 @@ impl Roster {
             }
             store.reset_presence(id)?;
         }
+        store.forget_all_pending_octet_groups()?;
         store.recover()?;
         Ok(Self {
             db: db.into(),
@@ -56,23 +57,52 @@ impl Roster {
         mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
         let mut actors = JoinSet::new();
-        let mut running = HashSet::new();
+        let mut running_agents = HashSet::new();
+        let mut running_groups = HashSet::new();
         loop {
-            // Subscribe before listing, so a bot created in between still wakes the loop.
-            let (changed, ids) = {
+            // Subscribe before listing, so a bot or group created in between still wakes the loop.
+            let (changed, ids, groups) = {
                 let store = http.state.lock().unwrap();
-                (store.sidebar_changed(), store.defined_agents()?)
+                (
+                    store.sidebar_changed(),
+                    store.defined_agents()?,
+                    store.group_threads()?,
+                )
             };
             for id in ids {
-                if !*stop.borrow() && running.insert(id.clone()) {
-                    actors.spawn(self.clone().actor(http.clone(), id.into(), stop.clone()));
+                if !*stop.borrow() && running_agents.insert(id.clone()) {
+                    let me = self.clone();
+                    let http = http.clone();
+                    let stop = stop.clone();
+                    actors.spawn(async move {
+                        let id = me.actor(http, id.into(), stop).await?;
+                        Ok::<(bool, Arc<str>), Box<dyn std::error::Error + Send + Sync>>((
+                            false, id,
+                        ))
+                    });
+                }
+            }
+            for id in groups {
+                if !*stop.borrow() && running_groups.insert(id.clone()) {
+                    let me = self.clone();
+                    let http = http.clone();
+                    let stop = stop.clone();
+                    actors.spawn(async move {
+                        let id = super::group::actor(me, http, id.into(), stop).await?;
+                        Ok::<(bool, Arc<str>), Box<dyn std::error::Error + Send + Sync>>((true, id))
+                    });
                 }
             }
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopped| *stopped) => break,
                 Some(ended) = actors.join_next() => {
-                    running.remove(&*ended??);
+                    let (is_group, id) = ended??;
+                    if is_group {
+                        running_groups.remove(&*id);
+                    } else {
+                        running_agents.remove(&*id);
+                    }
                 }
                 _ = changed.notified() => {}
             }
@@ -164,7 +194,12 @@ impl Roster {
         Ok(agent)
     }
 
-    fn runtime(&self, settings: &Settings, store: &Store, agent: &str) -> Result<Runtime> {
+    pub(super) fn runtime(
+        &self,
+        settings: &Settings,
+        store: &Store,
+        agent: &str,
+    ) -> Result<Runtime> {
         let data = self.db.parent().ok_or("missing profile directory")?;
         let model = Model::load(data, || {
             let definition = store.agent_model(agent)?;
@@ -174,7 +209,7 @@ impl Roster {
     }
 }
 
-fn failed(detail: String) -> ChatError {
+pub(super) fn failed(detail: String) -> ChatError {
     ChatError {
         code: "provider".to_owned(),
         message: "The agent could not complete this reply.".to_owned(),
@@ -183,7 +218,7 @@ fn failed(detail: String) -> ChatError {
 }
 
 /// Go's failure codes for a turn whose model cannot be built.
-fn unbuilt(
+pub(super) fn unbuilt(
     settings: &Settings,
     store: &Store,
     agent: &str,

@@ -50,6 +50,7 @@ mod client_api;
 mod delete;
 mod draft;
 mod first_bot;
+pub(crate) mod group;
 mod misc_api;
 mod multi_bot;
 mod mux;
@@ -1012,6 +1013,7 @@ impl Http {
                     self.state.clone(),
                     &self.turns,
                     self.settle.as_deref(),
+                    self.dynamic,
                     request,
                 )
                 .await;
@@ -1043,6 +1045,7 @@ impl Http {
                     Some(&device),
                     &self.clients,
                     Some(&self.admission),
+                    self.dynamic,
                 )
                 .await;
             }

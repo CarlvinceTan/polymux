@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+mod group;
+pub use group::{Invite, Member, wrap};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PromptSettlement {
     Completed,
@@ -578,7 +581,34 @@ impl Store {
         attachments: Option<&[String]>,
         device: Option<&str>,
         queue_only: bool,
+        reply: (Option<&str>, Option<i64>),
+    ) -> Result<crate::DirectAdmission, JournalError> {
+        let targets = [thread.to_owned()];
+        let route = (&targets[..], "mentions", None);
+        self.admit(
+            thread,
+            id,
+            text,
+            attachments,
+            device,
+            queue_only,
+            reply,
+            route,
+        )
+    }
+
+    /// Admits text addressed to `targets`; one running target takes it as a steer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit(
+        &mut self,
+        thread: &str,
+        id: &str,
+        text: &str,
+        attachments: Option<&[String]>,
+        device: Option<&str>,
+        queue_only: bool,
         (reply_to, reply_part): (Option<&str>, Option<i64>),
+        (targets, routing, mentions): (&[String], &str, Option<&[String]>),
     ) -> Result<crate::DirectAdmission, JournalError> {
         use crate::DirectAdmission::*;
         let request = journal::encoded(&crate::inbox::DirectRequest {
@@ -587,6 +617,7 @@ impl Store {
             attachments,
             reply_to,
             reply_part,
+            mentions,
         })?;
         let tx = self.recovery_tx()?;
         let previous = tx.query_row(
@@ -630,6 +661,7 @@ impl Store {
             id: id.to_owned(),
             reply_to_id: reply_to.map(str::to_owned),
             reply,
+            mentions: mentions.map(<[String]>::to_vec),
             thread_id: thread.to_owned(),
             role: "user".to_owned(),
             status: "done".to_owned(),
@@ -653,14 +685,13 @@ impl Store {
                 .ok_or(JournalError::Encode)?;
         }
         let payload = journal::encoded(&message)?;
-        let parent = if queue_only {
-            None
-        } else {
-            tx.query_row(
-            "SELECT id FROM runs WHERE thread_id=?1 AND agent_id=?1 AND status='running'
-             AND json_extract(data,'$.trigger') NOT IN('created','child') ORDER BY rowid DESC LIMIT 1",
-            [thread], |row| row.get::<_, String>(0),
-        ).optional()?
+        let parent = match targets {
+            [target] if !queue_only => tx.query_row(
+                "SELECT id FROM runs WHERE thread_id=?1 AND agent_id=?2 AND status='running'
+                 AND json_extract(data,'$.trigger') NOT IN('created','child') ORDER BY rowid DESC LIMIT 1",
+                [thread, target], |row| row.get::<_, String>(0),
+            ).optional()?,
+            _ => None,
         };
         let (state, delivery) = if parent.is_some() {
             ("steer", "steer")
@@ -670,8 +701,8 @@ impl Store {
         let work = Work {
             trigger: "message".to_owned(),
             message,
-            targets: Some(vec![thread.to_owned()]),
-            routing: "mentions".to_owned(),
+            targets: Some(targets.to_vec()),
+            routing: routing.to_owned(),
             parent_run_id: parent,
             device_id: device.unwrap_or_default().to_owned(),
             ..Default::default()
@@ -689,17 +720,22 @@ impl Store {
                 delivery
             ],
         )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
-             VALUES (?1,unixepoch('now','+4 hours'),
-                 json_object('enabled',json('true'),'intervalSeconds',14400,
-                 'nextAt',strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 hours')))",
-            [thread],
-        )?;
+        // Reviews belong to a bot's own chat.
+        if targets == [thread] {
+            tx.execute(
+                "INSERT OR IGNORE INTO proactivity(agent_id,next_at,data)
+                 VALUES (?1,unixepoch('now','+4 hours'),
+                     json_object('enabled',json('true'),'intervalSeconds',14400,
+                     'nextAt',strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 hours')))",
+                [thread],
+            )?;
+        }
         if work.parent_run_id.is_none() {
-            let mut run = runs::new_run(&tx, id, thread, thread, "message")?;
-            run.source_message_id = Some(id.to_owned());
-            append_run(&tx, &mut run, "run.start")?;
+            for target in targets {
+                let mut run = runs::new_run(&tx, id, thread, target, "message")?;
+                run.source_message_id = Some(id.to_owned());
+                append_run(&tx, &mut run, "run.start")?;
+            }
         }
         tx.commit()?;
         self.2.jobs.notify(thread);

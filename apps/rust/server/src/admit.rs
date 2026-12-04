@@ -40,15 +40,23 @@ pub(crate) async fn post(
     device: Option<&str>,
     clients: &crate::client::Clients,
     shutdown: Option<&tokio::sync::watch::Receiver<bool>>,
+    dynamic: bool,
 ) -> Response<Body> {
     let id = self::target(&req);
     if id.as_deref() != Some(target) {
         return missing();
     }
-    match state.lock().unwrap().has_direct_thread(target) {
-        Ok(true) => {}
-        Ok(false) => return missing(),
+    let thread_info = match state.lock().unwrap().thread(target) {
+        Ok(Some(info)) => info,
+        Ok(None) => return missing(),
         Err(_) => return server_error(),
+    };
+    let is_group = thread_info.is_group();
+    if !is_group && !thread_info.is_direct_or_task() {
+        return missing();
+    }
+    if is_group && !dynamic {
+        return missing();
     }
     let Ok(body) = Limited::new(req.into_body(), 1 << 20).collect().await else {
         return invalid("Invalid JSON request.");
@@ -66,6 +74,8 @@ pub(crate) async fn post(
         || request.id.len() > 128
         || request.id.contains(':')
         || request.text.len() > 256_000
+        || request.attachments.as_ref().is_some_and(|a| a.len() > 20)
+        || request.mentions.as_ref().is_some_and(|m| m.len() > 16)
         || request.text.trim().is_empty()
     {
         return fail(
@@ -78,10 +88,11 @@ pub(crate) async fn post(
         .attachments
         .as_ref()
         .is_some_and(|items| !items.is_empty())
-        || request
-            .mentions
-            .as_ref()
-            .is_some_and(|items| !items.is_empty())
+        || (!is_group
+            && request
+                .mentions
+                .as_ref()
+                .is_some_and(|items| !items.is_empty()))
         || request.text.trim().starts_with("confirm routine ")
         || ["pause proactivity", "resume proactivity"]
             .iter()
@@ -101,14 +112,73 @@ pub(crate) async fn post(
             "The server is restarting. Try again shortly.",
         );
     }
-    let result = store.admit_text(
+    let reply = (request.reply_to.as_deref(), request.reply_part);
+    // Check replay before group-target validation, matching Go's server.send.
+    if let Ok(Some(replayed)) = store.check_replay(
+        target,
+        &request.id,
+        &request.text,
+        request.attachments.as_deref(),
+        reply,
+        request.mentions.as_deref(),
+    ) {
+        return match replayed {
+            DirectAdmission::Replayed(body) => response(
+                StatusCode::OK,
+                "application/json",
+                full(format!("{body}\n")),
+            ),
+            DirectAdmission::Conflict => fail(
+                StatusCode::CONFLICT,
+                "identity",
+                "This message ID was already used with different content.",
+            ),
+            _ => server_error(),
+        };
+    }
+    let (targets, routing) = if is_group {
+        let Some(current) = (match store.thread(target) {
+            Ok(info) => info,
+            Err(_) => return server_error(),
+        }) else {
+            return missing();
+        };
+        let explicit = request.mentions.as_deref().unwrap_or(&[]);
+        for mention in explicit {
+            if !current.agent_ids().iter().any(|id| id == mention) {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "membership",
+                    "A selected mention is no longer a member. Remove or reselect it before sending.",
+                );
+            }
+        }
+        let members = match store.member_cards(target) {
+            Ok(members) => members,
+            Err(_) => return server_error(),
+        };
+        let targets = crate::serve::group::group_targets(&request.text, &members, explicit, true);
+        if targets.is_empty() {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "ambiguous_mention",
+                "Choose a member from the mention picker; this name is not unique.",
+            );
+        }
+        let routing = crate::serve::group::routing(&request.text, &members, explicit);
+        (targets, routing)
+    } else {
+        (vec![thread_info.agent_id().to_owned()], "mentions")
+    };
+    let result = store.admit(
         target,
         &request.id,
         &request.text,
         request.attachments.as_deref(),
         device,
         shutdown.is_some(),
-        (request.reply_to.as_deref(), request.reply_part),
+        reply,
+        (&targets, routing, request.mentions.as_deref()),
     );
     if matches!(&result, Ok(DirectAdmission::Accepted(_)))
         && let Some(device) = device

@@ -32,6 +32,26 @@ pub struct Thread {
 }
 
 impl Thread {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn agent_ids(&self) -> &[String] {
+        &self.agent_ids
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.id != self.agent_id && self.task.is_none()
+    }
+
     pub fn is_direct_or_task(&self) -> bool {
         self.id == self.agent_id || self.task.is_some()
     }

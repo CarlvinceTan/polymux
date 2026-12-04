@@ -1,26 +1,109 @@
 use crate::{Body, State, fail, full, octet, response};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
-use std::{ffi::c_int, path::Path, sync::Mutex, time::Duration};
+use std::{
+    ffi::c_int,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
 
-/// The worker turns serve runtimes can interrupt, by thread and Octet process ID.
 #[derive(Default)]
-pub(crate) struct Turns(Mutex<Vec<(String, u32)>>);
+struct Active {
+    pids: Vec<(String, String, u32)>,
+    cancels: Vec<(String, Arc<Cancel>)>,
+}
 
-impl Turns {
-    pub(crate) fn began(&self, thread: &str, pid: u32) {
-        self.0.lock().unwrap().push((thread.to_owned(), pid));
+/// Abort signal for a multi-step group turn.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    stopped: AtomicBool,
+    wake: Notify,
+}
+
+impl Cancel {
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 
-    pub(crate) fn ended(&self, thread: &str) {
+    pub(crate) async fn wait(&self) {
+        let notified = self.wake.notified();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
+    }
+
+    fn trip(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.wake.notify_waiters();
+    }
+}
+
+/// Removes a registered group-turn cancel signal when the turn exits.
+pub(crate) struct CancelGuard {
+    turns: Arc<Turns>,
+    cancel: Arc<Cancel>,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let mut active = self.turns.0.lock().unwrap();
+        active
+            .cancels
+            .retain(|(_, item)| !Arc::ptr_eq(item, &self.cancel));
+    }
+}
+
+/// The worker turns serve runtimes can interrupt, by thread, agent and Octet process ID.
+#[derive(Default)]
+pub(crate) struct Turns(Mutex<Active>);
+
+impl Turns {
+    pub(crate) fn began_agent(&self, thread: &str, agent: &str, pid: u32) {
+        self.0
+            .lock()
+            .unwrap()
+            .pids
+            .push((thread.to_owned(), agent.to_owned(), pid));
+    }
+
+    pub(crate) fn ended_pid(&self, pid: u32) {
         let mut active = self.0.lock().unwrap();
-        active.retain(|(id, _)| id != thread);
+        active.pids.retain(|(_, _, item)| *item != pid);
+    }
+
+    pub(crate) fn track_turn(self: &Arc<Self>, thread: &str) -> (Arc<Cancel>, CancelGuard) {
+        let cancel = Arc::new(Cancel::default());
+        self.0
+            .lock()
+            .unwrap()
+            .cancels
+            .push((thread.to_owned(), cancel.clone()));
+        (
+            cancel.clone(),
+            CancelGuard {
+                turns: self.clone(),
+                cancel,
+            },
+        )
     }
 
     pub(crate) fn halt(&self, thread: &str) {
         let active = self.0.lock().unwrap();
-        for (_, pid) in active.iter().filter(|(id, _)| id == thread) {
-            // The owning task reaps this child; the kernel releases its writer lock at death.
-            unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
+        for (id, cancel) in &active.cancels {
+            if id == thread {
+                cancel.trip();
+            }
+        }
+        for (id, agent, pid) in &active.pids {
+            if id == thread || agent == thread {
+                // The owning task reaps this child; the kernel releases its writer lock at death.
+                unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
+            }
         }
     }
 }
@@ -48,6 +131,7 @@ pub(crate) async fn post(
     state: State,
     turns: &Turns,
     settle: Option<&Path>,
+    dynamic: bool,
     req: Request<Incoming>,
 ) -> Response<Body> {
     let Some(target) = target(req.uri().path()) else {
@@ -58,13 +142,26 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
-    {
+    let direct = {
         let mut store = state.lock().unwrap();
         match store.has_thread(&target) {
             Ok(false) => return missing(),
             Err(_) => return server_error(),
             Ok(true) => match store.has_direct_thread(&target) {
-                Ok(true) => {}
+                Ok(true) => {
+                    if let Err(error) = store.stop_direct(&target, withdraw) {
+                        eprintln!("prompt stop failed for {target}: {error}");
+                        return server_error();
+                    }
+                    true
+                }
+                Ok(false) if dynamic => {
+                    if let Err(error) = store.stop_group(&target, withdraw) {
+                        eprintln!("group stop failed for {target}: {error}");
+                        return server_error();
+                    }
+                    false
+                }
                 Ok(false) => {
                     return fail(
                         StatusCode::CONFLICT,
@@ -75,13 +172,11 @@ pub(crate) async fn post(
                 Err(_) => return server_error(),
             },
         }
-        if let Err(error) = store.stop_direct(&target, withdraw) {
-            eprintln!("prompt stop failed for {target}: {error}");
-            return server_error();
-        }
-    }
+    };
     turns.halt(&target);
-    settle_journal(settle).await;
+    if direct {
+        settle_journal(settle).await;
+    }
     response(
         StatusCode::OK,
         "application/json",

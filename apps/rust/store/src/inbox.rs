@@ -11,6 +11,8 @@ pub(crate) struct DirectRequest<'a> {
     pub reply_to: Option<&'a str>,
     #[serde(rename = "replyPart", skip_serializing_if = "Option::is_none")]
     pub reply_part: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<&'a [String]>,
 }
 
 pub enum DirectAdmission {
@@ -23,7 +25,7 @@ pub enum DirectAdmission {
     ReplyTarget,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Work {
     #[serde(deserialize_with = "null_default")]

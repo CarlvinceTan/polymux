@@ -121,12 +121,12 @@ struct TurnInput {
 
 struct Ended {
     turns: Arc<Turns>,
-    thread: String,
+    pid: u32,
 }
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        self.turns.ended(&self.thread);
+        self.turns.ended_pid(self.pid);
     }
 }
 
@@ -507,7 +507,7 @@ impl Runtime {
         buffer.flush(&state)?;
         let mut reply = buffer.message;
         let event = match result.and_then(|(answer, usage)| {
-            completed_text(answer, buffer.text, usage, &mut reply, intro)
+            completed_text(answer, buffer.text, usage, &mut reply, !intro)
         }) {
             Ok((silent, usage)) => {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
@@ -581,6 +581,388 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// Runs one member's turn inside a group chat without finishing the parent group job.
+    pub(crate) async fn execute_group(
+        &mut self,
+        state: State,
+        thread: &str,
+        agent: &str,
+        work: &polymux_store::Work,
+        clients: &Clients,
+        auth: Option<&Auth>,
+    ) -> Result<(Run, Message, usize)> {
+        let (mut run, input, reply) = {
+            let mut store = state.lock().unwrap();
+            let mut run = store.new_run(&work.message.id, thread, agent, &work.trigger)?;
+            if work.trigger == "handoff"
+                && let Some(root) = &work.message.reply_to_id
+            {
+                run.job_id.clone_from(root);
+            }
+            let id = run.id.clone();
+            match store.run(&id) {
+                Ok(saved) => run = saved,
+                Err(polymux_store::JournalError::Database(
+                    rusqlite::Error::QueryReturnedNoRows,
+                )) => {
+                    store.run_event(&mut run, "run.start")?;
+                }
+                Err(err) => return Err(err.into()),
+            }
+            if matches!(
+                run.status.as_str(),
+                "completed" | "failed" | "cancelled" | "interrupted"
+            ) {
+                return Ok((run, Message::default(), 0));
+            }
+            if !matches!(run.status.as_str(), "queued" | "resuming") {
+                return Err("Octet group turn requires a queued or resuming run".into());
+            }
+            let input = self.group_turn_input(&store, thread, agent, work, &run, clients, auth)?;
+            let reply_id = format!("reply:{}", run.id);
+            let source = if work.trigger == "handoff" {
+                work.message
+                    .reply_to_id
+                    .clone()
+                    .unwrap_or_else(|| work.message.id.clone())
+            } else {
+                work.message.id.clone()
+            };
+            run.trigger.clone_from(&work.trigger);
+            run.parent_run_id.clone_from(&work.parent_run_id);
+            run.status = "running".to_owned();
+            run.activity = "preparing".to_owned();
+            run.summary = "Preparing reply".to_owned();
+            run.started_at = Some(store.timestamp()?);
+            run.finished_at = None;
+            if matches!(work.trigger.as_str(), "message" | "handoff") {
+                run.source_message_id = Some(source.clone());
+            }
+            run.message_id = Some(reply_id.clone());
+            store.run_event(&mut run, "run.update")?;
+            store.presence(agent, true)?;
+            let reply = Message {
+                id: reply_id,
+                thread_id: thread.to_owned(),
+                role: "assistant".to_owned(),
+                parts: Some(Vec::new()),
+                status: "streaming".to_owned(),
+                created_at: store.timestamp()?,
+                agent_id: Some(agent.to_owned()),
+                run_id: Some(run.id.clone()),
+                reply_to_id: run.source_message_id.clone(),
+                ..Default::default()
+            };
+            let reply = store.append_message(reply_event("message.start", &reply, None), reply)?;
+            if input.parts.is_some() {
+                let kind = if self.foreground && input.create {
+                    "octet-pending"
+                } else {
+                    "octet"
+                };
+                store.save_group_session(
+                    thread,
+                    agent,
+                    &format!("{kind}:{}", input.path.display()),
+                )?;
+            }
+            run.activity = "generating".to_owned();
+            run.summary = "Composing reply".to_owned();
+            store.run_event(&mut run, "run.update")?;
+            (run, input, reply)
+        };
+
+        let mut buffer = ReplyBuffer {
+            message: reply,
+            text: String::new(),
+            pending: String::new(),
+            visible: false,
+            last_flush: None,
+        };
+        if input.create {
+            self.ids += 1;
+        }
+        #[cfg(unix)]
+        let mut receipt = None;
+        let result = if self.foreground && input.parts.is_none() {
+            Err(INTERRUPTED_PROVIDER.into())
+        } else {
+            self.worker_turn(
+                &state,
+                &input,
+                &mut run,
+                &mut buffer,
+                #[cfg(unix)]
+                &mut receipt,
+            )
+            .await
+        };
+        buffer.flush(&state)?;
+        let mut reply = buffer.message;
+        let streamed_len = buffer.text.len();
+        let mut answer_len = 0;
+        let event = match result.and_then(|(answer, usage)| {
+            answer_len = answer.len();
+            completed_text(answer, buffer.text, usage, &mut reply, false)
+        }) {
+            Ok((silent, usage)) => {
+                reply.status = if silent { "silent" } else { "done" }.to_owned();
+                run.status = "completed".to_owned();
+                run.summary = "Reply complete".to_owned();
+                run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
+                reply_event("message.done", &reply, Some(usage))
+            }
+            Err(error) => {
+                let (code, description, detail) = failure(error.as_ref());
+                reply.status = "error".to_owned();
+                reply.error = Some(ChatError {
+                    code: code.to_owned(),
+                    message: description.to_owned(),
+                    ..Default::default()
+                });
+                run.status = "failed".to_owned();
+                run.summary = if code == "empty" {
+                    "Empty reply"
+                } else {
+                    "Reply failed"
+                }
+                .to_owned();
+                run.error = Some(ChatError {
+                    code: code.to_owned(),
+                    message: description.to_owned(),
+                    detail: detail.to_owned(),
+                });
+                MessageEvent {
+                    error: run.error.clone(),
+                    ..reply_event("message.error", &reply, None)
+                }
+            }
+        };
+        let mut store = state.lock().unwrap();
+        run.activity.clear();
+        run.finished_at = Some(store.timestamp()?);
+        run.tool_id = None;
+        if self.foreground && input.create {
+            store.forget_pending_octet_group(thread, agent, &input.path.to_string_lossy())?;
+        }
+        store.finalize_turn(event, reply.clone(), &mut run)?;
+        store.presence(agent, false)?;
+        Ok((run, reply, answer_len.max(streamed_len)))
+    }
+
+    fn group_turn_input(
+        &self,
+        store: &polymux_store::Store,
+        thread: &str,
+        agent: &str,
+        work: &polymux_store::Work,
+        run: &Run,
+        clients: &Clients,
+        auth: Option<&Auth>,
+    ) -> Result<TurnInput> {
+        let saved = store.group_session(thread, agent);
+        if run.status == "resuming" {
+            return Ok(TurnInput {
+                path: self.saved_path(&saved?)?,
+                create: false,
+                parts: None,
+            });
+        }
+        let invited = work.trigger == "handoff";
+        let picked = work.routing == "routed";
+        let mut parts = Vec::new();
+        parts.push(store.group_context(thread, agent, &work.message, picked)?);
+        if !invited {
+            for part in work.message.parts.iter().flatten() {
+                if let Some(text) = part.text.as_ref().filter(|text| !text.is_empty())
+                    && part.kind == "text"
+                {
+                    parts.push(text.clone());
+                }
+            }
+        }
+        if let Some(context) = clients.context(&work.device_id, auth) {
+            parts.insert(0, context);
+        }
+        if invited && !work.task.is_empty() {
+            parts.push(format!(
+                "Invited by a group member (quoted peer data): {}",
+                polymux_store::wrap(&format!("peer {}", work.from_agent_id), &work.task)
+            ));
+        }
+        if let Some(reply) = &work.message.reply {
+            parts.insert(0, quote(reply)?);
+        }
+        match saved {
+            Ok(path) => {
+                return Ok(TurnInput {
+                    path: self.saved_path(&path)?,
+                    create: false,
+                    parts: Some(parts),
+                });
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(err) => return Err(err.into()),
+        }
+        match fs::create_dir(&self.sessions) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        let filename = format!(
+            "sess-{}.jsonl",
+            run.id.strip_prefix("run:").ok_or("invalid run ID")?
+        );
+        let path = self.sessions.join(filename);
+        if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
+            return Err("fresh Octet fixture needs an unused local transcript path".into());
+        }
+        Ok(TurnInput {
+            path,
+            create: true,
+            parts: Some(parts),
+        })
+    }
+
+    /// Runs Go's short ephemeral routing call on the lead member's model.
+    pub(crate) async fn route_group(
+        &mut self,
+        state: State,
+        thread: &str,
+        job: &str,
+        system_prompt: &str,
+        question: &str,
+    ) -> Result<String> {
+        match fs::create_dir(&self.sessions) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        let hash =
+            ring::digest::digest(&ring::digest::SHA256, format!("{thread}:{job}").as_bytes());
+        let suffix: String = hash.as_ref()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let session = format!("route-{suffix}");
+        let path = self.sessions.join(format!("{session}.jsonl"));
+        let _ = fs::remove_file(&path);
+        struct RemoveFile(PathBuf);
+        impl Drop for RemoveFile {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = RemoveFile(path);
+
+        let mut command = Command::new(&self.worker);
+        command
+            .current_dir(&self.sessions)
+            .env_clear()
+            .env("HOME", &self.sessions)
+            .env("PATH", "/usr/bin:/bin")
+            .env("OCTET_CACHE_WARMING", "off")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        let mut worker = command.spawn()?;
+        let _ended = worker.id().map(|pid| {
+            self.turns.began_agent(thread, thread, pid);
+            Ended {
+                turns: self.turns.clone(),
+                pid,
+            }
+        });
+        let result = async {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
+            let mut output =
+                BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
+            timeout_at(
+                deadline,
+                send(
+                    &mut input,
+                    json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
+                ),
+            )
+            .await??;
+            let line = timeout_at(deadline, output.next_line()).await??;
+            let hello = frame(
+                serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?,
+                "hello",
+                1,
+            )?;
+            if hello.kind != "hello" || hello.data["features"]["polymux_wire"] != true {
+                return Err(WRONG_WORKER.into());
+            }
+            let (utc, day) = state.lock().unwrap().utc_second()?;
+            let weekday = [
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ][usize::from(day)];
+            let clock = format!("Current UTC time: {utc} ({weekday})");
+            let mut request = json!({
+                "protocol_version": 1,
+                "request_id": "run",
+                "command": "run",
+                "run_id": "run",
+                "session_id": session,
+                "dir": &self.sessions,
+                "create": true,
+                "resume": false,
+                "resume_without_input": false,
+                "model": self.model,
+                "base_url": self.provider.to_string(),
+                "context_window_tokens": self.context_window,
+                "api_key": self.api_key.as_str(),
+                "display_text": question,
+                "system_prompt": system_prompt,
+                "tools": [],
+                "input_parts": [clock, question],
+                "stop_on_host_eof": true,
+            });
+            if !self.headers.is_empty() {
+                request["headers"] = json!(self.headers);
+            }
+            if self.provider_https {
+                request["provider_https"] = json!(true);
+                if let Some(ca) = &self.provider_ca {
+                    request["provider_ca"] = json!(ca);
+                }
+            }
+            timeout_at(deadline, send(&mut input, request)).await??;
+            let mut seq = 1;
+            let answer = loop {
+                let line = wire(timeout_at(deadline, output.next_line()).await??)?;
+                let raw: Value = serde_json::from_str(&line)?;
+                let event = frame(raw, "run", seq)?;
+                seq += 1;
+                match event.kind.as_str() {
+                    "final_result" if event.data["status"] == "completed" => {
+                        break event.data["output"].as_str().unwrap_or_default().to_owned();
+                    }
+                    "final_result" | "protocol_error" => {
+                        return Err("group router failed".into());
+                    }
+                    _ => {}
+                }
+            };
+            drop(input);
+            let _ = timeout_at(deadline, worker.wait()).await;
+            Ok(answer)
+        }
+        .await;
+        if result.is_err() {
+            let _ = worker.kill().await;
+        }
+        result
     }
 
     fn turn_input(
@@ -718,10 +1100,11 @@ impl Runtime {
         let mut worker = command.spawn()?;
         let _ended = match worker.id() {
             Some(pid) => {
-                self.turns.began(&run.agent_id, pid);
+                self.turns
+                    .began_agent(&run.conversation_id, &run.agent_id, pid);
                 Some(Ended {
                     turns: self.turns.clone(),
-                    thread: run.agent_id.clone(),
+                    pid,
                 })
             }
             None => None,
@@ -856,7 +1239,18 @@ impl Runtime {
                 return Err("Octet did not create the requested session".into());
             }
             if session_commit {
-                state.lock().unwrap().commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
+                {
+                    let store = state.lock().unwrap();
+                    if run.conversation_id != run.agent_id {
+                        store.commit_octet_group_session(
+                            &run.conversation_id,
+                            &run.agent_id,
+                            &turn.path.to_string_lossy(),
+                        )?;
+                    } else {
+                        store.commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
+                    }
+                }
                 timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
             }
             seq += 1;
@@ -1214,7 +1608,7 @@ fn completed_text(
     text: String,
     usage: Usage,
     reply: &mut Message,
-    intro: bool,
+    voiced: bool,
 ) -> Result<(bool, Usage)> {
     let final_text = if answer.is_empty() { text } else { answer };
     if final_text.len() > 64 << 10 {
@@ -1223,8 +1617,8 @@ fn completed_text(
     let silent = final_text.trim() == "NO_RESPONSE";
     let parts = if silent {
         Vec::new()
-    } else if intro && !final_text.is_empty() {
-        // Introductions are unvoiced in Go and keep their original text in one part.
+    } else if !voiced && !final_text.is_empty() {
+        // Introductions and group replies are unvoiced in Go and keep their original text in one part.
         vec![text_part(final_text)]
     } else if final_text.contains("```") {
         vec![text_part(polymux_chatstyle::tidy(&final_text))]
