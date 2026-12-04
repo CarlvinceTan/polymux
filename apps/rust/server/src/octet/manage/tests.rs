@@ -71,8 +71,21 @@ fn call(
     name: &str,
     args: serde_json::Value,
 ) -> Result<String> {
+    call_from(store, data, agent, agent, removals, name, args)
+}
+
+fn call_from(
+    store: &mut Store,
+    data: &Path,
+    agent: &str,
+    conversation: &str,
+    removals: &mut Vec<String>,
+    name: &str,
+    args: serde_json::Value,
+) -> Result<String> {
     let mut message = reply(agent);
-    let run = run(agent);
+    let mut run = run(agent);
+    run.conversation_id = conversation.to_owned();
     let mut manage = Manage {
         store,
         run: &run,
@@ -211,5 +224,93 @@ fn organize_chats_creates_and_lists_a_section() {
             .iter()
             .any(|section| section["name"] == "Travel")
     );
+    let _ = std::fs::remove_dir_all(data.parent().unwrap());
+}
+
+#[test]
+fn update_agent_patches_another_bot_and_writes_the_card() {
+    let data = data_dir();
+    let mut store = Store::open(&data.join("polymux.db")).expect("store");
+    bot(&mut store, "keeper", "Keeper");
+    bot(&mut store, "grove", "Grove");
+    let mut removals = Vec::new();
+    let updated = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "update_agent",
+        json!({"agent_id": "grove", "name": "Notebook", "prompt": "Tend the trees."}),
+    )
+    .expect("update");
+    let updated: serde_json::Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(updated["agent"]["name"], "Notebook");
+    assert_eq!(updated["prompt"], "Tend the trees.");
+    let profile = store.profile("grove").unwrap().expect("profile");
+    assert_eq!(profile.agent.name(), "Notebook");
+    assert_eq!(profile.prompt, "Tend the trees.");
+    let _ = std::fs::remove_dir_all(data.parent().unwrap());
+}
+
+#[test]
+fn organize_chats_pins_and_moves_a_chat() {
+    let data = data_dir();
+    let mut store = Store::open(&data.join("polymux.db")).expect("store");
+    bot(&mut store, "keeper", "Keeper");
+    let mut removals = Vec::new();
+    let created = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "create_section", "name": "Travel"}),
+    )
+    .expect("create section");
+    let section = serde_json::from_str::<serde_json::Value>(&created).unwrap()["section_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pinned = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "pin_chat", "chat_id": "keeper"}),
+    )
+    .expect("pin");
+    let pinned: serde_json::Value = serde_json::from_str(&pinned).unwrap();
+    assert_eq!(pinned["pinned"], true);
+    let moved = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "move_chat", "chat_id": "keeper", "section_id": section}),
+    );
+    // A pinned chat must be unpinned first, exactly as Go refuses it.
+    assert!(moved.is_err(), "a pinned chat must not move");
+    call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "unpin_chat", "chat_id": "keeper"}),
+    )
+    .expect("unpin");
+    let moved = call(
+        &mut store,
+        &data,
+        "keeper",
+        &mut removals,
+        "organize_chats",
+        json!({"action": "move_chat", "chat_id": "keeper", "section_id": section}),
+    )
+    .expect("move");
+    let moved: serde_json::Value = serde_json::from_str(&moved).unwrap();
+    assert_eq!(moved["section_id"], section.as_str());
     let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }
