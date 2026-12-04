@@ -77,7 +77,7 @@ pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
 pub use notices::{DeviceError, Notice, NoticeError, NoticePage, PushDevice};
 pub use recovery::PromptSettlement;
-pub use recovery::{Invite, Member, wrap};
+pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use search_index::{SearchThread, corpus_text};
 pub use secrets::{

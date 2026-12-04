@@ -341,7 +341,7 @@ impl Store {
         }
         append_run(&tx, &mut run, "run.start")?;
         let created_at = clock::utc(&tx)?;
-        let delivery = Delivery {
+        let delivery = PeerDelivery {
             id: id.to_owned(),
             source_agent_id: source.to_owned(),
             target_agent_id: target.to_owned(),
@@ -390,7 +390,7 @@ impl Store {
         let mut rows = query.query([thread, job])?;
         let mut invites = Vec::new();
         while let Some(row) = rows.next()? {
-            let delivery: Delivery = decode(&row.get::<_, String>(0)?)?;
+            let delivery: PeerDelivery = decode(&row.get::<_, String>(0)?)?;
             invites.push(Invite {
                 id: delivery.id,
                 target: delivery.target_agent_id,

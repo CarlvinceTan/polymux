@@ -13,9 +13,14 @@ use std::{
     time::Duration,
 };
 
+mod child;
 mod group;
+mod peer;
 mod schedule;
+mod task;
 pub use group::{Invite, Member, wrap};
+pub use peer::PeerDelivery;
+pub use task::{Checkpoint, Task};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PromptSettlement {
@@ -911,6 +916,19 @@ impl Store {
         message: Message,
         run: &mut Run,
     ) -> Result<(), JournalError> {
+        self.finalize_task(event, message, run, None, 0, 0)
+    }
+
+    /// Go's `FinalizeTask`: seals the run's durable task checkpoint before it is finished.
+    pub fn finalize_task(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+        run: &mut Run,
+        checkpoint: Option<&Checkpoint>,
+        tools: i64,
+        output: i64,
+    ) -> Result<(), JournalError> {
         if run.trigger == "routine" && run.status == "failed" {
             self.routine_notice(run)?;
         }
@@ -922,6 +940,7 @@ impl Store {
         if runs::terminal(&status) {
             return Ok(());
         }
+        task::seal_task(&tx, run, checkpoint, tools, output)?;
         if run.trigger == "routine"
             && run.status == "completed"
             && let Some(routine_id) = &run.routine_id
@@ -1375,38 +1394,17 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
     append_run(tx, run, "run.done")
 }
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Delivery {
-    id: String,
-    #[serde(rename = "sourceAgentID")]
-    source_agent_id: String,
-    #[serde(rename = "targetAgentID")]
-    target_agent_id: String,
-    #[serde(rename = "conversationID")]
-    conversation_id: String,
-    #[serde(rename = "parentRunID")]
-    parent_run_id: String,
-    #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
-    run_id: Option<String>,
-    intent: String,
-    status: String,
-    created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hops: Option<i64>,
-}
-
 fn pending_peers(
     db: &Connection,
     sql: &str,
     params: impl rusqlite::Params,
-) -> Result<Vec<(Delivery, Work)>, JournalError> {
+) -> Result<Vec<(PeerDelivery, Work)>, JournalError> {
     let mut query = db.prepare(sql)?;
     let mut rows = query.query(params)?;
     let mut pending = Vec::new();
     while let Some(row) = rows.next()? {
         pending.push((
-            decode::<Delivery>(&row.get::<_, String>(0)?)?,
+            decode::<PeerDelivery>(&row.get::<_, String>(0)?)?,
             decode::<Work>(&row.get::<_, String>(1)?)?,
         ));
     }
@@ -1752,7 +1750,7 @@ fn peer_receipt(
     let raw: String = tx.query_row("SELECT data FROM deliveries WHERE id=?", [id], |row| {
         row.get(0)
     })?;
-    let mut delivery: Delivery = decode(&raw)?;
+    let mut delivery: PeerDelivery = decode(&raw)?;
     if runs::terminal(&delivery.status) {
         return Ok(());
     }
@@ -1959,7 +1957,7 @@ fn followup(tx: &RecoveryTx<'_>, parent: &Run) -> Result<(), JournalError> {
         )?;
         let mut rows = query.query([&parent.id])?;
         while let Some(row) = rows.next()? {
-            let delivery: Delivery = decode(&row.get::<_, String>(0)?)?;
+            let delivery: PeerDelivery = decode(&row.get::<_, String>(0)?)?;
             hops = hops.max(delivery.hops.unwrap_or_default());
             let text = if let Some(raw) = row.get::<_, Option<String>>(1)? {
                 journal::message_text(&decode::<Message>(&raw)?)
@@ -2064,7 +2062,7 @@ fn escape_envelope(mut text: &str) -> String {
 
 fn receipt_message(
     tx: &RecoveryTx<'_>,
-    delivery: &Delivery,
+    delivery: &PeerDelivery,
     parent: &Run,
     prefix: &str,
     agent: &str,
@@ -2246,7 +2244,7 @@ struct RecoveryEvent<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<&'a ToolActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    delivery: Option<&'a Delivery>,
+    delivery: Option<&'a crate::PeerDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     payload: Option<&'a Activity<'a>>,
 }
