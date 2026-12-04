@@ -143,6 +143,17 @@ impl Maintenance {
         Some(Permit(self))
     }
 
+    /// Admits one background fetch only while the server is running, as Go's
+    /// `admission.start` does for a watch poll.
+    pub(crate) fn admit(&self) -> Option<Permit<'_>> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.phase != Phase::Running {
+            return None;
+        }
+        admission.active += 1;
+        Some(Permit(self))
+    }
+
     pub(crate) fn while_running<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
         let admission = self.inner.lock().unwrap();
         (admission.phase == Phase::Running).then(write)

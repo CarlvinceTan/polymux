@@ -68,6 +68,7 @@ mod speech;
 mod threads_api;
 mod trigger_api;
 mod vault_api;
+mod watches;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
@@ -610,6 +611,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             crate::sweep::run(state, data, stop, sweep_idle).await;
             Ok(())
         });
+    }
+    if http.dynamic {
+        // Go polls HTTP content watches every 15s when routines are live.
+        let http = http.clone();
+        let stop = stop.clone();
+        workers.spawn(async move { watches::run(http, stop).await });
     }
     {
         // Go feeds finished messages into the keyword corpus once a second.
