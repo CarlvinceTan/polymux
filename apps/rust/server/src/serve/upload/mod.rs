@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, sync::watch};
 
-mod mime;
+pub(crate) mod mime;
 pub(in crate::serve) mod multipart;
 
 use multipart::{Form, Invalid};

@@ -38,6 +38,24 @@ pub struct Section {
     pub(crate) chat_count: i64,
 }
 
+impl Section {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    pub fn chat_count(&self) -> i64 {
+        self.chat_count
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Placement {

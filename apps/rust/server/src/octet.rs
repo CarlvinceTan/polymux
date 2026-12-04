@@ -35,6 +35,8 @@ mod chat_prompt;
 mod coord;
 mod coordinate;
 mod core;
+mod manage;
+mod output;
 #[cfg(unix)]
 pub(crate) mod prompt;
 mod tools;
@@ -67,6 +69,10 @@ pub(crate) struct Runtime {
     pub(crate) memory: Arc<std::sync::Mutex<polymux_store::MemoryStore>>,
     /// Go's `userZone` for this turn: the sending device's zone, else the last used.
     zone: String,
+    /// Bots a turn's `delete_agent` scheduled, erased once the turn finalises.
+    removals: Vec<String>,
+    /// The data directory the turn reads settings and writes attachments under.
+    data: PathBuf,
     review_notice: Option<String>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
@@ -300,6 +306,11 @@ impl Runtime {
                     .join("memory"),
             ))),
             zone: String::new(),
+            removals: Vec::new(),
+            data: fs::canonicalize(db)?
+                .parent()
+                .ok_or("expected fixture database directory")?
+                .to_owned(),
             review_notice: None,
             #[cfg(unix)]
             prompt_receipt: None,
@@ -387,6 +398,7 @@ impl Runtime {
         let child = trigger == "child";
         let group = scope.is_some();
         let direct = !group;
+        let has_models = self.has_models();
         let names: Vec<&str> = if intro {
             vec![chat::ASK]
         } else if review {
@@ -395,6 +407,11 @@ impl Runtime {
             let mut names = vec![chat::SEND, chat::ASK, chat::REACT];
             if !child {
                 names.insert(0, chat::STATUS);
+                names.push(manage::schema::UPDATE_AGENT);
+                // Choosing a model only means something once a provider offers models.
+                if has_models {
+                    names.push(manage::schema::SELECT_MODEL);
+                }
             }
             names.extend([
                 "track_work",
@@ -417,6 +434,9 @@ impl Runtime {
                 names.push(coordinate::CREATE_TASK);
             }
             names.push(coordinate::TASK);
+            // Cards and attachments work in every turn, as Go's turnTools adds them.
+            names.push(manage::schema::SHOW_HTML);
+            names.push(manage::schema::ATTACH_FILE);
             names
         };
         let worker = child || trigger == "task";
@@ -436,6 +456,7 @@ impl Runtime {
         let mut tools = tools::schemas(&names);
         tools.extend(core::declared(&names));
         tools.extend(coordinate::schemas(&names, group, false));
+        tools.extend(manage::declared(&names));
         if review {
             tools = vec![review_tool_schema()];
         }
@@ -864,6 +885,14 @@ impl Runtime {
                         }
                         .to_owned(),
                     );
+                    // A published HTML card names the turn's outcome, as Go's replyOutcome does.
+                    if reply.parts.iter().flatten().any(|part| {
+                        part.attachment
+                            .as_ref()
+                            .is_some_and(|attachment| attachment.kind == "html")
+                    }) {
+                        run.outcome = Some("artifact".to_owned());
+                    }
                 }
                 reply_event("message.done", &reply, Some(usage))
             }
@@ -902,9 +931,15 @@ impl Runtime {
         }
         let tools = chat_state.posts as i64;
         let output = buffer.text.len() as i64;
+        let completed =
+            run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
         store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
         store.presence(thread, false)?;
         store.finish_job(job)?;
+        if completed {
+            // Go erases a deleted bot once its turn's reply has finished.
+            self.erase_removals(&mut store);
+        }
         #[cfg(unix)]
         if !isolated && let Some(data) = &self.prompt_receipt {
             let mut stopped = false;
@@ -1140,6 +1175,9 @@ impl Runtime {
         }
         store.finalize_turn(event, reply.clone(), &mut run)?;
         store.presence(agent, false)?;
+        if run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent") {
+            self.erase_removals(&mut store);
+        }
         // Go's chain spends streamed and final text plus the bytes send_to_user
         // posted, so the group's shared output includes this member's bubbles.
         Ok((run, reply, answer_len.max(streamed_len) + chat_state.spent))
@@ -1832,6 +1870,10 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && coordinate::HANDLED.contains(&call.name.as_str());
+        let manage_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && manage::handles(&call.name);
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1849,6 +1891,7 @@ impl Runtime {
             || chat_tool
             || core_tool
             || coord_tool
+            || manage_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
@@ -1856,6 +1899,7 @@ impl Runtime {
                 && !chat_tool
                 && !core_tool
                 && !coord_tool
+                && !manage_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
@@ -1865,6 +1909,11 @@ impl Runtime {
         }
         if core_tool {
             return self.core_tool(state, run, buffer, chat_state, call).await;
+        }
+        if manage_tool {
+            return self
+                .manage_tool(state, run, buffer, chat_state, coord, call)
+                .await;
         }
         if coord_tool {
             return self
@@ -2066,6 +2115,22 @@ impl Runtime {
         core::handles(name)
     }
 
+    /// Go's `hasModels`: some enabled provider offers a chat model that is on.
+    fn has_models(&self) -> bool {
+        let Ok(settings) = polymux_settings::Store::open(&self.data.join("settings.json")) else {
+            return false;
+        };
+        settings.providers().iter().any(|provider| {
+            manage::team::provider_usable(provider)
+                && provider
+                    .models
+                    .0
+                    .iter()
+                    .flatten()
+                    .any(|model| model.enabled && manage::team::model_chat(model))
+        })
+    }
+
     /// Runs one coordination tool with the same tool-row and chip bookkeeping as
     /// a core tool, plus Go's sequential-tool `Terminate` for `checkpoint`.
     async fn coord_tool(
@@ -2128,9 +2193,105 @@ impl Runtime {
         Ok(tool_result_with(&tool.id, result, terminate))
     }
 
+    /// Runs one management or output tool, mirroring Go's stream bookkeeping.
+    /// The card's `show_html` reports its own render activity like Go does.
+    async fn manage_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            if call.name == manage::schema::SHOW_HTML {
+                run.activity = "rendering".to_owned();
+                run.summary = "Preparing visual card".to_owned();
+            }
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            // Quiet tools report their own results, so the reply shows no chip.
+            if !quiet_tool(&call.name) {
+                buffer.message.parts.get_or_insert_default().push(Part {
+                    kind: "tool".to_owned(),
+                    name: Some(tool.name.clone()),
+                    ..Default::default()
+                });
+                let event = reply_event("message.tool_call", &buffer.message, None);
+                buffer.message =
+                    store.append_message(event, std::mem::take(&mut buffer.message))?;
+            }
+        }
+        let result = {
+            let mut store = state.lock().unwrap();
+            let data = self.data.clone();
+            let cwd = self.data.join("agents").join(&run.agent_id);
+            let mut manage = manage::Manage {
+                store: &mut store,
+                run,
+                reply: &mut buffer.message,
+                data: &data,
+                cwd: &cwd,
+                removals: &mut self.removals,
+                group_allowed: run.trigger != "created"
+                    && coord.handoff.is_none()
+                    && coord.checkpoint.is_none(),
+            };
+            manage.execute(&tool.id, &tool.name, call.args)
+        };
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+
     /// Go's `userZone`: the sending device's zone, else the last used device's.
     fn user_zone(&self) -> String {
         self.zone.clone()
+    }
+
+    /// Erases the bots a turn's `delete_agent` scheduled, as Go's work loop does.
+    fn erase_removals(&mut self, store: &mut Store) {
+        let removals = std::mem::take(&mut self.removals);
+        for id in removals {
+            for thread in store.agent_threads(&id).unwrap_or_default() {
+                self.turns.halt(&thread);
+            }
+            if store.delete_agent(&id).is_err() {
+                continue;
+            }
+            // The bot's durable memory goes with it, as Go's memory.Delete does.
+            let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
+            let _ = memory.delete(&id);
+        }
     }
 
     /// Runs one core tool, mirroring Go's stream bookkeeping: a tool row with
@@ -2203,8 +2364,6 @@ impl Runtime {
         Ok(tool_result(&tool.id, result))
     }
 }
-
-/// Go's `toolResult` content and the worker frame carrying it.
 fn tool_result(call_id: &str, result: Result<String>) -> Value {
     tool_result_with(call_id, result, false)
 }
@@ -2218,6 +2377,18 @@ fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> V
         "is_error": failed,
         "terminate": terminate,
     })
+}
+
+/// Go's `quietTools`: tools that report their own results, so the reply shows no chip.
+fn quiet_tool(name: &str) -> bool {
+    matches!(
+        name,
+        manage::schema::SHOW_HTML
+            | manage::schema::ATTACH_FILE
+            | chat::SEND
+            | chat::ASK
+            | chat::STATUS
+    )
 }
 
 /// Go's `bounded`: cut to a byte limit, then back to a character boundary.

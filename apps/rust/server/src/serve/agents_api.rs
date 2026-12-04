@@ -2189,6 +2189,8 @@ async fn edit(
                             .collect(),
                     ),
                 }),
+                avatar: None,
+                task_delegation: None,
             },
         )
     };

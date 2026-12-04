@@ -39,6 +39,14 @@ impl Agent {
     pub fn role(&self) -> &str {
         &self.role
     }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn avatar(&self) -> Option<&Avatar> {
+        self.avatar.as_ref()
+    }
 }
 
 #[derive(Serialize)]
@@ -171,6 +179,8 @@ pub struct AgentEdit<'a> {
     pub model: Option<&'a str>,
     pub reasoning: Option<&'a str>,
     pub fallback: Option<Fallback>,
+    pub avatar: Option<Avatar>,
+    pub task_delegation: Option<bool>,
 }
 
 /// The validated pieces of a bot being created: Go's addAgent ladder has
@@ -678,6 +688,12 @@ impl Store {
         }
         if edit.fallback.is_some() {
             definition.agent.fallback = edit.fallback;
+        }
+        if let Some(avatar) = edit.avatar {
+            definition.agent.avatar = Some(avatar);
+        }
+        if let Some(task_delegation) = edit.task_delegation {
+            definition.delegation_disabled = !task_delegation;
         }
         definition.agent.active = false;
         let data = journal::encoded(&definition)?;

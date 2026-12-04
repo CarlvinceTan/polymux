@@ -79,7 +79,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("zip", "application/zip"),
 ];
 
-pub(super) fn content_type(filename: &str, declared: &str) -> String {
+pub(crate) fn content_type(filename: &str, declared: &str) -> String {
     let known = filename
         .rsplit_once('.')
         .and_then(|(_, ext)| TYPES.get_or_init(load_types).get(&ext.to_lowercase()));

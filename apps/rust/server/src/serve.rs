@@ -44,7 +44,7 @@ use tokio::{
 
 mod agents_api;
 mod approval_api;
-mod attachment;
+pub(crate) mod attachment;
 mod body;
 mod client_api;
 mod delete;
