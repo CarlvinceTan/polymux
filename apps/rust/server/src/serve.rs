@@ -55,6 +55,7 @@ mod multi_bot;
 mod mux;
 mod network_api;
 mod notices;
+mod plugin_service;
 mod plugins_api;
 mod provider;
 mod reaction;
@@ -457,7 +458,20 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let secrets =
         CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?;
     let state = Arc::new(Mutex::new(store));
-    plugins_api::startup(&state, &data);
+    let publish = plugin_service::Publish {
+        api: public
+            .as_ref()
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|addr| addr.to_string())
+            .unwrap_or_default(),
+        device: device
+            .as_ref()
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|addr| addr.to_string())
+            .unwrap_or_default(),
+    };
+    let plugins = plugin_service::PluginHost::new(state.clone(), &data, publish);
+    plugins_api::startup(&state, &data, &plugins);
     let (shutdown, stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
@@ -495,6 +509,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         move_key: Mutex::new(None),
         secrets: Mutex::new(secrets),
         voice_seen: Mutex::new(std::collections::HashSet::new()),
+        plugins,
     });
     for (runtime, agent) in runtimes {
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
@@ -604,6 +619,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         shutdown.send_replace(true);
     }
+    http.plugins.stop_all().await;
     match tokio::time::timeout(GRACE, async {
         tokio::join!(
             async { while connections.join_next().await.is_some() {} },
@@ -843,6 +859,7 @@ pub(crate) struct Http {
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
     secrets: Mutex<CredentialStore>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
+    plugins: Arc<plugin_service::PluginHost>,
 }
 
 impl Http {
@@ -1072,7 +1089,8 @@ impl Http {
             return network_api::reply(self, &device, target, request).await;
         }
         if let Some(route) = plugins_api::parse(request.method(), request.uri().path()) {
-            return plugins_api::reply(&self.state, &self.data, route, request).await;
+            return plugins_api::reply(&self.state, &self.data, &self.plugins, route, request)
+                .await;
         }
         if let Some(reply) = misc_api::reply(
             request.method(),

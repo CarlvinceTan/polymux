@@ -456,3 +456,302 @@ func tarGz(t *testing.T, files map[string]string) []byte {
 	}
 	return out.Bytes()
 }
+
+func tarGzExec(t *testing.T, files map[string]struct {
+	body string
+	mode int64
+}) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	zip := gzip.NewWriter(&out)
+	writer := tar.NewWriter(zip)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		item := files[name]
+		if err := writer.WriteHeader(&tar.Header{Name: name, Mode: item.mode, Size: int64(len(item.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(item.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// TestRustServePluginService installs and launches a live plugin service
+// executable on both Go and Rust, comparing API forwarding (method, query,
+// body, auth token replacement, cookie stripping, blocked /tools and /gate),
+// live GET /transports reporting, settings-change restart, and clean removal.
+func TestRustServePluginService(t *testing.T) {
+	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if goBin == "" || rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST")
+	}
+	script := `#!/usr/bin/env python3
+import http.server, json, os, signal, sys
+
+PORT = int(os.environ["POLYMUX_PLUGIN_PORT"])
+TOKEN = os.environ["POLYMUX_PLUGIN_TOKEN"]
+SETTINGS_PATH = os.environ.get("POLYMUX_PLUGIN_SETTINGS", "")
+BOOT_LABEL = "default"
+try:
+    with open(SETTINGS_PATH) as f:
+        BOOT_LABEL = json.load(f).get("label", "default")
+except Exception:
+    pass
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def check_auth(self):
+        if self.headers.get("Authorization") != "Bearer " + TOKEN:
+            self.send_response(401)
+            self.end_headers()
+            return False
+        return True
+    def handle_req(self):
+        if not self.check_auth():
+            return
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        if self.path == "/transport":
+            payload = json.dumps({
+                "state": "ready",
+                "message": "connected",
+                "api": "https://relay.example",
+                "device": "relay.example:443",
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        length = int(self.headers.get("Content-Length") or "0")
+        body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        payload = json.dumps({
+            "method": self.command,
+            "path": self.path,
+            "cookie": self.headers.get("Cookie", ""),
+            "label": BOOT_LABEL,
+            "hasPublishAPI": bool(os.environ.get("POLYMUX_PUBLISH_API")),
+            "hasPublishDevice": bool(os.environ.get("POLYMUX_PUBLISH_DEVICE")),
+            "body": body,
+        }, sort_keys=True).encode()
+        self.send_response(201 if self.command == "POST" else 200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Plugin-Echo", "yes")
+        self.end_headers()
+        self.wfile.write(payload)
+    def do_GET(self):
+        self.handle_req()
+    def do_POST(self):
+        self.handle_req()
+
+server = http.server.HTTPServer(("127.0.0.1", PORT), Handler)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+server.serve_forever()
+`
+	manifest := `{
+  "name": "relay",
+  "title": "Relay",
+  "description": "Test service plugin",
+  "symbol": "bolt",
+  "version": "1.0.0",
+  "kind": "global",
+  "service": "service.py",
+  "provides": ["transport"],
+  "engines": {"plugins": 7},
+  "settings": [{"key": "label", "title": "Label", "type": "text", "default": "default"}]
+}`
+	pkg := tarGzExec(t, map[string]struct {
+		body string
+		mode int64
+	}{
+		"plugin.json": {body: manifest, mode: 0o644},
+		"service.py":  {body: script, mode: 0o755},
+	})
+	sum := sha256.Sum256(pkg)
+	digest := hex.EncodeToString(sum[:])
+	target := runtime.GOOS + "-" + runtime.GOARCH
+
+	var marketURL string
+	market := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			doc := plugins.Index{
+				Format: 1,
+				Title:  "Service Eval Index",
+				Plugins: []plugins.Entry{{
+					Name: "relay", Title: "Relay", Description: "Test service plugin", Symbol: "bolt",
+					Author: "Eval", Homepage: "https://eval.test", Kind: "global",
+					Versions: []plugins.Release{{
+						Version: "1.0.0", PublishTimestamp: 1740000000, Engines: plugins.Engines{Plugins: 7},
+						Source: plugins.Source{Artifacts: map[string]plugins.Artifact{
+							target: {URL: marketURL + "/relay.tar.gz", SHA256: digest},
+						}},
+					}},
+				}},
+			}
+			page, err := json.Marshal(doc)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(page)
+		case "/relay.tar.gz":
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(pkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer market.Close()
+	marketURL = market.URL
+
+	var reference []any
+	for _, bin := range []serveBinary{
+		{file: absoluteOctetPath(t, goBin), runtime: "PiG", flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
+		{file: absoluteOctetPath(t, rustBin), runtime: "Octet", flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID, "--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
+	} {
+		if !t.Run(bin.runtime, func(t *testing.T) {
+			home := absoluteOctetPath(t, t.TempDir())
+			data := filepath.Join(home, "data")
+			seedServeAgent(t, data)
+			bin.env = append(bin.env,
+				"POLYMUX_MODEL_URL=http://127.0.0.1:1",
+				"POLYMUX_MODEL="+evalModel,
+				"POLYMUX_MODEL_KEY="+evalKey,
+				"POLYMUX_PLUGIN_INDEX="+marketURL+"/index.json",
+			)
+			process := startServe(t, bin, home, data)
+			defer process.stop(t)
+			client := &http.Client{Timeout: 8 * time.Second}
+			defer client.CloseIdleConnections()
+			owner := serveOwner(t, data)
+
+			call := func(method, path, body string, extra map[string]string) (int, http.Header, []byte) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), method, process.url+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+owner)
+				for k, v := range extra {
+					req.Header.Set(k, v)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				raw, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, resp.Header, raw
+			}
+
+			// 1. Install the service plugin
+			status, _, raw := call("POST", "/plugins", `{"name":"relay"}`, nil)
+			if status != 202 {
+				t.Fatalf("install relay: HTTP %d: %s", status, raw)
+			}
+
+			// 2. Wait for the plugin service to become healthy and answer /api/echo
+			waitEcho := func(wantLabel string) (int, http.Header, []byte) {
+				deadline := time.Now().Add(10 * time.Second)
+				for time.Now().Before(deadline) {
+					st, hdr, body := call("GET", "/plugins/relay/api/echo?x=1", "", map[string]string{"Cookie": "secret=should-strip"})
+					if st == 200 {
+						var doc map[string]any
+						if json.Unmarshal(body, &doc) == nil && doc["label"] == wantLabel {
+							return st, hdr, body
+						}
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				t.Fatalf("plugin service never answered with label=%q", wantLabel)
+				return 0, nil, nil
+			}
+			var steps []any
+			record := func(label string, status int, hdr http.Header, raw []byte) {
+				var doc any
+				if len(raw) > 0 {
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						doc = strings.TrimSpace(string(raw))
+					}
+				}
+				steps = append(steps, map[string]any{
+					"label":  label,
+					"status": status,
+					"echo":   hdr.Get("X-Plugin-Echo"),
+					"cache":  hdr.Get("Cache-Control"),
+					"value":  doc,
+				})
+			}
+
+			st, hdr, body := waitEcho("default")
+			record("echo-get", st, hdr, body)
+
+			st, hdr, body = call("POST", "/plugins/relay/api/submit", `{"ok":true}`, nil)
+			record("echo-post", st, hdr, body)
+
+			// Internal host-only paths stay blocked even while service runs.
+			st, hdr, body = call("GET", "/plugins/relay/api/tools", "", nil)
+			record("blocked-tools", st, hdr, body)
+			st, hdr, body = call("GET", "/plugins/relay/api/gate", "", nil)
+			record("blocked-gate", st, hdr, body)
+
+			// Live transport listing
+			st, hdr, body = call("GET", "/transports", "", nil)
+			record("transports-live", st, hdr, body)
+
+			// Settings update restarts the service with the new settings.json
+			st, hdr, body = call("PUT", "/plugins/relay/settings", `{"label":"restarted"}`, nil)
+			record("settings-update", st, hdr, body)
+			st, hdr, body = waitEcho("restarted")
+			record("echo-after-restart", st, hdr, body)
+
+			// Removing stops the service cleanly
+			st, hdr, body = call("DELETE", "/plugins/relay", "", nil)
+			record("remove", st, hdr, body)
+			st, hdr, body = call("GET", "/plugins/relay/api/echo", "", nil)
+			record("echo-after-remove", st, hdr, body)
+			st, hdr, body = call("GET", "/transports", "", nil)
+			record("transports-after-remove", st, hdr, body)
+
+			if reference == nil {
+				reference = steps
+				return
+			}
+			if !reflect.DeepEqual(steps, reference) {
+				for i := range max(len(steps), len(reference)) {
+					var got, want any
+					if i < len(steps) {
+						got = steps[i]
+					}
+					if i < len(reference) {
+						want = reference[i]
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("step %d differs:\nGo   %+v\nRust %+v", i, want, got)
+					}
+				}
+			}
+			t.Logf("%d live plugin service & transport steps matched the Go server", len(steps))
+		}) {
+			return
+		}
+	}
+}

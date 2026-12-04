@@ -1205,12 +1205,16 @@ chat binding, the workspace plugin's activity read, the forwarding ladder
 service runs), the method refusals the mux makes beside the plugin routes, and
 the startup reconcile of a record left installing. Afterwards the plugin
 rows, chats, layout and the plugins folder are dumped and compared, modes
-included. A plugin's own service process is not ported yet: a service-less
-plugin behaves exactly like Go end to end, while one with a service installs,
-pages and reads activity like Go but never launches, so its api routes and
-transports wait for that slice. Page serving skips Go's Range and conditional
-handling in `ServeContent`, and the mux's 307 cleanup of unclean paths (dot
-segments, empty segments, a missing trailing slash) is still owed globally.
+included. `TestRustServePluginService` covers live plugin service supervision:
+launching ready and newly installed service executables in their own process
+group with Go's plugin environment (`POLYMUX_PLUGIN_*`, `POLYMUX_PUBLISH_*`),
+health-check gating, HTTP reverse proxying of `/plugins/{name}/api/{path...}`
+(replacing `Authorization`, stripping `Cookie`, blocking `/tools` and `/gate`),
+concurrent `GET /transports` probing, settings-change restarts, crash backoff,
+and clean shutdown on removal or server exit. Page serving skips Go's Range and
+conditional handling in `ServeContent`, and the mux's 307 cleanup of unclean
+paths (dot segments, empty segments, a missing trailing slash) is still owed
+globally.
 
 `TestRustServeMCP` drives the MCP family: the shared registry ladder (name,
 endpoint and inline-credential refusals, the update that keeps a stored

@@ -1,4 +1,5 @@
 use super::body;
+use super::plugin_service::PluginHost;
 use super::provider::native_denial;
 use crate::read;
 use crate::{Body, State, fail, full, response};
@@ -9,7 +10,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 // The plugin routes and the manager behind them: installed records, the layout,
 // the marketplace index, installs, settings, workspace pages and the forwarding
@@ -114,10 +115,9 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Route> {
     Some(route)
 }
 
-// Go's plugins.New runs once at startup: the staging folder was dropped, and a
-// record left installing by a dead install failed. Ready plugins' services
-// would launch here; that part waits for the plugin service port.
-pub(crate) fn startup(state: &State, data: &Path) {
+// Go's plugins.New runs once at startup: drops staging, marks interrupted
+// installs failed, and launches every ready plugin's service executable.
+pub(crate) fn startup(state: &State, data: &Path, host: &Arc<PluginHost>) {
     let dir = data.join("plugins");
     let _ = make_dir(&dir);
     let _ = std::fs::remove_dir_all(dir.join(".staging"));
@@ -128,21 +128,27 @@ pub(crate) fn startup(state: &State, data: &Path) {
         let Ok(mut value) = serde_json::from_str::<Record>(&saved.data) else {
             continue;
         };
-        if value.state != STATE_INSTALLING {
-            continue;
+        if value.state == STATE_INSTALLING {
+            value.state = STATE_FAILED.into();
+            value.issue = "The install was interrupted.".into();
+            let Some(json) = polymux_settings::to_json(&value) else {
+                continue;
+            };
+            let _ = state.lock().unwrap().save_plugin(&saved.name, &json);
+        } else if value.state == STATE_READY && !value.manifest.service.is_empty() {
+            host.launch(
+                &saved.name,
+                &value.manifest.service,
+                &value.manifest.provides,
+            );
         }
-        value.state = STATE_FAILED.into();
-        value.issue = "The install was interrupted.".into();
-        let Some(json) = polymux_settings::to_json(&value) else {
-            continue;
-        };
-        let _ = state.lock().unwrap().save_plugin(&saved.name, &json);
     }
 }
 
 pub(crate) async fn reply(
     state: &State,
     data: &Path,
+    host: &Arc<PluginHost>,
     route: Route,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -163,11 +169,34 @@ pub(crate) async fn reply(
             },
             Err(()) => market_unreachable(),
         },
-        Route::Transports => match state.lock().unwrap().plugins() {
-            // Transports asks each running transport plugin; no service runs here yet.
-            Ok(_) => no_store(read::json_reply("[]".into())),
-            Err(_) => no_store(read::json_reply("null".into())),
-        },
+        Route::Transports => {
+            let rows = state.lock().unwrap().plugins();
+            match rows {
+                Ok(rows) => {
+                    let ready: Vec<(String, String)> = rows
+                        .into_iter()
+                        .filter_map(|saved| {
+                            let value = serde_json::from_str::<Record>(&saved.data).ok()?;
+                            if value.state == STATE_READY
+                                && value
+                                    .manifest
+                                    .provides
+                                    .iter()
+                                    .any(|cap| cap == CAPABILITY_TRANSPORT)
+                            {
+                                Some((saved.name, value.manifest.title))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let list = host.transports(ready).await;
+                    let json = polymux_settings::to_json(&list).unwrap_or_else(|| "[]".into());
+                    no_store(read::json_reply(json))
+                }
+                Err(_) => no_store(read::json_reply("null".into())),
+            }
+        }
         Route::Install => {
             if let Some(denied) = native_denial(&request) {
                 return denied;
@@ -176,7 +205,7 @@ pub(crate) async fn reply(
                 Ok(input) => input,
                 Err(reply) => return reply,
             };
-            install(state, &dir, input).await
+            install(state, &dir, host, input).await
         }
         Route::Layout => {
             if let Some(denied) = native_denial(&request) {
@@ -202,7 +231,7 @@ pub(crate) async fn reply(
             if let Some(denied) = native_denial(&request) {
                 return denied;
             }
-            remove(state, &dir, &name)
+            remove(state, &dir, host, &name).await
         }
         Route::GetSettings(name) => match settings(state, &dir, &name) {
             Ok(json) => read::json_reply(json),
@@ -221,7 +250,7 @@ pub(crate) async fn reply(
                 Ok(values) => values,
                 Err(reply) => return reply,
             };
-            match set_settings(state, &dir, &name, values) {
+            match set_settings(state, &dir, host, &name, values).await {
                 Ok(json) => read::json_reply(json),
                 Err(true) => fail(StatusCode::NOT_FOUND, "not_found", UNKNOWN),
                 Err(false) => fail(
@@ -239,6 +268,9 @@ pub(crate) async fn reply(
             let clean = clean_path(&format!("/{path}"));
             if clean == "/tools" || clean.starts_with("/tools/") || clean == "/gate" {
                 return not_found();
+            }
+            if let Some(reply) = host.forward(&name, &clean, request).await {
+                return reply;
             }
             fail(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -444,7 +476,7 @@ fn update(state: &State, name: &str, chats: Option<Vec<String>>) -> Response<Bod
 
 // remove answers DELETE /plugins/{name}. Go's known check reads the raw rows,
 // and its RemoveAll is quiet about a folder a failed install never made.
-fn remove(state: &State, dir: &Path, name: &str) -> Response<Body> {
+async fn remove(state: &State, dir: &Path, host: &Arc<PluginHost>, name: &str) -> Response<Body> {
     let known = state
         .lock()
         .unwrap()
@@ -453,6 +485,7 @@ fn remove(state: &State, dir: &Path, name: &str) -> Response<Body> {
     if !known {
         return fail(StatusCode::NOT_FOUND, "not_found", UNKNOWN);
     }
+    host.stop_service(name).await;
     let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     if state.lock().unwrap().remove_plugin(name).is_err()
         || std::fs::remove_dir_all(dir.join(name)).is_err_and(|err| !missing(&err))
@@ -493,9 +526,10 @@ fn settings(state: &State, dir: &Path, name: &str) -> Result<String, bool> {
     polymux_settings::to_json(&values).ok_or(false)
 }
 
-fn set_settings(
+async fn set_settings(
     state: &State,
     dir: &Path,
+    host: &Arc<PluginHost>,
     name: &str,
     values: Map<String, Value>,
 ) -> Result<String, bool> {
@@ -516,7 +550,10 @@ fn set_settings(
     {
         return Err(false);
     }
-    // Go restarts the plugin's service here; none is running yet.
+    host.stop_service(name).await;
+    if !manifest.service.is_empty() {
+        host.launch(&manifest.name, &manifest.service, &manifest.provides);
+    }
     settings(state, dir, name)
 }
 
@@ -665,7 +702,12 @@ fn activity(state: &State, method: &Method, name: &str) -> Response<Body> {
 
 // install answers POST /plugins: the record lands first, the package follows
 // in the background, exactly like Go's goroutine.
-async fn install(state: &State, dir: &Path, input: InstallRequest) -> Response<Body> {
+async fn install(
+    state: &State,
+    dir: &Path,
+    host: &Arc<PluginHost>,
+    input: InstallRequest,
+) -> Response<Body> {
     let refused = || {
         fail(
             StatusCode::CONFLICT,
@@ -730,6 +772,7 @@ async fn install(state: &State, dir: &Path, input: InstallRequest) -> Response<B
     let Some(json) = polymux_settings::to_json(&value) else {
         return refused();
     };
+    host.stop_service(&entry.name).await;
     if state
         .lock()
         .unwrap()
@@ -760,14 +803,15 @@ async fn install(state: &State, dir: &Path, input: InstallRequest) -> Response<B
     );
     let state = state.clone();
     let dir = dir.to_path_buf();
+    let host = host.clone();
     tokio::spawn(async move {
-        finish(state, dir, entry, release).await;
+        finish(state, dir, host, entry, release).await;
     });
     reply
 }
 
-// finish downloads, verifies and swaps the package, then saves the outcome.
-async fn finish(state: State, dir: PathBuf, entry: Entry, release: Release) {
+// finish downloads, verifies and swaps the package, then saves the outcome and launches its service.
+async fn finish(state: State, dir: PathBuf, host: Arc<PluginHost>, entry: Entry, release: Release) {
     let mut value = match state.lock().unwrap().plugins() {
         Ok(rows) => rows
             .into_iter()
@@ -794,7 +838,13 @@ async fn finish(state: State, dir: PathBuf, entry: Entry, release: Release) {
         return;
     };
     let _ = state.lock().unwrap().save_plugin(&entry.name, &json);
-    // Go launches the plugin's service here; that waits for the port.
+    if value.state == STATE_READY && !value.manifest.service.is_empty() {
+        host.launch(
+            &value.manifest.name,
+            &value.manifest.service,
+            &value.manifest.provides,
+        );
+    }
 }
 
 // The issue text a failed install leaves behind: the package's own words when
