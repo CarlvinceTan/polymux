@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -526,6 +527,14 @@ func TestRustServeNetworkPeersAndMove(t *testing.T) {
 					t.Fatalf("%s: missing numeric size: %s", label, raw)
 				}
 				doc["size"] = "{SIZE}"
+				// gains and loses follow device rows by a random per-run ID, so the
+				// two servers can legitimately order the same set differently.
+				for _, field := range []string{"gains", "loses"} {
+					if list, ok := doc[field].([]any); ok {
+						sort.Slice(list, func(i, j int) bool { return fmt.Sprint(list[i]) < fmt.Sprint(list[j]) })
+						doc[field] = list
+					}
+				}
 				script.steps = append(script.steps, map[string]any{"label": label, "status": 200, "value": doc})
 			}
 			preview("move-preview", "target="+linkedPeer.ID)
