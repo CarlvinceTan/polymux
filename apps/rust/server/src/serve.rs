@@ -57,6 +57,7 @@ mod network_api;
 mod notices;
 mod provider;
 mod reaction;
+mod search_api;
 mod settings;
 mod sidebar;
 mod threads_api;
@@ -527,6 +528,15 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Ok(())
         });
     }
+    {
+        // Go feeds finished messages into the keyword corpus once a second.
+        let http = http.clone();
+        let stop = stop.clone();
+        workers.spawn(async move {
+            crate::indexer::run(http, stop).await;
+            Ok(())
+        });
+    }
     let mode = if octet { "octet" } else { "bootstrap" };
     let message = format!(
         "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
@@ -798,8 +808,8 @@ fn link_id(data: &Path) -> std::result::Result<String, Box<dyn Error + Send + Sy
     Ok(URL_SAFE_NO_PAD.encode(sum.as_ref())[..16].to_owned())
 }
 
-struct Http {
-    state: State,
+pub(crate) struct Http {
+    pub(crate) state: State,
     attachments: attachment::Files,
     drafts: draft::Files,
     #[cfg(target_os = "linux")]
@@ -814,7 +824,7 @@ struct Http {
     first: Option<first_bot::FirstBot>,
     clients: Clients,
     admission: watch::Receiver<bool>,
-    maintenance: Option<Maintenance>,
+    pub(crate) maintenance: Option<Maintenance>,
     pairing: bool,
     tunnel: Option<Tunnel>,
     local_origin: String,

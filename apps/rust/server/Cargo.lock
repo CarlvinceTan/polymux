@@ -771,6 +771,7 @@ dependencies = [
  "png",
  "polymux-chatstyle",
  "polymux-providers",
+ "polymux-search",
  "polymux-settings",
  "polymux-store",
  "rcgen",

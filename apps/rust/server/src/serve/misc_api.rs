@@ -1,4 +1,4 @@
-use crate::{Body, State, fail, read};
+use crate::{Body, State, fail, read, serve::search_api};
 use hyper::{HeaderMap, Method, StatusCode, Uri, header};
 use polymux_providers::Keychain;
 use serde_json::Value;
@@ -36,7 +36,8 @@ pub(super) fn reply(
     };
     let reply = match parts.as_slice() {
         ["", "threads", id, "activity", seq] => activity(state, &decoded(id), seq),
-        ["", "threads", id, "search"] => thread_search(state, &decoded(id), query("q")),
+        ["", "threads", id, "search"] => search_api::thread(state, &decoded(id), query("q")),
+        ["", "search"] => search_api::global(state, query("q"), query("type"), query("thread")),
         ["", "speech", "live"] => speech_live(headers, settings, key_dir),
         ["", "vault"] => vault(data),
         _ => return None,
@@ -163,34 +164,6 @@ fn message_text(message: &Value) -> String {
         }
     }
     parts.join("\n")
-}
-
-fn thread_search(state: &State, id: &str, query: Option<String>) -> hyper::Response<Body> {
-    let found = {
-        let store = state.lock().unwrap();
-        store.thread(id)
-    };
-    match found {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return fail(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Conversation not found.",
-            );
-        }
-        Err(_) => return server_error(),
-    }
-    let query = query.unwrap_or_default().trim().to_owned();
-    if query.len() > 2048 {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "query",
-            "Search query is too long.",
-        );
-    }
-    // The Rust serve runs no index builder, so no thread has indexed content.
-    read::json_reply("[]".to_owned())
 }
 
 fn speech_live(

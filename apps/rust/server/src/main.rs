@@ -7,6 +7,8 @@ mod drain;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(unix)]
+mod indexer;
+#[cfg(unix)]
 mod maintenance;
 mod media;
 #[cfg(unix)]

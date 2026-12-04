@@ -1021,8 +1021,8 @@ startup, like the Go scheduler loop does. Both servers report
 not ported; the claim-and-send loop, revoke-on-unpair and provider retries
 arrive with the APNs adapter. `GET /privacy` answers from a fresh `privacy`
 child of the server binary, so the live Screen Recording answer matches the
-Go server's. Plugin routes, search, speech, routine and proactivity
-endpoints, and agent MCP, avatar and history routes also remain unported.
+Go server's. Plugin routes, the agent write family and live speech relay also
+remain unported.
 
 `TestRustServeDeletions` brings `DELETE /threads/{id}` and `DELETE /agents/{id}`
 to parity. A missing thread answers 404, an agent's own profile chat 409 (the
@@ -1061,7 +1061,7 @@ fails — until the runtime slice can run the handshake.
 `TestRustServeReads` takes the remaining standalone reads: `activity/{seq}`
 renders Go's exact cursor, memory, skill-file (including the 64 KiB ceiling),
 subagent-transcript and error states, thread search gates on the conversation
-and answers empty until the index slice lands, `/speech/live` answers
+and answers empty until the index slice lands (below), `/speech/live` answers
 `missing_key` from the same provider-keychain lookup Go makes, `/vault` reports
 the vault file and host protection, and `/network/invite` issues grants through
 the already-ported pairing store. Live audio relaying and vault opening wait
@@ -1132,10 +1132,19 @@ dumps the pairing table afterwards, so the resulting rows are compared too.
 The read brought the server's link identity with it: startup now creates or
 validates `devices/identity.ed25519` like Go does, and its fingerprint is the
 server's network ID. A device counts as online while it holds a call stream
-open and checked in within Go's thirty-second window. The credential answer,
-`GET /search`, voice tasks and the agent write family wait for their runtime
-slices: the secrets vault, the search index, the actor runtime and the
-providers.
+open and checked in within Go's thirty-second window.
+
+The search index worker makes both search routes real. Once a second it carries
+finished messages into Go's keyword corpus, reads text-like attachments straight
+from disk, and fails every other media type exactly as a Go server without an
+extraction tool does; each extraction writes back to the attachment record and
+tells the conversation. `TestRustServeSearch` drives the worker and the routes:
+the global page with its entity list, per-type filters over attachments and
+media, thread scoping and `X-Polymux-Search` mode, and the per-conversation page
+with its gates. Afterwards the corpus tables, message indexing states and
+journal events are dumped and compared. The credential answer, voice tasks and
+the agent write family wait for their runtime slices: the secrets vault, the
+actor runtime and the providers.
 
 The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
 GET but never invents OPTIONS, and an OPTIONS request to a registered path is

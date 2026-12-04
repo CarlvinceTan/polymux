@@ -19,6 +19,7 @@ percent-encoding = "2"
 png = "0.18"
 polymux-chatstyle = { path = "../chatstyle" }
 polymux-providers = { path = "../providers" }
+polymux-search = { path = "../search" }
 polymux-settings = { path = "../settings" }
 polymux-store = { path = "../store" }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring", "x509-parser", "zeroize"] }

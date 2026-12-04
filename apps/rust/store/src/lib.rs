@@ -20,6 +20,7 @@ mod recovery;
 mod repair;
 mod runs;
 mod schedule;
+mod search_index;
 mod secrets;
 mod sections;
 mod sidebar;
@@ -56,6 +57,7 @@ pub use migrate::{migrate_schema, upgrade_legacy};
 pub use notices::{DeviceError, Notice, NoticeError, NoticePage, PushDevice};
 pub use recovery::PromptSettlement;
 pub use runs::{ExternalAgent, Run, ToolActivity};
+pub use search_index::{SearchThread, corpus_text};
 pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };

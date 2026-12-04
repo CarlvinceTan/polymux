@@ -2,7 +2,7 @@ use crate::{Attachment, Run, Store, clock};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Message {
     #[serde(rename = "runID", skip_serializing_if = "Option::is_none")]
@@ -29,7 +29,7 @@ pub struct Message {
     pub reactions: Option<Vec<Reaction>>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Part {
     pub kind: String,
@@ -59,7 +59,7 @@ pub struct Part {
     pub approval: Option<Approval>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Approval {
     pub title: String,
@@ -72,7 +72,7 @@ pub struct Approval {
     pub options: Option<Vec<ApprovalOption>>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ApprovalOption {
     pub id: String,
@@ -89,7 +89,7 @@ pub struct ChatError {
     pub message: String,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReplyContext {
     #[serde(rename = "messageID")]
@@ -104,7 +104,7 @@ pub struct ReplyContext {
     pub part_index: Option<i64>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Reaction {
     pub emoji: String,
@@ -112,7 +112,7 @@ pub struct Reaction {
     pub agent_id: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ChoiceOption {
     #[serde(deserialize_with = "null_default")]
@@ -127,7 +127,7 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>
     Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CredentialRequest {
     pub name: String,
@@ -145,7 +145,7 @@ pub struct CredentialRequest {
     pub status: String,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VaultCard {
     pub action: String,
