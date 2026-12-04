@@ -187,6 +187,15 @@ impl Clients {
         hub.calls.get(request).is_some_and(|owner| owner == device)
     }
 
+    // forget drops a revoked device, mirroring Go's clientHub.forget.
+    pub(crate) fn forget(&self, id: &str) {
+        let mut hub = self.hub.lock().unwrap();
+        hub.states.remove(id);
+        if hub.last == id {
+            hub.last = String::new();
+        }
+    }
+
     pub(crate) fn touch(&self, id: &str) {
         let mut hub = self.hub.lock().unwrap();
         if hub.states.contains_key(id) {

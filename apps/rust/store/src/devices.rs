@@ -64,6 +64,13 @@ CREATE TABLE vault_fills(
 CREATE INDEX vault_fills_device ON vault_fills(device, at);
 ";
 
+// Go's ContainsAny for the characters no device text may carry.
+fn bad_text(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c == '\u{0}' || c == '\r' || c == '\n')
+}
+
 fn hash(value: &[u8]) -> String {
     let mut out = String::with_capacity(64);
     for byte in digest::digest(&digest::SHA256, value).as_ref() {
@@ -254,6 +261,144 @@ impl DeviceStore {
                 |row| row.get(0),
             )
             .optional()
+    }
+
+    /// Renames a live device by its own credential's ID.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), DeviceError> {
+        if name.is_empty() || name.len() > 128 || bad_text(name) {
+            return Err("invalid device name".into());
+        }
+        let changed = self.0.execute(
+            "UPDATE devices SET name=? WHERE id=? AND revoked=0",
+            [name, id],
+        )?;
+        (changed == 1)
+            .then_some(())
+            .ok_or("device not found".into())
+    }
+
+    /// Records what a device runs, such as "macOS 26.1". The caller ignores
+    /// refusals, exactly as Go does.
+    pub fn set_system(&mut self, id: &str, system: &str) -> Result<(), DeviceError> {
+        if system.len() > 64 || bad_text(system) {
+            return Err("invalid system".into());
+        }
+        self.0.execute(
+            "UPDATE devices SET system=? WHERE id=? AND revoked=0",
+            [system, id],
+        )?;
+        Ok(())
+    }
+
+    /// Sets the name a person chose for a device; empty falls back to the reported one.
+    pub fn relabel(&mut self, id: &str, label: &str) -> Result<(), DeviceError> {
+        if label.len() > 128 || bad_text(label) {
+            return Err("invalid device name".into());
+        }
+        let changed = self.0.execute(
+            "UPDATE devices SET label=? WHERE id=? AND revoked=0",
+            [label, id],
+        )?;
+        (changed == 1)
+            .then_some(())
+            .ok_or("device not found".into())
+    }
+
+    /// Revokes a device; its tokens stop working at the next request.
+    pub fn revoke(&mut self, id: &str) -> Result<(), DeviceError> {
+        let changed = self
+            .0
+            .execute("UPDATE devices SET revoked=1 WHERE id=?", [id])?;
+        (changed == 1)
+            .then_some(())
+            .ok_or("device not found".into())
+    }
+
+    /// Records a device's stable ID the first time it reports one. Pairing
+    /// again after a removal or restriction is a person's decision, so a
+    /// revoked device sharing the ID gives it up.
+    pub fn claim(&mut self, id: &str, client: &str) -> Result<(), DeviceError> {
+        if client.is_empty() || client.len() > 128 {
+            return Ok(());
+        }
+        let changed = self.0.execute(
+            "UPDATE devices SET client=? WHERE id=? AND client='' AND revoked=0",
+            [client, id],
+        )?;
+        if changed == 0 {
+            return Ok(());
+        }
+        self.0.execute(
+            "UPDATE devices SET client='' WHERE client=? AND revoked=1",
+            [client],
+        )?;
+        Ok(())
+    }
+
+    /// Turns a device's vault-fill grant on or off. Turning it on restarts the
+    /// limits from the last audited fill.
+    pub fn set_vault_fill(&mut self, id: &str, on: bool) -> Result<(), DeviceError> {
+        const GRANT: &str = "vault-fill";
+        let tx = self.0.transaction()?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT capabilities FROM devices WHERE id=? AND revoked=0",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Err("device not found".into());
+        };
+        let caps: Option<Vec<String>> = serde_json::from_str(&raw)?;
+        if caps
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|cap| cap == "peer"))
+        {
+            return Err("a linked server can't fill from the vault".into());
+        }
+        let mut kept: Vec<String> = caps
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|cap| cap != GRANT)
+            .collect();
+        if on {
+            kept.push(GRANT.to_owned());
+        }
+        // Go keeps a null capability list null when nothing is granted.
+        let encoded = if caps.is_none() && !on {
+            "null".to_owned()
+        } else {
+            serde_json::to_string(&kept)?
+        };
+        if on {
+            // Limits count only requests after the last audited one, so they start afresh.
+            tx.execute(
+                "UPDATE devices SET capabilities=?, fill_locked=0,
+                 fill_since=(SELECT coalesce(max(id),0) FROM vault_fills) WHERE id=?",
+                [encoded, id.to_owned()],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE devices SET capabilities=? WHERE id=?",
+                [encoded, id.to_owned()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The device on the server's own machine, found by its owner credential.
+    pub fn host(&mut self, data: &Path) -> String {
+        let Ok(token) = std::fs::read(data.join("devices").join("local-token")) else {
+            return String::new();
+        };
+        self.authenticate(&token)
+            .ok()
+            .flatten()
+            .map(|device| device.id)
+            .unwrap_or_default()
     }
 
     /// Opens an existing pairing database without creating it.

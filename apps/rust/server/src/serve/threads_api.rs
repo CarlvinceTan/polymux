@@ -263,7 +263,13 @@ async fn answer(
 ) -> Response<Body> {
     match state.lock().unwrap().thread(thread_id) {
         Ok(Some(_)) => {}
-        Ok(None) => return fail(StatusCode::NOT_FOUND, "not_found", "Conversation not found."),
+        Ok(None) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Conversation not found.",
+            );
+        }
         Err(_) => return server_error(),
     }
     let input = match body::object::<ChoiceAnswer>(request).await {

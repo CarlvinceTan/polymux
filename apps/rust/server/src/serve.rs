@@ -52,6 +52,7 @@ mod first_bot;
 mod misc_api;
 mod multi_bot;
 mod mux;
+mod network_api;
 mod notices;
 mod provider;
 mod reaction;
@@ -1004,6 +1005,19 @@ impl Http {
             approval_api::parse(request.method(), request.uri().path())
         {
             return approval_api::reply(&self.state, &thread_id, &message, request).await;
+        }
+        if let Some(target) = network_api::parse(request.method(), request.uri().path()) {
+            return network_api::reply(
+                &self.auth,
+                self.pairing,
+                &self.data,
+                &self.state,
+                &self.clients,
+                &device,
+                target,
+                request,
+            )
+            .await;
         }
         if let Some(reply) = misc_api::reply(
             request.method(),

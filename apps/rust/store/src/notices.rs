@@ -213,6 +213,21 @@ impl Store {
         Ok(())
     }
 
+    /// Cancels a revoked pairing's queued pushes and disables its devices.
+    pub fn revoke_push(&mut self, pairing: &str) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "UPDATE push_queue SET state='cancelled' WHERE state='pending' \
+             AND device_id IN(SELECT id FROM push_devices WHERE pairing=?)",
+            [pairing],
+        )?;
+        tx.execute(
+            "UPDATE push_devices SET enabled=0 WHERE pairing=?",
+            [pairing],
+        )?;
+        tx.commit()
+    }
+
     /// Drops settled delivery rows and old feed entries; paging by sequence means
     /// removing old rows cannot open a gap for a client holding an older cursor.
     pub fn prune_notices(&mut self) -> rusqlite::Result<()> {

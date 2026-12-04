@@ -84,6 +84,51 @@ fn invalid() -> Response<Body> {
     )
 }
 
+// loose_limited mirrors Go's plain json.Decoder as the device-name routes use
+// it: read at most one JSON value under the cap, ignore unknown fields and
+// anything after it, and answer with the handler's own refusal. A null
+// document is no data at all, leaving every field empty.
+pub(crate) async fn loose_limited(
+    request: Request<Incoming>,
+    limit: usize,
+    refusal: impl Fn() -> Response<Body>,
+) -> Result<serde_json::Map<String, serde_json::Value>, Response<Body>> {
+    let Ok(body) = Limited::new(request.into_body(), limit).collect().await else {
+        return Err(refusal());
+    };
+    let bytes = body.to_bytes();
+    let mut decoder = Json::from_slice(&bytes);
+    let Ok(value) = serde_json::Value::deserialize(&mut decoder) else {
+        return Err(refusal());
+    };
+    match value {
+        serde_json::Value::Object(fields) => Ok(fields),
+        serde_json::Value::Null => Ok(serde_json::Map::new()),
+        _ => Err(refusal()),
+    }
+}
+
+// text picks one field the way Go's decoder matches struct fields: the name
+// is case-insensitive, a null leaves the empty string, and any other type
+// than a string is the handler's refusal.
+pub(crate) fn text(
+    fields: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    refusal: impl Fn() -> Response<Body>,
+) -> Result<String, Response<Body>> {
+    let found = fields.get(name).or_else(|| {
+        fields
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    });
+    match found {
+        None | Some(serde_json::Value::Null) => Ok(String::new()),
+        Some(serde_json::Value::String(value)) => Ok(value.clone()),
+        Some(_) => Err(refusal()),
+    }
+}
+
 // nul mirrors Go's null handling for value fields: a null leaves the zero.
 pub(crate) fn nul<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where

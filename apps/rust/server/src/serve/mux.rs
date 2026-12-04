@@ -146,8 +146,9 @@ pub(super) fn lookup(method: &Method, path: &str) -> Lookup {
         }
         methods.sort_unstable();
         let name = method.as_str();
+        // ServeMux routes HEAD to GET handlers but keeps OPTIONS unregistered
+        // unless a pattern names it, so OPTIONS always lands in the 405 side.
         let known = methods.iter().any(|route| *route == name)
-            || name == "OPTIONS"
             || name == "HEAD" && methods.contains(&"GET");
         if known {
             return Lookup::Registered;
@@ -162,9 +163,6 @@ fn allow_list(methods: &[&'static str]) -> String {
     let mut list: Vec<&str> = methods.to_vec();
     if list.contains(&"GET") && !list.contains(&"HEAD") {
         list.push("HEAD");
-    }
-    if !list.contains(&"OPTIONS") {
-        list.push("OPTIONS");
     }
     list.sort_unstable();
     list.join(", ")
@@ -227,15 +225,21 @@ mod tests {
     fn wrong_method_gets_the_registered_allow_list() {
         assert!(matches!(
             lookup(&Method::PUT, "/agents"),
-            Lookup::Disallowed("GET, HEAD, OPTIONS, POST")
+            Lookup::Disallowed("GET, HEAD, POST")
         ));
         assert!(matches!(
             lookup(&Method::GET, "/threads/assistant"),
-            Lookup::Disallowed("DELETE, OPTIONS, PATCH")
+            Lookup::Disallowed("DELETE, PATCH")
         ));
         assert!(matches!(
             lookup(&Method::DELETE, "/threads/assistant/draft"),
-            Lookup::Disallowed("GET, HEAD, OPTIONS, PUT")
+            Lookup::Disallowed("GET, HEAD, PUT")
+        ));
+        // Go never registers OPTIONS on its own: an OPTIONS request to a
+        // registered path is a method mismatch like any other.
+        assert!(matches!(
+            lookup(&Method::OPTIONS, "/agents"),
+            Lookup::Disallowed("GET, HEAD, POST")
         ));
     }
 
@@ -251,7 +255,7 @@ mod tests {
         ));
         assert!(matches!(
             lookup(&Method::OPTIONS, "/threads/assistant/messages"),
-            Lookup::Registered
+            Lookup::Disallowed("GET, HEAD, POST")
         ));
         assert!(matches!(
             lookup(&Method::GET, "/agents/assistant/mcp/status"),

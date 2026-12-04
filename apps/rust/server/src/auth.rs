@@ -108,6 +108,15 @@ impl Auth {
         self.store.lock().unwrap().device_name(id).ok().flatten()
     }
 
+    // devices runs one pairing-store edit under the same lock the
+    // authenticator holds, mirroring Go's Broker wrappers.
+    pub(crate) fn devices<T>(
+        &self,
+        run: impl FnOnce(&mut DeviceStore) -> Result<T, Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
+        run(&mut self.store.lock().unwrap())
+    }
+
     pub(crate) fn open(
         db: &Path,
         provision: bool,

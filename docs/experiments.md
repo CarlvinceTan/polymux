@@ -1117,10 +1117,23 @@ waiting.
 `TestRustServeClientAnswer` covers the device-call answer route while no call
 is in flight: the fingerprint refusal, Go's 24 MiB decoder, and the answer of
 "no longer waiting" that Go gives once its waiter is gone. Delivery to a live
-call arrives with device-tool dispatch. `POST /network` routes, the credential
-answer, `GET /search`, voice tasks and the agent write family wait for their
-runtime slices: the device-pairing store, the secrets vault, the search index,
-the actor runtime and the providers.
+call arrives with device-tool dispatch.
+
+`TestRustServeNetworkDevices` drives the device-management writes over seeded
+pairings: the lenient name decoder Go uses there (trailing bytes, unknown
+fields and wrong-case keys pass), the revoked-row filter that separates
+renaming from revoking, silent refusal of a bad system report, an ID claim that
+only sticks once, vault-fill grants across ordinary, null-capability and
+linked-server devices, and the self guard ahead of the host check. The eval
+dumps the pairing table afterwards, so the resulting rows are compared too.
+`GET /network`, the credential answer, `GET /search`, voice tasks and the
+agent write family wait for their runtime slices: the manager state behind the
+network read, the secrets vault, the search index, the actor runtime and the
+providers.
+
+The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
+GET but never invents OPTIONS, and an OPTIONS request to a registered path is
+a method mismatch like any other method Go does not register.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

@@ -32,11 +32,7 @@ struct Event {
     text: Element<String>,
 }
 
-pub(crate) async fn reply(
-    state: &State,
-    id: String,
-    request: Request<Incoming>,
-) -> Response<Body> {
+pub(crate) async fn reply(state: &State, id: String, request: Request<Incoming>) -> Response<Body> {
     let headers = request.headers();
     let fingerprint = |name: &str| {
         headers
