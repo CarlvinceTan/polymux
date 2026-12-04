@@ -1114,10 +1114,12 @@ cards replay as stored, malformed shapes take Go's one refusal, and option
 bounds or the missing waiter belong to the runtime slice that leaves cards
 waiting.
 
-`TestRustServeClientAnswer` covers the device-call answer route while no call
-is in flight: the fingerprint refusal, Go's 24 MiB decoder, and the answer of
-"no longer waiting" that Go gives once its waiter is gone. Delivery to a live
-call arrives with device-tool dispatch.
+`TestRustServeClientAnswer` covers the device-call routes while no call is in
+flight: the stream's attach gate, where an unreported device takes Go's 409
+and a reported one gets the event stream and its ready greeting, the report
+echo, Go's 24 MiB decoder, and the answer of "no longer waiting" that Go gives
+once its waiter is gone. Delivery to a live call arrives with device-tool
+dispatch.
 
 `TestRustServeNetworkDevices` drives the device-management writes over seeded
 pairings: the lenient name decoder Go uses there (trailing bytes, unknown

@@ -998,8 +998,8 @@ impl Http {
         if let Some(id) = trigger_api::parse(request.method(), request.uri().path()) {
             return trigger_api::reply(&self.state, id, request).await;
         }
-        if let Some(id) = client_api::parse(request.method(), request.uri().path()) {
-            return client_api::reply(&self.clients, &device, &id, request).await;
+        if let Some(target) = client_api::parse(request.method(), request.uri().path()) {
+            return client_api::reply(&self.clients, &device, target, request).await;
         }
         if let Some((thread_id, message)) =
             approval_api::parse(request.method(), request.uri().path())

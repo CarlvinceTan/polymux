@@ -3,6 +3,7 @@
 package evals
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,43 @@ func TestRustServeClientAnswer(t *testing.T) {
 			defer client.CloseIdleConnections()
 			script := &sidebarScript{t: t, client: client, url: process.url, owner: serveOwner(t, data), ids: map[string]string{}}
 			const path = "/client/requests/r1"
+
+			// The call stream needs a reported device; the report itself
+			// echoes the normalized state, and the open stream greets with
+			// Go's ready comment before keepalives.
+			script.call("stream-early", "GET", "/client/requests", "", 409)
+			script.call("report", "PUT", "/client", `{"platform":"macos","timezone":"America/New_York","capabilities":["location","location"],"permissions":["accessibility"]}`, 200)
+			opened := func(label string) {
+				request, err := http.NewRequestWithContext(t.Context(), "GET", process.url+"/client/requests", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+script.owner)
+				resp, err := client.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != 200 {
+					t.Fatalf("%s replied HTTP %d, want 200", label, resp.StatusCode)
+				}
+				if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
+					t.Fatalf("%s replied content type %q", label, got)
+				}
+				if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+					t.Fatalf("%s replied cache control %q", label, got)
+				}
+				greeting := make([]byte, 9)
+				if _, err := io.ReadFull(resp.Body, greeting); err != nil {
+					t.Fatalf("%s: %v", label, err)
+				}
+				if got := string(greeting); got != ": ready\n\n" {
+					t.Fatalf("%s opened with %q, want the ready comment", label, got)
+				}
+				script.steps = append(script.steps, map[string]any{"label": label, "method": "GET", "path": "/client/requests", "value": ": ready"})
+			}
+			opened("stream-open")
+			opened("stream-second")
 
 			script.fingerprint("origin", path, `{}`, "Origin", "https://evil.example", 403)
 			script.fingerprint("site", path, `{}`, "Sec-Fetch-Site", "cross-site", 403)

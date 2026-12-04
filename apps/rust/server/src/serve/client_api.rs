@@ -2,21 +2,32 @@ use super::body::{self, Element, nul};
 use super::provider::native_denial;
 use crate::client::Clients;
 use crate::{Body, fail, read};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::HeaderValue;
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
+use std::time::Duration;
 
-// The device-call answer route. A screenshot answer is far larger than a
-// sensor reading, so Go reads up to 24 MiB before the hub looks the call up.
-pub(crate) fn parse(method: &Method, path: &str) -> Option<String> {
+// The device-call routes. Go answers a screenshot-sized result on the call's
+// own id and lets a reported device listen for calls on the stream.
+pub(crate) enum Target {
+    Answer(String),
+    Stream,
+}
+
+pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
-        ["", "client", "requests", id] if *method == Method::POST => Some(
-            percent_encoding::percent_decode_str(id)
-                .decode_utf8()
-                .map(|id| id.into_owned())
-                .unwrap_or_else(|_| (*id).to_owned()),
-        ),
+        ["", "client", "requests"] if *method == Method::GET => Some(Target::Stream),
+        ["", "client", "requests", id] if *method == Method::POST && !id.is_empty() => {
+            Some(Target::Answer(
+                percent_encoding::percent_decode_str(id)
+                    .decode_utf8()
+                    .map(|id| id.into_owned())
+                    .unwrap_or_else(|_| (*id).to_owned()),
+            ))
+        }
         _ => None,
     }
 }
@@ -48,6 +59,20 @@ struct ClientImage {
 pub(crate) async fn reply(
     clients: &Clients,
     device: &str,
+    target: Target,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    match target {
+        Target::Stream => stream(clients, device),
+        Target::Answer(request_id) => answer(clients, device, &request_id, request).await,
+    }
+}
+
+// A screenshot answer is far larger than a sensor reading, so Go reads up to
+// 24 MiB before the hub looks the call up.
+async fn answer(
+    clients: &Clients,
+    device: &str,
     request_id: &str,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -65,4 +90,40 @@ pub(crate) async fn reply(
         );
     }
     read::json_reply(r#"{"accepted":true}"#.to_owned())
+}
+
+// stream mirrors Go's clientStream: only a reported device may listen, and
+// the live channel stays silent until device-tool dispatch queues calls, so
+// the stream carries Go's ready comment and keepalives until either side
+// ends it.
+fn stream(clients: &Clients, device: &str) -> Response<Body> {
+    if !clients.listening(device) {
+        return fail(
+            StatusCode::CONFLICT,
+            "client",
+            "Report this device before listening for requests.",
+        );
+    }
+    let mut reply = crate::response(
+        StatusCode::OK,
+        "text/event-stream",
+        StreamBody::new(async_stream::stream! {
+            yield Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(
+                b": ready\n\n",
+            )));
+            let mut heartbeat = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(15),
+                Duration::from_secs(15),
+            );
+            loop {
+                heartbeat.tick().await;
+                yield Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")));
+            }
+        })
+        .boxed_unsync(),
+    );
+    let headers = reply.headers_mut();
+    headers.insert("cache-control", HeaderValue::from_static("no-cache"));
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    reply
 }

@@ -187,6 +187,12 @@ impl Clients {
         hub.calls.get(request).is_some_and(|owner| owner == device)
     }
 
+    // listening reports whether a device has reported itself, Go's gate for
+    // attaching a call stream.
+    pub(crate) fn listening(&self, id: &str) -> bool {
+        self.hub.lock().unwrap().states.contains_key(id)
+    }
+
     // forget drops a revoked device, mirroring Go's clientHub.forget.
     pub(crate) fn forget(&self, id: &str) {
         let mut hub = self.hub.lock().unwrap();
