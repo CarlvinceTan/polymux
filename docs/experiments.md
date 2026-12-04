@@ -1306,9 +1306,24 @@ reaction defaults to the turn's own message and counts as a post, so a
 reaction-only turn is silent, and a question card is dismissed when the user
 sends a message instead of answering. `TestRustServeTools` compares all of it
 with Go, including the provider request's prompt text and tool declarations,
-group bubbles and their reply targets, and reaction-only turns. Skills, the card reference, MCP sections and
-the remaining tools (tasks, memory, vault, files) are still gaps, and child,
-peer, and task thread jobs still need their own runtimes.
+group bubbles and their reply targets, and reaction-only turns.
+
+Roster turns also offer `track_work`, `recall_history`, `save_memory`,
+`recall_memory`, `forget_memory` and `manage_routines`, and a parked
+`waiting_for=user` item makes the turn's outcome `waiting_input`.
+`TestRustServeCoreTools` drives all of them through the model and compares
+results, stored rows and the turn outcome with Go, then seeds a project and a
+trigger and fires `POST /triggers/{id}/events`. Memory reproduces Go's durable
+`memory.sqlite` format (current-only base revisions, the metadata counters and
+retire) byte for byte, so either server reopens the other's file; the store
+tests round-trip a file both ways. Skills, the card reference, MCP sections,
+`tool_search` and the remaining tools (tasks, vault, files, secrets) are still
+gaps, and child, peer, and task thread jobs still need their own runtimes.
+`manage_projects` and `manage_triggers` are reachable in Go only through
+`tool_search`, which Rust does not port yet, so those two tools are dispatched
+and unit-tested but stay out of the turn's declarations; their memory context
+for the system prompt is likewise not injected, since Go rebuilds it per model
+request and Rust has no request-time hook.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.
