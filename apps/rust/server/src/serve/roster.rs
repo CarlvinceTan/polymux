@@ -1,7 +1,7 @@
 //! One Octet actor for every stored agent definition, started and retired as bots come and go.
 use super::{Http, Result, multi_bot::file_identity, settings::Settings};
 use crate::{model::Model, octet::Runtime};
-use polymux_store::Store;
+use polymux_store::{ChatError, Store};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -22,9 +22,6 @@ impl Roster {
         let worker = fs::canonicalize(worker)?;
         Runtime::check_worker(&worker, data).await?;
         let ids = store.defined_agents()?;
-        store
-            .check_text_workers(&ids)
-            .map_err(|_| "serve Octet requires supported pending work")?;
         let sessions = data.join("octet");
         let mut files = HashSet::new();
         for pointer in store.octet_pointers()? {
@@ -115,19 +112,15 @@ impl Roster {
                     return Ok(None);
                 }
                 // Built for each turn, so a model or provider edit applies to the next one.
-                let runtime = match self.runtime(&http.settings, &store, &agent) {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        eprintln!("bot {agent} cannot run yet: {error}");
-                        return Ok(None);
-                    }
-                };
+                let runtime = self
+                    .runtime(&http.settings, &store, &agent)
+                    .map_err(|error| unbuilt(&http.settings, &store, &agent, error));
                 match store.job(&agent) {
                     Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                     job => job.map(|job| Some((job, runtime))),
                 }
             })?;
-            let Some(((job, mut runtime), _permit)) = claim else {
+            let Some(((job, runtime), _permit)) = claim else {
                 tokio::select! {
                     biased;
                     _ = stop.changed() => break,
@@ -136,6 +129,14 @@ impl Roster {
                     _ = changed.notified() => {}
                 }
                 continue;
+            };
+            let mut runtime = match runtime {
+                Ok(runtime) => runtime,
+                Err((error, summary)) => {
+                    eprintln!("bot {agent} cannot run: {}", error.detail);
+                    refuse(&http, &agent, &job, error, summary)?;
+                    continue;
+                }
             };
             runtime.turns = http.turns.clone();
             runtime.ids = submissions;
@@ -151,10 +152,13 @@ impl Roster {
             submissions = runtime.ids;
             if let Err(error) = result {
                 // A bot deleted mid-turn takes its rows with it.
-                if http.state.lock().unwrap().has_definition(&agent)? {
-                    return Err(error);
+                if !http.state.lock().unwrap().has_definition(&agent)? {
+                    break;
                 }
-                break;
+                // One job the runtime cannot run must not take the server down.
+                eprintln!("bot {agent} could not run job {job}: {error}");
+                let failed = failed(error.to_string());
+                refuse(&http, &agent, &job, failed, "Reply failed")?;
             }
         }
         Ok(agent)
@@ -168,4 +172,45 @@ impl Roster {
         })?;
         Runtime::for_serve(&self.db, self.worker.clone().into_os_string(), model)
     }
+}
+
+fn failed(detail: String) -> ChatError {
+    ChatError {
+        code: "provider".to_owned(),
+        message: "The agent could not complete this reply.".to_owned(),
+        detail,
+    }
+}
+
+/// Go's failure codes for a turn whose model cannot be built.
+fn unbuilt(
+    settings: &Settings,
+    store: &Store,
+    agent: &str,
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> (ChatError, &'static str) {
+    let missing = store.agent_model(agent).is_ok_and(|definition| {
+        !definition.provider().is_empty()
+            && settings
+                .store
+                .providers()
+                .iter()
+                .all(|provider| provider.id != definition.provider())
+    });
+    if !missing {
+        return (failed(error.to_string()), "Reply failed");
+    }
+    let error = ChatError {
+        code: "provider_missing".to_owned(),
+        message: "This bot’s provider is no longer configured. Choose a model in its profile."
+            .to_owned(),
+        detail: error.to_string(),
+    };
+    (error, "Provider unavailable")
+}
+
+fn refuse(http: &Http, agent: &str, job: &str, error: ChatError, summary: &str) -> Result<()> {
+    let mut store = http.state.lock().unwrap();
+    store.refuse_job(agent, agent, job, error, summary)?;
+    Ok(())
 }

@@ -1277,13 +1277,18 @@ agent's own folder under the data directory.
 `--octet-worker` with no agent selector runs one actor for every stored agent
 definition, on a disposable data directory. A bot created through the API
 answers its introduction at once, a model or provider edit applies to its next
-turn, and deleting it kills its live turn and retires the actor. A bot whose
-model cannot be built keeps its messages queued, where Go would fail the run.
+turn, and deleting it kills its live turn and retires the actor. A job the actor
+cannot run ends as a failed run and the server keeps serving: a model that cannot
+be built, or a kind with no runtime yet such as a routine, which Go would run.
+`TestRustServeRefused` compares the missing-provider failure with Go and holds
+the routine case. Rust-only model limits (such as built-in providers) fail the
+same way with Go's generic provider error, and no routine failure notice is
+posted.
 `TestRustServeRoster` compares create, turns, rename, Stop, delete during a
 turn and restart from an empty profile. Like the selector modes, it sends no
-system prompt or tools, and group chats, mentions, trigger and
-routine jobs have no actor yet; a queued job of an unsupported kind still ends
-the process.
+system prompt or tools, and group chats, mentions, trigger,
+routine, child and peer jobs have no runtime yet. Group and child jobs stay
+queued.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.

@@ -495,7 +495,8 @@ impl Store {
                  AND (status NOT IN ('done','silent','error') OR id LIKE 'receipt:%'))
              AND NOT EXISTS(SELECT 1 FROM runs WHERE thread_id=?1 AND job_id<>?2
                  AND (status NOT IN ('queued','completed','failed','cancelled','interrupted')
-                      OR (json_extract(data,'$.trigger')<>'message' AND NOT
+                      OR (json_extract(data,'$.trigger')<>'message'
+                          AND status NOT IN ('failed','cancelled','interrupted') AND NOT
                          (json_extract(data,'$.trigger')='created' AND job_id='created:'||?1
                           AND agent_id=?1 AND status IN ('completed','failed','cancelled','interrupted')
                           AND (status<>'completed' OR json_extract(data,'$.outcome')='introduced')
@@ -788,6 +789,95 @@ impl Store {
         {
             return Err(JournalError::InvalidRun);
         }
+        self.finalize(event, message, run)
+    }
+
+    /// Fails a claimed job the runtime cannot run, whatever its kind, and finishes it.
+    pub fn refuse_job(
+        &mut self,
+        thread: &str,
+        agent: &str,
+        job: &str,
+        error: ChatError,
+        summary: &str,
+    ) -> Result<(), JournalError> {
+        let work = self.work(job)?;
+        let mut run = self.new_run(job, thread, agent, &work.trigger)?;
+        let id = run.id.clone();
+        match self.run(&id) {
+            Ok(saved) => run = saved,
+            Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows)) => {
+                self.run_event(&mut run, "run.start")?;
+            }
+            Err(error) => return Err(error),
+        }
+        if !runs::terminal(&run.status) {
+            let reply_id = run
+                .message_id
+                .clone()
+                .unwrap_or_else(|| format!("reply:{}", run.id));
+            run.status = "running".to_owned();
+            run.activity = "preparing".to_owned();
+            run.summary = "Preparing reply".to_owned();
+            run.started_at = Some(self.timestamp()?);
+            run.message_id = Some(reply_id.clone());
+            if work.trigger == "message" {
+                run.source_message_id = Some(job.to_owned());
+            }
+            self.run_event(&mut run, "run.update")?;
+            let event = |kind: &str| MessageEvent {
+                conversation_id: thread.to_owned(),
+                kind: kind.to_owned(),
+                message_id: Some(reply_id.clone()),
+                agent_id: Some(agent.to_owned()),
+                run_id: Some(id.clone()),
+                ..Default::default()
+            };
+            let mut reply = match self.saved_message(thread, &reply_id)? {
+                Some(reply) => reply,
+                None => {
+                    let reply = Message {
+                        id: reply_id.clone(),
+                        thread_id: thread.to_owned(),
+                        role: "assistant".to_owned(),
+                        parts: Some(Vec::new()),
+                        status: "streaming".to_owned(),
+                        created_at: self.timestamp()?,
+                        agent_id: Some(agent.to_owned()),
+                        run_id: Some(id.clone()),
+                        reply_to_id: run.source_message_id.clone(),
+                        ..Default::default()
+                    };
+                    self.append_message(event("message.start"), reply)?
+                }
+            };
+            reply.status = "error".to_owned();
+            reply.error = Some(ChatError {
+                detail: String::new(),
+                ..error.clone()
+            });
+            run.status = "failed".to_owned();
+            run.summary = summary.to_owned();
+            run.error = Some(error.clone());
+            run.activity.clear();
+            run.tool_id = None;
+            run.finished_at = Some(self.timestamp()?);
+            let failed = MessageEvent {
+                error: Some(error),
+                ..event("message.error")
+            };
+            self.finalize(failed, reply, &mut run)?;
+        }
+        self.presence(agent, false)?;
+        self.finish_job(job)
+    }
+
+    fn finalize(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+        run: &mut Run,
+    ) -> Result<(), JournalError> {
         let tx = self.recovery_tx()?;
         let status: String =
             tx.query_row("SELECT status FROM runs WHERE id=?", [&run.id], |row| {

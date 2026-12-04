@@ -23,6 +23,12 @@ pub struct Agent {
     created_by: String,
 }
 
+impl Agent {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+}
+
 #[derive(Serialize)]
 pub struct AgentProfile {
     pub agent: Agent,
