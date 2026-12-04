@@ -117,6 +117,8 @@ pub(super) mod chat;
 mod credential;
 mod http;
 pub(crate) mod schema;
+#[cfg(test)]
+mod tests;
 mod vault;
 
 pub(crate) use chat::schemas as chat_schemas;
