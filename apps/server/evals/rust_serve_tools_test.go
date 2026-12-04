@@ -88,6 +88,9 @@ func TestRustServeTools(t *testing.T) {
 				// A reaction is a post on its own, so this turn is silent rather than empty.
 				asks("Rate the plums.", ToolReply("call-5", "react_to_message", map[string]any{"emoji": "👍"})),
 				asks("Rate the plums.", TextReply("NO_RESPONSE")),
+				// Without message_id, a reaction targets this turn's message.
+				asks("Star the plums.", ToolReply("call-6", "react_to_message", map[string]any{"emoji": "⭐"})),
+				asks("Star the plums.", TextReply("NO_RESPONSE")),
 				// The second bot's introduction, before the group turn.
 				asks("You were just created.", TextReply("Grove here.")),
 				// A group turn: both bubbles thread to the user's message.
@@ -127,19 +130,19 @@ func TestRustServeTools(t *testing.T) {
 			recordStored := func(label, thread, runID string) {
 				t.Helper()
 				rows, err := db.Query(`SELECT id, role, status, COALESCE(json_extract(data,'$.replyToID'),''),
-						COALESCE(json_extract(data,'$.parts'),'[]')
+						COALESCE(json_extract(data,'$.reactions'),'[]'), COALESCE(json_extract(data,'$.parts'),'[]')
 					FROM messages WHERE thread_id=? AND id<>? AND id NOT LIKE 'created:%' ORDER BY seq`, thread, "reply:"+runID)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer rows.Close()
 				for rows.Next() {
-					var id, role, status, replyTo, parts string
-					if err := rows.Scan(&id, &role, &status, &replyTo, &parts); err != nil {
+					var id, role, status, replyTo, reactions, parts string
+					if err := rows.Scan(&id, &role, &status, &replyTo, &reactions, &parts); err != nil {
 						t.Fatal(err)
 					}
-					seen = append(seen, fmt.Sprintf("%s message: %s %s %s replyTo=%s %s",
-						label, masked(id), role, status, masked(replyTo), masked(parts)))
+					seen = append(seen, fmt.Sprintf("%s message: %s %s %s replyTo=%s reactions=%s %s",
+						label, masked(id), role, status, masked(replyTo), masked(reactions), masked(parts)))
 				}
 			}
 			recordRun := func(label, job, thread string) {
@@ -219,6 +222,7 @@ func TestRustServeTools(t *testing.T) {
 				{"fruit", "Name the fruit."},
 				{"price", "Price the plums."},
 				{"rate", "Rate the plums."},
+				{"star", "Star the plums."},
 			} {
 				call(turn.id, "POST", "/threads/"+bot.ID+"/messages", fmt.Sprintf(`{"id":%q,"text":%q}`, turn.id, turn.text), 202)
 				recordRun(turn.id, turn.id, bot.ID)

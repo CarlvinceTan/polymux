@@ -476,7 +476,7 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<()> {
-        let (mut run, input, reply, intro, review, isolated) = {
+        let (mut run, input, reply, intro, review, isolated, trigger) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
@@ -625,7 +625,7 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
-            (run, input, reply, intro, review, isolated)
+            (run, input, reply, intro, review, isolated, work.message.id)
         };
 
         struct TempSession(Option<PathBuf>);
@@ -648,7 +648,7 @@ impl Runtime {
         let automatic = matches!(run.trigger.as_str(), "routine" | "review" | "event");
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
-        let mut chat_state = chat::State::direct(intro);
+        let mut chat_state = chat::State::direct(intro, &trigger);
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
@@ -916,7 +916,7 @@ impl Runtime {
             visible: false,
             last_flush: None,
         };
-        let mut chat_state = chat::State::group(thread);
+        let mut chat_state = chat::State::group(thread, &work.message.id);
         if run.status == "resuming" {
             // Go seeds the post count from a resumed group run's finished
             // bubbles, so its pacing and silence rules continue where it stopped.

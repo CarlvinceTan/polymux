@@ -19,6 +19,8 @@ const GROUP_OUTPUT_BUDGET: usize = 128 << 10;
 pub(super) struct State {
     /// The group thread when this turn runs inside a group chat.
     pub(super) group: Option<String>,
+    /// The message that started this turn, which `react_to_message` defaults to.
+    pub(super) trigger: String,
     pub(super) intro: bool,
     /// Text the bot wrote beside its work, which the user saw stream.
     pub(super) kept: String,
@@ -35,16 +37,18 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn direct(intro: bool) -> Self {
+    pub(super) fn direct(intro: bool, trigger: &str) -> Self {
         Self {
             intro,
+            trigger: trigger.to_owned(),
             ..Default::default()
         }
     }
 
-    pub(super) fn group(thread: &str) -> Self {
+    pub(super) fn group(thread: &str, trigger: &str) -> Self {
         Self {
             group: Some(thread.to_owned()),
+            trigger: trigger.to_owned(),
             ..Default::default()
         }
     }
@@ -109,7 +113,9 @@ pub(super) fn status_line(text: &str) -> String {
     if runes.is_empty() {
         return String::new();
     }
-    let mut out: String = runes[0].to_uppercase().collect();
+    // Go's `unicode.ToUpper` maps one rune to one rune.
+    let mut out = String::new();
+    out.push(runes[0].to_uppercase().next().unwrap_or(runes[0]));
     out.extend(&runes[1..]);
     out
 }
@@ -289,11 +295,12 @@ fn react(store: &mut Store, run: &mut Run, state: &mut State, args: &RawValue) -
     }
     let input: Option<Input> = serde_json::from_str(args.get())?;
     let input = input.unwrap_or_default();
+    // Go defaults to the message that started the turn, not the reply's source.
     let id = input
         .message_id
         .as_deref()
         .filter(|id| !id.is_empty())
-        .or(run.source_message_id.as_deref())
+        .or(Some(state.trigger.as_str()).filter(|id| !id.is_empty()))
         .ok_or("reaction is unavailable")?;
     if id.len() > 128 {
         return Err("reaction is unavailable".into());
