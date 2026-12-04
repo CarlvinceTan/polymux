@@ -117,6 +117,9 @@ pub(crate) fn erase_agent(
     let result = state.lock().unwrap().delete_agent(id);
     match result {
         Ok(()) => {
+            // The bot's durable memory goes with it, as Go's memory.Delete does.
+            let mut memory = polymux_store::MemoryStore::open(data.join("memory"));
+            let _ = memory.delete(id);
             settle(state, data, wake);
             Ok(())
         }
