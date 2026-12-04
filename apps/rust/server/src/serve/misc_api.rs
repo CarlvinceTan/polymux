@@ -1,18 +1,14 @@
 use crate::{Body, State, fail, read, serve::search_api};
-use hyper::{HeaderMap, Method, StatusCode, Uri, header};
-use polymux_providers::Keychain;
+use hyper::{Method, StatusCode, Uri};
 use serde_json::Value;
 use std::path::Path;
 
-// Go's activityObject, thread search gate, speech/live and vault status:
+// Go's activityObject, thread search gate and vault status:
 // the single reads that answer fully without the runtime slices.
 pub(super) fn reply(
     method: &Method,
-    headers: &HeaderMap,
     uri: &Uri,
     state: &State,
-    settings: &polymux_settings::Store,
-    key_dir: &Path,
     data: &Path,
 ) -> Option<hyper::Response<Body>> {
     let path = uri.path();
@@ -38,7 +34,6 @@ pub(super) fn reply(
         ["", "threads", id, "activity", seq] => activity(state, &decoded(id), seq),
         ["", "threads", id, "search"] => search_api::thread(state, &decoded(id), query("q")),
         ["", "search"] => search_api::global(state, query("q"), query("type"), query("thread")),
-        ["", "speech", "live"] => speech_live(headers, settings, key_dir),
         ["", "vault"] => vault(data),
         _ => return None,
     };
@@ -164,64 +159,6 @@ fn message_text(message: &Value) -> String {
         }
     }
     parts.join("\n")
-}
-
-fn speech_live(
-    headers: &HeaderMap,
-    settings: &polymux_settings::Store,
-    key_dir: &Path,
-) -> hyper::Response<Body> {
-    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
-        return fail(
-            StatusCode::FORBIDDEN,
-            "native_only",
-            "Use the Polymux app to manage settings and speech.",
-        );
-    }
-    let snapshot = settings.snapshot();
-    let key = speech_key(
-        settings,
-        &Keychain::new(key_dir.to_path_buf()),
-        &snapshot.live_provider,
-    );
-    if key.is_empty() {
-        return fail(
-            StatusCode::CONFLICT,
-            "missing_key",
-            "Add an API key for this voice provider in Providers.",
-        );
-    }
-    let upgrade = headers
-        .get(header::UPGRADE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
-    if !upgrade {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Open a speech WebSocket.",
-        );
-    }
-    // Relaying live audio waits for the speech slice.
-    server_error()
-}
-
-// speech_key mirrors Server.speechKey: the first stored key of a connected
-// provider whose type is the live voice provider.
-fn speech_key(settings: &polymux_settings::Store, keys: &Keychain, provider: &str) -> String {
-    for setting in settings.providers() {
-        if setting.kind != provider {
-            continue;
-        }
-        for connection in polymux_providers::active(&setting).into_iter().flatten() {
-            if let Ok(found) = keys.get_scoped(&connection.id)
-                && !found.is_empty()
-            {
-                return String::from_utf8_lossy(&found).into_owned();
-            }
-        }
-    }
-    String::new()
 }
 
 fn vault(data: &Path) -> hyper::Response<Body> {

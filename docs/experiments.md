@@ -1232,16 +1232,16 @@ inventories the reads and binds answer with, and the status probes over local
 stdio fixture servers: the live connection, its tool pagination, the
 native-only browser filter, and the refused handshakes all answer with byte
 equal pages. The registry rows, bindings and stored documents are dumped and
-compared afterwards. Three gaps stay open in the family: the streamable-HTTP
-transport behind a URL connection is not ported, so remote rows report the
-shape of a failed probe; a stored header referencing a secret needs the vault,
-which this serve does not read, so that row fails its own auth where a Go with
-an unlocked vault could connect; and an agent whose stored definition cannot
-read leaves its routes as Go's missing actor. The inventory lists registry
-rows by their stored column name without decoding the document — an
-unreadable row only skews status, as in Go — and each probe runs in the
-agent's own folder under the data directory, the same folder Go fails to
-spawn in until a session has created it.
+compared afterwards. `TestRustServeMCPHTTP` adds streamable HTTP servers (JSON
+and SSE replies, session ids, pagination, the native-only filter) and headers
+filled from saved secrets only on their own origin, plus the `/speech/live`
+refusals; the live speech relay itself is covered by unit tests, not against a
+provider. Two gaps stay open: a header referencing a vault entry fails its own
+auth because this serve does not open vaults yet, and an agent whose stored
+definition cannot read leaves its routes as Go's missing actor. The inventory
+lists registry rows by their stored column name without decoding the document
+(an unreadable row only skews status, as in Go), and each probe runs in the
+agent's own folder under the data directory.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`

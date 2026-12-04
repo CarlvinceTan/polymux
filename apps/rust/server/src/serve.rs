@@ -62,6 +62,7 @@ mod reaction;
 mod search_api;
 mod settings;
 mod sidebar;
+mod speech;
 mod threads_api;
 mod trigger_api;
 
@@ -675,7 +676,7 @@ async fn accept(
     }
 }
 
-async fn connection<T: AsyncRead + AsyncWrite + Unpin>(
+async fn connection<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     socket: T,
     http: Arc<Http>,
     lane: Lane,
@@ -688,7 +689,8 @@ async fn connection<T: AsyncRead + AsyncWrite + Unpin>(
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10))
-        .serve_connection(TokioIo::new(socket), service);
+        .serve_connection(TokioIo::new(socket), service)
+        .with_upgrades();
     tokio::pin!(conn);
     tokio::select! {
         _ = &mut conn => {}
@@ -1069,8 +1071,15 @@ impl Http {
         }
         if let Some(route) = agents_api::parse(request.method(), request.uri().path()) {
             if let Some(target) = route.write_target() {
-                return agents_api::write(&self.state, &self.settings, &self.data, target, request)
-                    .await;
+                return agents_api::write(
+                    &self.state,
+                    &self.settings,
+                    &self.secrets,
+                    &self.data,
+                    target,
+                    request,
+                )
+                .await;
             }
             return agents_api::Route::reply(&self.state, request.uri().query(), route);
         }
@@ -1095,15 +1104,20 @@ impl Http {
             return plugins_api::reply(&self.state, &self.data, &self.plugins, route, request)
                 .await;
         }
-        if let Some(reply) = misc_api::reply(
-            request.method(),
-            request.headers(),
-            request.uri(),
-            &self.state,
-            &self.settings.store,
-            &self.settings.key_dir,
-            &self.data,
-        ) {
+        if matches!(*request.method(), Method::GET | Method::HEAD)
+            && request.uri().path() == "/speech/live"
+        {
+            return speech::handle(
+                request,
+                &self.settings.store,
+                &self.settings.key_dir,
+                self.admission.clone(),
+            )
+            .await;
+        }
+        if let Some(reply) =
+            misc_api::reply(request.method(), request.uri(), &self.state, &self.data)
+        {
             return reply;
         }
         if let Some(scope) = provider::scope::Scope::parse(request.method(), request.uri().path())

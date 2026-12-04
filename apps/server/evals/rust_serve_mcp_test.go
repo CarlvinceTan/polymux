@@ -26,16 +26,13 @@ import (
 // registry rows and the bindings.
 func TestRustServeMCP(t *testing.T) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
-	fixture := os.Getenv("POLYMUX_MCP_FIXTURE")
+	fixture := absoluteOctetPath(t, filepath.Join("testdata", "mcp_stdio.py"))
 	python, err := exec.LookPath("python3")
-	if goBin == "" || rustBin == "" || worker == "" || fixture == "" {
-		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, POLYMUX_OCTET_HOST and POLYMUX_MCP_FIXTURE")
+	if goBin == "" || rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, POLYMUX_OCTET_HOST")
 	}
 	if err != nil {
 		t.Skip("python3 is needed for the MCP fixture server")
-	}
-	if _, err := os.Stat(fixture); err != nil {
-		t.Fatalf("MCP fixture is unreadable: %v", err)
 	}
 	var reference []any
 	var referenceDump string

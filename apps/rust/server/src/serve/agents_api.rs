@@ -4,8 +4,8 @@ use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
 use polymux_store::{
-    AgentEdit, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel, McpError, McpServer,
-    NewAgent, RoutineInput, WatchInput, WriteError,
+    AgentEdit, AnimationBlock, Avatar, CreateError, CredentialStore, Fallback, FallbackModel,
+    McpError, McpServer, NewAgent, RoutineInput, WatchInput, WriteError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -258,6 +258,7 @@ fn server_error() -> Response<Body> {
 pub(super) async fn write(
     state: &State,
     settings: &super::settings::Settings,
+    secrets: &std::sync::Mutex<CredentialStore>,
     data: &std::path::Path,
     target: Write,
     request: Request<Incoming>,
@@ -375,7 +376,7 @@ pub(super) async fn write(
         // sessions, so it always uses that folder, existing or not.
         Write::Status(id) => {
             let workdir = data.join("agents").join(&id);
-            let mut reply = mcp_status(state, &id, &workdir).await;
+            let mut reply = mcp_status(state, secrets, &id, &workdir).await;
             no_store(&mut reply);
             reply
         }
@@ -1007,7 +1008,12 @@ struct MCPStatus {
 // agentMCPStatus: an enabled connection carries either the shared setup, when
 // a binding enables it, or the agent's own definition; each resolves and
 // probes on its own, and a failure leaves it disconnected without tools.
-async fn mcp_status(state: &State, id: &str, workdir: &std::path::Path) -> Response<Body> {
+async fn mcp_status(
+    state: &State,
+    secrets: &std::sync::Mutex<CredentialStore>,
+    id: &str,
+    workdir: &std::path::Path,
+) -> Response<Body> {
     let entries = match inventory(state, id, false) {
         Ok(entries) => entries,
         Err(reply) => return reply,
@@ -1035,10 +1041,12 @@ async fn mcp_status(state: &State, id: &str, workdir: &std::path::Path) -> Respo
             local.iter().find(|server| server.name == entry.name)
         };
         let tools = match config {
-            // A saved header referencing a secret needs the vault, which this
-            // serve does not read yet: the connection fails its own auth.
-            Some(config) if !fills_failed(&config.headers) => probe_server(config, workdir).await,
-            _ => None,
+            Some(config) => match resolve_headers(state, secrets, id, &config.url, &config.headers)
+            {
+                Some(headers) => probe_server(config, &headers, workdir).await,
+                None => None,
+            },
+            None => None,
         };
         statuses.push(MCPStatus {
             name: entry.name,
@@ -1052,18 +1060,83 @@ async fn mcp_status(state: &State, id: &str, workdir: &std::path::Path) -> Respo
     }
 }
 
-fn fills_failed(headers: &Option<std::collections::BTreeMap<String, String>>) -> bool {
-    headers
-        .iter()
-        .flat_map(|headers| headers.values())
-        .any(|value| value.contains("{{secret:") || value.contains("{{vault:"))
+fn resolve_headers(
+    state: &State,
+    secrets: &std::sync::Mutex<CredentialStore>,
+    agent_id: &str,
+    endpoint: &str,
+    headers: &Option<std::collections::BTreeMap<String, String>>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(map) = headers else {
+        return Some(out);
+    };
+    let origin = url::Url::parse(endpoint)
+        .ok()
+        .map(|u| match u.port() {
+            Some(port) => format!("{}://{}:{port}", u.scheme(), u.host_str().unwrap_or("")),
+            None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
+        })
+        .unwrap_or_default();
+    for (k, raw) in map {
+        let filled = fill_secret_refs(state, secrets, agent_id, &origin, raw)?;
+        out.insert(k.clone(), filled);
+    }
+    Some(out)
 }
 
-// Go's agentruntime.ProbeMCP: the session handshake over stdio, then the tool
-// pages. A remote server's streamable HTTP transport is not ported yet, so
-// those connections report the shape of a failed probe.
-async fn probe_server(config: &McpServer, workdir: &std::path::Path) -> Option<Vec<String>> {
-    if !config.url.is_empty() || config.command.is_empty() {
+fn fill_secret_refs(
+    state: &State,
+    secrets: &std::sync::Mutex<CredentialStore>,
+    agent_id: &str,
+    origin: &str,
+    input: &str,
+) -> Option<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("{{") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[pos..]);
+            return Some(out);
+        };
+        let token = &after[..end];
+        if let Some(name) = token.strip_prefix("secret:") {
+            let store = state.lock().unwrap();
+            let mut creds = secrets.lock().unwrap();
+            let cred = creds.get(&store, agent_id, name).ok()?;
+            if !cred.allows(origin) {
+                return None;
+            }
+            out.push_str(&cred.value);
+        } else if token.starts_with("vault:") {
+            // Vault entries wait for an unlocked KDBX vault.
+            return None;
+        } else {
+            out.push_str(&rest[pos..pos + 2 + end + 2]);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+// Go's agentruntime.ProbeMCP: session handshake + tool listing over stdio or Streamable HTTP.
+async fn probe_server(
+    config: &McpServer,
+    headers: &std::collections::BTreeMap<String, String>,
+    workdir: &std::path::Path,
+) -> Option<Vec<String>> {
+    if !config.url.is_empty() {
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            probe_http(config, headers),
+        )
+        .await
+        .ok()?;
+    }
+    if config.command.is_empty() {
         return None;
     }
     tokio::time::timeout(
@@ -1072,6 +1145,209 @@ async fn probe_server(config: &McpServer, workdir: &std::path::Path) -> Option<V
     )
     .await
     .ok()?
+}
+
+fn valid_initialize(result: &Value) -> Option<&str> {
+    let version = result.get("protocolVersion").and_then(Value::as_str)?;
+    if !result.get("capabilities").is_some_and(Value::is_object)
+        || !result
+            .get("serverInfo")
+            .is_some_and(|info| info.get("name").is_some_and(Value::is_string))
+        || !result
+            .get("serverInfo")
+            .is_some_and(|info| info.get("version").is_some_and(Value::is_string))
+        || result
+            .get("instructions")
+            .is_some_and(|value| !value.is_string())
+        || !SUPPORTED_VERSIONS.contains(&version)
+    {
+        return None;
+    }
+    Some(version)
+}
+
+async fn probe_http(
+    config: &McpServer,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Option<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let init_req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": SUPPORTED_VERSIONS[0], "capabilities": {},
+                    "clientInfo": {"name": "Polymux", "version": "0.1"}}
+    })
+    .to_string();
+    let (init_result, session_id) =
+        mcp_http_rpc(&client, &config.url, headers, None, None, 1, init_req).await?;
+    let protocol = valid_initialize(&init_result)?.to_owned();
+    // Send notifications/initialized (202/200/204 accepted).
+    let mut notify = client
+        .post(&config.url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", &protocol);
+    if let Some(sid) = &session_id {
+        notify = notify.header("Mcp-Session-Id", sid);
+    }
+    for (k, v) in headers {
+        notify = notify.header(k.as_str(), v.as_str());
+    }
+    let notify_resp = notify
+        .body(
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                .to_string(),
+        )
+        .send()
+        .await
+        .ok()?;
+    if !notify_resp.status().is_success() {
+        return None;
+    }
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    for id in 2..=1001i64 {
+        let req_body = match &cursor {
+            Some(c) => serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/list",
+                "params": {"cursor": c}
+            }),
+            None => serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}),
+        }
+        .to_string();
+        let (result, _) = mcp_http_rpc(
+            &client,
+            &config.url,
+            headers,
+            session_id.as_deref(),
+            Some(&protocol),
+            id,
+            req_body,
+        )
+        .await?;
+        let Some(Value::Array(page)) = result.get("tools") else {
+            return None;
+        };
+        for item in page {
+            let name = item.get("name").and_then(Value::as_str)?;
+            if !hidden_tool(name, config.native_only) {
+                tools.push(name.to_owned());
+            }
+        }
+        match result.get("nextCursor").and_then(Value::as_str) {
+            Some(next) if !next.is_empty() => {
+                if seen.iter().any(|past| past == next) || seen.len() >= 1000 {
+                    return None;
+                }
+                seen.push(next.to_owned());
+                cursor = Some(next.to_owned());
+            }
+            _ => break,
+        }
+    }
+    if let Some(sid) = &session_id {
+        let mut del = client
+            .delete(&config.url)
+            .header("Mcp-Session-Id", sid)
+            .header("MCP-Protocol-Version", &protocol);
+        for (k, v) in headers {
+            del = del.header(k.as_str(), v.as_str());
+        }
+        let _ = del.send().await;
+    }
+    Some(tools)
+}
+
+async fn mcp_http_rpc(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    session_id: Option<&str>,
+    protocol: Option<&str>,
+    id: i64,
+    body: String,
+) -> Option<(Value, Option<String>)> {
+    let mut req = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream");
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+    if let Some(ver) = protocol {
+        req = req.header("MCP-Protocol-Version", ver);
+    }
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let resp = req.body(body).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let returned_sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let is_sse = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/event-stream"));
+    let bytes = resp.bytes().await.ok()?;
+    let result = if is_sse {
+        parse_sse_rpc(&bytes, id)?
+    } else {
+        let msg: Value = serde_json::from_slice(&bytes).ok()?;
+        extract_rpc_result(msg, id)?
+    };
+    Some((result, returned_sid))
+}
+
+fn parse_sse_rpc(bytes: &[u8], id: i64) -> Option<Value> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            if !data_lines.is_empty() {
+                let joined = data_lines.join("\n");
+                data_lines.clear();
+                if let Ok(msg) = serde_json::from_str::<Value>(&joined)
+                    && let Some(res) = extract_rpc_result(msg, id)
+                {
+                    return Some(res);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+    None
+}
+
+fn extract_rpc_result(message: Value, id: i64) -> Option<Value> {
+    if let Value::Array(items) = message {
+        for item in items {
+            if let Some(res) = extract_rpc_result(item, id) {
+                return Some(res);
+            }
+        }
+        return None;
+    }
+    if message.get("id").and_then(Value::as_i64) != Some(id) {
+        return None;
+    }
+    if message.get("error").is_some() {
+        return None;
+    }
+    message.get("result").cloned()
 }
 
 const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
