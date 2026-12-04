@@ -17,6 +17,37 @@ pub struct Device {
     pub peer: bool,
 }
 
+/// device.Pairing: one row of the pairing table.
+pub struct Pairing {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub agent: String,
+    pub capabilities: Option<Vec<String>>,
+    pub revoked: bool,
+    pub paired: bool,
+    pub client: String,
+    pub system: String,
+    pub fill_locked: bool,
+}
+
+impl Pairing {
+    /// device.Pairing.IsPeer.
+    pub fn is_peer(&self) -> bool {
+        self.capabilities
+            .as_deref()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == "peer"))
+    }
+}
+
+/// device.Peer: a linked server. Its token stays in the database.
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub ticket: String,
+}
+
 pub enum Redemption {
     Accepted,
     Used,
@@ -399,6 +430,86 @@ impl DeviceStore {
             .flatten()
             .map(|device| device.id)
             .unwrap_or_default()
+    }
+
+    /// Lists every pairing, Go's store.List: an undecodable capability column
+    /// fails the whole read, exactly as Go's unmarshal does.
+    pub fn list(&self) -> Result<Vec<Pairing>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,name,label,agent,capabilities,revoked,paired,client,system,fill_locked \
+             FROM devices ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                Pairing {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    label: row.get(2)?,
+                    agent: row.get(3)?,
+                    capabilities: None,
+                    revoked: row.get(5)?,
+                    paired: row.get(6)?,
+                    client: row.get(7)?,
+                    system: row.get(8)?,
+                    fill_locked: row.get(9)?,
+                },
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (mut pairing, caps) = row?;
+            pairing.capabilities = serde_json::from_str::<Option<Vec<String>>>(&caps)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            out.push(pairing);
+        }
+        Ok(out)
+    }
+
+    /// Lists the linked servers, Go's store.Peers.
+    pub fn peers(&self) -> Result<Vec<Peer>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,name,url,ticket FROM peers ORDER BY id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Peer {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                url: row.get(2)?,
+                ticket: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Lists the servers already absorbed, Go's store.Merged.
+    pub fn merged(&self) -> Result<Vec<String>> {
+        self.0
+            .prepare("SELECT id FROM merged ORDER BY id")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
+    /// The network's name, empty when it has none, as Go's NetworkName answers.
+    pub fn network_name(&self) -> Result<String> {
+        Ok(self
+            .0
+            .query_row("SELECT name FROM network_name WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// The network's icon, empty when it has none.
+    pub fn network_icon(&self) -> Result<String> {
+        Ok(self
+            .0
+            .query_row("SELECT icon FROM network_icon WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or_default())
     }
 
     /// Opens an existing pairing database without creating it.

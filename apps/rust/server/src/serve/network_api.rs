@@ -1,17 +1,21 @@
 use super::body::{self, nul};
 use super::provider::native_denial;
+use super::settings::Settings;
 use crate::auth::Auth;
 use crate::client::Clients;
 use crate::{Body, State, fail, full};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
+use polymux_store::Pairing;
 use serde::Deserialize;
-use std::path::Path;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
 
 // The device-management routes. Go's mux answers the literal "self" ahead of
 // {id}, and the same order applies here.
 pub(crate) enum Target {
+    Read,
     SelfName,
     Label(String),
     Remove(String),
@@ -21,6 +25,7 @@ pub(crate) enum Target {
 pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
+        ["", "network"] if *method == Method::GET => Some(Target::Read),
         ["", "network", "devices", "self"] if *method == Method::PATCH => Some(Target::SelfName),
         ["", "network", "devices", id, "vault-fill"]
             if *method == Method::PUT && !id.is_empty() =>
@@ -37,21 +42,202 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn reply(
     auth: &Auth,
     pairing: bool,
     data: &Path,
     state: &State,
     clients: &Clients,
+    settings: &Settings,
+    server_id: &str,
     self_id: &str,
     target: Target,
     request: Request<Incoming>,
 ) -> Response<Body> {
     match target {
+        Target::Read => read(
+            auth, pairing, data, state, clients, settings, server_id, self_id,
+        ),
         Target::SelfName => name(auth, pairing, self_id, request).await,
         Target::Label(id) => label(auth, pairing, &id, request).await,
         Target::Remove(id) => remove(auth, pairing, data, state, clients, self_id, &id),
         Target::Fill(id) => no_store(fill(auth, pairing, data, self_id, &id, request).await),
+    }
+}
+
+// read answers GET /network: who this server is, the devices and peers it
+// knows, and who holds a call stream open right now. Every store read keeps
+// Go's fallback: a failed list stays empty rather than failing the page.
+#[allow(clippy::too_many_arguments)]
+fn read(
+    auth: &Auth,
+    pairing: bool,
+    data: &Path,
+    state: &State,
+    clients: &Clients,
+    settings: &Settings,
+    server_id: &str,
+    self_id: &str,
+) -> Response<Body> {
+    let name = hostname();
+    let mut host = String::new();
+    let mut listed = Vec::new();
+    let mut peers = Vec::new();
+    let mut merged = Vec::new();
+    let mut title = String::new();
+    let mut icon = String::new();
+    if pairing {
+        host = host_row(auth, data);
+        listed = auth.devices(|store| Ok(store.list()?)).unwrap_or_default();
+        peers = auth.devices(|store| Ok(store.peers()?)).unwrap_or_default();
+        merged = auth
+            .devices(|store| Ok(store.merged()?))
+            .unwrap_or_default();
+        title = auth
+            .devices(|store| Ok(store.network_name()?))
+            .unwrap_or_default();
+        icon = auth
+            .devices(|store| Ok(store.network_icon()?))
+            .unwrap_or_default();
+    }
+    // The host row answers as the machine it runs on, not as whatever it
+    // last reported, the way Go overwrites the entry after listing.
+    let devices: Vec<Value> = listed
+        .iter()
+        .filter(|device| !device.revoked && !device.is_peer())
+        .map(|device| {
+            let mut row = pairing_json(device);
+            if device.id == host {
+                let fields = row.as_object_mut().unwrap();
+                fields.insert("name".into(), json!(name));
+                fields.insert("system".into(), json!(host_system()));
+            }
+            row
+        })
+        .collect();
+    let restricted: Vec<Value> = listed
+        .iter()
+        .filter(|device| device.revoked && !device.client.is_empty() && !device.is_peer())
+        .map(pairing_json)
+        .collect();
+    let mut online = clients.online();
+    if !host.is_empty() && !online.contains(&host) {
+        online.push(host.clone());
+    }
+    let empty = settings.store.providers().is_empty() && state.lock().unwrap().untouched();
+    let move_issue = fs::read_to_string(data.join("move-issue")).unwrap_or_default();
+    let body = json!({
+        "server": {
+            "id": server_id, "name": name, "network": title, "icon": icon,
+            "build": super::BUILD, "platform": platform(), "role": "server",
+        },
+        "devices": devices,
+        "current": self_id,
+        "host": host,
+        "online": online,
+        "peers": peers.iter().map(peer_json).collect::<Vec<_>>(),
+        "restricted": restricted,
+        "empty": empty,
+        // The mover lands with its own slice: this server is never mid-move.
+        "moving": null,
+        "moveIssue": move_issue,
+        "merged": merged,
+    });
+    crate::read::json_reply(body.to_string())
+}
+
+// pairing_json mirrors device.Pairing's JSON, omitempty included.
+fn pairing_json(device: &Pairing) -> Value {
+    let mut row = serde_json::Map::new();
+    row.insert("id".into(), json!(device.id));
+    row.insert("name".into(), json!(device.name));
+    row.insert("label".into(), json!(device.label));
+    row.insert("agent".into(), json!(device.agent));
+    row.insert(
+        "capabilities".into(),
+        match &device.capabilities {
+            Some(caps) => json!(caps),
+            None => Value::Null,
+        },
+    );
+    row.insert("revoked".into(), json!(device.revoked));
+    row.insert("paired".into(), json!(device.paired));
+    if !device.client.is_empty() {
+        row.insert("client".into(), json!(device.client));
+    }
+    if !device.system.is_empty() {
+        row.insert("system".into(), json!(device.system));
+    }
+    if device.fill_locked {
+        row.insert("fillLocked".into(), json!(true));
+    }
+    Value::Object(row)
+}
+
+// peer_json mirrors device.Peer's JSON: the token never leaves the database.
+fn peer_json(peer: &polymux_store::Peer) -> Value {
+    let mut row = serde_json::Map::new();
+    row.insert("id".into(), json!(peer.id));
+    row.insert("name".into(), json!(peer.name));
+    row.insert("url".into(), json!(peer.url));
+    if !peer.ticket.is_empty() {
+        row.insert("ticket".into(), json!(peer.ticket));
+    }
+    Value::Object(row)
+}
+
+// Go's os.Hostname: the machine's name, empty when the call fails.
+fn hostname() -> String {
+    let mut buf = vec![0 as libc::c_char; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let name: Vec<u8> = buf
+        .iter()
+        .map(|byte| *byte as u8)
+        .take_while(|byte| *byte != 0)
+        .collect();
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+// server.hostSystem: what this machine runs, worded the way Go words it.
+fn host_system() -> String {
+    #[cfg(target_os = "macos")]
+    let system = {
+        match std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                format!("macOS {}", String::from_utf8_lossy(&out.stdout).trim())
+            }
+            _ => "macOS".to_owned(),
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let system = {
+        match std::fs::read_to_string("/etc/os-release") {
+            Ok(data) => data
+                .lines()
+                .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+                .map_or_else(
+                    || "Linux".to_owned(),
+                    |value| value.trim_matches('"').to_owned(),
+                ),
+            Err(_) => "Linux".to_owned(),
+        }
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let system = std::env::consts::OS.to_owned();
+    system
+}
+
+// runtime.GOOS: the one name Rust's OS constant spells differently.
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
     }
 }
 
@@ -132,7 +318,7 @@ fn remove(
             "This device can't remove itself.",
         );
     }
-    let host = host(auth, data);
+    let host = host_row(auth, data);
     if id == host {
         return fail(
             StatusCode::CONFLICT,
@@ -168,7 +354,7 @@ async fn fill(
     if !pairing {
         return pairing_404();
     }
-    if self_id != host(auth, data) {
+    if self_id != host_row(auth, data) {
         return fail(
             StatusCode::FORBIDDEN,
             "owner_required",
@@ -200,7 +386,7 @@ struct VaultFill {
     enabled: bool,
 }
 
-fn host(auth: &Auth, data: &Path) -> String {
+fn host_row(auth: &Auth, data: &Path) -> String {
     let data = data.to_path_buf();
     auth.devices(move |store| Ok(store.host(&data)))
         .unwrap_or_default()

@@ -12,17 +12,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestRustServeNetworkDevices drives the device-management writes over seeded
-// pairings: the lenient name decoder, the revoked-row filters that differ
-// between renaming and revoking, vault-fill grants on ordinary, null-capability
-// and linked-server devices, and the self guard. The pairing table is dumped
-// after the steps so the resulting rows are compared too.
+// TestRustServeNetworkDevices drives the network page and the device-management
+// writes over seeded pairings: the fresh and seeded reads, the lenient name
+// decoder, the revoked-row filters that differ between renaming and revoking,
+// vault-fill grants on ordinary, null-capability and linked-server devices, and
+// the self guard. The pairing table is dumped after the steps so the resulting
+// rows are compared too.
 func TestRustServeNetworkDevices(t *testing.T) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
@@ -51,6 +53,58 @@ func TestRustServeNetworkDevices(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+
+			// network reads the network page. Each server's device ID and
+			// link identity are random, and Go's online list walks a map,
+			// so the host identity is masked and the two lists sorted.
+			script.ids["HOST"] = hostDeviceID(t, data, db)
+			network := func(label string) {
+				t.Helper()
+				request, err := http.NewRequestWithContext(t.Context(), "GET", process.url+"/network", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+script.owner)
+				resp, err := client.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				page, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.StatusCode != 200 {
+					t.Fatalf("%s replied HTTP %d: %s", label, resp.StatusCode, page)
+				}
+				var doc map[string]any
+				if err := json.Unmarshal(page, &doc); err != nil {
+					t.Fatal(err)
+				}
+				server, _ := doc["server"].(map[string]any)
+				server["id"], server["build"] = "{ID}", "{BUILD}"
+				doc["current"], doc["host"] = "{HOST}", "{HOST}"
+				host := script.ids["HOST"]
+				online, _ := doc["online"].([]any)
+				for i, id := range online {
+					if id == host {
+						online[i] = "{HOST}"
+					}
+				}
+				sort.Slice(online, func(i, j int) bool { return online[i].(string) < online[j].(string) })
+				devices, _ := doc["devices"].([]any)
+				for _, entry := range devices {
+					if row, ok := entry.(map[string]any); ok && row["id"] == host {
+						row["id"] = "{HOST}"
+					}
+				}
+				sort.Slice(devices, func(i, j int) bool {
+					return devices[i].(map[string]any)["id"].(string) < devices[j].(map[string]any)["id"].(string)
+				})
+				script.steps = append(script.steps, map[string]any{"label": label, "method": "GET", "path": "/network", "value": doc})
+			}
+			network("network-fresh")
+
 			seed := func(id, name, caps string, revoked int) {
 				_, err := db.Exec(`INSERT INTO devices(id,name,agent,capabilities,token_hash,revoked,label,paired)
 					VALUES(?,?,'local',?,'token-'||?,?,'',1)`, id, name, caps, id, revoked)
@@ -67,6 +121,24 @@ func TestRustServeNetworkDevices(t *testing.T) {
 			seed("dev4", "Gone", "[]", 1)
 			seed("dev5", "Null caps", "null", 0)
 			seed("dev6", "Linked server", `["peer"]`, 0)
+			// A retired device that once reported a stable ID waits in the
+			// restricted list; the network itself gets a name, an icon, a
+			// linked peer and one absorbed server.
+			if _, err := db.Exec(`INSERT INTO devices(id,name,agent,capabilities,token_hash,revoked,label,paired,client)
+				VALUES('dev7','Retired phone','local','[]','token-dev7',1,'',1,'old-phone')`); err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range []string{
+				`INSERT INTO peers(id,name,url,ticket,token) VALUES('peer1','Other Box','https://peer.example','t-1','secret')`,
+				`INSERT INTO merged(id) VALUES('former')`,
+				`INSERT INTO network_name(id,name) VALUES(1,'Home Lab')`,
+				`INSERT INTO network_icon(id,icon) VALUES(1,'🏠')`,
+			} {
+				if _, err := db.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			network("network-seeded")
 
 			const self = "/network/devices/self"
 			script.call("self-broken", "PATCH", self, `{`, 400)
@@ -108,7 +180,6 @@ func TestRustServeNetworkDevices(t *testing.T) {
 			script.call("label-after-revoke", "PATCH", "/network/devices/dev2", `{"label":"Back"}`, 400)
 
 			// The owner credential's own device row answers as "self".
-			script.ids["HOST"] = hostDeviceID(t, data, db)
 			script.call("remove-host", "DELETE", "/network/devices/{HOST}", "", 409)
 
 			const fill = "/network/devices/dev3/vault-fill"
@@ -156,6 +227,12 @@ func TestRustServeNetworkDevices(t *testing.T) {
 			script.call("fill-peer", "PUT", "/network/devices/dev6/vault-fill", `{"enabled":true}`, 404)
 			script.call("fill-revoked", "PUT", "/network/devices/dev4/vault-fill", `{"enabled":true}`, 404)
 			script.call("fill-ghost", "PUT", "/network/devices/ghost/vault-fill", `{"enabled":true}`, 404)
+
+			// The final page reflects every write: revoked dev2 gone from the
+			// devices list, dev5's new fill lock, dev1's label, the host row
+			// still answering as the machine rather than its stored report.
+			network("network-final")
+			script.call("network-options", "OPTIONS", "/network", `{}`, 405)
 
 			dump := dumpPairings(t, db, script.ids["HOST"])
 			if reference == nil {

@@ -10,6 +10,7 @@ use crate::{
     tls,
     tunnel::Tunnel,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http_body_util::{BodyExt, Limited};
 use hyper::{
     Method, Request, Response, StatusCode, body::Incoming, header, server::conn::http1,
@@ -449,6 +450,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .ok_or("missing active owner credential")?
         .id;
     let auth = Auth::with_store(pairs);
+    let server_id = link_id(&data)?;
     let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
     let state = Arc::new(Mutex::new(store));
     let (shutdown, stop) = watch::channel(false);
@@ -465,6 +467,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         settings,
         auth,
         owner_id,
+        server_id,
         key: proof_key,
         port: address.port(),
         agents,
@@ -758,6 +761,43 @@ fn open_log(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
+// Go's link.LoadIdentity and link.Fingerprint: the server keeps a stable
+// Ed25519 identity whose fingerprint is the ID the whole network knows it by.
+fn link_id(data: &Path) -> std::result::Result<String, Box<dyn Error + Send + Sync>> {
+    let path = data.join("devices").join("identity.ed25519");
+    let key = match fs::read(&path) {
+        Ok(key) => key,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            use ring::{
+                rand::SecureRandom,
+                signature::{Ed25519KeyPair, KeyPair},
+            };
+            let corrupt = || "couldn't create the server identity".to_owned();
+            let mut seed = [0u8; 32];
+            ring::rand::SystemRandom::new()
+                .fill(&mut seed)
+                .map_err(|_| corrupt())?;
+            let pair = Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| corrupt())?;
+            // Go stores the seed and public key back to back.
+            let mut key = seed.to_vec();
+            key.extend_from_slice(pair.public_key().as_ref());
+            fs::write(&path, &key)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            key
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if key.len() != 64 {
+        return Err("the server identity key is corrupt".into());
+    }
+    let public = &key[32..];
+    // Go refuses a stored key whose halves disagree.
+    ring::signature::Ed25519KeyPair::from_seed_and_public_key(&key[..32], public)
+        .map_err(|_| "the server identity key is corrupt")?;
+    let sum = ring::digest::digest(&ring::digest::SHA256, public);
+    Ok(URL_SAFE_NO_PAD.encode(sum.as_ref())[..16].to_owned())
+}
+
 struct Http {
     state: State,
     attachments: attachment::Files,
@@ -767,6 +807,7 @@ struct Http {
     settings: settings::Settings,
     auth: Auth,
     owner_id: String,
+    server_id: String,
     key: hmac::Key,
     port: u16,
     agents: Vec<Arc<str>>,
@@ -1013,6 +1054,8 @@ impl Http {
                 &self.data,
                 &self.state,
                 &self.clients,
+                &self.settings,
+                &self.server_id,
                 &device,
                 target,
                 request,

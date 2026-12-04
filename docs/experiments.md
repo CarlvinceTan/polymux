@@ -1121,16 +1121,20 @@ echo, Go's 24 MiB decoder, and the answer of "no longer waiting" that Go gives
 once its waiter is gone. Delivery to a live call arrives with device-tool
 dispatch.
 
-`TestRustServeNetworkDevices` drives the device-management writes over seeded
-pairings: the lenient name decoder Go uses there (trailing bytes, unknown
+`TestRustServeNetworkDevices` drives the network page and the device-management
+writes over seeded pairings: the fresh and seeded reads with the host identity
+masked, the lenient name decoder Go uses there (trailing bytes, unknown
 fields and wrong-case keys pass), the revoked-row filter that separates
 renaming from revoking, silent refusal of a bad system report, an ID claim that
 only sticks once, vault-fill grants across ordinary, null-capability and
 linked-server devices, and the self guard ahead of the host check. The eval
 dumps the pairing table afterwards, so the resulting rows are compared too.
-`GET /network`, the credential answer, `GET /search`, voice tasks and the
-agent write family wait for their runtime slices: the manager state behind the
-network read, the secrets vault, the search index, the actor runtime and the
+The read brought the server's link identity with it: startup now creates or
+validates `devices/identity.ed25519` like Go does, and its fingerprint is the
+server's network ID. A device counts as online while it holds a call stream
+open and checked in within Go's thirty-second window. The credential answer,
+`GET /search`, voice tasks and the agent write family wait for their runtime
+slices: the secrets vault, the search index, the actor runtime and the
 providers.
 
 The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside

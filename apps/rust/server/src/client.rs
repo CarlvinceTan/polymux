@@ -4,21 +4,49 @@ use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(crate) struct Clients {
-    hub: Mutex<Hub>,
+    hub: Arc<Mutex<Hub>>,
 }
 
 #[derive(Default)]
 struct Hub {
     states: HashMap<String, ClientState>,
+    // When each device last reported or called in, and how many call streams
+    // it holds open: Go's clientDevice.seen and .streams, whose pair decides
+    // whether the device counts as online.
+    seen: HashMap<String, Instant>,
+    streams: HashMap<String, usize>,
     last: String,
     // Device calls waiting for an answer, keyed by request id. Dispatch
     // starts to fill this with the device-tool slice; the answer route
     // already looks calls up exactly as Go's hub does.
     calls: HashMap<String, String>,
+}
+
+// One open call stream, Go's attach/detach pair. The count drops when the
+// stream body is dropped, which is when the client hangs up.
+pub(crate) struct Attached {
+    hub: Arc<Mutex<Hub>>,
+    id: String,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let mut hub = self.hub.lock().unwrap();
+        if let Some(count) = hub.streams.get_mut(&self.id) {
+            *count -= 1;
+            if *count == 0 {
+                hub.streams.remove(&self.id);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -176,6 +204,7 @@ impl Clients {
     fn remember(&self, id: &str, state: ClientState) {
         let mut hub = self.hub.lock().unwrap();
         hub.states.insert(id.to_owned(), state);
+        hub.seen.insert(id.to_owned(), Instant::now());
         if hub.last.is_empty() {
             hub.last = id.to_owned();
         }
@@ -187,16 +216,40 @@ impl Clients {
         hub.calls.get(request).is_some_and(|owner| owner == device)
     }
 
-    // listening reports whether a device has reported itself, Go's gate for
-    // attaching a call stream.
-    pub(crate) fn listening(&self, id: &str) -> bool {
-        self.hub.lock().unwrap().states.contains_key(id)
+    // attach opens a call stream for a device that has reported itself, Go's
+    // hub.attach; the answer keeps the device online until the stream ends.
+    pub(crate) fn attach(&self, id: &str) -> Option<Attached> {
+        let mut hub = self.hub.lock().unwrap();
+        if !hub.states.contains_key(id) {
+            return None;
+        }
+        *hub.streams.entry(id.to_owned()).or_default() += 1;
+        Some(Attached {
+            hub: self.hub.clone(),
+            id: id.to_owned(),
+        })
+    }
+
+    // online lists devices holding a stream that checked in within Go's
+    // thirty-second presence window.
+    pub(crate) fn online(&self) -> Vec<String> {
+        let hub = self.hub.lock().unwrap();
+        hub.seen
+            .iter()
+            .filter(|(id, seen)| {
+                hub.streams.get(*id).is_some_and(|count| *count > 0)
+                    && seen.elapsed() < Duration::from_secs(30)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     // forget drops a revoked device, mirroring Go's clientHub.forget.
     pub(crate) fn forget(&self, id: &str) {
         let mut hub = self.hub.lock().unwrap();
         hub.states.remove(id);
+        hub.seen.remove(id);
+        hub.streams.remove(id);
         if hub.last == id {
             hub.last = String::new();
         }
@@ -205,6 +258,7 @@ impl Clients {
     pub(crate) fn touch(&self, id: &str) {
         let mut hub = self.hub.lock().unwrap();
         if hub.states.contains_key(id) {
+            hub.seen.insert(id.to_owned(), Instant::now());
             hub.last = id.to_owned();
         }
     }

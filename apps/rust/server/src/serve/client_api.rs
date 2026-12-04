@@ -92,22 +92,23 @@ async fn answer(
     read::json_reply(r#"{"accepted":true}"#.to_owned())
 }
 
-// stream mirrors Go's clientStream: only a reported device may listen, and
+// stream mirrors Go's clientStream: only a reported device may attach, and
 // the live channel stays silent until device-tool dispatch queues calls, so
 // the stream carries Go's ready comment and keepalives until either side
-// ends it.
+// ends it. The attach holds the device online for as long as the body lives.
 fn stream(clients: &Clients, device: &str) -> Response<Body> {
-    if !clients.listening(device) {
+    let Some(connected) = clients.attach(device) else {
         return fail(
             StatusCode::CONFLICT,
             "client",
             "Report this device before listening for requests.",
         );
-    }
+    };
     let mut reply = crate::response(
         StatusCode::OK,
         "text/event-stream",
         StreamBody::new(async_stream::stream! {
+            let _connected = connected;
             yield Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(
                 b": ready\n\n",
             )));

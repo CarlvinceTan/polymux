@@ -42,7 +42,7 @@ pub fn new_id() -> String {
 pub use attachments::{Attachment, AttachmentError};
 pub use choice::ChoiceError;
 pub use delete::DeleteError;
-pub use devices::{Device, DeviceStore, Enrollment, Identity, Redemption};
+pub use devices::{Device, DeviceStore, Enrollment, Identity, Pairing, Peer, Redemption};
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};
 pub use inbox::{DirectAdmission, Work};
@@ -101,6 +101,20 @@ impl Store {
         query
             .query_map(params![thread, after, limit], |row| row.get(0))?
             .collect()
+    }
+
+    /// Whether nothing a person added exists yet: Go's empty() database test
+    /// behind GET /network. A failed read counts as used, as it does in Go.
+    pub fn untouched(&self) -> bool {
+        self.0
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM messages) \
+                 AND NOT EXISTS(SELECT 1 FROM agents) \
+                 AND NOT EXISTS(SELECT 1 FROM plugins)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .is_ok_and(|fresh| fresh == 1)
     }
 
     /// Opens the database, applies schema migrations, and repairs startup cards.
