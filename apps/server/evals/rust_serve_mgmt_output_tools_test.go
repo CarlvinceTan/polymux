@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
 )
 
 // TestRustServeMgmtOutputTools compares the management and output tools that
@@ -221,7 +220,7 @@ func recordAttachments(t *testing.T, db *sql.DB, data, agent string, seen *[]str
 	rows, err := db.Query(`SELECT a.id,a.data,a.path FROM attachments a
 		WHERE EXISTS(SELECT 1 FROM messages m, json_each(m.data,'$.parts') p
 			WHERE m.thread_id=? AND json_extract(p.value,'$.attachment.id')=a.id)
-		ORDER BY a.id`, agent)
+		ORDER BY json_extract(a.data,'$.kind'),a.id`, agent)
 	if err != nil {
 		t.Fatal(err)
 	}
