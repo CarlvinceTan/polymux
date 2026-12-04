@@ -1108,6 +1108,20 @@ Install cards commit and then fail Go's plugin-adoption refusal, which is what
 a machine without that plugin answers; adoption itself waits for the plugin
 slice.
 
+`TestRustServeApprovalAnswer` answers approval cards. Startup recovery expires
+any card left pending, and the eval compares that pass: settled and expired
+cards replay as stored, malformed shapes take Go's one refusal, and option
+bounds or the missing waiter belong to the runtime slice that leaves cards
+waiting.
+
+`TestRustServeClientAnswer` covers the device-call answer route while no call
+is in flight: the fingerprint refusal, Go's 24 MiB decoder, and the answer of
+"no longer waiting" that Go gives once its waiter is gone. Delivery to a live
+call arrives with device-tool dispatch. `POST /network` routes, the credential
+answer, `GET /search`, voice tasks and the agent write family wait for their
+runtime slices: the device-pairing store, the secrets vault, the search index,
+the actor runtime and the providers.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):

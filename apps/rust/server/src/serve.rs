@@ -42,8 +42,10 @@ use tokio::{
 };
 
 mod agents_api;
+mod approval_api;
 mod attachment;
 mod body;
+mod client_api;
 mod delete;
 mod draft;
 mod first_bot;
@@ -994,6 +996,14 @@ impl Http {
         }
         if let Some(id) = trigger_api::parse(request.method(), request.uri().path()) {
             return trigger_api::reply(&self.state, id, request).await;
+        }
+        if let Some(id) = client_api::parse(request.method(), request.uri().path()) {
+            return client_api::reply(&self.clients, &device, &id, request).await;
+        }
+        if let Some((thread_id, message)) =
+            approval_api::parse(request.method(), request.uri().path())
+        {
+            return approval_api::reply(&self.state, &thread_id, &message, request).await;
         }
         if let Some(reply) = misc_api::reply(
             request.method(),

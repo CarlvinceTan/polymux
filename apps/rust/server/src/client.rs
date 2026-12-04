@@ -15,6 +15,10 @@ pub(crate) struct Clients {
 struct Hub {
     states: HashMap<String, ClientState>,
     last: String,
+    // Device calls waiting for an answer, keyed by request id. Dispatch
+    // starts to fill this with the device-tool slice; the answer route
+    // already looks calls up exactly as Go's hub does.
+    calls: HashMap<String, String>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -175,6 +179,12 @@ impl Clients {
         if hub.last.is_empty() {
             hub.last = id.to_owned();
         }
+    }
+
+    // answer resolves a waiting device call, mirroring Go's clientHub.answer.
+    pub(crate) fn answer(&self, device: &str, request: &str) -> bool {
+        let hub = self.hub.lock().unwrap();
+        hub.calls.get(request).is_some_and(|owner| owner == device)
     }
 
     pub(crate) fn touch(&self, id: &str) {

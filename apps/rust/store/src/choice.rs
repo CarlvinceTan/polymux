@@ -214,4 +214,25 @@ impl Store {
         tx.commit()?;
         Ok(card)
     }
+
+    /// Reads the approval card Go's ApprovalCard accepts: an assistant
+    /// message in this chat, carrying exactly one approval part. Every
+    /// failure folds into the route's one answer, so this only distinguishes
+    /// accept from refuse.
+    pub fn approval_card(&self, thread: &str, id: &str) -> Option<Message> {
+        let data: String = self
+            .0
+            .query_row("SELECT data FROM messages WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        let card: Message = serde_json::from_str(&data).ok()?;
+        let shaped = card.thread_id == thread
+            && card.agent_id.is_some()
+            && card.role == "assistant"
+            && card.parts.as_ref().is_some_and(|parts| {
+                parts.len() == 1 && parts[0].kind == "approval" && parts[0].approval.is_some()
+            });
+        shaped.then_some(card)
+    }
 }

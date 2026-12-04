@@ -14,7 +14,15 @@ use serde_json::de::Deserializer as Json;
 pub(crate) async fn object<T: DeserializeOwned + Default>(
     request: Request<Incoming>,
 ) -> Result<T, Response<Body>> {
-    let Ok(body) = Limited::new(request.into_body(), 1 << 20).collect().await else {
+    object_limited(request, 1 << 20).await
+}
+
+// object_limited mirrors Go's decodeUpTo at the caller's own cap.
+pub(crate) async fn object_limited<T: DeserializeOwned + Default>(
+    request: Request<Incoming>,
+    limit: usize,
+) -> Result<T, Response<Body>> {
+    let Ok(body) = Limited::new(request.into_body(), limit).collect().await else {
         return Err(invalid());
     };
     one(&body.to_bytes())

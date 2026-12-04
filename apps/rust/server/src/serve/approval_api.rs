@@ -1,0 +1,95 @@
+use super::body::{self, nul};
+use crate::{Body, State, fail, read};
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode};
+use serde::Deserialize;
+
+// The approval answer route. Go hands the chosen option to the runtime that
+// is waiting on the card; this serve waits on none, so a pending card can
+// only ever answer "no longer waiting", exactly as Go does when its waiter
+// is gone. Settled cards still replay their stored state.
+pub(crate) fn parse(method: &Method, path: &str) -> Option<(String, String)> {
+    let parts: Vec<_> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "threads", id, "messages", message, "approval"] if *method == Method::POST => {
+            Some((decode(id), decode(message)))
+        }
+        _ => None,
+    }
+}
+
+// The route's own option wrapper: contract carries optionID everywhere.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApprovalAnswer {
+    #[serde(rename = "optionID", default, deserialize_with = "nul")]
+    option_id: String,
+}
+
+pub(crate) async fn reply(
+    state: &State,
+    thread_id: &str,
+    message: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    match state.lock().unwrap().thread(thread_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Conversation not found.",
+            );
+        }
+        Err(_) => return server_error(),
+    }
+    let input = match body::object::<ApprovalAnswer>(request).await {
+        Ok(input) => input,
+        Err(reply) => return reply,
+    };
+    let Some(card) = state.lock().unwrap().approval_card(thread_id, message) else {
+        return fail(
+            StatusCode::CONFLICT,
+            "approval",
+            "This approval is unavailable or has already been answered.",
+        );
+    };
+    let approval = card.parts.as_ref().unwrap()[0].approval.as_ref().unwrap();
+    if approval.status != "pending" {
+        return match polymux_settings::to_json(&card) {
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        };
+    }
+    let offered = approval
+        .options
+        .as_ref()
+        .is_some_and(|options| options.iter().any(|option| option.id == input.option_id));
+    if !offered {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "approval",
+            "Pick one of the offered answers.",
+        );
+    }
+    fail(
+        StatusCode::CONFLICT,
+        "approval",
+        "This approval is no longer waiting.",
+    )
+}
+
+fn decode(id: &str) -> String {
+    percent_encoding::percent_decode_str(id)
+        .decode_utf8()
+        .map(|id| id.into_owned())
+        .unwrap_or_else(|_| id.to_owned())
+}
+
+fn server_error() -> Response<Body> {
+    fail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server",
+        "The server could not complete this request.",
+    )
+}

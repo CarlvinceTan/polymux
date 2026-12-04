@@ -543,7 +543,7 @@ fn scalar<T: DeserializeOwned>(out: &mut T, value: &RawValue) -> Result<(), &'st
     Ok(())
 }
 
-fn native_denial(request: &Request<Incoming>) -> Option<Response<Body>> {
+pub(crate) fn native_denial(request: &Request<Incoming>) -> Option<Response<Body>> {
     ["origin", "sec-fetch-site"]
         .into_iter()
         .any(|name| {
