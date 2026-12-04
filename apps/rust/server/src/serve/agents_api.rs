@@ -2,13 +2,15 @@ use super::body::{self, Document, Element};
 use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
-use polymux_store::{RoutineInput, WatchInput, WriteError};
+use polymux_store::{AgentEdit, Fallback, FallbackModel, RoutineInput, WatchInput, WriteError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 // Reads over stored agent state: the Go server answers these from the startup
 // actor definitions and the proactivity, routine and MCP tables.
 pub(super) enum Route<'a> {
+    SetAgent(&'a str),
     Configuration(&'a str),
     Proactivity(&'a str),
     CreateRoutine(&'a str),
@@ -28,6 +30,7 @@ impl Route<'_> {
     // The write routes as owned pieces, so the request can move into write().
     pub(super) fn write_target(&self) -> Option<Write> {
         match self {
+            Route::SetAgent(id) => Some(Write::Agent(decode(id))),
             Route::CreateRoutine(id) => Some(Write::Create(decode(id))),
             Route::PatchRoutine(id, routine) => Some(Write::Patch(decode(id), decode(routine))),
             Route::SetProactivity(id) => Some(Write::Proactivity(decode(id))),
@@ -39,6 +42,7 @@ impl Route<'_> {
 }
 
 pub(super) enum Write {
+    Agent(String),
     Create(String),
     Patch(String, String),
     Proactivity(String),
@@ -49,6 +53,10 @@ pub(super) enum Write {
 pub(super) fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
     let parts: Vec<_> = path.split('/').collect();
     let id = match parts.as_slice() {
+        ["", "agents", id] => match *method {
+            Method::PATCH => Route::SetAgent(id),
+            _ => return None,
+        },
         ["", "agents", id, "configuration"] => match *method {
             Method::GET | Method::HEAD => Route::Configuration(id),
             Method::PATCH => Route::SetConfiguration(id),
@@ -134,7 +142,8 @@ impl Route<'_> {
                 reply
             }
             // The write routes read the body: they arrive at write() instead.
-            Route::CreateRoutine(_)
+            Route::SetAgent(_)
+            | Route::CreateRoutine(_)
             | Route::PatchRoutine(..)
             | Route::SetProactivity(_)
             | Route::SetConfiguration(_)
@@ -214,10 +223,12 @@ fn server_error() -> Response<Body> {
 // then the store's answer decides between the schedule 400 and a 500.
 pub(super) async fn write(
     state: &State,
+    settings: &super::settings::Settings,
     target: Write,
     request: Request<Incoming>,
 ) -> Response<Body> {
     match target {
+        Write::Agent(id) => edit(state, settings, &id, request).await,
         Write::Create(id) => {
             if let Some(reply) = owner_missing(state, &id) {
                 return reply;
@@ -1170,3 +1181,311 @@ const DURATIONS: &[(&str, f64)] = &[
     ("comet", 2.4),
     ("swirl", 1.3),
 ];
+
+// Go's editAgent: the profile size gates, the workspace, reasoning and the
+// provider/model pair, then the actor; the answer is the saved profile and
+// the prompt the editor should show.
+async fn edit(
+    state: &State,
+    settings: &super::settings::Settings,
+    id: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    let patch = match body::object::<AgentRequest>(request).await {
+        Ok(patch) => patch,
+        Err(reply) => return reply,
+    };
+    if patch
+        .name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.len() > 128)
+        || patch.role.as_ref().is_some_and(|role| role.len() > 256)
+        || patch
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.len() > 64000)
+    {
+        return invalid_profile();
+    }
+    let workspace = patch.workspace.as_deref().map(str::trim);
+    if workspace
+        .is_some_and(|path| !path.is_empty() && (path.len() > 4096 || !path.starts_with('/')))
+    {
+        return invalid_profile();
+    }
+    if patch
+        .reasoning
+        .as_ref()
+        .is_some_and(|level| !valid_reasoning(level))
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_agent",
+            "Choose a valid reasoning level.",
+        );
+    }
+    if patch.model.is_none() != patch.provider.is_none() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid_agent",
+            "Choose a provider and model together.",
+        );
+    }
+    if let Some(model) = patch.model.as_deref() {
+        let provider = patch.provider.as_deref().unwrap_or_default();
+        // An empty provider and model together leave the bot Not set.
+        if !(model.is_empty() && provider.is_empty())
+            && (model.trim().is_empty()
+                || model.len() > 256
+                || provider.len() > 128
+                || model.contains(['\0', '\r', '\n'])
+                || (!provider.is_empty() && !enabled_model(settings, provider, model))
+                || (provider.is_empty() && !fallback()))
+        {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_agent",
+                "Choose an available model for this bot.",
+            );
+        }
+    }
+    // Go's actors hold only definitions that parsed at startup.
+    let listed = {
+        let store = state.lock().unwrap();
+        store.definition_data(id).map_err(drop).ok().flatten()
+    };
+    let Some(data) = listed else {
+        return missing_agent();
+    };
+    let Ok(listed) = serde_json::from_str::<Listed>(&data) else {
+        return missing_agent();
+    };
+    if let Some(fallback) = patch.fallback.as_ref() {
+        let current = listed.agent.fallback.and_then(|current| current.models);
+        if !valid_fallback(settings, fallback, current.as_ref()) {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "invalid_agent",
+                "Choose available fallback models.",
+            );
+        }
+    }
+    let default_prompt = crate::read::DEFAULT_PROMPT.trim_end_matches('\n');
+    let (shown, prompt) = match patch.prompt.as_deref() {
+        // Echo what was saved, so a cleared editor stays clear; the default
+        // stores as nothing so the bot keeps following later changes to it.
+        Some(raw) => {
+            let shown = raw.trim().to_owned();
+            let stored = if shown == default_prompt {
+                String::new()
+            } else {
+                shown.clone()
+            };
+            (shown, Some(stored))
+        }
+        None => {
+            let shown = if listed.prompt.trim().is_empty() {
+                default_prompt.to_owned()
+            } else {
+                listed.prompt.clone()
+            };
+            (shown, None)
+        }
+    };
+    let saved = {
+        let mut store = state.lock().unwrap();
+        store.edit_agent(
+            id,
+            AgentEdit {
+                name: patch.name.as_deref(),
+                role: patch.role.as_deref(),
+                prompt: prompt.as_deref(),
+                workspace,
+                provider: patch.provider.as_deref(),
+                model: patch.model.as_deref(),
+                reasoning: patch.reasoning.as_deref(),
+                fallback: patch.fallback.map(|fallback| Fallback {
+                    mode: fallback.mode,
+                    // Go copies the list, which also turns a missing one into empty.
+                    models: Some(
+                        fallback
+                            .models
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|model| FallbackModel {
+                                provider: model.provider,
+                                model: model.model,
+                                reasoning: model.reasoning,
+                            })
+                            .collect(),
+                    ),
+                }),
+            },
+        )
+    };
+    match saved {
+        Ok(Some(agent)) => profile_reply(&agent, &shown),
+        Ok(None) => missing_agent(),
+        Err(_) => server_error(),
+    }
+}
+
+fn profile_reply(agent: &str, prompt: &str) -> Response<Body> {
+    #[derive(Serialize)]
+    struct Profile<'a> {
+        agent: &'a RawValue,
+        prompt: &'a str,
+    }
+    let Ok(agent) = RawValue::from_string(agent.to_owned()) else {
+        return server_error();
+    };
+    let Some(json) = polymux_settings::to_json(&Profile {
+        agent: &agent,
+        prompt,
+    }) else {
+        return server_error();
+    };
+    read::json_reply(json)
+}
+
+fn invalid_profile() -> Response<Body> {
+    fail(
+        StatusCode::BAD_REQUEST,
+        "invalid_agent",
+        "Invalid agent profile.",
+    )
+}
+
+// settings.ValidReasoning.
+fn valid_reasoning(level: &str) -> bool {
+    matches!(
+        level,
+        "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+// server.fallback: no runtime factory implements Fallback() bool, so the
+// endpoint always serves bots that name no provider.
+fn fallback() -> bool {
+    true
+}
+
+// Server.enabledModel over the settings provider list.
+fn enabled_model(settings: &super::settings::Settings, provider: &str, model: &str) -> bool {
+    settings.store.providers().iter().any(|candidate| {
+        candidate.id == provider
+            && usable(candidate)
+            && candidate.models.0.iter().flatten().any(|item| {
+                item.id == model
+                    && item.enabled
+                    && !item.tags.0.iter().flatten().any(|tag| {
+                        matches!(tag.as_str(), "image-gen" | "video-gen" | "tts" | "stt")
+                    })
+            })
+    })
+}
+
+// providers.Usable: enabled, with a connection (an older provider is its own).
+fn usable(provider: &polymux_settings::Provider) -> bool {
+    if !provider.enabled {
+        return false;
+    }
+    let Some(connections) = provider.connections.0.as_ref() else {
+        return true;
+    };
+    connections.is_empty() || connections.iter().any(|connection| connection.enabled)
+}
+
+// server.validFallback: a known mode, at most eight models, and each one new,
+// at a valid reasoning level, and still served or merely listed.
+fn valid_fallback(
+    settings: &super::settings::Settings,
+    next: &FallbackRequest,
+    current: Option<&Vec<ListedModel>>,
+) -> bool {
+    if !matches!(next.mode.as_str(), "auto" | "custom" | "off") {
+        return false;
+    }
+    let models = next.models.as_deref().unwrap_or_default();
+    if models.len() > 8 {
+        return false;
+    }
+    models.iter().enumerate().all(|(index, model)| {
+        let same = |other: &FallbackModelRequest| {
+            other.provider == model.provider && other.model == model.model
+        };
+        let same_listed =
+            |other: &ListedModel| other.provider == model.provider && other.model == model.model;
+        let duplicate = models[..index].iter().any(same);
+        let listed = current.is_some_and(|list| list.iter().any(same_listed));
+        !duplicate
+            && valid_reasoning(&model.reasoning)
+            && (listed || enabled_model(settings, &model.provider, &model.model))
+    })
+}
+
+// contract.UpdateAgentRequest plus the workspace field this route carries.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct AgentRequest {
+    name: Option<String>,
+    role: Option<String>,
+    prompt: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    reasoning: Option<String>,
+    fallback: Option<FallbackRequest>,
+    workspace: Option<String>,
+}
+
+// contract.AgentFallback: Go reads a null text field as its zero value.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct FallbackRequest {
+    #[serde(deserialize_with = "nul")]
+    mode: String,
+    models: Option<Vec<FallbackModelRequest>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct FallbackModelRequest {
+    #[serde(deserialize_with = "nul")]
+    provider: String,
+    #[serde(deserialize_with = "nul")]
+    model: String,
+    #[serde(deserialize_with = "nul")]
+    reasoning: String,
+}
+
+fn nul<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+// The stored fields a patch compares against: the prompt and the listed
+// fallback models.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Listed {
+    prompt: String,
+    agent: ListedAgent,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ListedAgent {
+    fallback: Option<CurrentFallback>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CurrentFallback {
+    models: Option<Vec<ListedModel>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ListedModel {
+    provider: String,
+    model: String,
+}

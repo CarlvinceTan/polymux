@@ -9,7 +9,7 @@ use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 // Mirrored from agentruntime.DefaultPrompt; TestRustServeAgentProfile compares the full value.
-const DEFAULT_PROMPT: &str = include_str!("default_prompt.txt");
+pub(crate) const DEFAULT_PROMPT: &str = include_str!("default_prompt.txt");
 
 pub(crate) fn profile_id(path: &str) -> Option<&str> {
     let (agents, id) = path.strip_prefix('/')?.split_once('/')?;

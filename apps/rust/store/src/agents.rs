@@ -69,19 +69,85 @@ pub fn float_text(duration: f64) -> String {
     format!("{duration:e}")
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
-struct Fallback {
-    mode: String,
-    models: Option<Vec<FallbackModel>>,
+pub struct Fallback {
+    pub mode: String,
+    pub models: Option<Vec<FallbackModel>>,
+}
+
+#[derive(Default, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FallbackModel {
+    pub provider: String,
+    pub model: String,
+    pub reasoning: String,
+}
+
+/// A validated `PATCH /agents/{id}` patch: only present fields are applied.
+#[derive(Default)]
+pub struct AgentEdit<'a> {
+    pub name: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    pub workspace: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub reasoning: Option<&'a str>,
+    pub fallback: Option<Fallback>,
+}
+
+// agentruntime.Definition as a stored document: the shape Go re-marshals
+// after any edit, so field order and omission rules must match exactly.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Definition {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    delegation_disabled: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    devices: Vec<Device>,
+    agent: Agent,
+    prompt: String,
+    tools: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mcp: Vec<McpServer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    workspace: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    workspace_set: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-struct FallbackModel {
-    provider: String,
-    model: String,
-    reasoning: String,
+struct Device {
+    name: String,
+    host: String,
+}
+
+// core.MCPServer: Go's omitempty drops nil and empty maps alike.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct McpServer {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(skip_serializing_if = "absent_map")]
+    env: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "absent_map")]
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    native_only: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
+}
+
+fn absent_map(map: &Option<std::collections::BTreeMap<String, String>>) -> bool {
+    map.as_ref().is_none_or(|entries| entries.is_empty())
 }
 
 impl Store {
@@ -399,11 +465,118 @@ impl Store {
             )?
             == 0
         {
-            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            return Ok(None);
         }
         tx.commit()?;
         let agent: Agent = serde_json::from_str(&updated).map_err(JournalError::Decode)?;
         Ok(Some(journal::encoded(&agent)?))
+    }
+
+    /// Go's editAgent tail: UpdateDefinition over the definition and profile
+    /// rows, then the instructions card a prompt change leaves behind.
+    pub fn edit_agent(
+        &mut self,
+        id: &str,
+        edit: AgentEdit<'_>,
+    ) -> Result<Option<String>, JournalError> {
+        let tx = self.0.transaction()?;
+        let Some(stored) = tx
+            .query_row(
+                "SELECT data FROM agent_definitions WHERE agent_id=?",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut definition: Definition =
+            serde_json::from_str(&stored).map_err(JournalError::Decode)?;
+        let before = definition.prompt.clone();
+        if let Some(name) = edit.name {
+            definition.agent.name = name.trim().to_owned();
+        }
+        if let Some(role) = edit.role {
+            definition.agent.role = role.trim().to_owned();
+        }
+        if let Some(prompt) = edit.prompt {
+            definition.prompt = prompt.to_owned();
+        }
+        if let Some(workspace) = edit.workspace {
+            definition.workspace = workspace.trim().to_owned();
+            definition.workspace_set = true;
+        }
+        if let Some(provider) = edit.provider {
+            definition.agent.provider = provider.to_owned();
+        }
+        if let Some(model) = edit.model {
+            definition.agent.model = model.to_owned();
+        }
+        if let Some(reasoning) = edit.reasoning {
+            definition.agent.reasoning = reasoning.to_owned();
+        }
+        if edit.fallback.is_some() {
+            definition.agent.fallback = edit.fallback;
+        }
+        definition.agent.active = false;
+        let data = journal::encoded(&definition)?;
+        if tx.execute(
+            "UPDATE agent_definitions SET data=?1 WHERE agent_id=?2",
+            params![data, id],
+        )? == 0
+        {
+            return Ok(None);
+        }
+        let fallback =
+            serde_json::to_string(&definition.agent.fallback).map_err(|_| JournalError::Encode)?;
+        tx.execute(
+            "UPDATE agents SET data=json_remove(json_set(data,'$.name',?1,'$.role',?2,'$.model',?3,'$.provider',?4,'$.reasoning',?5,'$.fallback',json(?6)),'$.acp') WHERE id=?7",
+            params![
+                definition.agent.name,
+                definition.agent.role,
+                definition.agent.model,
+                definition.agent.provider,
+                definition.agent.reasoning,
+                fallback,
+                id
+            ],
+        )?;
+        let Some(updated) = tx
+            .query_row("SELECT data FROM agents WHERE id=?", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut saved: Agent = serde_json::from_str(&updated).map_err(JournalError::Decode)?;
+        if let Some(avatar) = definition.agent.avatar.take() {
+            saved.avatar = Some(avatar);
+            let row = journal::encoded(&saved)?;
+            tx.execute("UPDATE agents SET data=?1 WHERE id=?2", params![row, id])?;
+        }
+        tx.commit()?;
+        let changed = before != definition.prompt;
+        let saved = journal::encoded(&saved)?;
+        if changed {
+            let tx = self.0.transaction()?;
+            let (_, at) = clock::now();
+            journal::append_activity(
+                &tx,
+                Some(&self.2.events),
+                id,
+                &journal::Activity {
+                    kind: "instructions.updated",
+                    verb: "Updated",
+                    object_id: id,
+                    object_label: "",
+                    icon_or_agent_id: "doc.text",
+                    at: &at,
+                },
+            )?;
+            tx.commit()?;
+        }
+        Ok(Some(saved))
     }
 
     pub fn proactivity_data(&self, id: &str) -> Result<Option<String>, JournalError> {
