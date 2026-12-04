@@ -1833,8 +1833,8 @@ impl Runtime {
         done.status = if failed { "failed" } else { "completed" }.to_owned();
         done.output = Some(
             result
-                .as_ref()
-                .map(|text| excerpt(text))
+                .as_deref()
+                .map(|text| bounded(text, 2048))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -1858,39 +1858,16 @@ fn tool_result(call_id: &str, result: Result<String>) -> Value {
     })
 }
 
-/// Go's `toolExcerpt`: the result text, secret-redacted and bounded to 2048 bytes.
-fn excerpt(text: &str) -> String {
-    clip(redact(text), 2048)
-}
-
-/// Go's `clip`: a byte bound, trimming to a character boundary and marking the cut.
-fn clip(text: String, limit: usize) -> String {
+/// Go's `bounded`: cut to a byte limit, then back to a character boundary.
+fn bounded(text: &str, limit: usize) -> String {
     if text.len() <= limit {
-        return text;
+        return text.to_owned();
     }
-    let mut end = limit.saturating_sub(3);
+    let mut end = limit;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &text[..end])
-}
-
-/// Go's `redact`: the shapes of tokens a chat row must never show whole.
-fn redact(text: &str) -> String {
-    static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        vec![
-            regex::Regex::new(r"(?i)\b(?:sk-|ghp_|github_pat_|xox[baprs]-|ntn_|secret_)[A-Za-z0-9_-]{12,}").unwrap(),
-            regex::Regex::new(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+").unwrap(),
-            regex::Regex::new(r#"(?i)["']?(?:api[_-]?key|(?:access[_-]?)?token|secret|password|passwd|authorization)["']?\s*[=:]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)"#).unwrap(),
-            regex::Regex::new(r"(?i)bearer\s+\S+").unwrap(),
-        ]
-    });
-    let mut out = text.to_owned();
-    for pattern in patterns {
-        out = pattern.replace_all(&out, "[redacted]").into_owned();
-    }
-    out
+    text[..end].to_owned()
 }
 
 fn review_tool_schema() -> Value {

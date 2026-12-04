@@ -248,7 +248,9 @@ fn chat(
             created_at: store.timestamp()?,
             agent_id: Some(run.agent_id.clone()),
             run_id: Some(run.id.clone()),
-            reply_to_id: run.source_message_id.clone(),
+            // Go only threads a group message to the user's message; a direct
+            // chat's bubbles stay unthreaded.
+            reply_to_id: state.group.as_ref().and(run.source_message_id.clone()),
             ..Default::default()
         };
         let message = store.post_message(message)?;
