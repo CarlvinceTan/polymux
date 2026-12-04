@@ -55,6 +55,7 @@ mod multi_bot;
 mod mux;
 mod network_api;
 mod notices;
+mod plugins_api;
 mod provider;
 mod reaction;
 mod search_api;
@@ -454,6 +455,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let server_id = link_id(&data)?;
     let proof_key = hmac::Key::new(hmac::HMAC_SHA256, owner.as_bytes());
     let state = Arc::new(Mutex::new(store));
+    plugins_api::startup(&state, &data);
     let (shutdown, stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
@@ -1071,6 +1073,9 @@ impl Http {
                 request,
             )
             .await;
+        }
+        if let Some(route) = plugins_api::parse(request.method(), request.uri().path()) {
+            return plugins_api::reply(&self.state, &self.data, route, request).await;
         }
         if let Some(reply) = misc_api::reply(
             request.method(),

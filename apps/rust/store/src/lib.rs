@@ -15,6 +15,7 @@ mod journal;
 mod merge;
 mod migrate;
 mod notices;
+mod plugins;
 mod reactions;
 mod recovery;
 mod repair;
@@ -33,6 +34,8 @@ pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
     NewAgent, RoutineInput, WatchInput, WriteError, default_avatar, float_text,
 };
+
+pub use plugins::PluginRecord;
 
 // new_id mirrors server.ID: sixteen random bytes, hex encoded.
 pub fn new_id() -> String {

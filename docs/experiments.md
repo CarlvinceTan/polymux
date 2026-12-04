@@ -1165,6 +1165,22 @@ The ServeMux fallback gained its two missing rules: `Allow` lists HEAD beside
 GET but never invents OPTIONS, and an OPTIONS request to a registered path is
 a method mismatch like any other method Go does not register.
 
+`TestRustServePlugins` drives the plugin family against a local index: the
+install ladder (accepted, checksum-failed and mismatched packages with the
+issue text each leaves), the market live and from its offline copy, pages with
+Go's content types and `no-store`, the settings ladder, layout normalisation,
+chat binding, the workspace plugin's activity read, the forwarding ladder
+(`/tools` and `/gate` answer the plain page, everything else 503s while no
+service runs), the method refusals the mux makes beside the plugin routes, and
+the startup reconcile of a record left installing. Afterwards the plugin
+rows, chats, layout and the plugins folder are dumped and compared, modes
+included. A plugin's own service process is not ported yet: a service-less
+plugin behaves exactly like Go end to end, while one with a service installs,
+pages and reads activity like Go but never launches, so its api routes and
+transports wait for that slice. Page serving skips Go's Range and conditional
+handling in `ServeContent`, and the mux's 307 cleanup of unclean paths (dot
+segments, empty segments, a missing trailing slash) is still owed globally.
+
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
 at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
