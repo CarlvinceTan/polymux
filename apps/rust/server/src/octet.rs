@@ -531,7 +531,9 @@ impl Runtime {
         let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
+            let start = std::time::Instant::now();
             self.zone = clients.zone(&work.device_id, work.trigger == "message");
+            let _ = (start, &work);
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
             let intro = self.foreground && Store::is_direct_intro(&work, thread, job);
@@ -576,6 +578,7 @@ impl Runtime {
                 // A due continuation takes ownership of its durable task.
                 store.start_task(&work)?;
             }
+
             run.routine_id.clone_from(&work.routine_id);
             let cancelled = if work.trigger == "routine" {
                 let rid = work
@@ -897,13 +900,9 @@ impl Runtime {
         if self.foreground && input.create && !isolated {
             store.forget_pending_octet(thread, &input.path.to_string_lossy())?;
         }
-        if run.trigger == "message" || intro {
-            store.finalize_direct_text(event, reply, &mut run)?;
-        } else {
-            let tools = chat_state.posts as i64;
-            let output = buffer.text.len() as i64;
-            store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
-        }
+        let tools = chat_state.posts as i64;
+        let output = buffer.text.len() as i64;
+        store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
         store.presence(thread, false)?;
         store.finish_job(job)?;
         #[cfg(unix)]
@@ -1066,6 +1065,7 @@ impl Runtime {
         let mut reply = buffer.message;
         let streamed_len = buffer.text.len();
         let mut answer_len = 0;
+        let handed = coord.handoff.take();
         let event = match result.and_then(|(answer, usage)| {
             answer_len = answer.len();
             completed(answer, buffer.text, usage, &mut reply, false, &chat_state)
@@ -1074,7 +1074,16 @@ impl Runtime {
                 reply.status = if silent { "silent" } else { "done" }.to_owned();
                 run.status = "completed".to_owned();
                 run.summary = "Reply complete".to_owned();
-                run.outcome = Some(if silent { "silent" } else { "reply" }.to_owned());
+                run.outcome = Some(
+                    if handed.is_some() {
+                        "handoff"
+                    } else if silent {
+                        "silent"
+                    } else {
+                        "reply"
+                    }
+                    .to_owned(),
+                );
                 reply_event("message.done", &reply, Some(usage))
             }
             Err(error) => {
@@ -1103,6 +1112,25 @@ impl Runtime {
                 }
             }
         };
+        // Go appends the handoff line after the member's own words and never lets
+        // the stage end silent.
+        if let Some(target) = &handed {
+            reply.status = "done".to_owned();
+            let label = state
+                .lock()
+                .unwrap()
+                .agents()
+                .ok()
+                .and_then(|agents| {
+                    agents
+                        .into_iter()
+                        .find(|agent| agent.id() == target)
+                        .map(|agent| agent.name().to_owned())
+                })
+                .unwrap_or_else(|| target.clone());
+            let text = format!("Handed off to {}.", bounded(&label, 128));
+            reply.parts.get_or_insert_default().push(text_part(text));
+        }
         let mut store = state.lock().unwrap();
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
@@ -1356,10 +1384,22 @@ impl Runtime {
             });
         }
         let child = work.trigger == "child";
+        // Go's `turnInput`: the peer roster and open work precede every non-child turn.
         let mut parts = if work.trigger == "message" {
-            store.direct_text_context(&work.message.thread_id, &work.message.id)?
+            vec![
+                store.work_context(&work.message.thread_id, &work.message.thread_id)?,
+                store.peer_context(work)?,
+            ]
         } else if matches!(work.trigger.as_str(), "peer" | "follow_up") {
-            vec![store.peer_context(work)?]
+            let mut parts = vec![store.peer_context(work)?];
+            if work.trigger == "peer" {
+                // The source bot's chat context travels with the peer message.
+                parts.insert(
+                    0,
+                    store.work_context(&work.message.thread_id, &work.message.thread_id)?,
+                );
+            }
+            parts
         } else if work.trigger == "task" {
             vec![store.work_context(&work.message.thread_id, &work.message.thread_id)?]
         } else if work.trigger == "assigned" {
@@ -1393,7 +1433,7 @@ impl Runtime {
             }
             parts.extend(text.cloned());
         }
-        if parts.len() == prefix {
+        if !child && parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
         }
         if matches!(

@@ -563,6 +563,7 @@ impl Store {
             return Err(ThreadError::Task);
         }
         let tx = self.0.transaction()?;
+        let before = sections::snapshot(&tx)?;
         let (exists, open): (i64, i64) = tx.query_row(
             "SELECT (SELECT count(*) FROM threads WHERE id=?1),
              (SELECT count(*) FROM task_threads k JOIN threads t ON t.id=k.thread_id
@@ -648,7 +649,9 @@ impl Store {
                 at: &now,
             },
         )?;
+        let changed = sections::sidebar_commit(&tx, before, None, &[])?;
         tx.commit()?;
+        self.wake_sidebar(&changed);
         self.2.jobs.notify(id);
         let _ = source;
         let thread = self.thread(id)?.ok_or(ThreadError::NotFound)?;
@@ -669,6 +672,7 @@ impl Store {
             return Err(ThreadError::Task);
         }
         let tx = self.0.transaction()?;
+        let before = sections::snapshot(&tx)?;
         let found = tx
             .query_row(
                 "SELECT t.agent_id,t.title,k.description,k.status,k.pinned_at FROM task_threads k
@@ -714,7 +718,9 @@ impl Store {
             "UPDATE task_threads SET description=?,status=?,pinned_at=?,updated_at=? WHERE thread_id=?",
             params![description, status, pinned, now, id],
         )?;
+        let changed = sections::sidebar_commit(&tx, before, None, &[])?;
         tx.commit()?;
+        self.wake_sidebar(&changed);
         self.thread(id)?.ok_or(ThreadError::NotFound)
     }
 

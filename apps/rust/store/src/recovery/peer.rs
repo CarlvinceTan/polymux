@@ -388,15 +388,60 @@ impl Store {
     }
 }
 
-/// Go's `peerMessage`: each text part is quoted as data from the peer.
-pub fn peer_message(message: &Message, source: &str) -> Message {
-    let mut message = message.clone();
-    if let Some(parts) = &mut message.parts {
-        for part in parts {
-            if let Some(text) = &part.text {
-                part.text = Some(crate::wrap(&format!("peer {source}"), text));
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn delivers_a_peer_request() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}'),('b','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a'),('b','b');
+             INSERT INTO thread_members(thread_id,agent_id,position) VALUES('a','a',0),('b','b',0);
+             INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES('m','a',1,'user','done','{}');",
+        ).unwrap();
+        let mut store = Store::new(db);
+        let mut parent = store.new_run("m", "a", "a", "message").unwrap();
+        parent.status = "running".to_owned();
+        store.run_event(&mut parent, "run.start").unwrap();
+        let id = "delivery:parent:call".to_owned();
+        let work = Work {
+            trigger: "peer".to_owned(),
+            message: Message {
+                id: id.clone(),
+                thread_id: "b".to_owned(),
+                role: "user".to_owned(),
+                parts: Some(vec![Part {
+                    kind: "text".to_owned(),
+                    text: Some("Is it settled?".to_owned()),
+                    ..Default::default()
+                }]),
+                created_at: store.timestamp().unwrap(),
+                ..Default::default()
+            },
+            parent_run_id: Some(parent.id.clone()),
+            delivery_id: id.clone(),
+            task: "Is it settled?".to_owned(),
+            hops: 1,
+            from_agent_id: "a".to_owned(),
+            ..Default::default()
+        };
+        let delivery = PeerDelivery {
+            id,
+            source_agent_id: "a".to_owned(),
+            target_agent_id: "b".to_owned(),
+            conversation_id: "b".to_owned(),
+            parent_run_id: parent.id.clone(),
+            intent: "question".to_owned(),
+            status: "queued".to_owned(),
+            created_at: store.timestamp().unwrap(),
+            hops: Some(1),
+            ..Default::default()
+        };
+        let saved = store.deliver(delivery, &work, true).unwrap();
+        assert_eq!(saved.status, "queued");
+        assert_eq!(saved.run_id.as_deref().map(|v| v.len() > 4), Some(true));
     }
-    message
 }
