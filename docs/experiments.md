@@ -4,7 +4,6 @@ Experimental work lives on `experimental/*` branches so `dev` and `main` stay fr
 
 | Branch | About |
 | --- | --- |
-| `experimental/tauri` | A work-in-progress Tauri port of the app. |
 | `experimental/kmp` | A Kotlin Multiplatform client and shared Compose Multiplatform UI in `apps/kmp/` for Android, iOS, macOS, Windows and Linux, generated from `contracts/`. |
 | `experimental/dreaming` | Ambient ingestion through an attention filter, short-lived impressions, and dreaming that turns goals and references into ideas, replayed over past repository days. See [Proactivity](proactivity.md). |
 | `experimental/rust` | Ports Polymux to Rust in parity-tested slices, starting with Octet as a replacement for embedded PiG. No default changes yet. |
