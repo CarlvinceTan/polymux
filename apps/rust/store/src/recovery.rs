@@ -360,6 +360,7 @@ impl Store {
             let mut query = self.0.prepare_cached(
                 "SELECT id, CAST(json_extract(data,'$.attempt') AS INTEGER) FROM runs
                   WHERE thread_id=?1 AND agent_id=?1 AND status='running'
+                    AND json_extract(data,'$.trigger') IN('message','created')
                   ORDER BY json_extract(data,'$.seq')",
             )?;
             let rows = query
@@ -378,7 +379,13 @@ impl Store {
         if withdraw && active.is_empty() {
             self.stop_direct_run(thread, None, true)?;
         }
-        Ok(stopped)
+        // Go's `StopRuns` cancels the rest of the thread's active runs too, such as a
+        // child task delegated to an external agent, which the direct attempt above
+        // does not own.
+        let tx = self.recovery_tx()?;
+        let ids = peer::stop_tree(&tx, "thread_id", thread)?;
+        tx.commit()?;
+        Ok(stopped || !ids.is_empty())
     }
 
     /// Reads the committed outcome for a serialized direct writer.

@@ -82,7 +82,9 @@ fn candidates(declared: &[String]) -> Vec<Candidate> {
 }
 
 fn coordinate_schemas(name: &str) -> Vec<Value> {
-    super::coordinate::schemas(&[name], true, false)
+    // Only the ranking text, so the installed-agent list adds no signal here;
+    // the turn declares the real schema from `turn_profile`.
+    super::coordinate::schemas(&[name], true, false, &[])
 }
 
 fn candidate(schema: &Value) -> Candidate {

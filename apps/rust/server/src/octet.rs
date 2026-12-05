@@ -35,6 +35,7 @@ mod chat_prompt;
 mod coord;
 mod coordinate;
 mod core;
+mod external;
 mod manage;
 mod memory_ctx;
 mod output;
@@ -90,6 +91,8 @@ pub(crate) struct Runtime {
     pub(crate) tools: tools::Access,
     /// Go's bundled skills, written under the data directory for agents to read.
     installed: Vec<skills::Skill>,
+    /// The ACP registry, read from its cache when a turn first needs it.
+    registry: std::sync::OnceLock<crate::acp::Registry>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -336,6 +339,7 @@ impl Runtime {
             review_notice: None,
             tools: tools::Access::default(),
             installed: Vec::new(),
+            registry: std::sync::OnceLock::new(),
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -502,7 +506,7 @@ impl Runtime {
         })?;
         let mut schemas = tools::chat_schemas(&names);
         schemas.extend(core::declared(&names));
-        schemas.extend(coordinate::schemas(&names, group, false));
+        schemas.extend(coordinate::schemas(&names, group, false, &self.installed()));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
         schemas.extend(tools::device::schemas(&names));
@@ -622,7 +626,7 @@ impl Runtime {
     ) -> Result<()> {
         self.clients = clients.clone();
         self.auth = auth.cloned();
-        let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq) = {
+        let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq, delegated) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let start = std::time::Instant::now();
@@ -784,6 +788,12 @@ impl Runtime {
             run.activity = "generating".to_owned();
             run.summary = "Composing reply".to_owned();
             store.run_event(&mut run, "run.update")?;
+            // A child delegated to an external agent runs on that agent instead
+            // of the model, like Go's `openACP`.
+            let delegated = work.external.as_ref().map(|external| external::Delegated {
+                external: external.clone(),
+                prompt: external::prompt(&work.message),
+            });
             (
                 run,
                 input,
@@ -793,6 +803,7 @@ impl Runtime {
                 isolated,
                 work.message.id,
                 work.message.seq,
+                delegated,
             )
         };
 
@@ -842,7 +853,17 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let result = if self.foreground && input.parts.is_none() {
+        let result = if let Some(delegated) = &delegated {
+            self.acp_turn(
+                &state,
+                thread,
+                &mut run,
+                &mut buffer,
+                &mut chat_state,
+                delegated,
+            )
+            .await
+        } else if self.foreground && input.parts.is_none() {
             // Foreground serve supports only text. Go's durable provider records the
             // interrupted attempt and does not reissue an in-flight model request.
             Err(INTERRUPTED_PROVIDER.into())
@@ -2322,9 +2343,17 @@ impl Runtime {
             let event = reply_event("message.tool_call", &buffer.message, None);
             buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
         }
+        // The registry lookup happens before the turn locks the store.
+        let prepared = if call.name == coordinate::TASK {
+            self.prepare(call.args).await
+        } else {
+            external::Prepared::default()
+        };
         let result = {
             let mut store = state.lock().unwrap();
-            coord::execute(&mut store, run, coord, &tool.id, &tool.name, call.args)
+            coord::execute(
+                &mut store, run, coord, &tool.id, &tool.name, call.args, &prepared,
+            )
         };
         let failed = result.is_err();
         let mut done = tool.clone();

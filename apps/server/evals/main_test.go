@@ -5,12 +5,18 @@ import (
 	"os"
 	"sort"
 	"testing"
+
+	"github.com/CarlvinceTan/polymux/apps/server/internal/acptest"
 )
 
 // Eval scenarios require: go test -tags sqlite_fts5 ./evals/...
 // Without the tag, Start skips each scenario with an EVAL SKIP line.
 
 func TestMain(m *testing.M) {
+	if os.Getenv(acptest.Env) == "1" {
+		acptest.Serve()
+		os.Exit(0)
+	}
 	code := m.Run()
 	evalMu.Lock()
 	rows := append([]evalLine(nil), evalRows...)

@@ -337,7 +337,8 @@ impl Runtime {
             can_read,
         })?;
         let mut schemas = vec![publish_schema()];
-        schemas.extend(coordinate::schemas(&names, false, true));
+        // A private consultation offers no external agents to delegate to.
+        schemas.extend(coordinate::schemas(&names, false, true, &[]));
         schemas.extend(core::declared(&names));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));

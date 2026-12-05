@@ -2,7 +2,7 @@
 //! `handoff_agent`, `manage_tasks`, and the task-thread trio. Behaviour mirrors
 //! `apps/server/internal/server/{child,coordination,task,task_thread}.go`.
 use super::{Result, Run, Store, coordinate, json};
-use polymux_store::{Checkpoint, Message, Part, PeerDelivery, Task, Work};
+use polymux_store::{Checkpoint, ExternalAgent, Message, Part, PeerDelivery, Task, Work};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -31,6 +31,7 @@ pub(super) fn execute(
     call_id: &str,
     name: &str,
     args: &RawValue,
+    registry: &super::external::Prepared,
 ) -> Result<String> {
     if run.trigger == "child"
         && matches!(
@@ -41,7 +42,7 @@ pub(super) fn execute(
         return Err("Child tasks cannot delegate or schedule continuations".into());
     }
     match name {
-        coordinate::TASK => delegate(store, run, call_id, args),
+        coordinate::TASK => delegate(store, run, call_id, args, registry),
         coordinate::MESSAGE => peer(store, run, state, call_id, args, false),
         coordinate::HANDOFF => peer(store, run, state, call_id, args, true),
         coordinate::MANAGE_TASKS => manage_tasks(store, run, state, args),
@@ -50,6 +51,29 @@ pub(super) fn execute(
         coordinate::UPDATE_TASK => update_task(store, run, args),
         _ => Err("unsupported coordination tool".into()),
     }
+}
+
+/// Go's `task` tool arguments.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Input {
+    pub(super) action: String,
+    pub(super) prompt: String,
+    pub(super) agent_id: String,
+    pub(super) external: Option<External>,
+}
+
+/// Go's `contract.ExternalAgent`: the ACP registry ID, or a command to launch.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct External {
+    pub(super) agent: String,
+    pub(super) command: String,
+    pub(super) args: Vec<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn bounded(text: &str, limit: usize) -> String {
@@ -63,14 +87,13 @@ fn bounded(text: &str, limit: usize) -> String {
     text[..end].to_owned()
 }
 
-fn delegate(store: &mut Store, run: &Run, call_id: &str, args: &RawValue) -> Result<String> {
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Input {
-        action: String,
-        prompt: String,
-        agent_id: String,
-    }
+fn delegate(
+    store: &mut Store,
+    run: &Run,
+    call_id: &str,
+    args: &RawValue,
+    registry: &super::external::Prepared,
+) -> Result<String> {
     let input: Input = serde_json::from_str(args.get())?;
     match input.action.as_str() {
         "list" => {
@@ -123,7 +146,30 @@ fn delegate(store: &mut Store, run: &Run, call_id: &str, args: &RawValue) -> Res
             let _ = ids;
             coordinate::encode(&json!({ "stopped": true }))
         }
-        "agents" => Err("the ACP registry is unavailable; use external.command instead".into()),
+        "agents" => {
+            #[derive(serde::Serialize)]
+            struct Entry {
+                id: String,
+                name: String,
+                description: String,
+                #[serde(skip_serializing_if = "is_false")]
+                installed: bool,
+            }
+            let out: Vec<Entry> = registry
+                .agents
+                .iter()
+                .map(|agent| Entry {
+                    id: agent.id.clone(),
+                    name: agent.name.clone(),
+                    description: agent.description.clone(),
+                    installed: registry.installed.contains(&agent.id),
+                })
+                .collect();
+            if out.is_empty() {
+                return Err("the ACP registry is unavailable; use external.command instead".into());
+            }
+            coordinate::encode(&out)
+        }
         "run" => {
             if run.trigger == "created" || run.trigger == "child" || run.id.is_empty() {
                 return Err("spawning requires an active bot turn".into());
@@ -133,11 +179,58 @@ fn delegate(store: &mut Store, run: &Run, call_id: &str, args: &RawValue) -> Res
             } else {
                 &input.agent_id
             };
-            let child = store.spawn(&run.id, call_id, target, &input.prompt, None)?;
+            let external = external(registry, input.external.as_ref())?;
+            let child = store.spawn(&run.id, call_id, target, &input.prompt, external)?;
             coordinate::encode(&child)
         }
         _ => Err("invalid task action".into()),
     }
+}
+
+/// Go's `delegateTool.external`: checks the agent a task should run on and
+/// names it for display.
+fn external(
+    registry: &super::external::Prepared,
+    input: Option<&External>,
+) -> Result<Option<ExternalAgent>> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    if input.agent.is_empty() && input.command.trim().is_empty() {
+        return Ok(None);
+    }
+    if !input.agent.is_empty() {
+        if !input.command.is_empty() || !input.args.is_empty() {
+            return Err("set external.agent or external.command, not both".into());
+        }
+        let Some(agent) = registry
+            .named
+            .as_ref()
+            .filter(|agent| agent.id == input.agent)
+        else {
+            return Err(format!(
+                "{:?} is not in the ACP registry; use action agents to list it",
+                input.agent
+            )
+            .into());
+        };
+        return Ok(Some(ExternalAgent {
+            agent: agent.id.clone(),
+            name: agent.name.clone(),
+            ..ExternalAgent::default()
+        }));
+    }
+    let command = input.command.trim().to_owned();
+    if command.contains(['\0', '\r', '\n']) || input.args.iter().any(|arg| arg.contains('\0')) {
+        return Err("invalid external command".into());
+    }
+    let name = command.rsplit('/').next().unwrap_or_default().to_owned();
+    Ok(Some(ExternalAgent {
+        name,
+        command,
+        args: input.args.clone(),
+        ..ExternalAgent::default()
+    }))
 }
 
 fn peer(

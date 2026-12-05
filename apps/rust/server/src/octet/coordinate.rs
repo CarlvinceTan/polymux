@@ -24,11 +24,16 @@ pub(super) const HANDLED: [&str; 7] = [
 ];
 
 /// Go's at-least-one-of-six earlier tools.
-pub(super) fn schemas(tools: &[&str], group: bool, private: bool) -> Vec<Value> {
+pub(super) fn schemas(
+    tools: &[&str],
+    group: bool,
+    private: bool,
+    installed: &[String],
+) -> Vec<Value> {
     let mut out = Vec::new();
     for name in tools {
         match *name {
-            TASK => out.push(task_schema()),
+            TASK => out.push(task_schema(installed)),
             MESSAGE if !group => out.push(peer_schema(false, private)),
             HANDOFF if group => out.push(peer_schema(true, private)),
             MANAGE_TASKS => out.push(tasks_schema()),
@@ -41,23 +46,26 @@ pub(super) fn schemas(tools: &[&str], group: bool, private: bool) -> Vec<Value> 
     out
 }
 
-/// Go's `delegateTool.Description`: the external hint names what is installed;
-/// this slice has no ACP registry, so none are.
-pub(super) fn task_description(enabled: bool) -> String {
+/// Go's `delegateTool.Description`: the external hint names what is installed.
+pub(super) fn task_description(enabled: bool, installed: &[String]) -> String {
     if !enabled {
         return "List or stop previously delegated tasks. New task delegation is disabled by the user."
             .to_owned();
     }
     let hint = "External agents: set external to run the task on an Agent Client Protocol agent instead of a Polymux bot. Polymux is for operational automation, so do that work yourself. Hand specialised work, above all coding (writing, changing, reviewing or debugging code in a repository), to an external agent built for it when one is installed, unless the user or your instructions say otherwise. Use one the user or your instructions name even if it isn't installed: external.agent takes any ACP registry ID (action agents lists them), or external.command and external.args launch any ACP command. The task's working directory is your workspace when you have one; otherwise name the absolute path to work in.";
     format!(
-        "Delegate a bounded task to a subagent in a fresh session. Run returns a task ID immediately; the result returns automatically when finished. Give a self-contained prompt with relevant context and the expected result, never unrelated private history or secrets. Omit agent_id to use your own agent; set it to select an available agent. Children cannot delegate. Use list to inspect tasks and their latest output, or stop with id to cancel one.\n\n{hint} None are installed on this server."
+        "Delegate a bounded task to a subagent in a fresh session. Run returns a task ID immediately; the result returns automatically when finished. Give a self-contained prompt with relevant context and the expected result, never unrelated private history or secrets. Omit agent_id to use your own agent; set it to select an available agent. Children cannot delegate. Use list to inspect tasks and their latest output, or stop with id to cancel one.\n\n{hint} {}",
+        match installed {
+            [] => "None are installed on this server.".to_owned(),
+            names => format!("Installed on this server: {}.", names.join(", ")),
+        }
     )
 }
 
-fn task_schema() -> Value {
+fn task_schema(installed: &[String]) -> Value {
     json!({
         "name": TASK,
-        "description": task_description(true),
+        "description": task_description(true, installed),
         "parameters": {
             "type": "object",
             "additionalProperties": false,

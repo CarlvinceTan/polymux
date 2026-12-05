@@ -1569,6 +1569,47 @@ request carries `effect-ok`, and the run completes. The adapter is test-only
 `octet:` JSONL path only for this experimental backend. The actual desktop and
 server binaries and every other eval remain unverified on Rust.
 
+### External agents (ACP)
+
+[`apps/rust/server/src/acp`](../apps/rust/server/src/acp/) ports
+`apps/server/internal/acp`: the registry of launchable agents with its cached
+copy and installed-command scan, launch resolution (an installed binary, then
+npx or uvx, then a checksum-verified download and unpack), and the stdio
+JSON-RPC 2.0 client that drives one session (`initialize`, `session/load` or
+`session/new`, `session/prompt`, `session/update` notifications, permission
+requests, and `session/cancel`). A child task the `task` tool marks `external`
+runs on that agent instead of the model: its streamed text and tool activity
+become the child's reply, and the tool's `agents` action lists the registry.
+
+The unit tests mirror Go's `acp` package: a test binary re-executes itself as a
+scripted agent (the same trick as Go's `acptest`) to check streamed text and
+tool deltas, permission selection, session load and fresh fallback, a cancelled
+turn that writes a marker when `session/cancel` arrives, a crash, and session
+close; a loopback HTTP server stands in for the registry and for an agent
+archive, covering detection, launch preference, environment, checksum refusal
+and unpacking paths that leave the agent's folder.
+
+`TestRustServeACP` compares both servers with the delegated command set to the
+evals test binary, which serves ACP in place of running tests. It covers a
+delegated task (child `completed`, its `Read file` tool row and the agent's
+text in the reply), an agent that exits mid-turn (child `failed`), the
+`external.agent`/`external.command` and newline refusals reaching the model's
+transcript, and a Stop that sends `session/cancel` and ends the child
+`cancelled` with its partial reply.
+
+Divergences from Go: the Rust serve opens one agent session per turn instead of
+reusing the actor's session, so it never reopens a saved `acp:` session, and
+child tasks are the only external runs it starts. The session working directory
+is always under `data/acp/` because the workspace worktree is not ported;
+attachments ride as their name because extraction is not ported. Registry
+archives are only unpacked from `.tar.gz`/`.tgz` or as a bare executable — the
+`zip` and `tar.bz2` forms Go accepts report that this server cannot open them.
+A failed external run's stored `error.detail` is `Octet worker failed` rather
+than the agent's own text, and an agent that cancels its own turn (rather than
+the user stopping it) is recorded as a failed run where Go records it cancelled.
+The `agents` action needs the live registry, so the differential test leaves it
+to the unit tests.
+
 Before switching any defaults, the replacement must also preserve existing
 history, steering, cancellation in supported flows, approvals and effect
 replay, MCP/codemode, provider routing and fallback, and compaction. Measure
