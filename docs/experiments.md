@@ -991,6 +991,43 @@ Deliberate divergences: a device answer's screenshots are accepted and dropped,
 because the Octet worker carries tool results as text only; and the intro turn
 still offers `ask_user` alone, so it declares no device tools.
 
+### Production CLI
+
+`apps/rust/server/src/cli/` ports the `cmd/polymux` command table: `help`,
+`version`, `pair`, `export`/`import`, `permissions`, `app download`, and
+`move --to`, with Go's stdout, stderr, exit codes and written files. `serve`
+now also takes Go's production flags with its defaults and checks: `--data`,
+`--listen`, `--device-listen` (default backend port + 2), `--public-listen`,
+`--log-dir`, `--public-url`, `--dev`, `--no-mdns`, `--no-tunnel`, and
+`--version`. `serve --help` prints Go's flag listing. A `serve` with no fixture
+flags is production: it defaults to `~/.polymux/{data,logs}`, drops the fixture
+requirements (an explicit data folder, `--no-mdns` and `--no-tunnel`), and lifts
+the disposable-profile guard. When a `polymux-runtime` sits beside the binary it
+is used as the roster worker; otherwise the server still starts and serves
+reads only.
+
+The parity probe compares each subcommand's output and the archives both
+binaries write, restoring each other's archives into empty data folders. The
+production probe starts without fixture arguments and checks the derived device
+port, owner authentication, and SIGTERM.
+
+```sh
+POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustCLI'
+POLYMUX_RUST_SERVER=... \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeProduction$'
+```
+
+Deliberate differences from Go. `pair` prints the link but no QR block, so pass
+`--no-qr` for identical output. `move-worker` and `handback-fixture` are not
+ported: both need a Go capability that Rust does not have yet (the peer move
+transport, and PiG durable transcript creation). `--public-url` is validated but
+not yet used to advertise an origin, and `POLYMUX_AGENTS` is refused. The device
+identity still claims only `127.0.0.1`, so a LAN device sees the right port but
+not its own address. Tar members from Rust list directories without the
+trailing slash Go writes; both readers accept either, and the gzip framing
+differs.
+
 ### Merge folders
 
 The folder-adoption probe compares Go and Rust on disposable incoming and

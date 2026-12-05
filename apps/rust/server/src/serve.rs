@@ -93,6 +93,87 @@ struct Config {
     first_bot: Option<OsString>,
     roster: Option<OsString>,
     import_pig: bool,
+    production: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mdns: bool,
+}
+
+/// Go's `serve` flags, in the order its flag package prints them.
+const SERVE_FLAGS: [(&str, &str, &str); 10] = [
+    (
+        "data",
+        "string",
+        "data directory (defaults to ~/.polymux/data)",
+    ),
+    ("dev", "", "development mode (loopback is always allowed)"),
+    (
+        "device-listen",
+        "string",
+        "TLS device listener (defaults to backend port + 2)",
+    ),
+    (
+        "listen",
+        "string",
+        "authenticated backend IP:port (loopback; defaults to 127.0.0.1:7337)",
+    ),
+    (
+        "log-dir",
+        "string",
+        "log directory (defaults to ~/.polymux/logs)",
+    ),
+    ("no-mdns", "", "disable Bonjour LAN advertisement"),
+    (
+        "no-tunnel",
+        "",
+        "disable pairing from other networks over iroh",
+    ),
+    (
+        "public-listen",
+        "string",
+        "loopback listener for the HTTPS tunnel (defaults to 127.0.0.1:7341, or a free port when it is busy)",
+    ),
+    (
+        "public-url",
+        "string",
+        "HTTPS origin advertised for remote pairing",
+    ),
+    ("version", "", "print the build commit and exit"),
+];
+
+/// Prints the flag listing Go's flag package writes for `serve --help`.
+fn help() {
+    let default = |name: &str| match name {
+        "listen" => env::var("POLYMUX_LISTEN").unwrap_or_default(),
+        "public-listen" => env::var("POLYMUX_PUBLIC_LISTEN").unwrap_or_default(),
+        "public-url" => env::var("POLYMUX_PUBLIC_URL").unwrap_or_default(),
+        "data" => env::var("POLYMUX_DATA_DIR").unwrap_or_default(),
+        "log-dir" => env::var("POLYMUX_LOG_DIR").unwrap_or_default(),
+        "no-mdns" => (env::var("POLYMUX_NO_MDNS").as_deref() == Ok("1")).to_string(),
+        "no-tunnel" => (env::var("POLYMUX_TUNNEL").as_deref() == Ok("0")).to_string(),
+        "dev" => (env::var("POLYMUX_DEV").as_deref() == Ok("1")).to_string(),
+        _ => String::new(),
+    };
+    let mut text = String::from("Usage of serve:\n");
+    for (name, kind, usage) in SERVE_FLAGS {
+        text.push_str("  -");
+        text.push_str(name);
+        if !kind.is_empty() {
+            text.push(' ');
+            text.push_str(kind);
+        }
+        text.push_str("\n    \t");
+        text.push_str(usage);
+        let value = default(name);
+        if !value.is_empty() && value != "false" {
+            if kind.is_empty() {
+                text.push_str(&format!(" (default {value})"));
+            } else {
+                text.push_str(&format!(" (default {value:?})"));
+            }
+        }
+        text.push('\n');
+    }
+    eprint!("{text}");
 }
 
 impl Config {
@@ -111,6 +192,7 @@ impl Config {
         let mut tunnel = None;
         let mut no_mdns = env::var("POLYMUX_NO_MDNS").as_deref() == Ok("1");
         let mut no_tunnel = env::var("POLYMUX_TUNNEL").as_deref() == Ok("0");
+        let mut public_url = env::var("POLYMUX_PUBLIC_URL").unwrap_or_default();
         let mut args = args;
         while let Some(arg) = args.next() {
             let arg = arg.to_str().ok_or("invalid serve option")?;
@@ -121,7 +203,7 @@ impl Config {
                 .ok_or("serve options must start with a dash")?;
             match flag {
                 "help" | "h" => {
-                    println!("{USAGE}");
+                    help();
                     return Ok(None);
                 }
                 "version" => {
@@ -129,7 +211,8 @@ impl Config {
                     return Ok(None);
                 }
                 "listen" | "device-listen" | "public-listen" | "data" | "log-dir"
-                | "octet-worker" | "octet-agent" | "octet-agents" | "tunnel-sidecar" => {
+                | "public-url" | "octet-worker" | "octet-agent" | "octet-agents"
+                | "tunnel-sidecar" => {
                     let value = if arg.contains('=') {
                         OsString::from(value)
                     } else {
@@ -153,6 +236,9 @@ impl Config {
                         "octet-agent" => {
                             agent = Some(value.into_string().map_err(|_| "invalid Octet agent")?)
                         }
+                        "public-url" => {
+                            public_url = value.into_string().map_err(|_| "invalid public URL")?
+                        }
                         "octet-agents" => {
                             if agents.is_some() {
                                 return Err("specify --octet-agents once".into());
@@ -164,7 +250,8 @@ impl Config {
                         _ => log = value,
                     }
                 }
-                "bootstrap-only" | "octet-first-bot" | "no-mdns" | "no-tunnel" | "import-pig" => {
+                "bootstrap-only" | "octet-first-bot" | "no-mdns" | "no-tunnel" | "import-pig"
+                | "dev" => {
                     let enabled = match value {
                         "" if !arg.contains('=') => true,
                         "true" | "1" => true,
@@ -176,15 +263,34 @@ impl Config {
                         "octet-first-bot" => first_bot = enabled,
                         "no-mdns" => no_mdns = enabled,
                         "import-pig" => import_pig = enabled,
+                        "dev" => {}
                         _ => no_tunnel = enabled,
                     }
                 }
                 _ => return Err(format!("unsupported serve option {arg:?}\n{USAGE}").into()),
             }
         }
+        let fixture = bootstrap
+            || first_bot
+            || import_pig
+            || worker.is_some()
+            || agent.is_some()
+            || agents.is_some()
+            || tunnel.is_some();
+        if !fixture {
+            return Ok(Some(Self::production(Production {
+                data,
+                log,
+                listen,
+                device,
+                public,
+                public_url,
+            })?));
+        }
         if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
+        let mdns = !no_mdns;
         let mut roster = None;
         let (worker, first_bot, multi) = match (bootstrap, first_bot, worker, agent, agents) {
             (true, false, None, None, None) => (None, None, None),
@@ -266,7 +372,97 @@ impl Config {
             first_bot,
             roster,
             import_pig,
+            production: false,
+            mdns,
         }))
+    }
+
+    /// Go's production `serve`: no fixture arguments, so its defaults and checks apply.
+    fn production(settings: Production) -> Result<Self> {
+        if env::var_os("POLYMUX_AGENTS").is_some_and(|value| !value.is_empty()) {
+            return Err(
+                "experimental serve does not configure agent definitions from POLYMUX_AGENTS"
+                    .into(),
+            );
+        }
+        let Production {
+            data,
+            log,
+            listen,
+            device,
+            public,
+            public_url,
+        } = settings;
+        // Accepted and validated so deployment scripts keep working; the advertised
+        // origin is not plumbed into invites yet.
+        if !public_url.is_empty() {
+            origin(&public_url)?;
+        }
+        let data = if data.is_empty() {
+            crate::cli::home()?.join(".polymux/data")
+        } else {
+            PathBuf::from(data)
+        };
+        let log = if log.is_empty() {
+            crate::cli::home()?.join(".polymux/logs")
+        } else {
+            PathBuf::from(log)
+        };
+        let listen = if listen.is_empty() {
+            "127.0.0.1:7337".to_owned()
+        } else {
+            listen
+        };
+        let listen: SocketAddr = listen.parse()?;
+        if !listen.ip().to_canonical().is_loopback() {
+            return Err("the API listener must bind loopback; other devices connect through a tunnel or a transport plugin".into());
+        }
+        let device = if device.is_empty() {
+            let port = listen.port();
+            if port == 0 {
+                SocketAddr::from(([127, 0, 0, 1], 0))
+            } else {
+                let adjacent = port
+                    .checked_add(2)
+                    .filter(|port| *port > 0)
+                    .ok_or("backend port must allow two adjacent ports")?;
+                SocketAddr::from(([0, 0, 0, 0], adjacent))
+            }
+        } else {
+            let address: SocketAddr = device.parse()?;
+            let ip = address.ip().to_canonical();
+            if !(ip.is_loopback() || ip.is_unspecified() || private(ip)) {
+                return Err(
+                    "the device listener must bind a loopback, private LAN, or all interfaces"
+                        .into(),
+                );
+            }
+            address
+        };
+        let public = if public.is_empty() {
+            None
+        } else {
+            let address: SocketAddr = public.parse()?;
+            if !address.ip().to_canonical().is_loopback() {
+                return Err("-public-listen must bind a loopback IP:port".into());
+            }
+            Some(address)
+        };
+        Ok(Self {
+            data,
+            log,
+            listen,
+            device: Some(device),
+            public,
+            tunnel: None,
+            worker: None,
+            multi: None,
+            first_bot: None,
+            roster: bundled_worker(),
+            import_pig: false,
+            production: true,
+            mdns: env::var("POLYMUX_NO_MDNS").as_deref() != Ok("1"),
+        })
     }
 }
 
@@ -276,6 +472,134 @@ fn loopback(address: &str) -> Result<SocketAddr> {
         return Err("experimental device and public listeners must bind loopback".into());
     }
     Ok(address)
+}
+
+/// Production `serve` arguments, before Go's defaults are applied.
+struct Production {
+    data: OsString,
+    log: OsString,
+    listen: String,
+    device: String,
+    public: String,
+    public_url: String,
+}
+
+/// Go's remoteURL: an HTTPS origin with no credentials, path, query or fragment.
+fn origin(value: &str) -> Result<String> {
+    let parsed = match url::Url::parse(value) {
+        Ok(parsed) => parsed,
+        // Go's url.Parse accepts a relative value or an empty host, which then fail
+        // the origin check.
+        Err(url::ParseError::RelativeUrlWithoutBase | url::ParseError::EmptyHost) => {
+            return Err(
+                "-public-url must be an HTTPS origin without credentials, path, query or fragment"
+                    .into(),
+            );
+        }
+        Err(_) => return Err("-public-url must be an HTTPS origin".into()),
+    };
+    let bare = matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    if parsed.scheme() != "https"
+        || parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !bare
+    {
+        return Err(
+            "-public-url must be an HTTPS origin without credentials, path, query or fragment"
+                .into(),
+        );
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Go's privateIP: a LAN or link-local address.
+fn private(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+/// A bundled Octet runtime beside this binary serves the roster, as Go's embedded
+/// one does.
+fn bundled_worker() -> Option<OsString> {
+    let binary = env::current_exe().ok()?;
+    let candidate = binary.parent()?.join("polymux-runtime");
+    candidate.is_file().then(|| candidate.into_os_string())
+}
+
+/// Advertises the device listener over Bonjour, as Go does for a LAN bind.
+#[cfg(target_os = "macos")]
+fn advertisement(
+    mdns: bool,
+    device: Option<SocketAddr>,
+    server_id: &str,
+    log: &mut std::fs::File,
+) -> Result<Option<Advertisement>> {
+    let Some(device) = device else {
+        return Ok(None);
+    };
+    if !mdns || device.ip().to_canonical().is_loopback() {
+        return Ok(None);
+    }
+    let text = format!("k={server_id}");
+    let child = tokio::process::Command::new("/usr/bin/dns-sd")
+        .args([
+            "-R",
+            &instance_name(),
+            "_polymux._tcp",
+            "local.",
+            &device.port().to_string(),
+            "v=1",
+            &text,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match child {
+        Ok(child) => Ok(Some(Advertisement(child))),
+        Err(error) => {
+            let message =
+                format!("level=WARN msg=\"Bonjour advertisement unavailable\" error={error:?}");
+            eprintln!("{message}");
+            writeln!(log, "{message}")?;
+            Ok(None)
+        }
+    }
+}
+
+/// Ends the advertisement when the server stops.
+#[cfg(target_os = "macos")]
+struct Advertisement(tokio::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Drop for Advertisement {
+    fn drop(&mut self) {
+        let _ = self.0.start_kill();
+    }
+}
+
+/// Go's instanceName: this host's name without its domain.
+#[cfg(target_os = "macos")]
+fn instance_name() -> String {
+    let mut buffer = [0u8; 256];
+    let code = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
+    if code != 0 {
+        return "Polymux".to_owned();
+    }
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(0);
+    let name = String::from_utf8_lossy(&buffer[..end]);
+    let name = name.trim_end_matches(".local");
+    let label = name.split('.').next().unwrap_or_default();
+    if label.is_empty() {
+        "Polymux".to_owned()
+    } else {
+        label.to_owned()
+    }
 }
 
 pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -302,11 +626,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    if config.first_bot.is_some()
-        || config.multi.is_some()
-        || config.roster.is_some()
-        || bound_update.is_some()
-        || prompt_receipt
+    if !config.production
+        && (config.first_bot.is_some()
+            || config.multi.is_some()
+            || config.roster.is_some()
+            || bound_update.is_some()
+            || prompt_receipt)
     {
         first_bot::check_data(&config.data)?;
         if config
@@ -322,11 +647,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .mode(0o700)
         .create(&config.data)?;
     let data = config.data.canonicalize()?;
-    if config.first_bot.is_some()
-        || config.multi.is_some()
-        || config.roster.is_some()
-        || bound_update.is_some()
-        || prompt_receipt
+    if !config.production
+        && (config.first_bot.is_some()
+            || config.multi.is_some()
+            || config.roster.is_some()
+            || bound_update.is_some()
+            || prompt_receipt)
     {
         first_bot::check_data(&data)?;
     }
@@ -685,6 +1011,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             writeln!(log, "{message}")?;
         }
     }
+    #[cfg(target_os = "macos")]
+    let _advertisement = advertisement(config.mdns, config.device, &http.server_id, &mut log)?;
     let result: Result<()> = loop {
         tokio::select! {
             biased;
@@ -700,7 +1028,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                     Ok(next) => next,
                     Err(err) => break Err(err.into()),
                 };
-                if !peer.ip().to_canonical().is_loopback() {
+                if lane != Lane::Device && !peer.ip().to_canonical().is_loopback() {
                     continue;
                 }
                 let mut stop = stop.clone();

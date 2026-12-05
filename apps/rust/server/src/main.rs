@@ -2,6 +2,7 @@ mod acp;
 mod admit;
 mod approval;
 mod auth;
+mod cli;
 mod client;
 #[cfg(unix)]
 mod drain;
@@ -66,9 +67,26 @@ const PAGE: i64 = 500;
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("polymux: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = env::args_os().skip(1);
-    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+    let command = args.next();
+    match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        None | Some("help" | "--help") => {
+            cli::help();
+            return Ok(());
+        }
+        Some("app") => return cli::app::run(&args.collect::<Vec<_>>()).await,
+        Some("permissions") => return cli::permissions::run(&args.collect::<Vec<_>>()),
+        Some("pair") => return cli::pair::run(args).await,
+        Some("move") => return cli::move_cmd::run(args).await,
+        Some(name @ ("export" | "import")) => return cli::migrate::command(name, args),
         #[cfg(target_os = "macos")]
         Some("host") => return host::run(args).await,
         #[cfg(unix)]
@@ -85,12 +103,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             return Ok(());
         }
         Some("--fixture") => {}
-        _ => {
-            return Err(
-                "usage: polymux-server-fixture serve --help | --fixture DISPOSABLE_DB THREAD"
-                    .into(),
-            );
-        }
+        Some(other) => return Err(format!("unknown command {other:?}").into()),
     }
     let file = args.next().ok_or("expected disposable database")?;
     let thread = args

@@ -11,6 +11,23 @@ pub(crate) struct Status {
     accessibility: bool,
 }
 
+impl Status {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn full_disk_access(self) -> bool {
+        self.full_disk_access
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn screen_recording(self) -> bool {
+        self.screen_recording
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn accessibility(self) -> bool {
+        self.accessibility
+    }
+}
+
 pub(crate) fn parse(path: &str) -> Option<&'static str> {
     (path == "/privacy").then_some("GET, HEAD")
 }
