@@ -48,7 +48,11 @@ pub(crate) async fn reply(
         Target::Task(id) => task(&http.state, &id, request).await,
         Target::Answer(id, message) => answer(&http.state, &id, &message, request).await,
         Target::Credential(id, message) => credential(http, &id, &message, request).await,
-        Target::Voice(id) => voice(http, device, &id, request).await,
+        Target::Voice(id) => match http.dynamic {
+            // A live roster runs a real private consultation.
+            true => super::voice::handle(http, device, &id, request).await,
+            false => voice(http, device, &id, request).await,
+        },
     }
 }
 
@@ -466,7 +470,9 @@ async fn credential(
     }
 }
 
-// voice mirrors Go's Server.voice (POST /threads/{id}/voice).
+// voice mirrors Go's Server.voice (POST /threads/{id}/voice) where no worker is
+// configured: Go's ephemeral consultation cannot open a session, so the task
+// fails without ever being retryable.
 async fn voice(
     http: &Http,
     device: &str,

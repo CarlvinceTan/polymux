@@ -27,16 +27,21 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     }
 }
 
-pub(crate) fn reply(
+pub(crate) async fn reply(
     state: State,
     turns: &Turns,
     data: &Path,
     wake: &mpsc::Sender<()>,
+    voices: &super::voice::Voices,
     target: Target,
 ) -> Response<Body> {
     let result = match &target {
         Target::Group(id) => erase_group(&state, turns, data, wake, id),
-        Target::Agent(id) => erase_agent(&state, turns, data, wake, id),
+        Target::Agent(id) => {
+            // Go stops a bot's private consultations before erasing it.
+            super::voice::stop_agent(voices, id).await;
+            erase_agent(&state, turns, data, wake, id)
+        }
     };
     match result {
         Ok(()) => response(

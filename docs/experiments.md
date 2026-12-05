@@ -1573,3 +1573,44 @@ Before switching any defaults, the replacement must also preserve existing
 history, steering, cancellation in supported flows, approvals and effect
 replay, MCP/codemode, provider routing and fallback, and compaction. Measure
 [performance](benchmarks.md) only after those behaviors pass on both engines.
+
+### Live voice consultation
+
+`POST /threads/{id}/voice` now runs Go's live consultation instead of the
+shell that only validated and deduplicated the task. The route keeps Go's
+checks: a direct or task thread, a bounded task ID and text, one shot per task
+ID in a channel of 4096, at most sixteen consultations at once, and a ten
+minute bound. A conversation whose roster is not running still answers with
+Go's `voice_task` failure, since no worker can open a session there.
+
+`apps/rust/server/src/octet/private.rs` runs the private turn: a fresh Octet
+session in the profile's `octet` directory, deleted afterwards, Go's voice
+role appended to the prompt, and the tool set `voice.go` assembles (`send_to_user`,
+`message_agent` with the private schema, the history, work, routine, memory,
+sidebar, card, file, secret, vault and `tool_search` tools). Only declared
+tools run, so a bot cannot reach a management tool the turn never offered.
+`apps/rust/server/src/serve/voice.rs` owns Go's `voiceWork`: the task queue a
+consulted bot extends with `request`/`question`, the private `result`/`status`
+notes, the shared output budget, one published message per tool-call identity,
+and `stopVoices`, which cancels a deleted bot's consultations and waits for
+them before the bot is erased. Each task stores a private run
+(`voice-job:<work>:<bot>`) that never enters the chat journal, and the answer
+is Go's `{"text": "<json array of agentID, name, text>"}`.
+
+`TestRustServeVoiceLive` compares both servers on one live consultation: the
+prompt carries the voice role, the tool set omits `ask_user`, `set_status`,
+`react_to_message`, `handoff_agent` and the task tools, `send_to_user`
+publishes one `voice-publish-*` message into the chat, the private run settles
+completed with outcome `reply`, the answer is Go's JSON, a replay answers 409,
+and an unknown thread, a group chat and blank text are refused.
+
+Deliberate divergences: the published message's event is a `message.done`
+carrying the row, where Go writes `message.end` naming only the id; a card
+published from a consultation is filed under the run id rather than Go's
+`voice-publish-*` id, because the card tool keys artifacts by its message; the
+port declares the secret and vault tools directly instead of deferring them
+behind `tool_search`, as the roster turn already does, so `manage_projects`,
+`manage_triggers` and those tools appear in the tool list where Go leaves them
+deferred; the JSON reply is encoded without Go's HTML escaping of `<`, `>` and
+`&`; and Go's per-task resource gate is a no-op here because its key is unique
+per consultation.

@@ -80,6 +80,7 @@ pub(crate) async fn reply(
     turns: &Turns,
     data: &Path,
     wake: &mpsc::Sender<()>,
+    voices: &super::voice::Voices,
     route: Route,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -93,7 +94,7 @@ pub(crate) async fn reply(
         },
         Route::Item(id) => match method {
             Method::PATCH => update(state, id, request).await,
-            Method::DELETE => delete_chats(state, turns, data, wake, id, &query),
+            Method::DELETE => delete_chats(state, turns, data, wake, voices, id, &query).await,
             _ => mismatch("DELETE, PATCH"),
         },
         Route::Placement(id) => match method {
@@ -426,11 +427,12 @@ async fn update(state: &State, id: String, request: Request<Incoming>) -> Respon
     }
 }
 
-fn delete_chats(
+async fn delete_chats(
     state: &State,
     turns: &Turns,
     data: &Path,
     wake: &mpsc::Sender<()>,
+    voices: &super::voice::Voices,
     id: String,
     query: &str,
 ) -> Response<Body> {
@@ -456,6 +458,7 @@ fn delete_chats(
         for (thread, profile) in chats {
             // A deletion that started can still refuse midway: earlier chats stay gone, as in Go.
             let erased = if profile {
+                super::voice::stop_agent(voices, &thread).await;
                 delete::erase_agent(state, turns, data, wake, &thread)
             } else {
                 delete::erase_group(state, turns, data, wake, &thread)

@@ -38,6 +38,7 @@ mod core;
 mod manage;
 mod memory_ctx;
 mod output;
+pub(crate) mod private;
 #[cfg(unix)]
 pub(crate) mod prompt;
 mod skills;

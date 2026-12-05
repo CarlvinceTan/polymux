@@ -68,6 +68,7 @@ mod speech;
 mod threads_api;
 mod trigger_api;
 mod vault_api;
+mod voice;
 mod watches;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -568,6 +569,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         proxy,
         ssh,
         push,
+        voices: voice::Voices::default(),
+        roster: roster.clone(),
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -1050,6 +1053,10 @@ pub(crate) struct Http {
     ssh: Option<Arc<crate::sshagent::Agent>>,
     /// Apple push delivery, present when a signing key was configured.
     push: Option<Arc<crate::push::Sender>>,
+    /// The private consultations in flight, which a deleted bot stops.
+    voices: voice::Voices,
+    /// The roster's actor factory, which a private consultation builds from.
+    roster: Option<Arc<roster::Roster>>,
 }
 
 impl Http {
@@ -1242,6 +1249,7 @@ impl Http {
                 &self.turns,
                 &self.data,
                 &self.sweep_wake,
+                &self.voices,
                 route,
                 request,
             )
@@ -1263,8 +1271,10 @@ impl Http {
                 &self.turns,
                 &self.data,
                 &self.sweep_wake,
+                &self.voices,
                 target,
-            );
+            )
+            .await;
         }
         if let Some(route) = agents_api::parse(request.method(), request.uri().path()) {
             if let Some(target) = route.write_target() {
