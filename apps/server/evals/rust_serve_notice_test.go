@@ -22,6 +22,9 @@ func TestRustServeNotifications(t *testing.T) {
 		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST")
 	}
 	var reference []any
+	// Both runs seed the same rows, so the seed is fixed before either starts:
+	// computing it per run made the timestamps drift across a second boundary.
+	now := time.Now().UTC().Truncate(time.Second)
 	for _, bin := range []serveBinary{
 		{file: absoluteOctetPath(t, goBin), runtime: "PiG", flags: []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}},
 		{file: absoluteOctetPath(t, rustBin), runtime: "Octet", flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID}},
@@ -34,8 +37,7 @@ func TestRustServeNotifications(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Seeded at second granularity, so both runs must land in the same second.
-			now := time.Now().UTC().Truncate(time.Second)
+			// Seeded at second granularity from one fixed clock.
 			recent := now.Add(-time.Hour).Format(time.RFC3339)
 			stale := now.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 			_, err = db.DB.ExecContext(t.Context(),

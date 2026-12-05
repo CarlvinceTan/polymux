@@ -939,6 +939,25 @@ To run the app-managed probe, also set `POLYMUX_PACKAGED_APP` to a Debug
 For live Iroh also set `POLYMUX_DUMBPIPE` to the pinned `dumbpipe` v0.40.0
 executable and use `-run '^TestRustServeAppTunnelPairing$'`.
 
+### Live device tools
+
+`TestRustServeDeviceTools` closes Go's device-call loop. A paired client
+reports a connection on `PUT /client` and listens on `GET /client/requests`;
+the server offers one tool per connection any device reported (`get_location`,
+`control_home`, `manage_alarms`, `control_computer`, declared with Go's exact
+schemas), relays a model's call to the listening device as the `event:
+request` frame stamped with Go's delivery-plus-answer expiry, and the device's
+`POST /client/requests/{id}` answer reaches the waiter so the model sees the
+result or the device's refusal wrapped as untrusted data. An answer that
+arrives after the tool returned finds no waiter and answers Go's 404.
+`control_home` and `manage_alarms` reserve an effect row before they run, as
+Go's external tools do. Device selection, the presence window, the per-device
+computer-control lock and the timeout refusals are ported with Go's messages.
+
+Deliberate divergences: a device answer's screenshots are accepted and dropped,
+because the Octet worker carries tool results as text only; and the intro turn
+still offers `ask_user` alone, so it declares no device tools.
+
 ### Merge folders
 
 The folder-adoption probe compares Go and Rust on disposable incoming and
@@ -1033,6 +1052,47 @@ cargo test --manifest-path apps/rust/server/Cargo.toml --bins sshagent::
 
 Not ported: RSA, ECDSA and encrypted OpenSSH keys, and agent forwardings of
 extensions beyond signing.
+
+### APNs push delivery
+
+[`apps/rust/server/src/push.rs`](../apps/rust/server/src/push.rs) ports Go's
+`internal/push`, and the delivery worker in
+[`apps/rust/server/src/serve/notices.rs`](../apps/rust/server/src/serve/notices.rs)
+ports `sendNotices`. The sender opens the PKCS#8 P-256 `.p8` key (an owner-only
+regular file of at most 16 KiB), mints one ES256 provider token and reuses it for
+forty minutes, then posts an alert to the sandbox or production host. The
+`200`/`400`/`410`/`429`/`5xx` outcomes settle or requeue a row exactly as Go
+classifies them: an invalid token disables the installation, a retry waits for
+`Retry-After` capped by the caller's deadline, and a dropped connection stays
+`unknown` and is never replayed. The worker claims up to 32 due rows every two
+seconds while admitted, and cancels a row whose pairing was revoked elsewhere.
+`claim_push` and `finish_push` live in
+[`apps/rust/store/src/notices.rs`](../apps/rust/store/src/notices.rs) with the
+rest of the queue. `available: true` on `/notifications/device` now means a key
+is configured.
+
+The crate's tests mirror `internal/push/apns_test.go`: the ES256 signature
+verifies with the sender's public key, the alert stays under 4 KiB with the
+routing fields and collapse id Go sets, each status maps to the same outcome and
+retry delay, `Retry-After` is read as seconds or an HTTP date and capped by the
+deadline, and `Open` rejects an incomplete configuration, a missing or
+world-readable key, a non-PKCS#8 file and a non-P-256 key. `TestRustServePush`
+compares installation registration against the Go server with a key configured,
+then drives the Rust worker against a loopback APNs stub for the delivered,
+unregistered, throttled and provider-failure rows.
+
+```sh
+cargo test --manifest-path apps/rust/server/Cargo.toml --bins push::
+```
+
+Deliberate differences: `reqwest` reaches HTTP/2 only through its `http2`
+feature, which needs the `h2` crate, and `h2` is not in the lock file, so
+deliveries speak HTTP/1.1 and a real Apple gateway, which requires HTTP/2,
+cannot be reached until that crate can be added. The stub test and Go's own
+in-process push test both use HTTP/1.1. A response body is read whole and then
+truncated to 4 KiB, where Go decodes from a limited reader, and
+`POLYMUX_APNS_ENDPOINT` exposes Go's test-only `push.Config.Endpoint` to the
+binary so the stub can be reached.
 
 ### Octet runtime
 
@@ -1222,8 +1282,7 @@ waiting.
 flight: the stream's attach gate, where an unreported device takes Go's 409
 and a reported one gets the event stream and its ready greeting, the report
 echo, Go's 24 MiB decoder, and the answer of "no longer waiting" that Go gives
-once its waiter is gone. Delivery to a live call arrives with device-tool
-dispatch.
+once its waiter is gone. Delivery to a live call is below.
 
 `TestRustServeNetworkDevices` drives the network page and the device-management
 writes over seeded pairings: the fresh and seeded reads with the host identity
