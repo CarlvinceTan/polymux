@@ -1007,6 +1007,33 @@ not UTF-8 text is forwarded without filling. `CONNECT` answers are written by
 hyper, so the reason phrase is `200 OK` rather than Go's
 `200 Connection Established`.
 
+### SSH key agent
+
+[`apps/rust/server/src/sshagent.rs`](../apps/rust/server/src/sshagent.rs) ports
+Go's `internal/sshagent`. Each bot gets a private unix socket under a temporary
+`0700` directory; a command signs with a saved key but never reads it. The
+socket speaks `draft-miller-ssh-agent`: identities, sign, and failure for the
+opcodes that belong to an agent rather than to us. A bot with no saved keys
+keeps the environment it would otherwise have. `SSH_AUTH_SOCK` is chained to the
+host agent when there is one, so its identities are offered after the bot's and
+its keys can still be changed; without one, those changes fail instead of
+silently forgetting a key. An OpenSSH `none`-cipher Ed25519 key is parsed
+directly; other key types are skipped. Sockets and the temporary directory go
+away when the server drops the agent.
+
+The crate's tests mirror `internal/sshagent/agent_test.go`: a listed key signs
+data that `ring` verifies, the socket is `0600`, a bot without keys is given no
+agent, a newly saved key appears on the next connection, changing requests fail
+without a host agent, and closing removes the sockets. The parser round-trips an
+unencrypted OpenSSH key built in the test.
+
+```sh
+cargo test --manifest-path apps/rust/server/Cargo.toml --bins sshagent::
+```
+
+Not ported: RSA, ECDSA and encrypted OpenSSH keys, and agent forwardings of
+extensions beyond signing.
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its

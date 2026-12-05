@@ -523,6 +523,11 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         None
     };
+    let ssh = if runs_commands {
+        start_ssh(&state, &secrets)
+    } else {
+        None
+    };
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -560,6 +565,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
         proxy,
+        ssh,
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -965,6 +971,38 @@ async fn start_proxy(
     }
 }
 
+/// Serves each bot's saved SSH keys on a socket its commands reach.
+fn start_ssh(
+    state: &State,
+    secrets: &Arc<Mutex<CredentialStore>>,
+) -> Option<Arc<crate::sshagent::Agent>> {
+    let keys: crate::sshagent::Keys = {
+        let state = state.clone();
+        let secrets = Arc::clone(secrets);
+        Arc::new(move |owner: &str| {
+            let listed = {
+                let store = state.lock().unwrap();
+                secrets.lock().unwrap().list(&store, owner)
+            };
+            listed
+                .iter()
+                .filter(|credential| credential.is_ssh())
+                .filter_map(|credential| {
+                    crate::sshagent::parse_openssh(&credential.value)
+                        .map(|key| key.named(&credential.name))
+                })
+                .collect()
+        })
+    };
+    match crate::sshagent::Agent::start(keys) {
+        Ok(agent) => Some(Arc::new(agent)),
+        Err(error) => {
+            eprintln!("level=WARN msg=\"SSH key agent unavailable\" error={error:?}");
+            None
+        }
+    }
+}
+
 pub(crate) struct Http {
     pub(crate) state: State,
     attachments: attachment::Files,
@@ -1000,6 +1038,8 @@ pub(crate) struct Http {
     logins: Arc<provider::login::LoginManager>,
     /// The secret proxy a bot's commands send web traffic through.
     proxy: Option<Arc<crate::proxy::Proxy>>,
+    /// The agent holding a bot's SSH keys, which its commands sign with.
+    ssh: Option<Arc<crate::sshagent::Agent>>,
 }
 
 impl Http {

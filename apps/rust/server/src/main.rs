@@ -22,6 +22,8 @@ mod proxy;
 mod read;
 #[cfg(unix)]
 mod serve;
+#[cfg(unix)]
+mod sshagent;
 mod stop;
 #[cfg(unix)]
 mod sweep;
