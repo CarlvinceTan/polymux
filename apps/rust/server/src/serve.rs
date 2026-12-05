@@ -528,6 +528,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         None
     };
+    let push = crate::push::from_env()?;
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -566,6 +567,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         logins: Arc::new(provider::login::LoginManager::default()),
         proxy,
         ssh,
+        push,
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -619,6 +621,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 }
             }
         });
+    }
+    if http.push.is_some() {
+        // Go sends queued notifications every two seconds while admitted.
+        let http = http.clone();
+        let stop = stop.clone();
+        workers.spawn(notices::deliver(http, stop));
     }
     {
         // Go sweeps failed deletions at startup, on each wake, and thirty seconds after a pass.
@@ -1040,6 +1048,8 @@ pub(crate) struct Http {
     proxy: Option<Arc<crate::proxy::Proxy>>,
     /// The agent holding a bot's SSH keys, which its commands sign with.
     ssh: Option<Arc<crate::sshagent::Agent>>,
+    /// Apple push delivery, present when a signing key was configured.
+    push: Option<Arc<crate::push::Sender>>,
 }
 
 impl Http {
@@ -1242,7 +1252,7 @@ impl Http {
                 .guard_stream(reply, device, Some(self.admission.clone()));
         }
         if let Some(route) = notices::parse(request.uri().path()) {
-            return notices::reply(&self.state, device, route, request).await;
+            return notices::reply(self, device, route, request).await;
         }
         if crate::privacy::parse(request.uri().path()).is_some() {
             return crate::privacy::reply(request).await;

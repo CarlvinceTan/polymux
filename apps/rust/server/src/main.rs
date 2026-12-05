@@ -19,6 +19,8 @@ mod pig;
 mod privacy;
 #[cfg(unix)]
 mod proxy;
+#[cfg(unix)]
+mod push;
 mod read;
 #[cfg(unix)]
 mod serve;

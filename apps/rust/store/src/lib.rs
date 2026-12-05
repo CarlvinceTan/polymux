@@ -76,7 +76,9 @@ pub use journal::{
 };
 pub use merge::{MergeError, Merged, merge_rules};
 pub use migrate::{migrate_schema, upgrade_legacy};
-pub use notices::{DeviceError, Notice, NoticeError, NoticePage, PushDevice};
+pub use notices::{
+    DeviceError, Notice, NoticeError, NoticePage, Push, PushDevice, PushResult, PushState,
+};
 pub use recovery::PromptSettlement;
 pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
 pub use runs::{ExternalAgent, Run, ToolActivity};

@@ -1,9 +1,11 @@
 use crate::Store;
+use crate::clock;
 use crate::journal;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 /// One notification feed entry, serialized in Go's field order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +40,45 @@ pub struct PushDevice {
     pub server: String,
     pub enabled: bool,
     pub muted: Option<Vec<String>>,
+}
+
+/// One queued push claimed for a provider attempt.
+#[derive(Clone, Debug)]
+pub struct Push {
+    pub notice: Notice,
+    pub device: PushDevice,
+    /// The paired device that registered the installation; empty for older rows.
+    pub pairing: String,
+}
+
+/// How one provider attempt ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushState {
+    Sent,
+    Failed,
+    Unknown,
+    Invalid,
+    Rejected,
+}
+
+impl PushState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+            Self::Invalid => "invalid",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// The outcome of one provider attempt. `after` carries a Retry-After delay
+/// already capped by the caller's deadline.
+#[derive(Clone, Copy, Debug)]
+pub struct PushResult {
+    pub state: PushState,
+    pub after: Option<Duration>,
 }
 
 /// A feed page that could not be read.
@@ -87,6 +128,9 @@ impl From<rusqlite::Error> for DeviceError {
         DeviceError::Db(error)
     }
 }
+
+/// The first attempt plus one retry; an ambiguous send is never replayed.
+const PUSH_ATTEMPTS: i64 = 2;
 
 fn hex_length(token: &str) -> Option<usize> {
     if !token.len().is_multiple_of(2) {
@@ -228,6 +272,104 @@ impl Store {
         tx.commit()
     }
 
+    /// Claims the next due delivery, expiring rows whose notice is over an hour old.
+    pub fn claim_push(&mut self) -> rusqlite::Result<Option<Push>> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "UPDATE push_queue SET state='expired' WHERE state='pending' \
+             AND (SELECT julianday(json_extract(data,'$.createdAt')) FROM notices WHERE seq=notice_seq) \
+             <julianday('now','-1 hour')",
+            [],
+        )?;
+        let found = tx
+            .query_row(
+                "SELECT n.data,d.id,d.token,d.environment,d.server,d.pairing \
+                 FROM push_queue q JOIN notices n ON n.seq=q.notice_seq \
+                 JOIN push_devices d ON d.id=q.device_id \
+                 WHERE q.state='pending' AND d.enabled=1 AND (q.retry_at IS NULL OR q.retry_at<=?) \
+                 ORDER BY q.notice_seq,d.id LIMIT 1",
+                [clock::now().0],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((data, id, token, environment, server, pairing)) = found else {
+            return Ok(None);
+        };
+        let notice: Notice = serde_json::from_str(&data).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        tx.execute(
+            "UPDATE push_queue SET state='sending',attempts=attempts+1 WHERE notice_seq=? AND device_id=?",
+            params![notice.seq, id],
+        )?;
+        tx.commit()?;
+        Ok(Some(Push {
+            notice,
+            device: PushDevice {
+                id,
+                token,
+                environment,
+                server,
+                enabled: true,
+                muted: None,
+            },
+            pairing,
+        }))
+    }
+
+    /// Records one attempt, queueing a definite retryable failure until the
+    /// attempts run out. An invalid token disables the installation.
+    pub fn finish_push(&mut self, push: &Push, result: &PushResult) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        if result.state == PushState::Failed {
+            let attempts: i64 = tx.query_row(
+                "SELECT attempts FROM push_queue WHERE notice_seq=? AND device_id=?",
+                params![push.notice.seq, push.device.id],
+                |row| row.get(0),
+            )?;
+            if attempts < PUSH_ATTEMPTS {
+                let backoff = result
+                    .after
+                    .unwrap_or_else(|| Duration::from_secs(60 * (1 << attempts)));
+                tx.execute(
+                    "UPDATE push_queue SET state='pending',retry_at=? \
+                     WHERE notice_seq=? AND device_id=? AND state='sending'",
+                    params![
+                        clock::now().0 + backoff.as_secs() as i64,
+                        push.notice.seq,
+                        push.device.id
+                    ],
+                )?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
+        tx.execute(
+            "UPDATE push_queue SET state=? WHERE notice_seq=? AND device_id=? AND state='sending'",
+            params![result.state.as_str(), push.notice.seq, push.device.id],
+        )?;
+        if result.state == PushState::Invalid {
+            tx.execute(
+                "UPDATE push_devices SET enabled=0 WHERE id=? AND token=?",
+                params![push.device.id, push.device.token],
+            )?;
+        }
+        tx.commit()
+    }
+
     /// Drops settled delivery rows and old feed entries; paging by sequence means
     /// removing old rows cannot open a gap for a client holding an older cursor.
     pub fn prune_notices(&mut self) -> rusqlite::Result<()> {
@@ -336,6 +478,113 @@ mod tests {
                 Err(DeviceError::Device)
             ));
         }
+    }
+
+    #[test]
+    fn push_retries_once_then_settles() {
+        let mut store = fresh();
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('assistant','{\"id\":\"assistant\"}');
+                 INSERT INTO threads(id,agent_id) VALUES('assistant','assistant');
+                 INSERT INTO notices(thread_id,notice_key,data) VALUES('assistant','k',
+                 json_set('{\"body\":\"Delivered\",\"outcome\":\"done\",\"seq\":0,\"conversationID\":\"assistant\",\"messageID\":\"m\",\"agentID\":\"assistant\",\"title\":\"Polly\",\"createdAt\":\"\"}',
+                 '$.createdAt',strftime('%Y-%m-%dT%H:%M:%SZ','now')));
+                 UPDATE notices SET data=json_set(data,'$.seq',seq);",
+            )
+            .unwrap();
+        store.register_push(&device()).unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO push_queue(notice_seq,device_id) SELECT seq,? FROM notices",
+                [&device().id],
+            )
+            .unwrap();
+
+        let claimed = store.claim_push().unwrap().expect("one due push");
+        assert_eq!(claimed.notice.conversation_id, "assistant");
+        assert_eq!(claimed.device.token, device().token);
+        assert!(store.claim_push().unwrap().is_none(), "row already sending");
+
+        // A definite failure is queued again once, honouring a Retry-After delay.
+        let after = PushResult {
+            state: PushState::Failed,
+            after: Some(Duration::from_secs(5)),
+        };
+        store.finish_push(&claimed, &after).unwrap();
+        let retry: i64 = store
+            .0
+            .query_row("SELECT retry_at FROM push_queue", [], |row| row.get(0))
+            .unwrap();
+        assert!((4..=5).contains(&(retry - clock::now().0)), "retry {retry}");
+        assert!(
+            store.claim_push().unwrap().is_none(),
+            "retried before its delay"
+        );
+
+        store
+            .0
+            .execute("UPDATE push_queue SET retry_at=NULL", [])
+            .unwrap();
+        let claimed = store.claim_push().unwrap().expect("second attempt");
+        let failed = PushResult {
+            state: PushState::Failed,
+            after: None,
+        };
+        store.finish_push(&claimed, &failed).unwrap();
+        let (state, attempts): (String, i64) = store
+            .0
+            .query_row("SELECT state,attempts FROM push_queue", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((state.as_str(), attempts), ("failed", 2));
+        assert!(store.claim_push().unwrap().is_none(), "no third attempt");
+    }
+
+    #[test]
+    fn invalid_push_disables_the_installation() {
+        let mut store = fresh();
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('assistant','{\"id\":\"assistant\"}');
+                 INSERT INTO threads(id,agent_id) VALUES('assistant','assistant');
+                 INSERT INTO notices(thread_id,notice_key,data) VALUES('assistant','k',
+                 json_set('{\"body\":\"Gone\",\"outcome\":\"done\",\"seq\":0,\"conversationID\":\"assistant\",\"messageID\":\"m\",\"agentID\":\"assistant\",\"title\":\"Polly\",\"createdAt\":\"\"}',
+                 '$.createdAt',strftime('%Y-%m-%dT%H:%M:%SZ','now')));
+                 UPDATE notices SET data=json_set(data,'$.seq',seq);",
+            )
+            .unwrap();
+        store.register_push(&device()).unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO push_queue(notice_seq,device_id) SELECT seq,? FROM notices",
+                [&device().id],
+            )
+            .unwrap();
+        let claimed = store.claim_push().unwrap().expect("one due push");
+        let invalid = PushResult {
+            state: PushState::Invalid,
+            after: None,
+        };
+        store.finish_push(&claimed, &invalid).unwrap();
+        let (state, enabled): (String, i64) = store
+            .0
+            .query_row(
+                "SELECT (SELECT state FROM push_queue),(SELECT enabled FROM push_devices)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), enabled), ("invalid", 0));
+        assert!(
+            store.claim_push().unwrap().is_none(),
+            "disabled device is skipped"
+        );
     }
 
     #[test]
