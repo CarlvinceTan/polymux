@@ -769,15 +769,14 @@ mod tests {
 
     #[test]
     fn zone_names_match_go_loadlocation() {
-        // Names accepted by time.LoadLocation on this machine (probed):
-        // case variants included, because macOS looks the file up case-insensitively.
+        // What `time.LoadLocation` accepts, probed on each platform. Case
+        // variants resolve only where the filesystem does, so they are macOS's;
+        // the bare `Singapore` link and `localtime` exist only in some tzdata
+        // layouts, which is why the lists differ.
         for name in [
             "UTC",
             "Local",
-            "utc",
             "Asia/Singapore",
-            "asia/singapore",
-            "Singapore",
             "US/Eastern",
             "Etc/UTC",
             "Etc/GMT+8",
@@ -785,19 +784,28 @@ mod tests {
         ] {
             assert!(valid_zone(name), "{name}");
         }
-        for name in [
-            "local",
-            "+08:00",
-            "-0500",
-            "+5",
-            "GMT+8",
-            "UTC+0000",
-            "Mars/Olympus",
-            "America/New York",
-            "America/New_York ",
-            "localtime",
-        ] {
+        for name in ["local", "+08:00", "-0500", "+5", "GMT+8", "UTC+0000"] {
             assert!(!valid_zone(name), "{name}");
+        }
+        for name in ["Mars/Olympus", "America/New York", "America/New_York "] {
+            assert!(!valid_zone(name), "{name}");
+        }
+        if cfg!(target_os = "macos") {
+            for name in ["utc", "asia/singapore", "Singapore"] {
+                assert!(valid_zone(name), "{name}");
+            }
+            // macOS keeps no zoneinfo file for these.
+            assert!(!valid_zone("localtime"), "localtime");
+            assert!(!valid_zone("localtime "));
+        } else {
+            // The zoneinfo tree is case-sensitive here, as Go's is.
+            for name in ["utc", "asia/singapore"] {
+                assert!(!valid_zone(name), "{name}");
+            }
+            // Debian ships a localtime entry and a bare Singapore link, and Go
+            // follows them, as Rust does here.
+            assert!(valid_zone("localtime"), "localtime");
+            assert!(valid_zone("Singapore"), "Singapore");
         }
     }
 
