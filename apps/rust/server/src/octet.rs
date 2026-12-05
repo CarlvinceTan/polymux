@@ -36,9 +36,12 @@ mod coord;
 mod coordinate;
 mod core;
 mod manage;
+mod memory_ctx;
 mod output;
 #[cfg(unix)]
 pub(crate) mod prompt;
+mod skills;
+mod tool_search;
 pub(crate) mod tools;
 
 pub(crate) struct Runtime {
@@ -76,6 +79,8 @@ pub(crate) struct Runtime {
     review_notice: Option<String>,
     /// The server's secret and vault stores, for the tools that reference them.
     pub(crate) tools: tools::Access,
+    /// Go's bundled skills, written under the data directory for agents to read.
+    installed: Vec<skills::Skill>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -315,6 +320,7 @@ impl Runtime {
                 .to_owned(),
             review_notice: None,
             tools: tools::Access::default(),
+            installed: Vec::new(),
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -378,6 +384,7 @@ impl Runtime {
             runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
                 data.join("memory"),
             )));
+            runtime.installed = skills::install(&data.join("skills"));
         }
         Ok(runtime)
     }
@@ -444,6 +451,12 @@ impl Runtime {
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
             names.push(tools::REQUEST_SECRET);
+            // Rarely used tools stay discoverable by name through tool_search.
+            names.push(tool_search::TOOL);
+            // Without file access, skills load through read_skill rather than the prompt.
+            if !self.can_read(&definition) {
+                names.push(skills::READ_SKILL);
+            }
             names
         };
         let worker = child || trigger == "task";
@@ -459,12 +472,21 @@ impl Runtime {
             intro,
             automatic,
             worker,
+            installed: &self.installed,
+            configured: &definition.skills,
+            can_read: self.can_read(definition),
         })?;
         let mut schemas = tools::chat_schemas(&names);
         schemas.extend(core::declared(&names));
         schemas.extend(coordinate::schemas(&names, group, false));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
+        if names.contains(&skills::READ_SKILL) {
+            schemas.push(skills::schema());
+        }
+        if names.contains(&tool_search::TOOL) {
+            schemas.push(tool_search::schema());
+        }
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -477,6 +499,11 @@ impl Runtime {
             prompt,
             tools: schemas,
         })
+    }
+
+    /// Go's `canRead`: the definition offers the file `read` tool.
+    fn can_read(&self, definition: &polymux_store::StoredDefinition) -> bool {
+        definition.tools.iter().any(|tool| tool == "read")
     }
 
     #[cfg(unix)]
@@ -1492,10 +1519,27 @@ impl Runtime {
         ) {
             parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
         }
-
-        // PiG puts the quote ahead of every other block.
+        // PiG puts the quote ahead of every other block, after the memory Go
+        // rebuilds for each request.
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
+        }
+        // Memory joins every model request in Go; this slice reads it here, at
+        // turn start. A store that can't be read fails the turn before the
+        // model could answer as if nothing were remembered.
+        if !child {
+            let mut memory = self.memory.lock().unwrap();
+            let voiced = !isolated && work.trigger != "created";
+            let blocks = memory_ctx::context(
+                store,
+                &mut memory,
+                run,
+                &polymux_store::Store::message_text(&work.message),
+                voiced,
+            )?;
+            for text in blocks.into_iter().rev() {
+                parts.insert(0, text);
+            }
         }
         match saved {
             Ok(path) => {
@@ -1890,6 +1934,14 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && manage::handles(&call.name);
+        let skill_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && call.name == skills::READ_SKILL;
+        let search_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && call.name == tool_search::TOOL;
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "call-0"
@@ -1909,6 +1961,8 @@ impl Runtime {
             || coord_tool
             || manage_tool
             || secret_tool
+            || skill_tool
+            || search_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
@@ -1918,9 +1972,17 @@ impl Runtime {
                 && !coord_tool
                 && !manage_tool
                 && !secret_tool
+                && !skill_tool
+                && !search_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
+        }
+        if search_tool {
+            return self.search_tool(state, run, buffer, chat_state, call).await;
+        }
+        if skill_tool {
+            return self.skill_tool(state, run, buffer, chat_state, call).await;
         }
         if chat_tool {
             return self.chat_tool(state, run, buffer, chat_state, call).await;
@@ -2378,6 +2440,96 @@ impl Runtime {
             let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
             let _ = memory.delete(&id);
         }
+    }
+
+    /// Runs one `read_skill` call, reporting a tool row and chip like Go's
+    /// `read_skill` tool.
+    async fn skill_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let configured = self
+            .definition
+            .as_ref()
+            .map(|definition| definition.skills.clone())
+            .unwrap_or_default();
+        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
+            skills::execute(args, &configured)
+        })
+        .await
+    }
+
+    /// Runs one `tool_search` call, reporting a tool row and chip like Go's.
+    async fn search_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        self.lookup_tool(state, run, buffer, chat_state, call, tool_search::execute)
+            .await
+    }
+
+    /// Shared bookkeeping for the tools that only report text: a tool row, its
+    /// bounded excerpt and a chip in the reply.
+    async fn lookup_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+        run_tool: impl FnOnce(&RawValue) -> Result<String>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+        }
+        let result = run_tool(call.args);
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
     }
 
     /// Runs one core tool, mirroring Go's stream bookkeeping: a tool row with

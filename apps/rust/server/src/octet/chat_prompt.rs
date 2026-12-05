@@ -2,11 +2,12 @@
 //! `CorePrompt`. The constant text is copied verbatim from
 //! `apps/server/internal/agentruntime/prompt.go`; regenerate rather than edit.
 //!
-//! Gaps kept out of this slice: the skills list, the card reference and MCP
-//! sections, plus the guides for tools Rust does not offer yet. They arrive with
-//! those tools.
+//! Gaps kept out of this slice: the MCP sections and the guides for tools Rust
+//! does not offer yet. They arrive with those tools.
 //!
 #![allow(dead_code)]
+
+use super::skills;
 
 /// One stored bot definition as the prompt sees it.
 pub(crate) struct Agent<'a> {
@@ -50,6 +51,12 @@ pub(crate) struct Prompt<'a> {
     pub(crate) automatic: bool,
     /// A task or subagent runs with the worker instructions, not the bot's.
     pub(crate) worker: bool,
+    /// The bundled skills written for this agent, card reference included.
+    pub(crate) installed: &'a [skills::Skill],
+    /// Go's `Definition.Skills`: absolute paths to configured integration skills.
+    pub(crate) configured: &'a [String],
+    /// Whether the agent also has file `read`, so skills load by path.
+    pub(crate) can_read: bool,
 }
 
 /// Go's `CorePrompt` plus `buildPrompt` for the tools Rust offers.
@@ -128,6 +135,12 @@ pub(crate) fn build(p: &Prompt<'_>) -> super::Result<String> {
     if guide("write_secret") {
         prompt.push('\n');
         prompt.push_str(GUIDE_WRITE_SECRET);
+    }
+    if !p.intro {
+        if guide("show_html") {
+            skills::card_prompt(p.installed, p.can_read, &mut prompt);
+        }
+        skills::prompt(p.installed, p.configured, p.can_read, &mut prompt);
     }
     if p.automatic {
         prompt.push('\n');

@@ -61,6 +61,8 @@ pub struct StoredDefinition {
     pub agent: Agent,
     pub prompt: String,
     pub tools: Vec<String>,
+    /// Go's `Definition.Skills`: absolute paths to configured integration skills.
+    pub skills: Vec<String>,
 }
 
 impl StoredDefinition {
@@ -70,6 +72,7 @@ impl StoredDefinition {
             agent,
             prompt: String::new(),
             tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            skills: Vec::new(),
         }
     }
 }
@@ -559,6 +562,7 @@ impl Store {
                 agent: definition.agent,
                 prompt: definition.prompt,
                 tools: definition.tools.unwrap_or_default(),
+                skills: definition.skills,
             })
         })
         .transpose()
