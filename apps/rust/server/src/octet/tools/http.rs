@@ -171,7 +171,7 @@ pub(super) async fn execute(tools: &mut Tools<'_>, args: &RawValue) -> Result<St
 const ALLOWED_METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
 /// One outbound request's reference filler, scoped to the request's origin.
-struct Filler<'a> {
+pub(crate) struct Filler<'a> {
     owner: String,
     target: String,
     state: &'a State,
@@ -181,7 +181,7 @@ struct Filler<'a> {
 }
 
 impl<'a> Filler<'a> {
-    fn new(
+    pub(crate) fn new(
         owner: String,
         target: &str,
         state: &'a State,
@@ -196,6 +196,42 @@ impl<'a> Filler<'a> {
             vault,
             values: HashMap::new(),
         }
+    }
+
+    /// Fills every reference it can, leaving the ones it cannot in place, the
+    /// way Go's `fillSecrets` does for the command proxy.
+    pub(crate) fn fill_lenient(&mut self, text: &str, escape: Escape) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("{{") {
+            let Some((whole, kind, name, field)) = reference(&rest[start..]) else {
+                out.push_str(&rest[..start + 1]);
+                rest = &rest[start + 1..];
+                continue;
+            };
+            let value = match self.values.get(whole.as_str()) {
+                Some(value) => Some(value.clone()),
+                None => match self.value(kind, name, field) {
+                    Ok(value) => {
+                        self.values.insert(whole.clone(), value.clone());
+                        Some(value)
+                    }
+                    Err(_) => None,
+                },
+            };
+            match value {
+                Some(value) => out.push_str(&escape.apply(&value)),
+                None => out.push_str(&whole),
+            }
+            rest = &rest[start + whole.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The values filled so far, for redaction.
+    pub(crate) fn values(&self) -> Vec<String> {
+        self.values.values().cloned().collect()
     }
 
     /// Replaces every `{{secret:name}}` and `{{vault:id:field}}` in text.
@@ -254,14 +290,14 @@ impl<'a> Filler<'a> {
 
 /// How a filled value is escaped for where it lands.
 #[derive(Clone, Copy)]
-enum Escape {
+pub(crate) enum Escape {
     Path,
     Query,
     None,
 }
 
 impl Escape {
-    fn apply(&self, value: &str) -> String {
+    pub(crate) fn apply(&self, value: &str) -> String {
         match self {
             Self::Path => percent_encode(value, false),
             Self::Query => percent_encode(value, true),

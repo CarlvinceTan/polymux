@@ -978,6 +978,35 @@ POLYMUX_RUST_DB_CREDENTIAL_IMPORT="$PWD/apps/rust/store/target/debug/examples/im
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustCredentialImportParity$'
 ```
 
+### Secret proxy
+
+[`apps/rust/server/src/proxy`](../apps/rust/server/src/proxy/) ports Go's
+`internal/proxy`: a loopback proxy that fills `{{secret:name}}` and
+`{{vault:id:field}}` only for the origin a value is bound to, redacts every
+value it used from the reply, and tunnels any other HTTPS host untouched. It
+writes `ca.pem` and a `bundle.pem` of the host's roots plus that CA for the
+commands it serves, and authenticates a per-bot `Proxy-Authorization` token.
+It starts with `serve` whenever a runtime runs commands, and stops when the
+server drops.
+
+The crate's tests mirror `internal/proxy/proxy_test.go`: a bound origin
+receives the value in the query, a header, a JSON body and Basic credentials
+and gets it redacted back; another origin is left untouched; an unknown token
+is refused with `407`; an unbound HTTPS host is tunnelled with the origin's own
+certificate; and a bound HTTPS host is intercepted with a leaf from the local
+CA. Leaf issuance and reuse, the reference matcher, and the redactor's
+split-value, encoded and JSON-escaped forms are covered too.
+
+```sh
+cargo test --manifest-path apps/rust/server/Cargo.toml --bins proxy::
+```
+
+Deliberate differences: a request body is buffered before it is filled, so a
+body larger than 8 MiB is held in memory where Go streams it. A body that is
+not UTF-8 text is forwarded without filling. `CONNECT` answers are written by
+hyper, so the reason phrase is `200 OK` rather than Go's
+`200 Connection Established`.
+
 ### Octet runtime
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its

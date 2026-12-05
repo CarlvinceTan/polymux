@@ -17,6 +17,8 @@ mod octet;
 #[cfg(unix)]
 mod pig;
 mod privacy;
+#[cfg(unix)]
+mod proxy;
 mod read;
 #[cfg(unix)]
 mod serve;

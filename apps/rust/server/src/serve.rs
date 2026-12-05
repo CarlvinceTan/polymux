@@ -513,8 +513,16 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
-    let agents = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
+    let agents: Vec<_> = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
     let (sweep_wake, sweep_idle) = tokio::sync::mpsc::channel(1);
+    // Only a runtime that runs commands needs a secret environment: the proxy for
+    // web requests carries the bot's bindings, and commands reach it through env.
+    let runs_commands = roster.is_some() || first.is_some() || !agents.is_empty();
+    let proxy = if runs_commands {
+        start_proxy(&data, &state, &secrets, &vault).await
+    } else {
+        None
+    };
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -551,6 +559,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
+        proxy,
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -904,6 +913,58 @@ fn link_id(data: &Path) -> std::result::Result<String, Box<dyn Error + Send + Sy
     Ok(URL_SAFE_NO_PAD.encode(sum.as_ref())[..16].to_owned())
 }
 
+/// Starts the loopback proxy that fills secret references for a bot's commands
+/// and redacts them from what comes back.
+async fn start_proxy(
+    data: &Path,
+    state: &State,
+    secrets: &Arc<Mutex<CredentialStore>>,
+    vault: &Arc<Mutex<polymux_vault::Store>>,
+) -> Option<Arc<crate::proxy::Proxy>> {
+    let fill: crate::proxy::Fill = {
+        let state = state.clone();
+        let secrets = Arc::clone(secrets);
+        let vault = Arc::clone(vault);
+        Arc::new(move |owner: &str, target: &str, text: &str, escape| {
+            let mut filler = crate::octet::tools::Filler::new(
+                owner.to_owned(),
+                target,
+                &state,
+                &secrets,
+                &vault,
+            );
+            let filled = filler.fill_lenient(text, escape);
+            (filled, filler.values())
+        })
+    };
+    let bound: crate::proxy::Bound = {
+        let state = state.clone();
+        let secrets = Arc::clone(secrets);
+        let vault = Arc::clone(vault);
+        Arc::new(move |owner: &str, origin: &str| {
+            let listed = {
+                let store = state.lock().unwrap();
+                secrets.lock().unwrap().list(&store, owner)
+            };
+            if listed.iter().any(|credential| credential.allows(origin)) {
+                return true;
+            }
+            vault
+                .lock()
+                .unwrap()
+                .list()
+                .is_ok_and(|items| items.iter().any(|item| item.origin == origin))
+        })
+    };
+    match crate::proxy::Proxy::start(&data.join("proxy"), fill, bound).await {
+        Ok(proxy) => Some(proxy),
+        Err(error) => {
+            eprintln!("level=WARN msg=\"secret proxy unavailable\" error={error:?}");
+            None
+        }
+    }
+}
+
 pub(crate) struct Http {
     pub(crate) state: State,
     attachments: attachment::Files,
@@ -937,6 +998,8 @@ pub(crate) struct Http {
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
+    /// The secret proxy a bot's commands send web traffic through.
+    proxy: Option<Arc<crate::proxy::Proxy>>,
 }
 
 impl Http {

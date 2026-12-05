@@ -116,6 +116,10 @@ impl Tools<'_> {
 pub(super) mod chat;
 mod credential;
 mod http;
+/// How a filled value is escaped for where it lands; the shell proxy shares it.
+pub(crate) use http::Escape;
+/// Fills secret and vault references; the shell proxy uses the same filler.
+pub(crate) use http::Filler;
 pub(crate) mod schema;
 #[cfg(test)]
 mod tests;
