@@ -1807,5 +1807,37 @@ go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
 
 Not ported: `find` and `ls`, images from `read`, Go's full-output spill file
 and its byte-exact read truncation markers, fuzzy edit matching, and the
-and the worktree manager behind a named workspace.
+worktree manager behind a named workspace.
+
+### Parity sweep
+
+The Rust core server now covers the slices the plan named for it: skills, memory
+context and `tool_search`; the secret proxy and SSH agent; workspace and shell
+tools with the diff card; live device tools; voice consultation; host move and
+merge; provider device-code sign-ins; the ACP runner; APNs delivery; and
+semantic search. On Linux, with the Go binary, a freshly built Rust binary and
+the pinned Octet worker:
+
+```sh
+POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
+  go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
+```
+
+reports 76 passing, one skipped and none failing. The skip is
+`TestRustServeImportStoppedPiG`, which needs `POLYMUX_PIG_STOP_IMPORT=1`. Every
+crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
+`settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
+clean in each of those; `canvas` has pre-existing formatting drift and is not
+part of this port.
+
+The eval fixture was gated to `darwin` while the differential tests that use it
+are gated to `unix`, so the suite did not build off macOS at all. It only uses
+`syscall.Setpgid` and `syscall.Kill`, so the gate now matches its callers.
+
+Not qualified here, because they need macOS: the release and launchd activation
+gates (`TestRustServeLaunchd*`, `TestRustReleaseUpgradeGate`,
+`TestRustReleaseDrain`, `TestRustServeApp*`). They remain the gate before any
+default switch, together with the divergences each subsection records — most
+importantly APNs over HTTP/2, which needs the `h2` crate and therefore real
+Apple delivery.
 
