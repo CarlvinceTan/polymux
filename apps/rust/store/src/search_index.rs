@@ -195,7 +195,7 @@ impl Store {
         let blob = vector::float_blob(values);
         let mut statement = self.0.prepare(
             "SELECT id,body,vec_distance_cosine(embedding,?) FROM search_entities
-             WHERE model=? ORDER BY vec_distance_cosine(embedding,?)",
+             WHERE model=? ORDER BY vec_distance_cosine(embedding,?), rowid",
         )?;
         let rows = statement.query_map(params![&blob, model, &blob], |row| {
             Ok((
