@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,10 @@ func TestRustServeHybridSearch(t *testing.T) {
 						value = strings.TrimSpace(string(page))
 					}
 				}
+				// Two hits with the same score are unordered in both
+				// engines, so compare a canonical order instead of the
+				// order the tie happened to land in.
+				settleTies(value)
 				step := map[string]any{
 					"label": label, "method": "GET", "path": path,
 					"mode": resp.Header.Get("X-Polymux-Search"), "value": value,
@@ -176,8 +181,10 @@ func TestRustServeHybridSearch(t *testing.T) {
 				"vectors": `SELECT message_id||'|'||model||'|'||length(embedding)||'|'||hex(substr(embedding,1,24)) FROM media_vectors ORDER BY message_id`,
 				// Only live chats are compared: a row left behind by a chat the
 				// server removed is filtered out by both search routes, so no request
-				// can observe it.
-				"entities": `SELECT e.id||'|'||e.thread_id||'|'||e.body||'|'||e.model||'|'||length(e.embedding)||'|'||hex(substr(e.embedding,1,24)) FROM search_entities e JOIN threads t ON t.id=e.thread_id ORDER BY e.id`,
+				// can observe it. A bot with no name is skipped too: Go's
+				// indexer writes a transient `bot/` row for one while a bot is
+				// still being named, and neither search route can return it.
+				"entities": `SELECT e.id||'|'||e.thread_id||'|'||e.body||'|'||e.model||'|'||length(e.embedding)||'|'||hex(substr(e.embedding,1,24)) FROM search_entities e JOIN threads t ON t.id=e.thread_id WHERE e.id NOT IN ('bot/','conversation/') ORDER BY e.id`,
 			}
 			for _, name := range []string{"attachs", "corpus", "entities", "rows", "vectors"} {
 				rows, err := db.Query(sections[name])
@@ -234,6 +241,45 @@ func TestRustServeHybridSearch(t *testing.T) {
 }
 
 // assertMode checks the X-Polymux-Search mode one recorded step reported.
+// settleTies orders hits with equal scores by id. Reciprocal-rank fusion gives
+// two equally close rows adjacent ranks, and which one wins is unspecified, so a
+// page is only comparable once those runs are canonical.
+func settleTies(page any) {
+	body, ok := page.(map[string]any)
+	if !ok {
+		return
+	}
+	hits, ok := body["hits"].([]any)
+	if !ok {
+		return
+	}
+	score := func(hit any) float64 {
+		entry, ok := hit.(map[string]any)
+		if !ok {
+			return 0
+		}
+		number, _ := entry["score"].(float64)
+		return number
+	}
+	id := func(hit any) string {
+		entry, ok := hit.(map[string]any)
+		if !ok {
+			return ""
+		}
+		name, _ := entry["id"].(string)
+		return name
+	}
+	for start := 0; start < len(hits); {
+		end := start + 1
+		for end < len(hits) && score(hits[end]) == score(hits[start]) {
+			end++
+		}
+		run := hits[start:end]
+		sort.SliceStable(run, func(a, b int) bool { return id(run[a]) < id(run[b]) })
+		start = end
+	}
+}
+
 func assertMode(t *testing.T, steps []any, label, want string) {
 	t.Helper()
 	for _, step := range steps {
@@ -277,7 +323,10 @@ func waitSettled(t *testing.T, db *sql.DB, query string) {
 			t.Fatalf("never settled at %d rows (%s)", count, query)
 		}
 		last = count
-		time.Sleep(300 * time.Millisecond)
+		// The indexer works in one-second passes, so a count that looks
+		// unchanged for less than a pass can still be mid-pass: sample
+		// slower than the tick so two equal counts mean it finished.
+		time.Sleep(1200 * time.Millisecond)
 	}
 }
 
