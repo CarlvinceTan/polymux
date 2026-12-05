@@ -52,6 +52,7 @@ mod draft;
 mod first_bot;
 pub(crate) mod group;
 mod misc_api;
+mod mover;
 mod multi_bot;
 mod mux;
 mod network_api;
@@ -512,6 +513,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let plugins = plugin_service::PluginHost::new(state.clone(), &data, publish);
     plugins_api::startup(&state, &data, &plugins);
     let (shutdown, stop) = watch::channel(false);
+    // A move that landed stops this server, as Go's config.Exit does.
+    let (exit, mut exiting) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
     let agents: Vec<_> = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
@@ -571,6 +574,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         push,
         voices: voice::Voices::default(),
         roster: roster.clone(),
+        moving: Mutex::new(None),
+        exit,
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -677,6 +682,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             biased;
             _ = terminate.recv() => break Ok(()),
             _ = interrupt.recv() => break Ok(()),
+            _ = exiting.changed() => break Ok(()),
             ended = workers.join_next(), if !workers.is_empty() => {
                 break ended.expect("worker was present").map_err(Box::<dyn Error + Send + Sync>::from).and_then(|result| result);
             }
@@ -1057,6 +1063,10 @@ pub(crate) struct Http {
     voices: voice::Voices,
     /// The roster's actor factory, which a private consultation builds from.
     roster: Option<Arc<roster::Roster>>,
+    /// Where this server is moving to, while a move is under way.
+    moving: Mutex<Option<mover::Moving>>,
+    /// Stops the server once a move has landed, as Go's `config.Exit` does.
+    exit: watch::Sender<bool>,
 }
 
 impl Http {

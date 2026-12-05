@@ -972,6 +972,41 @@ POLYMUX_RUST_MERGE_FOLDERS="$PWD/apps/rust/store/target/debug/examples/adopt_mer
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/internal/server -run '^TestRustMergeFolderParity$'
 ```
 
+### Move and merge
+
+[`apps/rust/server/src/serve/mover.rs`](../apps/rust/server/src/serve/mover.rs)
+ports Go's `move.go` and `merge.go`: `POST /network/move` seals the server with
+`Maintenance`, packs the data folder as a gzipped tar, seals it to the target's
+check key (X25519, HKDF-SHA256, AES-256-GCM frames with a marked last frame),
+sends it to `/network/peer/move/receive`, and commits with `/abort` on any
+failure before the commit. `POST /network/peer/move/commit?merge=1` runs the
+merge in the destination: credentials and provider keys are read up front,
+then folders are adopted, `polymux-store`'s `merge` runs in one transaction,
+credentials are re-sealed under the destination key, providers are merged by
+account, and the source peer is absorbed. `/network` reports the live move and
+any issue a failed one leaves.
+
+Go hands the transfer to a worker process that outlives the server and copies
+the folder once the server has exited. The port runs it in the server, sealed
+first, so it writes the SQLite journals back before packing and leaves the
+`-wal`/`-shm` files out of the copy. Deliberate divergences, all because the
+activation protocol is not ported: the source keeps its data folder instead of
+renaming it aside, and a destination does not exit after a plain commit (it
+would refuse to start again with a pending incoming copy) though it does exit
+after a merge. The vault itself is not merged; its password is still read up
+front so a missing key stops the merge the way it stops Go's.
+
+`TestRustServeMover` runs both flows between two loopback servers per runtime
+and compares the received copy and the destination's tables, attachment files
+and re-readable credential. Both sides must look like a supervised service, and
+the destination of a plain move is left with no bot, which is what an unused
+server holds.
+
+```sh
+POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... POLYMUX_OCTET_HOST=... \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServe(Mover|NetworkPeersAndMove)$'
+```
+
 ### Sealed credentials
 
 Rust and Go authenticate each other's SQLite credential rows with the same

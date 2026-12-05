@@ -601,6 +601,32 @@ impl DeviceStore {
             .collect()
     }
 
+    /// Writes what SQLite still holds in its journal into the database file, so
+    /// a copy taken while this store is open is consistent.
+    pub fn checkpoint(&self) -> Result<()> {
+        self.0
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
+    /// Records a server this one has taken in, and cuts its devices' access, as
+    /// Go's store.Absorb does.
+    pub fn absorb(&mut self, client: &str) -> Result<(), DeviceError> {
+        self.0
+            .execute("INSERT OR IGNORE INTO merged VALUES(?)", [client])?;
+        let ids = self
+            .list()?
+            .into_iter()
+            .filter(|pair| pair.client == client && !pair.revoked)
+            .map(|pair| pair.id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.revoke(&id)?;
+        }
+        self.0
+            .execute("UPDATE devices SET client='' WHERE client=?", [client])?;
+        Ok(())
+    }
+
     /// The network's name, empty when it has none, as Go's NetworkName answers.
     pub fn network_name(&self) -> Result<String> {
         Ok(self

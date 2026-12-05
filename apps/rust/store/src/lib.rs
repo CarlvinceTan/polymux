@@ -185,6 +185,13 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))
     }
 
+    /// Writes what SQLite still holds in its journal into the database file, so
+    /// a copy taken while this store is open is consistent.
+    pub fn checkpoint(&self) -> rusqlite::Result<()> {
+        self.0
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
     pub fn has_thread(&self, id: &str) -> rusqlite::Result<bool> {
         self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)",

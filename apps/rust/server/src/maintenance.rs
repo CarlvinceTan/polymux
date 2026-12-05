@@ -159,6 +159,61 @@ impl Maintenance {
         (admission.phase == Phase::Running).then(write)
     }
 
+    /// Seals the server for a move or a merge, as an update begins: new work is
+    /// refused and the maintenance identity is published.
+    pub(crate) fn seal(&self, id: &str) -> io::Result<()> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.phase != Phase::Running {
+            return Err(io::Error::other("an update is in progress"));
+        }
+        self.begin(&mut admission, id)
+    }
+
+    /// Reports whether running work has finished. `own` is how much of it is the
+    /// caller itself; once only that is left, the server stays sealed.
+    pub(crate) fn settle(&self, store: &State, own: u64) -> io::Result<bool> {
+        let blocked = store
+            .lock()
+            .unwrap()
+            .maintenance_blocked()
+            .map_err(io::Error::other)?;
+        let mut admission = self.inner.lock().unwrap();
+        if admission.active > own || blocked != 0 {
+            return Ok(false);
+        }
+        if admission.phase != Phase::Ready {
+            self.sync_parent()?;
+            self.phase(&mut admission, Phase::Ready);
+        }
+        Ok(true)
+    }
+
+    /// Reopens the server after a move that didn't land.
+    pub(crate) fn release(&self, id: &str) -> io::Result<()> {
+        let mut admission = self.inner.lock().unwrap();
+        if admission.id.as_deref() != Some(id.as_bytes()) {
+            return Ok(());
+        }
+        match fs::remove_file(&self.marker) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        admission.id = None;
+        admission.inherited = false;
+        self.phase(&mut admission, Phase::Running);
+        self.sync_parent()
+    }
+
+    /// Keeps the server sealed after a merge has landed, and drops the marker so
+    /// the next start runs instead of inheriting this admission.
+    pub(crate) fn finish(&self) -> io::Result<()> {
+        match fs::remove_file(&self.marker) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        self.sync_parent()
+    }
+
     pub(crate) fn status(&self) -> Value {
         self.inner.lock().unwrap().status(0)
     }

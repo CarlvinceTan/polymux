@@ -16,7 +16,7 @@ use ring::{
     hkdf,
     rand::SystemRandom,
 };
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -29,9 +29,9 @@ use std::{
 };
 use tar::Archive;
 
-const SEAL_SIZE: usize = 1 << 20;
-const SEAL_HEADER: &str = "x-polymux-seal";
-const MERGE_HEADER: &str = "x-polymux-merge";
+pub(super) const SEAL_SIZE: usize = 1 << 20;
+pub(super) const SEAL_HEADER: &str = "x-polymux-seal";
+pub(super) const MERGE_HEADER: &str = "x-polymux-merge";
 const PEER_PREFIX: &str = "/network/peer/";
 
 // Network, device, peer and move routes. Go's mux answers literal "self" ahead of {id}.
@@ -103,7 +103,7 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
 }
 
 pub(crate) async fn reply(
-    http: &Http,
+    http: &std::sync::Arc<Http>,
     self_id: &str,
     target: Target,
     request: Request<Incoming>,
@@ -119,13 +119,13 @@ pub(crate) async fn reply(
         Target::Remove(id) => remove(http, self_id, &id),
         Target::Fill(id) => no_store(fill(http, self_id, &id, request).await),
         Target::PreviewMove => preview_move(http, request).await,
-        Target::StartMove => start_move(http, request).await,
+        Target::StartMove => super::mover::start_move(http, request).await,
         Target::OwnDevice => own_device(http, self_id),
         Target::PeerState => peer_state(http),
         Target::PeerLink => peer_link(http, self_id, request).await,
         Target::PeerMoveCheck => peer_move_check(http),
         Target::PeerMoveReceive => peer_move_receive(http, request).await,
-        Target::PeerMoveCommit => peer_move_commit(http, request),
+        Target::PeerMoveCommit => peer_move_commit(http, self_id, request).await,
         Target::PeerMoveAbort => peer_move_abort(http),
         Target::PeerAddress => peer_address(http, self_id, request).await,
     }
@@ -191,6 +191,7 @@ fn read(http: &Http, self_id: &str) -> Response<Body> {
     }
     let empty = is_empty(http);
     let move_issue = fs::read_to_string(http.data.join("move-issue")).unwrap_or_default();
+    let moving = http.moving.lock().unwrap().clone();
     let body = json!({
         "server": {
             "id": http.server_id, "name": name, "network": title, "icon": icon,
@@ -203,7 +204,7 @@ fn read(http: &Http, self_id: &str) -> Response<Body> {
         "peers": peers.iter().map(peer_json).collect::<Vec<_>>(),
         "restricted": restricted,
         "empty": empty,
-        "moving": null,
+        "moving": moving,
         "moveIssue": move_issue,
         "merged": merged,
     });
@@ -377,7 +378,7 @@ struct Hello {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct CheckDevice {
+pub(super) struct CheckDevice {
     #[serde(default)]
     client: String,
     #[serde(default)]
@@ -385,19 +386,19 @@ struct CheckDevice {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Check {
+pub(super) struct Check {
     #[serde(default)]
-    build: String,
+    pub(super) build: String,
     #[serde(default)]
-    empty: bool,
+    pub(super) empty: bool,
     #[serde(default)]
-    free: i64,
+    pub(super) free: i64,
     #[serde(default)]
-    key: String,
+    pub(super) key: String,
     #[serde(default)]
-    supervised: bool,
+    pub(super) supervised: bool,
     #[serde(default)]
-    devices: Vec<CheckDevice>,
+    pub(super) devices: Vec<CheckDevice>,
 }
 
 // link_peer mirrors Go's Server.linkPeer (POST /network/peers).
@@ -561,48 +562,6 @@ async fn preview_move(http: &Http, request: Request<Incoming>) -> Response<Body>
     crate::read::json_reply(Value::Object(preview).to_string())
 }
 
-// start_move mirrors Go's Server.startMove (POST /network/move).
-async fn start_move(http: &Http, request: Request<Incoming>) -> Response<Body> {
-    if !http.pairing {
-        return pairing_404();
-    }
-    let fields = match body::loose_limited(request, 8192, invalid_request).await {
-        Ok(fields) => fields,
-        Err(reply) => return reply,
-    };
-    let target = match body::text(&fields, "Target", invalid_request) {
-        Ok(target) => target,
-        Err(reply) => return reply,
-    };
-    let merge = match loose_bool(&fields, "Merge", invalid_request) {
-        Ok(merge) => merge,
-        Err(reply) => return reply,
-    };
-    let Ok(Some(peer)) = http.auth.devices(|store| Ok(store.peer(&target)?)) else {
-        return fail(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "That server isn't linked.",
-        );
-    };
-    let Ok(check) = peer_request::<(), Check>(&peer, Method::POST, "move/check", None).await else {
-        return fail(
-            StatusCode::BAD_GATEWAY,
-            "peer_unavailable",
-            "Couldn't reach that server.",
-        );
-    };
-    let found = blockers(&check, &peer.name, data_size(&http.data), merge);
-    if let Some(first) = found.first() {
-        return fail(StatusCode::CONFLICT, "blocked", first);
-    }
-    fail(
-        StatusCode::CONFLICT,
-        "unavailable",
-        "This server can't move.",
-    )
-}
-
 // peer_move_check mirrors Go's Server.peerMoveCheck (POST /network/peer/move/check).
 fn peer_move_check(http: &Http) -> Response<Body> {
     let Ok(key) = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()) else {
@@ -722,15 +681,24 @@ async fn peer_move_receive(http: &Http, request: Request<Incoming>) -> Response<
 }
 
 // peer_move_commit mirrors Go's Server.peerMoveCommit (POST /network/peer/move/commit).
-fn peer_move_commit(http: &Http, request: Request<Incoming>) -> Response<Body> {
+async fn peer_move_commit(
+    http: &std::sync::Arc<Http>,
+    self_id: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
     let merge = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "merge" && value == "1");
-    if merge {
+    // Go's `config.Exit == nil`: a server that can't stop can't take a copy.
+    if http.maintenance.is_none() {
         return fail(
             StatusCode::CONFLICT,
             "unavailable",
             "This server can't take a move.",
         );
+    }
+    if merge {
+        // A merge happens here and hands back its result, Go's peerMerge.
+        return super::mover::peer_merge(http, self_id).await;
     }
     let ready = incoming_dir(&http.data).join(".ready");
     let written = fs::OpenOptions::new()
@@ -793,7 +761,7 @@ async fn peer_address(http: &Http, self_id: &str, request: Request<Incoming>) ->
     accepted()
 }
 
-fn blockers(check: &Check, name: &str, size: i64, merge: bool) -> Vec<String> {
+pub(super) fn blockers(check: &Check, name: &str, size: i64, merge: bool) -> Vec<String> {
     let mut found = Vec::new();
     if !check.empty && !merge {
         found.push(format!("{name} already has chats on it."));
@@ -879,13 +847,13 @@ fn device_title(pair: &Pairing) -> &str {
     }
 }
 
-fn incoming_dir(data: &Path) -> PathBuf {
+pub(super) fn incoming_dir(data: &Path) -> PathBuf {
     let mut out = data.as_os_str().to_owned();
     out.push(".incoming");
     PathBuf::from(out)
 }
 
-fn data_size(dir: &Path) -> i64 {
+pub(super) fn data_size(dir: &Path) -> i64 {
     fn walk(dir: &Path, total: &mut i64) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -923,7 +891,7 @@ fn supervised() -> bool {
     std::env::var_os("INVOCATION_ID").is_some_and(|v| !v.is_empty())
 }
 
-fn seal_cipher(
+pub(super) fn seal_cipher(
     private: EphemeralPrivateKey,
     peer_public: &[u8],
 ) -> Result<LessSafeKey, Box<dyn std::error::Error + Send + Sync>> {
@@ -1067,7 +1035,9 @@ fn extract_archive(
     Ok(())
 }
 
-fn safe_rel_path(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+pub(super) fn safe_rel_path(
+    path: &Path,
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -1105,7 +1075,8 @@ fn verify_copy(folder: &Path) -> Result<(), Box<dyn std::error::Error + Send + S
         if !path.is_file() {
             return Err("missing required database".into());
         }
-        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // Go opens these read-write, so the close takes the journals it made back.
+        let conn = Connection::open(&path)?;
         let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         if check != "ok" {
             return Err(format!("quick_check failed: {check}").into());
@@ -1121,7 +1092,7 @@ fn peer_http_client() -> Result<reqwest::Client, Box<dyn std::error::Error + Sen
         .build()?)
 }
 
-fn trusted(address: &str) -> bool {
+pub(super) fn trusted(address: &str) -> bool {
     let Ok(parsed) = url::Url::parse(address) else {
         return false;
     };
@@ -1164,7 +1135,7 @@ async fn redeem_invite(
     Ok(())
 }
 
-async fn peer_request<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+pub(super) async fn peer_request<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     peer: &PeerRecord,
     method: Method,
     route: &str,
@@ -1222,7 +1193,7 @@ fn parse_hello(fields: &serde_json::Map<String, Value>) -> Result<Hello, Respons
     Ok(Hello { id, name, invite })
 }
 
-fn loose_bool(
+pub(super) fn loose_bool(
     fields: &serde_json::Map<String, Value>,
     name: &str,
     refusal: impl Fn() -> Response<Body>,
@@ -1495,11 +1466,11 @@ fn refused() -> Response<Body> {
     fail(StatusCode::BAD_REQUEST, "invalid", "Send a device name.")
 }
 
-fn invalid_request() -> Response<Body> {
+pub(super) fn invalid_request() -> Response<Body> {
     fail(StatusCode::BAD_REQUEST, "invalid", "Send a valid request.")
 }
 
-fn pairing_404() -> Response<Body> {
+pub(super) fn pairing_404() -> Response<Body> {
     fail(
         StatusCode::NOT_FOUND,
         "not_found",

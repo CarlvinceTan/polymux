@@ -21,7 +21,7 @@ pub(crate) mod login;
 pub(super) mod scope;
 
 // Recorded from the same pinned PiG catalogue as the provider parity corpus.
-static CATALOGUE: LazyLock<Meta> = LazyLock::new(|| {
+pub(super) static CATALOGUE: LazyLock<Meta> = LazyLock::new(|| {
     Meta::load(include_str!("../../../providers/tests/meta.json"))
         .expect("invalid embedded provider catalogue")
 });
