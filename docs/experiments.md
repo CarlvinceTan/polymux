@@ -1614,3 +1614,43 @@ behind `tool_search`, as the roster turn already does, so `manage_projects`,
 deferred; the JSON reply is encoded without Go's HTML escaping of `<`, `>` and
 `&`; and Go's per-task resource gate is a no-op here because its key is unique
 per consultation.
+
+### Provider device-code logins
+
+The [Rust sign-in engine](../apps/rust/server/src/serve/provider/login.rs) runs
+PiG's RFC 8628 device flows for `kimi-coding`, `meta`, `xai` and OpenAI's
+headless method over one polling state machine: the server's interval (five
+seconds when it sends none), `authorization_pending` keeps polling, `slow_down`
+widens the interval or takes the one the server reports, the deadline ends the
+flow, and cancelling ends it through the sign-in route. Each flow surfaces its
+code as a `device_code` event, and the credential is persisted by the same
+sign-in path as the other providers.
+
+Radius stays unsupported on purpose. PiG's radius provider advertises OAuth but
+carries no login, so `{"type":"radius","auth":"oauth"}` starts and ends at once
+in both runtimes; `CreateRadiusOAuth` has a device flow, but nothing in the
+server reaches it.
+
+A sign-in that ends after cancellation reports "Sign-in cancelled." whatever
+error its flow raised, which is how PiG's `awaitModelsOperation` reports a
+cancelled operation. The server applies that rule once, in `run_flow`.
+
+`TestRustServeProviderDeviceLogin` points `KIMI_CODE_OAUTH_HOST` at a loopback
+device server and compares both binaries on the device code and its event, one
+pending poll, one slow-down poll, the stored credential, a cancelled sign-in,
+radius's immediate failure, the OpenAI Codex method prompt, and every request
+the fixture received (path, form body, headers). The other three providers'
+hosts are hardcoded in PiG, so pointing them at a loopback would make both
+binaries reach the real service; their poll steps are covered by the crate's
+unit tests instead.
+
+```sh
+cargo test --manifest-path apps/rust/server/Cargo.toml --bins serve::provider::login
+POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... POLYMUX_OCTET_HOST=... \
+  go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeProvider'
+```
+
+Deliberate differences: a stored credential keeps the Rust codec's refresh-first
+key order where PiG writes what its provider built (kimi access-first, meta
+refresh-first), and the OpenAI Codex `accountId` claim is not extracted, as on
+the browser path already.

@@ -120,6 +120,7 @@ impl LoginManager {
     }
 }
 
+#[derive(Debug)]
 enum LoginErr {
     Cancelled,
     TimedOut,
@@ -510,13 +511,15 @@ async fn run_flow(
     _device_id: &str,
 ) -> Result<Value, LoginErr> {
     let credential = if auth == "oauth" {
-        run_oauth(session, cancel.clone(), kind).await?
+        run_oauth(session, cancel.clone(), kind).await
     } else {
-        run_api_key(session, cancel.clone(), kind, api_key_label).await?
+        run_api_key(session, cancel.clone(), kind, api_key_label).await
     };
+    // PiG reports a cancelled sign-in's cause whatever error the flow raised.
     if *cancel.borrow() {
         return Err(LoginErr::Cancelled);
     }
+    let credential = credential?;
     finish(http, session, cancel, kind, credential).await
 }
 
@@ -741,6 +744,9 @@ async fn run_oauth(
         "openrouter" => oauth_openrouter(session, cancel).await,
         "openai" | "openai-codex" => oauth_openai(session, cancel).await,
         "github-copilot" => oauth_copilot(session, cancel).await,
+        "kimi-coding" => kimi_login(session, cancel).await,
+        "meta" => meta_login(session, cancel).await,
+        "xai" => xai_login(session, cancel).await,
         _ => Err(LoginErr::Failed),
     }
 }
@@ -1037,7 +1043,6 @@ async fn oauth_openai(
     session: &LoginSession,
     cancel: watch::Receiver<bool>,
 ) -> Result<Credential, LoginErr> {
-    const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
     let method = session
         .ask(
             cancel.clone(),
@@ -1051,7 +1056,7 @@ async fn oauth_openai(
         )
         .await?;
     if method == "device_code" {
-        return Err(LoginErr::Failed);
+        return openai_device(session, cancel).await;
     }
     let (verifier, challenge) = generate_pkce()?;
     let mut state_bytes = [0u8; 16];
@@ -1066,7 +1071,7 @@ async fn oauth_openai(
         };
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("response_type", "code")
-        .append_pair("client_id", CLIENT_ID)
+        .append_pair("client_id", OPENAI_CLIENT_ID)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("scope", "openid profile email offline_access")
         .append_pair("code_challenge", &challenge)
@@ -1089,13 +1094,18 @@ async fn oauth_openai(
     )
     .await?;
     let (code, _) = parse_code_and_state(&raw_input);
-    let form = form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("client_id", CLIENT_ID)
-        .append_pair("code", &code)
-        .append_pair("code_verifier", &verifier)
-        .append_pair("redirect_uri", &redirect_uri)
-        .finish();
+    let form = form_fields(&[
+        ("grant_type", "authorization_code"),
+        ("client_id", OPENAI_CLIENT_ID),
+        ("code", &code),
+        ("code_verifier", &verifier),
+        ("redirect_uri", &redirect_uri),
+    ]);
+    openai_token(form).await
+}
+
+/// Exchanges an OpenAI authorization code for the credential a sign-in stores.
+async fn openai_token(form: String) -> Result<Credential, LoginErr> {
     let resp = discovery_client()
         .post("https://auth.openai.com/oauth/token")
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -1354,4 +1364,765 @@ fn login_device(dir: &Path) -> Option<String> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     Some(id)
+}
+
+// ---------------------------------------------------------------- Device code
+//
+// Ports PiG's RFC 8628 device logins: kimi-coding, meta and xai, plus OpenAI's
+// headless method. `poll_device` is `PollOAuthDeviceCodeFlow`: it sleeps the
+// server's interval, keeps polling on `authorization_pending`, widens the
+// interval on `slow_down` (or takes the one the server reports) and stops at the
+// deadline.
+//
+// Radius is not among them: its PiG provider advertises OAuth but carries no
+// login, so `type: radius, auth: oauth` ends at once in both runtimes.
+
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// RFC 8628 §3.2: five seconds when the server omits `interval`.
+const DEVICE_WAIT: f64 = 5.0;
+/// RFC 8628 §3.5: `slow_down` adds five seconds.
+const SLOW_DOWN_MS: f64 = 5000.0;
+const MIN_INTERVAL_MS: f64 = 1000.0;
+
+/// One poll attempt's outcome, as PiG's `DeviceCodePollResult` carries it.
+enum DeviceStep<T> {
+    Pending,
+    /// The server's own interval, when it reported one.
+    SlowDown(Option<f64>),
+    Failed,
+    Complete(T),
+}
+
+/// What one poll attempt posts.
+struct DeviceRequest<'a> {
+    url: &'a str,
+    body: String,
+    json: bool,
+}
+
+/// A sign-in request's own client: PiG bounds each one to 30 seconds.
+fn login_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_default()
+}
+
+/// POSTs one device request and reads its body as a JSON object, as PiG's
+/// `readJson` does: a body that is not an object has no members.
+async fn post_device(
+    client: &reqwest::Client,
+    request: &DeviceRequest<'_>,
+) -> Result<(u16, Value), LoginErr> {
+    let kind = if request.json {
+        "application/json"
+    } else {
+        "application/x-www-form-urlencoded"
+    };
+    let response = client
+        .post(request.url)
+        .header("Content-Type", kind)
+        .header("Accept", "application/json")
+        .body(request.body.clone())
+        .send()
+        .await
+        .map_err(|_| LoginErr::Failed)?;
+    let status = response.status().as_u16();
+    let body = response.bytes().await.map_err(|_| LoginErr::Failed)?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+/// Polls a device token endpoint until it completes, fails, or the deadline or
+/// cancellation ends the sign-in.
+async fn poll_device<T>(
+    cancel: &watch::Receiver<bool>,
+    client: &reqwest::Client,
+    interval: f64,
+    expires: Option<f64>,
+    wait_first: bool,
+    request: &DeviceRequest<'_>,
+    decode: impl Fn(u16, &Value) -> DeviceStep<T>,
+) -> Result<T, LoginErr> {
+    let deadline = expires
+        .map(|seconds| tokio::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0)));
+    let mut wait = (interval * 1000.0).floor().max(MIN_INTERVAL_MS);
+    if wait_first {
+        match remaining(deadline) {
+            Some(left) if left.is_zero() => return Err(LoginErr::Failed),
+            Some(left) => device_wait(cancel, left.min(span(wait))).await?,
+            None => device_wait(cancel, span(wait)).await?,
+        }
+    }
+    loop {
+        if remaining(deadline).is_some_and(|left| left.is_zero()) {
+            return Err(LoginErr::Failed);
+        }
+        if *cancel.borrow() {
+            return Err(LoginErr::Failed);
+        }
+        let (status, value) = post_device(client, request).await?;
+        match decode(status, &value) {
+            DeviceStep::Complete(value) => return Ok(value),
+            DeviceStep::Failed => return Err(LoginErr::Failed),
+            DeviceStep::Pending => {}
+            DeviceStep::SlowDown(server) => wait = slow_down(wait, server),
+        }
+        let pause = match remaining(deadline) {
+            Some(left) if left.is_zero() => return Err(LoginErr::Failed),
+            Some(left) => left.min(span(wait)),
+            None => span(wait),
+        };
+        device_wait(cancel, pause).await?;
+    }
+}
+
+/// What is left of a poll's deadline; `None` while it has none.
+fn remaining(deadline: Option<tokio::time::Instant>) -> Option<Duration> {
+    deadline.map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()))
+}
+
+fn span(millis: f64) -> Duration {
+    Duration::from_secs_f64(millis / 1000.0)
+}
+
+/// PiG's `slowDownDeviceInterval`: the interval the server reports, else RFC
+/// 8628's five-second widening.
+fn slow_down(wait: f64, server: Option<f64>) -> f64 {
+    match server {
+        Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+            (seconds * 1000.0).floor().max(MIN_INTERVAL_MS)
+        }
+        _ => (wait + SLOW_DOWN_MS).max(MIN_INTERVAL_MS),
+    }
+}
+
+/// Sleeps one poll interval. A cancelled sign-in ends the flow here; `run_flow`
+/// reports it as the cancellation, as PiG's cancelled operations do.
+async fn device_wait(cancel: &watch::Receiver<bool>, wait: Duration) -> Result<(), LoginErr> {
+    let mut cancel = cancel.clone();
+    tokio::select! {
+        _ = tokio::time::sleep(wait) => Ok(()),
+        _ = cancel.wait_for(|stopped| *stopped) => Err(LoginErr::Failed),
+    }
+}
+
+/// PiG's `trustedHTTPURL`: the normalized href of an http(s) URL, or "".
+fn trusted_url(raw: &str, https_only: bool) -> String {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return String::new();
+    };
+    let allowed = match parsed.scheme() {
+        "http" => !https_only,
+        "https" => true,
+        _ => false,
+    };
+    if allowed {
+        parsed.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// A JSON member's trusted href; "" when it is not a string.
+fn member_url(value: &Value, key: &str, https_only: bool) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map_or(String::new(), |raw| trusted_url(raw, https_only))
+}
+
+/// A JSON member's string, or `None` when it is absent or another type.
+fn member<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn number(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+/// PiG's `positiveNumber`: a finite number greater than zero, or nothing.
+fn positive(value: &Value, key: &str) -> Option<f64> {
+    number(value, key).filter(|number| number.is_finite() && *number > 0.0)
+}
+
+fn form_fields(fields: &[(&str, &str)]) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        query.append_pair(name, value);
+    }
+    query.finish()
+}
+
+/// The first non-empty host variable, as PiG reads them.
+fn env_host(names: &[&str]) -> Option<String> {
+    names
+        .iter()
+        .map(|name| std::env::var(name).unwrap_or_default())
+        .find(|value| !value.is_empty())
+}
+
+const KIMI_CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
+const KIMI_HOST: &str = "https://auth.kimi.com";
+const KIMI_LIFE: f64 = 15.0 * 60.0;
+
+async fn kimi_login(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+) -> Result<Credential, LoginErr> {
+    if *cancel.borrow() {
+        return Err(LoginErr::Cancelled);
+    }
+    let host = env_host(&["KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"])
+        .unwrap_or_else(|| KIMI_HOST.to_owned());
+    let host = host.trim_end_matches('/');
+    let client = login_client();
+    let (status, value) = post_device(
+        &client,
+        &DeviceRequest {
+            url: &format!("{host}/api/oauth/device_authorization"),
+            body: form_fields(&[("client_id", KIMI_CLIENT_ID)]),
+            json: false,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let (Some(device), Some(code)) = (member(&value, "device_code"), member(&value, "user_code"))
+    else {
+        return Err(LoginErr::Failed);
+    };
+    // Kimi Code needs both URIs, and the browser opens the complete one.
+    let open = member_url(&value, "verification_uri_complete", false);
+    if open.is_empty() || member_url(&value, "verification_uri", false).is_empty() {
+        return Err(LoginErr::Failed);
+    }
+    let interval = positive(&value, "interval").unwrap_or(DEVICE_WAIT);
+    let expires = positive(&value, "expires_in").unwrap_or(KIMI_LIFE);
+    session.notify(LoginEvent {
+        kind: "device_code".into(),
+        user_code: code.into(),
+        verification_uri: open,
+        ..Default::default()
+    });
+    let request = DeviceRequest {
+        url: &format!("{host}/api/oauth/token"),
+        body: form_fields(&[
+            ("client_id", KIMI_CLIENT_ID),
+            ("device_code", device),
+            ("grant_type", DEVICE_GRANT),
+        ]),
+        json: false,
+    };
+    poll_device(
+        &cancel,
+        &client,
+        interval,
+        Some(expires),
+        true,
+        &request,
+        kimi_step,
+    )
+    .await
+}
+
+fn kimi_step(status: u16, value: &Value) -> DeviceStep<Credential> {
+    if status >= 500 {
+        return DeviceStep::Failed;
+    }
+    if (200..300).contains(&status) && member(value, "access_token").is_some() {
+        return match kimi_credential(value) {
+            Some(credential) => DeviceStep::Complete(credential),
+            None => DeviceStep::Failed,
+        };
+    }
+    match member(value, "error") {
+        Some("authorization_pending") => DeviceStep::Pending,
+        Some("slow_down") => DeviceStep::SlowDown(positive(value, "interval")),
+        _ => DeviceStep::Failed,
+    }
+}
+
+/// PiG's `parseKimiToken`: every field must be present and valid.
+fn kimi_credential(value: &Value) -> Option<Credential> {
+    let access = member(value, "access_token").filter(|token| !token.is_empty())?;
+    let refresh = member(value, "refresh_token").filter(|token| !token.is_empty())?;
+    let expires = positive(value, "expires_in")?;
+    Some(oauth_credential(
+        access,
+        refresh,
+        (now_millis() as f64 + expires * 1000.0) as i64,
+    ))
+}
+
+const META_CLIENT_ID: &str = "1031625952748946";
+const META_DEVICE_URL: &str = "https://auth.meta.com/oidc/device/authorization/";
+const META_TOKEN_URL: &str = "https://auth.meta.com/oidc/device/token/";
+const META_MINT_URL: &str = "https://api.meta.ai/muse-code/key";
+/// A minted Meta key lives about a day.
+const META_KEY_LIFE: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+
+/// Meta's device login: the identity token is exchanged for a Model API key,
+/// which the sign-in stores as the access token.
+async fn meta_login(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+) -> Result<Credential, LoginErr> {
+    let client = login_client();
+    let (status, value) = post_device(
+        &client,
+        &DeviceRequest {
+            url: META_DEVICE_URL,
+            body: form_fields(&[("client_id", META_CLIENT_ID)]),
+            json: false,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let (Some(device), Some(code)) = (member(&value, "device_code"), member(&value, "user_code"))
+    else {
+        return Err(LoginErr::Failed);
+    };
+    let complete = member_url(&value, "verification_uri_complete", false);
+    let open = if complete.is_empty() {
+        member_url(&value, "verification_uri", false)
+    } else {
+        complete
+    };
+    if open.is_empty() {
+        return Err(LoginErr::Failed);
+    }
+    session.notify(LoginEvent {
+        kind: "device_code".into(),
+        user_code: code.into(),
+        verification_uri: open,
+        ..Default::default()
+    });
+    let request = DeviceRequest {
+        url: META_TOKEN_URL,
+        body: form_fields(&[
+            ("grant_type", DEVICE_GRANT),
+            ("device_code", device),
+            ("client_id", META_CLIENT_ID),
+        ]),
+        json: false,
+    };
+    let identity = poll_device(
+        &cancel,
+        &client,
+        positive(&value, "interval").unwrap_or(DEVICE_WAIT),
+        positive(&value, "expires_in"),
+        true,
+        &request,
+        meta_step,
+    )
+    .await?;
+    session.notify(LoginEvent {
+        kind: "progress".into(),
+        message: "Enabling Meta Model API access...".into(),
+        ..Default::default()
+    });
+    meta_mint(&client, &identity).await
+}
+
+fn meta_step(status: u16, value: &Value) -> DeviceStep<String> {
+    if (200..300).contains(&status) {
+        if let Some(token) = member(value, "access_token").filter(|token| !token.is_empty()) {
+            return DeviceStep::Complete(token.to_owned());
+        }
+    }
+    match member(value, "error") {
+        Some("authorization_pending") => DeviceStep::Pending,
+        Some("slow_down") => DeviceStep::SlowDown(positive(value, "interval")),
+        _ => DeviceStep::Failed,
+    }
+}
+
+/// Exchanges a Meta identity token for the Model API key a sign-in stores, kept
+/// as the refresh token so a later refresh re-mints it.
+async fn meta_mint(client: &reqwest::Client, identity: &str) -> Result<Credential, LoginErr> {
+    let response = client
+        .post(META_MINT_URL)
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Bearer {identity}"))
+        .header("Content-Type", "application/json")
+        .header("x-api-version", "1.0.0")
+        .body("{}")
+        .send()
+        .await
+        .map_err(|_| LoginErr::Failed)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let body = response.bytes().await.map_err(|_| LoginErr::Failed)?;
+    let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let key = member(&value, "api_key")
+        .filter(|key| !key.is_empty())
+        .ok_or(LoginErr::Failed)?;
+    Ok(oauth_credential(
+        key,
+        identity,
+        (now_millis() as f64 + META_KEY_LIFE) as i64,
+    ))
+}
+
+const XAI_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+const XAI_SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
+/// PiG names itself as the device-code referrer.
+const XAI_REFERRER: &str = "pig";
+const XAI_DEVICE_URL: &str = "https://auth.x.ai/oauth2/device/code";
+const XAI_TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
+const XAI_SKEW_MS: f64 = 5.0 * 60.0 * 1000.0;
+
+async fn xai_login(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+) -> Result<Credential, LoginErr> {
+    let client = login_client();
+    let (status, value) = post_device(
+        &client,
+        &DeviceRequest {
+            url: XAI_DEVICE_URL,
+            body: form_fields(&[
+                ("client_id", XAI_CLIENT_ID),
+                ("scope", XAI_SCOPE),
+                ("referrer", XAI_REFERRER),
+            ]),
+            json: false,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let (Some(device), Some(code)) = (member(&value, "device_code"), member(&value, "user_code"))
+    else {
+        return Err(LoginErr::Failed);
+    };
+    // xAI opens the complete URI when it sends one; both must be https.
+    let complete = value
+        .get("verification_uri_complete")
+        .and_then(Value::as_str)
+        .filter(|raw| !raw.is_empty());
+    let complete = match complete {
+        Some(raw) => {
+            let url = trusted_url(raw, true);
+            if url.is_empty() {
+                return Err(LoginErr::Failed);
+            }
+            url
+        }
+        None => String::new(),
+    };
+    let verification = member_url(&value, "verification_uri", true);
+    if verification.is_empty() {
+        return Err(LoginErr::Failed);
+    }
+    let expires = positive(&value, "expires_in").ok_or(LoginErr::Failed)?;
+    let open = if complete.is_empty() {
+        verification
+    } else {
+        complete
+    };
+    session.notify(LoginEvent {
+        kind: "device_code".into(),
+        user_code: code.into(),
+        verification_uri: open,
+        ..Default::default()
+    });
+    let request = DeviceRequest {
+        url: XAI_TOKEN_URL,
+        body: form_fields(&[
+            ("grant_type", DEVICE_GRANT),
+            ("client_id", XAI_CLIENT_ID),
+            ("device_code", device),
+        ]),
+        json: false,
+    };
+    poll_device(
+        &cancel,
+        &client,
+        positive(&value, "interval").unwrap_or(DEVICE_WAIT),
+        Some(expires),
+        true,
+        &request,
+        xai_step,
+    )
+    .await
+}
+
+fn xai_step(status: u16, value: &Value) -> DeviceStep<Credential> {
+    if (200..300).contains(&status) {
+        return match xai_credential(value) {
+            Some(credential) => DeviceStep::Complete(credential),
+            None => DeviceStep::Failed,
+        };
+    }
+    match member(value, "error") {
+        Some("authorization_pending") => DeviceStep::Pending,
+        Some("slow_down") => DeviceStep::SlowDown(positive(value, "interval")),
+        _ => DeviceStep::Failed,
+    }
+}
+
+fn xai_credential(value: &Value) -> Option<Credential> {
+    let access = member(value, "access_token").filter(|token| !token.is_empty())?;
+    // xAI omits `refresh_token` only on a non-rotating refresh; a login needs one.
+    let refresh = member(value, "refresh_token").filter(|token| !token.is_empty())?;
+    let expires = match value.get("expires_in") {
+        None => 3600.0,
+        Some(_) => positive(value, "expires_in")?,
+    };
+    Some(oauth_credential(
+        access,
+        refresh,
+        (now_millis() as f64 + expires * 1000.0 - XAI_SKEW_MS) as i64,
+    ))
+}
+
+const OPENAI_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const OPENAI_DEVICE_URL: &str = "https://auth.openai.com/api/accounts/deviceauth/usercode";
+const OPENAI_DEVICE_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
+const OPENAI_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
+const OPENAI_DEVICE_REDIRECT: &str = "https://auth.openai.com/deviceauth/callback";
+const OPENAI_DEVICE_LIFE: f64 = 15.0 * 60.0;
+
+/// OpenAI's headless method: a user code, then the authorization code the poll
+/// reports, exchanged as the browser flow's code is.
+async fn openai_device(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+) -> Result<Credential, LoginErr> {
+    let client = login_client();
+    let (status, value) = post_device(
+        &client,
+        &DeviceRequest {
+            url: OPENAI_DEVICE_URL,
+            body: serde_json::json!({ "client_id": OPENAI_CLIENT_ID }).to_string(),
+            json: true,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let (Some(device), Some(code)) = (
+        member(&value, "device_auth_id"),
+        member(&value, "user_code"),
+    ) else {
+        return Err(LoginErr::Failed);
+    };
+    let interval = codex_interval(value.get("interval")).ok_or(LoginErr::Failed)?;
+    if interval < 0.0 {
+        return Err(LoginErr::Failed);
+    }
+    session.notify(LoginEvent {
+        kind: "device_code".into(),
+        user_code: code.into(),
+        verification_uri: OPENAI_VERIFY_URL.into(),
+        ..Default::default()
+    });
+    let request = DeviceRequest {
+        url: OPENAI_DEVICE_TOKEN_URL,
+        body: serde_json::json!({ "device_auth_id": device, "user_code": code }).to_string(),
+        json: true,
+    };
+    let (authorization, verifier) = poll_device(
+        &cancel,
+        &client,
+        interval,
+        Some(OPENAI_DEVICE_LIFE),
+        false,
+        &request,
+        openai_step,
+    )
+    .await?;
+    let form = form_fields(&[
+        ("grant_type", "authorization_code"),
+        ("client_id", OPENAI_CLIENT_ID),
+        ("code", &authorization),
+        ("code_verifier", &verifier),
+        ("redirect_uri", OPENAI_DEVICE_REDIRECT),
+    ]);
+    openai_token(form).await
+}
+
+fn openai_step(status: u16, value: &Value) -> DeviceStep<(String, String)> {
+    if (200..300).contains(&status) {
+        let (Some(code), Some(verifier)) = (
+            member(value, "authorization_code"),
+            member(value, "code_verifier"),
+        ) else {
+            return DeviceStep::Failed;
+        };
+        if code.is_empty() || verifier.is_empty() {
+            return DeviceStep::Failed;
+        }
+        return DeviceStep::Complete((code.to_owned(), verifier.to_owned()));
+    }
+    // An unapproved request answers with both while it waits.
+    if status == 403 || status == 404 {
+        return DeviceStep::Pending;
+    }
+    match openai_failure(value) {
+        Some("deviceauth_authorization_pending") => DeviceStep::Pending,
+        Some("slow_down") => DeviceStep::SlowDown(None),
+        _ => DeviceStep::Failed,
+    }
+}
+
+/// A Codex device error body's `error`: a string, or an object's `code`.
+fn openai_failure(value: &Value) -> Option<&str> {
+    match value.get("error")? {
+        Value::String(code) => Some(code),
+        object => object.get("code").and_then(Value::as_str),
+    }
+}
+
+/// PiG's `codexParseInterval`: a number, or a numeric string.
+fn codex_interval(value: Option<&Value>) -> Option<f64> {
+    let interval = match value? {
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        value => value.as_f64()?,
+    };
+    interval.is_finite().then_some(interval)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A loopback device server answering each request with the next reply.
+    async fn serve(replies: Vec<(u16, String)>) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (status, body) in replies {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                let reply = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    /// A cancellation channel nobody fires; the sender stays alive so the wait
+    /// keeps running, as a sign-in's session keeps its own.
+    fn quiet() -> (watch::Sender<bool>, watch::Receiver<bool>) {
+        watch::channel(false)
+    }
+
+    #[tokio::test]
+    async fn a_poll_waits_out_pending_and_slow_down() {
+        let url = serve(vec![
+            (400, r#"{"error":"authorization_pending"}"#.into()),
+            (400, r#"{"error":"slow_down"}"#.into()),
+            (
+                200,
+                r#"{"access_token":"a","refresh_token":"r","expires_in":3600}"#.into(),
+            ),
+        ])
+        .await;
+        let (_quiet, cancel) = quiet();
+        let client = login_client();
+        let request = DeviceRequest {
+            url: &format!("{url}/token"),
+            body: String::new(),
+            json: false,
+        };
+        let credential = poll_device(
+            &cancel,
+            &client,
+            0.0,
+            Some(30.0),
+            false,
+            &request,
+            kimi_step,
+        )
+        .await
+        .unwrap();
+        assert_eq!(credential.access, b"a");
+        assert_eq!(credential.refresh, b"r");
+    }
+
+    #[tokio::test]
+    async fn a_poll_stops_at_its_deadline() {
+        let url = serve(vec![(400, r#"{"error":"authorization_pending"}"#.into())]).await;
+        let (_quiet, cancel) = quiet();
+        let client = login_client();
+        let request = DeviceRequest {
+            url: &format!("{url}/token"),
+            body: String::new(),
+            json: false,
+        };
+        let result =
+            poll_device(&cancel, &client, 0.0, Some(0.5), false, &request, kimi_step).await;
+        assert!(matches!(result, Err(LoginErr::Failed)));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_poll_ends_the_sign_in() {
+        let url = serve(vec![(400, r#"{"error":"authorization_pending"}"#.into())]).await;
+        let (cancel, rx) = watch::channel(false);
+        let client = login_client();
+        let request = DeviceRequest {
+            url: &format!("{url}/token"),
+            body: String::new(),
+            json: false,
+        };
+        let poll = poll_device(&rx, &client, 0.0, Some(30.0), false, &request, kimi_step);
+        tokio::task::yield_now().await;
+        cancel.send_replace(true);
+        assert!(matches!(poll.await, Err(LoginErr::Failed)));
+    }
+
+    #[test]
+    fn only_http_urls_are_trusted() {
+        assert_eq!(
+            trusted_url("http://127.0.0.1:9/device", false),
+            "http://127.0.0.1:9/device"
+        );
+        assert_eq!(trusted_url("file:///etc/passwd", false), "");
+        assert_eq!(trusted_url("http://example.test/device", true), "");
+    }
+
+    #[test]
+    fn a_slow_down_widens_the_interval() {
+        assert_eq!(slow_down(1000.0, None), 6000.0);
+        assert_eq!(slow_down(1000.0, Some(0.1)), 1000.0);
+        assert_eq!(slow_down(1000.0, Some(30.0)), 30_000.0);
+    }
+
+    #[test]
+    fn device_replies_name_their_own_failure() {
+        let pending = serde_json::json!({"error": "authorization_pending"});
+        assert!(matches!(meta_step(400, &pending), DeviceStep::Pending));
+        assert!(matches!(xai_step(400, &pending), DeviceStep::Pending));
+        let expired = serde_json::json!({"error": "expired_token"});
+        assert!(matches!(meta_step(400, &expired), DeviceStep::Failed));
+        assert!(matches!(xai_step(400, &expired), DeviceStep::Failed));
+        let approved = serde_json::json!({"authorization_code": "c", "code_verifier": "v"});
+        assert!(matches!(
+            openai_step(200, &approved),
+            DeviceStep::Complete(_)
+        ));
+        assert!(matches!(
+            openai_step(403, &Value::Null),
+            DeviceStep::Pending
+        ));
+        assert_eq!(codex_interval(Some(&serde_json::json!(" 2 "))), Some(2.0));
+        assert_eq!(codex_interval(Some(&Value::Null)), None);
+    }
 }
