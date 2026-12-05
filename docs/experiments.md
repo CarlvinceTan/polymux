@@ -1018,13 +1018,17 @@ POLYMUX_RUST_SERVER=... \
   go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals -run '^TestRustServeProduction$'
 ```
 
-Deliberate differences from Go. `pair` prints the link but no QR block, so pass
-`--no-qr` for identical output. `move-worker` and `handback-fixture` are not
-ported: both need a Go capability that Rust does not have yet (the peer move
-transport, and PiG durable transcript creation). `--public-url` is validated but
-not yet used to advertise an origin, and `POLYMUX_AGENTS` is refused. The device
-identity still claims only `127.0.0.1`, so a LAN device sees the right port but
-not its own address. Tar members from Rust list directories without the
+Deliberate differences from Go. `pair` prints a QR block rendered from the
+`qrcode` crate rather than `rsc.io/qr`, so the module pattern can differ because
+each picks its own mask, though a test decodes the printed text back to the link
+to prove it scans. `move-worker` and `handback-fixture` are not ported: neither
+has a counterpart to run, because the transfer happens in-process while the
+server is sealed where Go hands it to a worker, and `handback-fixture` exists to
+mint a Go PiG transcript for tests. `--public-url` is validated but not yet used
+to advertise an origin, and `POLYMUX_AGENTS` is refused. The device identity
+names the device listener's host, as Go does, so a LAN address is covered; Go's
+fallback to a discovered LAN address for an unspecified listener is not ported.
+Tar members from Rust list directories without the
 trailing slash Go writes; both readers accept either, and the gzip framing
 differs.
 
@@ -1190,12 +1194,10 @@ unregistered, throttled and provider-failure rows.
 cargo test --manifest-path apps/rust/server/Cargo.toml --bins push::
 ```
 
-Deliberate differences: `reqwest` reaches HTTP/2 only through its `http2`
-feature, which needs the `h2` crate, and `h2` is not in the lock file, so
-deliveries speak HTTP/1.1 and a real Apple gateway, which requires HTTP/2,
-cannot be reached until that crate can be added. The stub test and Go's own
-in-process push test both use HTTP/1.1. A response body is read whole and then
-truncated to 4 KiB, where Go decodes from a limited reader, and
+Deliberate differences: `reqwest`'s `http2` feature is enabled, so the client
+offers `h2` over TLS as Apple requires and a gateway is reachable; a test asserts
+that negotiation against a loopback TLS stub. A response body is read whole and
+then truncated to 4 KiB, where Go decodes from a limited reader, and
 `POLYMUX_APNS_ENDPOINT` exposes Go's test-only `push.Config.Endpoint` to the
 binary so the stub can be reached.
 
@@ -1868,11 +1870,15 @@ clean in each of those; `canvas` has pre-existing formatting drift and is not
 part of this port.
 
 Still missing, each recorded with the subsection that would have covered it:
-APNs cannot reach Apple without the `h2` crate, so `push` speaks HTTP/1.1 to a
-loopback stub only; `move-worker` and `handback-fixture` fall through to
-`unknown command`; `pair` prints no QR block; and the macOS-only code paths
-(`dns-sd`, `app download`, `permissions` on darwin) have never been compiled,
-because only the Linux standard library is installed here.
+`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
+has a counterpart to run: the transfer happens in-process while the server is
+sealed, where Go hands it to a worker that waits for the server to exit, and
+`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
+code paths (`dns-sd`, `app download`, `permissions` on darwin) still have never
+been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s build
+script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
+is not installed here, so a macOS host remains the only way to check them. The
+release and launchd activation gates need a macOS GUI login for the same reason.
 
 The eval fixture was gated to `darwin` while the differential tests that use it
 are gated to `unix`, so the suite did not build off macOS at all. It only uses
@@ -1881,7 +1887,5 @@ are gated to `unix`, so the suite did not build off macOS at all. It only uses
 Not qualified here, because they need macOS: the release and launchd activation
 gates (`TestRustServeLaunchd*`, `TestRustReleaseUpgradeGate`,
 `TestRustReleaseDrain`, `TestRustServeApp*`). They remain the gate before any
-default switch, together with the divergences each subsection records — most
-importantly APNs over HTTP/2, which needs the `h2` crate and therefore real
-Apple delivery.
+default switch, together with the divergences each subsection records.
 
