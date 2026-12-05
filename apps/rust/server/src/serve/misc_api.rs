@@ -1,11 +1,16 @@
-use crate::{Body, State, fail, read, serve::search_api};
+use crate::{Body, State, fail, read, serve::Http, serve::search_api};
 use hyper::{Method, StatusCode, Uri};
 use serde_json::Value;
 use std::path::Path;
 
 // Go's activityObject and thread search gate:
 // the single reads that answer fully without the runtime slices.
-pub(super) fn reply(method: &Method, uri: &Uri, state: &State) -> Option<hyper::Response<Body>> {
+pub(super) async fn reply(
+    method: &Method,
+    uri: &Uri,
+    http: &Http,
+) -> Option<hyper::Response<Body>> {
+    let state = &http.state;
     let path = uri.path();
     let parts: Vec<_> = path.split('/').collect();
     if !matches!(*method, Method::GET | Method::HEAD) {
@@ -27,8 +32,19 @@ pub(super) fn reply(method: &Method, uri: &Uri, state: &State) -> Option<hyper::
     };
     let reply = match parts.as_slice() {
         ["", "threads", id, "activity", seq] => activity(state, &decoded(id), seq),
-        ["", "threads", id, "search"] => search_api::thread(state, &decoded(id), query("q")),
-        ["", "search"] => search_api::global(state, query("q"), query("type"), query("thread")),
+        ["", "threads", id, "search"] => {
+            search_api::thread(state, &http.search, &decoded(id), query("q")).await
+        }
+        ["", "search"] => {
+            search_api::global(
+                state,
+                &http.search,
+                query("q"),
+                query("type"),
+                query("thread"),
+            )
+            .await
+        }
         _ => return None,
     };
     Some(reply)

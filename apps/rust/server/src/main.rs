@@ -5,6 +5,8 @@ mod auth;
 mod client;
 #[cfg(unix)]
 mod drain;
+#[cfg(unix)]
+mod embed;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(unix)]

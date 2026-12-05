@@ -66,9 +66,42 @@ installed app are unverified.
 reciprocal-rank fusion: lexical-only search, optional semantic ranking,
 snippet retention, the 40-hit cap, ID tie-break and the escaped FTS5 query
 builder. Its four tests mirror the Go cases for hybrid fusion, degradation,
-failure and query escaping. The embedding client,
-llama.cpp startup, media extraction and video sampling in `packages/search`
-are not ported, and nothing consumes this crate yet.
+failure and query escaping. The serve search routes rank through it and the
+history tool uses its query builder.
+
+### Search providers
+
+The Rust server's `embed` module ports the parts of `packages/search` that
+talk to the outside world: the OpenAI-compatible embedding client, the
+llama-server it can spawn and supervise, and the media-text extractor. They
+stay off unless `POLYMUX_EMBED_URL`, `POLYMUX_LLAMA` (with
+`POLYMUX_EMBED_MODEL` and `POLYMUX_EMBED_MMPROJ`) or `POLYMUX_EXTRACTOR` is
+set, so a server with no provider keeps the lexical-only behaviour the search
+eval already pinned.
+
+The indexer now runs Go's whole semantic pass: `PrepareSemantic`, the forced
+model identification at startup, the per-minute retry of failed rows, a
+per-batch reindex of other-model vectors, message vectors in `media_vectors`
+and chat/bot vectors in `search_entities`. `GET /search` and
+`GET /threads/{id}/search` fetch one query embedding before taking the store
+lock and fuse it into the same reciprocal-rank result Go builds, including the
+entity ranks Go filters against live entity text. The request body, the
+task prefixes, the 768 dimensions, the `model@dims` key and Go's deadlines (two
+minutes per request, three per extraction, ninety seconds for a spawned
+llama-server to become healthy) follow `packages/search`.
+
+`TestRustServeHybridSearch` starts both servers against one loopback
+`/v1/embeddings` stub and one extractor script. It compares fourteen search
+steps with their `X-Polymux-Search` mode, the index tables (including stored
+vector bytes), and the exact embedding requests each server sent, so a
+prefix, model, dimension or document-text drift shows up. The stub ranks one
+message as reachable only by its vector, which fails outright if Rust answers
+lexical-only. `TestRustServeSearch` still covers the providerless path.
+
+Not ported: video sampling with `ffmpeg`/`ffprobe`, sending images or audio to
+a multimodal projector, the `CheckMedia` probe that guards it, and the
+embedding version of `recall_history`, which only a local llama-server enables
+and which needs the octet core's synchronous tool path to become async.
 
 ### Chat style
 

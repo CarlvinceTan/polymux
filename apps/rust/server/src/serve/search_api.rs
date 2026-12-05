@@ -1,16 +1,19 @@
+use crate::embed::Backend;
 use crate::{Body, State, fail, read};
 use hyper::{StatusCode, header};
-use polymux_search::{Engine, Match, Source};
+use polymux_search::{Embedder, Engine, Input, Match, Source};
 use polymux_store::{Attachment, Message, Store, corpus_text};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 // Go's global search and thread search, over the keyword corpus the indexer
-// keeps. The embedder waits for the providers port, so both stay lexical, the
-// way they are on a Go server with no search endpoint configured.
+// keeps and, when an embedding endpoint is configured, the vectors it stored.
+// With no embedder both stay lexical, the way they are on a Go server with no
+// search endpoint configured.
 
-pub(crate) fn global(
+pub(crate) async fn global(
     state: &State,
+    search: &Backend,
     query: Option<String>,
     kind: Option<String>,
     thread: Option<String>,
@@ -36,65 +39,32 @@ pub(crate) fn global(
         return fail(StatusCode::BAD_REQUEST, "type", "Unknown search type.");
     }
     let scope_thread = thread.unwrap_or_default();
+    // The query embedding is fetched before the store lock so the caller never
+    // holds it across the endpoint round trip.
+    let query_embedding = embed_query(search, &query).await;
     let store = state.lock().unwrap();
-    let agents = match store.search_agents() {
-        Ok(agents) => agents,
+    let entities = match store.search_entities() {
+        Ok(entities) => entities,
         Err(_) => return mode(server_error(), false),
     };
-    let names: HashMap<&str, (&str, &str)> = agents
-        .iter()
-        .map(|(id, name, role)| (id.as_str(), (name.as_str(), role.as_str())))
+    let entities: Vec<Entity> = entities
+        .into_iter()
+        .map(|entity| Entity {
+            entry: Entry {
+                id: entity.id,
+                kind: entity.kind,
+                title: entity.title,
+                snippet: entity.snippet,
+                thread_id: entity.thread_id,
+                score: 0.0,
+                message_id: None,
+                agent_id: Some(entity.agent_id),
+                attachment: None,
+                message: None,
+            },
+            body: entity.body,
+        })
         .collect();
-    let threads = match store.search_threads() {
-        Ok(threads) => threads,
-        Err(_) => return mode(server_error(), false),
-    };
-    let mut entities: Vec<Entity> = Vec::new();
-    for thread in &threads {
-        let snippet = thread
-            .members
-            .iter()
-            .map(|member| names.get(member.as_str()).map_or("", |agent| agent.0))
-            .collect::<Vec<_>>()
-            .join(", ");
-        entities.push(Entity {
-            entry: Entry {
-                id: format!("conversation/{}", thread.id),
-                kind: "conversations",
-                title: thread.title.clone(),
-                snippet: snippet.clone(),
-                thread_id: thread.id.clone(),
-                score: 0.0,
-                message_id: None,
-                agent_id: Some(thread.agent_id.clone()),
-                attachment: None,
-                message: None,
-            },
-            body: format!("{}\n{}", thread.title, snippet),
-        });
-        if thread.id != thread.agent_id {
-            continue;
-        }
-        let (name, role) = names
-            .get(thread.agent_id.as_str())
-            .copied()
-            .unwrap_or_default();
-        entities.push(Entity {
-            entry: Entry {
-                id: format!("bot/{}", thread.agent_id),
-                kind: "bots",
-                title: name.to_owned(),
-                snippet: role.to_owned(),
-                thread_id: thread.id.clone(),
-                score: 0.0,
-                message_id: None,
-                agent_id: Some(thread.agent_id.clone()),
-                attachment: None,
-                message: None,
-            },
-            body: format!("{name}\n{role}"),
-        });
-    }
     let bots: HashSet<&str> = entities
         .iter()
         .filter(|entity| entity.entry.kind == "bots")
@@ -131,7 +101,13 @@ pub(crate) fn global(
             .map(|entity| (entity.entry.id.as_str(), entity.body.as_str()))
             .collect(),
     };
-    let (hits, semantic) = match (Engine { embedder: None }).search(&query, &corpus) {
+    let (hits, semantic) = match (Engine {
+        embedder: query_embedding
+            .as_ref()
+            .map(|frozen| frozen as &dyn Embedder),
+    })
+    .search(&query, &corpus)
+    {
         Ok(found) => found,
         Err(_) => return mode(server_error(), false),
     };
@@ -205,7 +181,12 @@ pub(crate) fn global(
     reply(&out, semantic)
 }
 
-pub(crate) fn thread(state: &State, id: &str, query: Option<String>) -> hyper::Response<Body> {
+pub(crate) async fn thread(
+    state: &State,
+    search: &Backend,
+    id: &str,
+    query: Option<String>,
+) -> hyper::Response<Body> {
     match state.lock().unwrap().thread(id) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -228,6 +209,7 @@ pub(crate) fn thread(state: &State, id: &str, query: Option<String>) -> hyper::R
     if query.is_empty() {
         return read::json_reply("[]".to_owned());
     }
+    let query_embedding = embed_query(search, &query).await;
     let store = state.lock().unwrap();
     let corpus = Corpus {
         store: &store,
@@ -235,7 +217,13 @@ pub(crate) fn thread(state: &State, id: &str, query: Option<String>) -> hyper::R
         thread: id,
         entities: Vec::new(),
     };
-    let (hits, semantic) = match (Engine { embedder: None }).search(&query, &corpus) {
+    let (hits, semantic) = match (Engine {
+        embedder: query_embedding
+            .as_ref()
+            .map(|frozen| frozen as &dyn Embedder),
+    })
+    .search(&query, &corpus)
+    {
         Ok(found) => found,
         Err(_) => return mode(server_error(), false),
     };
@@ -258,6 +246,30 @@ pub(crate) fn thread(state: &State, id: &str, query: Option<String>) -> hyper::R
         });
     }
     reply(&out, semantic)
+}
+
+/// The query embedding one search ranks against, or nothing when no endpoint is
+/// configured or it failed. Go degrades to lexical-only in both cases.
+async fn embed_query(search: &Backend, query: &str) -> Option<Query> {
+    if query.is_empty() {
+        return None;
+    }
+    let embedder = search.embedder()?;
+    let (vector, model) = embedder.embed(query, true).await.ok()?;
+    Some(Query { vector, model })
+}
+
+/// The embedding already fetched for this query, handed to the engine so it
+/// fuses the vector ranks the same way Go fuses a live endpoint's.
+struct Query {
+    vector: Vec<f32>,
+    model: String,
+}
+
+impl Embedder for Query {
+    fn embed(&self, _: &Input) -> Result<(Vec<f32>, String), String> {
+        Ok((self.vector.clone(), self.model.clone()))
+    }
 }
 
 // Go's snippet, or the first 240 characters of the message when a vector hit
@@ -307,8 +319,38 @@ impl Source for Corpus<'_> {
         Ok(matches)
     }
 
-    fn vector(&self, _vector: &[f32], _model: &str) -> Result<Vec<Match>, String> {
-        Ok(Vec::new())
+    fn vector(&self, values: &[f32], model: &str) -> Result<Vec<Match>, String> {
+        let mut rows = self
+            .store
+            .search_vectors(self.kind, self.thread, values, model)
+            .map_err(|_| "search failed".to_owned())?;
+        if !self.entities.is_empty() {
+            let live: HashMap<&str, &str> = self.entities.iter().copied().collect();
+            let ranks = self
+                .store
+                .search_entity_ranks(model, values)
+                .map_err(|_| "search failed".to_owned())?;
+            // Only a chat or bot whose stored text still matches its vector may
+            // rank, as Go's entityRanks checks.
+            rows.extend(
+                ranks
+                    .into_iter()
+                    .filter(|(id, body, _)| live.get(id.as_str()) == Some(&body.as_str()))
+                    .map(|(id, _, distance)| (id, distance)),
+            );
+            rows.sort_by(|left, right| {
+                left.1
+                    .partial_cmp(&right.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(id, _)| Match {
+                id,
+                snippet: String::new(),
+            })
+            .collect())
     }
 }
 

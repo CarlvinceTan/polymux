@@ -533,6 +533,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         None
     };
     let push = crate::push::from_env()?;
+    // Go refuses to serve when the configured embedding server cannot start.
+    let search = crate::embed::start().await?;
     let http = Arc::new(Http {
         state,
         attachments: attachment::Files::new(&data)?,
@@ -576,6 +578,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         roster: roster.clone(),
         moving: Mutex::new(None),
         exit,
+        search,
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
@@ -1067,6 +1070,8 @@ pub(crate) struct Http {
     moving: Mutex<Option<mover::Moving>>,
     /// Stops the server once a move has landed, as Go's `config.Exit` does.
     exit: watch::Sender<bool>,
+    /// The semantic search backend, keyword-only when none is configured.
+    pub(crate) search: crate::embed::Backend,
 }
 
 impl Http {
@@ -1345,7 +1350,7 @@ impl Http {
             )
             .await;
         }
-        if let Some(reply) = misc_api::reply(request.method(), request.uri(), &self.state) {
+        if let Some(reply) = misc_api::reply(request.method(), request.uri(), self).await {
             return reply;
         }
         if let Some(scope) = provider::scope::Scope::parse(request.method(), request.uri().path())

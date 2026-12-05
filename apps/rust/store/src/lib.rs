@@ -82,7 +82,7 @@ pub use notices::{
 pub use recovery::PromptSettlement;
 pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
 pub use runs::{ExternalAgent, Run, ToolActivity};
-pub use search_index::{SearchThread, corpus_text};
+pub use search_index::{SearchEntity, SearchThread, corpus_text};
 pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
