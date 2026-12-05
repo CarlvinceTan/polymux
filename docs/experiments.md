@@ -1287,13 +1287,12 @@ and validation refusals, and the stored source round-trip all match.
 sequence), and `PUT /notifications/device` refuses browser origins, validates
 the installation the same way, upserts it and binds the calling device. An
 hourly janitor prunes stale feed entries and settled delivery rows, first at
-startup, like the Go scheduler loop does. Both servers report
-`available:false` and never enable a device because Apple push delivery is
-not ported; the claim-and-send loop, revoke-on-unpair and provider retries
-arrive with the APNs adapter. `GET /privacy` answers from a fresh `privacy`
+startup, like the Go scheduler loop does. A device is only enabled once an APNs
+key is configured, and the delivery loop claims due rows every two seconds,
+records the outcome, and cancels a notification whose pairing was revoked.
+`GET /privacy` answers from a fresh `privacy`
 child of the server binary, so the live Screen Recording answer matches the
-Go server's. Plugin routes, the agent write family and live speech relay also
-remain unported.
+Go server's.
 
 `TestRustServeDeletions` brings `DELETE /threads/{id}` and `DELETE /agents/{id}`
 to parity. A missing thread answers 404, an agent's own profile chat 409 (the
@@ -1632,8 +1631,8 @@ too, backed by `polymux-vault`; `vault_reveal` refuses, and fill/passkey refuse
 without an attached Chromium page. As with `manage_projects`, Go defers these
 vault tools and the non-request secret tools behind `tool_search`; Rust declares
 them directly, the same deliberate divergence, and unit tests cover them.
-`tool_search` itself is not ported, so the prompt carries the `request_secret`
-guide (the tools gate it) but drops the `tool_search` and vault guides.
+`tool_search` is the host-side discovery aid described above, so the prompt
+carries both its guide and the vault guide.
 
 Direct sends take `replyToID` and `replyPart` in every mode, store Go's reply
 context and give the model Go's quote block ahead of the message.
