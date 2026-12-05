@@ -1860,12 +1860,19 @@ POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
   go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
 ```
 
-reports 76 passing, one skipped and none failing. The skip is
+reports 80 passing, one skipped and none failing. The skip is
 `TestRustServeImportStoppedPiG`, which needs `POLYMUX_PIG_STOP_IMPORT=1`. Every
 crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
 `settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
 clean in each of those; `canvas` has pre-existing formatting drift and is not
 part of this port.
+
+Still missing, each recorded with the subsection that would have covered it:
+APNs cannot reach Apple without the `h2` crate, so `push` speaks HTTP/1.1 to a
+loopback stub only; `move-worker` and `handback-fixture` fall through to
+`unknown command`; `pair` prints no QR block; and the macOS-only code paths
+(`dns-sd`, `app download`, `permissions` on darwin) have never been compiled,
+because only the Linux standard library is installed here.
 
 The eval fixture was gated to `darwin` while the differential tests that use it
 are gated to `unix`, so the suite did not build off macOS at all. It only uses
