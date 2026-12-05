@@ -725,4 +725,62 @@ mod tests {
         );
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Apple only answers HTTP/2, so the client must offer `h2` over TLS. This
+    /// asserts the negotiation a real gateway would make, using the same builder
+    /// the sender uses; only certificate verification is relaxed here.
+    #[tokio::test]
+    async fn client_offers_http2() {
+        use rcgen::{CertificateParams, KeyPair as RcgenKey};
+        use tokio::io::AsyncReadExt;
+
+        let key = RcgenKey::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        let certificate = params.self_signed(&key).unwrap();
+        let key = tokio_rustls::rustls::pki_types::PrivateKeyDer::from(
+            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
+        );
+        let mut config = tokio_rustls::rustls::ServerConfig::builder_with_protocol_versions(&[
+            &tokio_rustls::rustls::version::TLS13,
+        ])
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.der().clone()], key)
+        .unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let chosen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&chosen);
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(socket).await.unwrap();
+            let protocol = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+            *recorded.lock().unwrap() = protocol.unwrap_or_default();
+            // The client then speaks HTTP/2; nothing needs to read it.
+            let mut discard = [0u8; 1024];
+            let _ = stream.read(&mut discard).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let _ = client
+            .post(format!(
+                "https://127.0.0.1:{}/3/device/token",
+                address.port()
+            ))
+            .body("x")
+            .send()
+            .await;
+        for _ in 0..50 {
+            if !chosen.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(chosen.lock().unwrap().as_slice(), b"h2");
+    }
 }
