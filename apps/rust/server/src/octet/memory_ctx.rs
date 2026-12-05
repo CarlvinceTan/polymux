@@ -184,17 +184,6 @@ pub(super) fn context(
     Ok(texts)
 }
 
-/// Whether the turn's memory could be read, before the model is dialled. Go
-/// fails the turn here so the model can't answer as if nothing were remembered.
-pub(super) fn readable(
-    store: &Store,
-    memory: &mut MemoryStore,
-    run: &polymux_store::Run,
-    query: &str,
-) -> Result<()> {
-    context(store, memory, run, query, false).map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

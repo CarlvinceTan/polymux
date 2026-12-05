@@ -63,6 +63,8 @@ pub(crate) struct Runtime {
     definition: Option<polymux_store::StoredDefinition>,
     /// Built for the current roster turn: its prompt and tool schemas.
     turn: Option<TurnProfile>,
+    /// The current roster turn's declared tool names, for `tool_search`.
+    turn_names: Vec<String>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -148,6 +150,8 @@ impl ToolCall<'_> {
 struct TurnProfile {
     prompt: String,
     tools: Vec<Value>,
+    /// The tool names the turn declared, for `tool_search`.
+    names: Vec<String>,
 }
 
 struct TurnInput {
@@ -298,6 +302,7 @@ impl Runtime {
             request,
             definition: None,
             turn: None,
+            turn_names: Vec::new(),
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -403,6 +408,12 @@ impl Runtime {
             return Ok(TurnProfile {
                 prompt: self.request.system_prompt.clone(),
                 tools: self.request.tools.clone(),
+                names: self
+                    .request
+                    .tools
+                    .iter()
+                    .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                    .collect(),
             });
         };
         let child = trigger == "child";
@@ -495,9 +506,17 @@ impl Runtime {
             // worker refuses to checkpoint a request that declares tools.
             schemas.clear();
         }
+        let names = if review {
+            vec!["finish_review".to_owned()]
+        } else if intro {
+            vec![chat::ASK.to_owned()]
+        } else {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
         Ok(TurnProfile {
             prompt,
             tools: schemas,
+            names,
         })
     }
 
@@ -788,7 +807,9 @@ impl Runtime {
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
-        self.turn = Some(self.turn_profile(scope, intro, automatic, review, &run.trigger)?);
+        let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
+        self.turn_names = profile.names.clone();
+        self.turn = Some(profile);
 
         let mut buffer = ReplyBuffer {
             message: reply,
@@ -1114,7 +1135,9 @@ impl Runtime {
             }
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
-        self.turn = Some(self.turn_profile(Some(thread), false, false, false, &work.trigger)?);
+        let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
+        self.turn_names = profile.names.clone();
+        self.turn = Some(profile);
         if input.create {
             self.ids += 1;
         }
@@ -1714,6 +1737,12 @@ impl Runtime {
             .unwrap_or_else(|| TurnProfile {
                 prompt: self.request.system_prompt.clone(),
                 tools: self.request.tools.clone(),
+                names: self
+                    .request
+                    .tools
+                    .iter()
+                    .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                    .collect(),
             });
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
@@ -2486,8 +2515,16 @@ impl Runtime {
         chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
-        self.lookup_tool(state, run, buffer, chat_state, call, tool_search::execute)
-            .await
+        let declared = self.turn_names();
+        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
+            tool_search::execute(args, &declared)
+        })
+        .await
+    }
+
+    /// The tool names this turn declared, for `tool_search`.
+    fn turn_names(&self) -> Vec<String> {
+        self.turn_names.clone()
     }
 
     /// Shared bookkeeping for the tools that only report text: a tool row, its

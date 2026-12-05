@@ -1316,14 +1316,40 @@ results, stored rows and the turn outcome with Go, then fires
 `POST /triggers/{id}/events`. Memory reproduces Go's durable
 `memory.sqlite` format (current-only base revisions, the metadata counters and
 retire) byte for byte, so either server reopens the other's file; the store
-tests round-trip a file both ways. Skills, the card reference, MCP sections and
-`tool_search` are still gaps.
-`manage_projects` and `manage_triggers` are reachable in Go only through
-`tool_search`, which Rust does not port; Rust declares and dispatches both
+tests round-trip a file both ways. `manage_projects` and `manage_triggers` are
+reachable in Go only through `tool_search`; Rust declares and dispatches both
 directly instead, a deliberate divergence, so the eval runs those two calls on
-the Rust turn and seeds Go's rows to match. Go's turn-start memory context is
-likewise not injected here: Go rebuilds it per model request and Rust has no
-request-time hook, so memory is reachable only through `recall_memory`.
+the Rust turn and seeds Go's rows to match.
+
+Bundled skills, the card reference and the turn's memory are ported.
+`octet/skills.rs` embeds Go's `polymux`, `bot-creator`, `report`,
+`skill-creator` and `plugin-creator` guides and the `html-cards` reference
+straight from `apps/server/internal/skills/`, substitutes the issue repo and
+parses the front-matter name and description. `chat_prompt.rs` lists the skills
+and the card reference the way Go's `skillPrompt` and `cardPrompt` do: an agent
+with file `read` gets each `<skill>` element's `location` and the card's path,
+while one without gets the card inlined and the three loadable skills listed
+for `read_skill`. `read_skill` is declared on non-intro turns only when `read`
+is absent, and serves the bundled skills and any configured integration skill,
+refusing an unknown name with Go's `no skill named` error. Turn memory
+(`octet/memory_ctx.rs`) rebuilds Go's `memoryContext`: the agent's private,
+project and shared pools, profile facts first and faded notes dropped, ranked
+against the message, bounded per block (16 KiB shared, 8 KiB a project, 32 KiB
+private, three projects then a note naming the rest), with the voicing reminder
+on direct chats. Go rebuilds this for every model request; Octet has no host
+callback at that boundary, so Rust reads it once at turn start and injects it in
+the turn's parts, ahead of the quote as Go orders them. A memory store that
+can't be read fails the turn before the model is dialled, as Go's `turnInput`
+does. `tool_search` is a host-side tool: Octet 0.10.7 rejects
+`deferred_tool_loading` and has no add-tools control, so Rust declares the
+deferred tools directly and `tool_search` only describes the ones the turn
+already declares, ranked by an exact/term score (not Go's BM25), returning Go's
+"Loaded N tools" text. It is a discovery aid rather than a loader: the tool it
+names is callable because the turn already declared it. `TestRustServeSkillsMemory`
+compares the intro and non-intro prompt's skill listing and card reference,
+`read_skill`'s served and refused names, the saved profile and regular facts
+reaching the next turn's request in order, and a `tool_search` that finds
+`manage_projects` and then runs it, all with Go.
 
 Coordination runs as it does in Go: every bot has a sibling child worker loop
 that runs `task` subagents beside its own turns, so a parent that waits for one
@@ -1359,10 +1385,8 @@ copies one regular workspace file up to 128 MB into the same folder, records
 its row and attaches it. The eval compares the card and file rows, the message
 parts, the run outcome and the stored bytes with Go. `create_agent`,
 `delete_agent`, `create_group_chat`, `update_group_chat` and `organize_chats`
-are deferred behind `tool_search` in Go, which this slice does not port; Rust
-dispatches them and covers them with unit tests, but does not declare them to
-the model. A `delete_agent` scheduled mid-turn is erased after the reply
-finishes, as Go's work loop does.
+are deferred behind `tool_search` in Go; Rust declares them directly so the
+model can call them, and `tool_search` finds them by name.
 
 Saved secrets and outbound API requests work in every roster turn. `request_secret`
 posts a masked credential card and starts a fresh turn when the user answers it

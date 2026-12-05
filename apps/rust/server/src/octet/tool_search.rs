@@ -61,10 +61,15 @@ struct Candidate {
     text: String,
 }
 
-/// Collects the deferred tools this turn declares, with their schema text.
-fn candidates() -> Vec<Candidate> {
+/// Collects the deferred tools this turn declares, with their schema text. Go
+/// hides these until a search loads them; Octet has no such control, so Rust
+/// declares them and this only lists the ones the request really carries.
+fn candidates(declared: &[String]) -> Vec<Candidate> {
     let mut out = Vec::new();
     for name in DEFERRED {
+        if !declared.iter().any(|declared| declared == name) {
+            continue;
+        }
         let mut schema = manage::declared(&[name]);
         schema.extend(super::core::declared(&[name]));
         schema.extend(coordinate_schemas(name));
@@ -121,7 +126,7 @@ fn collect(schema: Option<&Value>, parts: &mut Vec<String>) {
 }
 
 /// Ranks the deferred tools for `query`, Go's "Loaded N tools" answer.
-fn ranked(query: &str, limit: usize) -> Vec<Candidate> {
+fn ranked(query: &str, limit: usize, declared: &[String]) -> Vec<Candidate> {
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| !term.is_empty())
@@ -130,7 +135,7 @@ fn ranked(query: &str, limit: usize) -> Vec<Candidate> {
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
-    let candidates = candidates();
+    let candidates = candidates(declared);
     let mut scored: Vec<(i64, usize)> = candidates
         .iter()
         .enumerate()
@@ -164,7 +169,7 @@ fn first_line(text: &str) -> &str {
 }
 
 /// Runs one `tool_search` call, answering Go's tool result text.
-pub(super) fn execute(args: &RawValue) -> Result<String> {
+pub(super) fn execute(args: &RawValue, declared: &[String]) -> Result<String> {
     #[derive(serde::Deserialize)]
     struct Input {
         query: String,
@@ -178,7 +183,7 @@ pub(super) fn execute(args: &RawValue) -> Result<String> {
     if !limit.is_finite() || limit.fract() != 0.0 || limit <= 0.0 {
         return Err("limit must be a positive integer".into());
     }
-    let loaded = ranked(&input.query, limit.min(i32::MAX as f64) as usize);
+    let loaded = ranked(&input.query, limit.min(i32::MAX as f64) as usize, declared);
     if loaded.is_empty() {
         return Ok("No matching tools found.".to_owned());
     }
@@ -204,6 +209,10 @@ pub(super) fn execute(args: &RawValue) -> Result<String> {
 mod tests {
     use super::*;
 
+    fn declared() -> Vec<String> {
+        DEFERRED.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     #[test]
     fn finds_a_tool_by_name_and_reports_go_s_shape() {
         let args = serde_json::json!({"query": "create_agent"}).to_string();
@@ -211,6 +220,7 @@ mod tests {
             serde_json::value::RawValue::from_string(args)
                 .unwrap()
                 .as_ref(),
+            &declared(),
         )
         .unwrap();
         assert!(text.starts_with("Loaded "));
@@ -226,18 +236,25 @@ mod tests {
             serde_json::json!({"query": "vault", "limit": 1.5}),
         ] {
             let raw = serde_json::value::RawValue::from_string(args.to_string()).unwrap();
-            assert!(execute(raw.as_ref()).is_err());
+            assert!(execute(raw.as_ref(), &declared()).is_err());
         }
         let raw = serde_json::value::RawValue::from_string(
             serde_json::json!({"query": "zzzznothing"}).to_string(),
         )
         .unwrap();
-        assert_eq!(execute(raw.as_ref()).unwrap(), "No matching tools found.");
+        assert_eq!(
+            execute(raw.as_ref(), &declared()).unwrap(),
+            "No matching tools found."
+        );
     }
 
     #[test]
     fn ranks_the_most_explicit_match_first() {
-        let found = ranked("organize the chat list into sections", DEFAULT_LIMIT);
+        let found = ranked(
+            "organize the chat list into sections",
+            DEFAULT_LIMIT,
+            &declared(),
+        );
         assert_eq!(
             found.first().map(|candidate| candidate.name.as_str()),
             Some("organize_chats")
