@@ -24,7 +24,11 @@ use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 #[cfg(unix)]
-pub(crate) fn issue() -> Result<polymux_store::Identity> {
+pub(crate) fn issue(host: &str) -> Result<polymux_store::Identity> {
+    // Go refuses an identity that names no host, because no device could trust it.
+    if host.is_empty() {
+        return Err("device identity needs a concrete host".into());
+    }
     let now = OffsetDateTime::now_utc();
     let year = now.year() + 5;
     // Match Go's AddDate: February 29 normalizes to March 1 in a non-leap year.
@@ -33,7 +37,9 @@ pub(crate) fn issue() -> Result<polymux_store::Identity> {
             .replace_year(year)
             .map(|date| date + Duration::days(1))
     })?;
-    let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()])?;
+    // Go names the identity after this host, so a device reaching it over the LAN
+    // can verify the address it dialled.
+    let mut params = CertificateParams::new(vec![host.to_owned()])?;
     params
         .distinguished_name
         .push(DnType::CommonName, "Polymux device identity");

@@ -136,7 +136,11 @@ impl Auth {
         let devices = dir.join("devices");
         let store = match provision {
             #[cfg(unix)]
-            true => DeviceStore::provision(&devices, crate::tls::issue)?,
+            true => {
+                // A fixture runs no device listener, so it keeps loopback identity.
+                let host = super::serve::device_host(None);
+                DeviceStore::provision(&devices, || crate::tls::issue(&host))?
+            }
             _ => {
                 let path = devices.join("pairing.db");
                 if path.canonicalize()? != path {

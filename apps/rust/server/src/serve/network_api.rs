@@ -1263,7 +1263,7 @@ fn peer_record_json(peer: &PeerRecord) -> Value {
 }
 
 // Go's os.Hostname: the machine's name, empty when the call fails.
-fn hostname() -> String {
+pub(super) fn hostname() -> String {
     let mut buf = vec![0 as libc::c_char; 256];
     if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
         return String::new();

@@ -602,6 +602,24 @@ fn instance_name() -> String {
     }
 }
 
+/// Go's `device.Identity` host: what a paired device dials, and therefore what
+/// the certificate must name. Go substitutes the discovered LAN address when the
+/// listener is unspecified; that interface scan is not ported, so an unspecified
+/// listener keeps the loopback identity it had before.
+#[cfg(unix)]
+pub(crate) fn device_host(device: Option<SocketAddr>) -> String {
+    let Some(address) = device else {
+        return "127.0.0.1".to_owned();
+    };
+    let ip = address.ip();
+    if ip.is_unspecified() {
+        return "127.0.0.1".to_owned();
+    }
+    // `Ipv4Addr` and `Ipv6Addr` never carry an interface zone, so the address
+    // already reads as a certificate SAN should.
+    ip.to_string()
+}
+
 pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let Some(config) = Config::parse(args)? else {
         return Ok(());
@@ -808,7 +826,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         runtime.turns = turns.clone();
     }
     let devices = data.join("devices");
-    let mut pairs = DeviceStore::provision(&devices, tls::issue)?;
+    // Go names the device identity after the address a device dials.
+    let host = device_host(config.device);
+    let mut pairs = DeviceStore::provision(&devices, || tls::issue(&host))?;
     // Validate the existing identity even when no TLS listener is running.
     let (cert, key) = pairs.identity()?;
     let tls = tls::open(&cert, &key)?;
