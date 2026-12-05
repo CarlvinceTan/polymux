@@ -1607,11 +1607,11 @@ fn stop_direct_attempt(
         || run.routine_id.is_some()
         || run.parent_run_id.is_some()
         || run.external.is_some()
-        || run.tool_id.is_some()
-        || !run.tools.is_empty()
     {
         return Err(JournalError::InvalidRun);
     }
+    // A turn whose tool is still running stops like any other: its end marks
+    // the tool stopped and closes the reply, as Go's stop does.
     let reply_id = run.message_id.as_deref().ok_or(JournalError::InvalidRun)?;
     let reply: Option<String> = tx
         .query_row(

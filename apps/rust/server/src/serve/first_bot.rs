@@ -18,6 +18,8 @@ pub(super) struct FirstBot {
     worker: PathBuf,
     slot: Mutex<Slot>,
     ready: watch::Sender<bool>,
+    /// The proxy and SSH environment a command runs with, once the server's are running.
+    shell: Mutex<crate::octet::tools::workspace::ShellEnv>,
 }
 
 type Prepared = (Runtime, Arc<str>);
@@ -59,6 +61,7 @@ impl FirstBot {
             worker,
             slot: Mutex::new(Slot::default()),
             ready: watch::Sender::new(false),
+            shell: Mutex::new(crate::octet::tools::workspace::ShellEnv::default()),
         };
         if let Some(id) = store
             .first_bot()
@@ -84,6 +87,11 @@ impl FirstBot {
 
     pub(super) fn agent(&self) -> Option<Arc<str>> {
         self.slot.lock().unwrap().agent.clone()
+    }
+
+    /// Supplies the environment a turn's commands run with, once it exists.
+    pub(super) fn set_shell(&self, shell: crate::octet::tools::workspace::ShellEnv) {
+        *self.shell.lock().unwrap() = shell;
     }
 
     pub(super) fn stop(&self, shutdown: &watch::Sender<bool>) {
@@ -245,12 +253,14 @@ impl FirstBot {
         let mut model =
             Model::registered_agent(&settings.key_dir, agent, &settings.store.providers())?;
         model.validate_profile()?;
-        Runtime::for_serve(
+        let mut runtime = Runtime::for_serve(
             &self.db,
             self.worker.clone().into_os_string(),
             model,
             definition,
-        )
+        )?;
+        runtime.shell = self.shell.lock().unwrap().clone();
+        Ok(runtime)
     }
 }
 

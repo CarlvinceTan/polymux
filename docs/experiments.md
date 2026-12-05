@@ -1763,3 +1763,49 @@ Deliberate differences: a stored credential keeps the Rust codec's refresh-first
 key order where PiG writes what its provider built (kimi access-first, meta
 refresh-first), and the OpenAI Codex `accountId` claim is not extracted, as on
 the browser path already.
+
+### Workspace and shell tools
+
+[`octet/tools/workspace.rs`](../apps/rust/server/src/octet/tools/workspace.rs)
+ports PiG's `durable/tools` `read`, `write`, `edit` and `bash` with the same
+declarations. A turn offers the tools its bot configured, and paths resolve
+against its folder exactly as Go's node execution environment resolves them:
+`~`, `~/`, `file://` and relative paths, cleaned lexically, with no other
+confinement. Without a named workspace the folder is `data/agents/<agent>`,
+created `0700`; a named workspace is used as it stands. `bash` runs `/bin/bash
+-c` in its own process group with the bot's proxy and SSH environment, so
+`{{secret:name}}` is filled and redacted for its bound origin and a stop
+reaches the command and everything it started. Tool results carry Go's own
+text, including the `(no tool output)` placeholder and the `<harness>` block a
+nonzero exit or a timeout appends.
+
+A successful `write` or `edit` of `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or
+`GEMINI.md` reports `skill.saved` or `instructions.updated`, as Go's
+`fileActivity` does. Go's durable deltas carry no tool arguments, so its
+`fileActivity` never actually fires; the Rust turn can see them and does.
+
+[`serve/diffcard.rs`](../apps/rust/server/src/serve/diffcard.rs) ports
+`diffcard.go`: after a non-isolated, non-created turn finishes in a named
+workspace, the checkout is diffed against `origin/dev` (else `origin/main`) and
+published as a `Changes.html` card on the thread. Go diffs a prepared worktree
+under `data/worktrees`; with no worktree manager, Rust diffs the named
+workspace itself, so a bot's edits land in that checkout rather than in a
+detached copy of it.
+
+`TestRustServeWorkspace` compares both servers on the four tools: declared
+names, schemas, `write`/`edit`/`read`/`bash` results, the failing-command
+block, a `curl` through the secret proxy (filled on the way out, `[redacted]`
+coming back) and a `sleep 30` ended by `POST /threads/{id}/stop`, whose process
+group dies before its next command can run. `TestRustServeDiffCard` compares
+the published card's attachment, extracted text and message. Both skip unless
+`POLYMUX_GO_SERVER`, `POLYMUX_RUST_SERVER` and `POLYMUX_OCTET_HOST` are set:
+
+```sh
+go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
+  -run '^TestRustServe(Workspace|DiffCard)$'
+```
+
+Not ported: `find` and `ls`, images from `read`, Go's full-output spill file
+and its byte-exact read truncation markers, fuzzy edit matching, and the
+and the worktree manager behind a named workspace.
+

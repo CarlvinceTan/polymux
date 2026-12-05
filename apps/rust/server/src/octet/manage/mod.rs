@@ -12,6 +12,8 @@ mod tests;
 use super::{Result, Run, Store};
 use serde_json::value::RawValue;
 
+/// Go's `htmlText`: an HTML card's visible text, which the diff card shares.
+pub(crate) use html::html_text;
 pub(super) use schema::schemas as declared;
 
 /// Whether a management or output tool of this name exists.

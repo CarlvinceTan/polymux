@@ -170,7 +170,7 @@ impl Roster {
                     return Ok(None);
                 }
                 let runtime = self
-                    .runtime(&http.settings, &store, &agent)
+                    .runtime(&http.settings, &store, &agent, &http.shell_env())
                     .map_err(|error| unbuilt(&http.settings, &store, &agent, error));
                 match store.child_job(&agent) {
                     Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -262,7 +262,7 @@ impl Roster {
                 }
                 // Built for each turn, so a model or provider edit applies to the next one.
                 let runtime = self
-                    .runtime(&http.settings, &store, &agent)
+                    .runtime(&http.settings, &store, &agent, &http.shell_env())
                     .map_err(|error| unbuilt(&http.settings, &store, &agent, error));
                 match store.job(&agent) {
                     Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -322,6 +322,7 @@ impl Roster {
         settings: &Settings,
         store: &Store,
         agent: &str,
+        shell: &crate::octet::tools::workspace::ShellEnv,
     ) -> Result<Runtime> {
         let data = self.db.parent().ok_or("missing profile directory")?;
         let model = Model::load(data, || {
@@ -338,6 +339,7 @@ impl Roster {
             &definition,
         )?;
         runtime.tools = self.tools.lock().unwrap().clone();
+        runtime.shell = shell.clone();
         Ok(runtime)
     }
 }

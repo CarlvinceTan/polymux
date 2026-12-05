@@ -63,6 +63,8 @@ pub struct StoredDefinition {
     pub tools: Vec<String>,
     /// Go's `Definition.Skills`: absolute paths to configured integration skills.
     pub skills: Vec<String>,
+    /// Go's `Definition.Workspace`: an absolute git repository a turn works in.
+    pub workspace: String,
 }
 
 impl StoredDefinition {
@@ -73,6 +75,7 @@ impl StoredDefinition {
             prompt: String::new(),
             tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
             skills: Vec::new(),
+            workspace: String::new(),
         }
     }
 }
@@ -563,6 +566,7 @@ impl Store {
                 prompt: definition.prompt,
                 tools: definition.tools.unwrap_or_default(),
                 skills: definition.skills,
+                workspace: definition.workspace,
             })
         })
         .transpose()

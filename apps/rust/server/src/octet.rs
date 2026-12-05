@@ -35,8 +35,8 @@ mod chat_prompt;
 mod coord;
 mod coordinate;
 mod core;
-mod external;
-mod manage;
+pub(crate) mod external;
+pub(crate) mod manage;
 mod memory_ctx;
 mod output;
 pub(crate) mod private;
@@ -93,6 +93,8 @@ pub(crate) struct Runtime {
     installed: Vec<skills::Skill>,
     /// The ACP registry, read from its cache when a turn first needs it.
     registry: std::sync::OnceLock<crate::acp::Registry>,
+    /// The proxy token and SSH socket a bot's commands run with.
+    pub(crate) shell: tools::workspace::ShellEnv,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -340,6 +342,7 @@ impl Runtime {
             tools: tools::Access::default(),
             installed: Vec::new(),
             registry: std::sync::OnceLock::new(),
+            shell: tools::workspace::ShellEnv::default(),
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -485,6 +488,15 @@ impl Runtime {
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
             }
+            // The configured file and shell tools, which Go declares last.
+            for tool in definition.tools.iter() {
+                if let Some(name) = tools::workspace::HANDLED
+                    .into_iter()
+                    .find(|name| *name == tool)
+                {
+                    names.push(name);
+                }
+            }
             names
         };
         let worker = child || trigger == "task";
@@ -510,6 +522,7 @@ impl Runtime {
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
         schemas.extend(tools::device::schemas(&names));
+        schemas.extend(tools::workspace::schemas(&names));
         if names.contains(&skills::READ_SKILL) {
             schemas.push(skills::schema());
         }
@@ -1056,6 +1069,33 @@ impl Runtime {
             if !stopped {
                 prompt::require_clear(data)?;
             }
+        }
+        // Go's `afterTurn`: a finished turn with a workspace republishes its diff
+        // card, on its own task so the reply is already durably settled.
+        #[cfg(unix)]
+        let workspace = (!isolated && trigger != "created")
+            .then_some(self.definition.as_ref())
+            .flatten()
+            .map(|definition| definition.workspace.clone())
+            .filter(|workspace| !workspace.is_empty());
+        drop(store);
+        #[cfg(unix)]
+        if let Some(workspace) = workspace {
+            let state = state.clone();
+            let data = self.data.clone();
+            let agent = thread.to_owned();
+            let id = run.id.clone();
+            tokio::spawn(async move {
+                crate::serve::diffcard::publish(
+                    &state,
+                    &data,
+                    &agent,
+                    &agent,
+                    &id,
+                    &PathBuf::from(workspace),
+                )
+                .await;
+            });
         }
         Ok(())
     }
@@ -2014,6 +2054,8 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && tools::device::allowed(&self.clients).contains(&call.name.as_str());
+        let file_tool =
+            run.status == "running" && run.trigger != "review" && self.offers(&call.name);
         let coord_tool = run.status == "running"
             && run.trigger != "review"
             && self.definition.is_some()
@@ -2050,6 +2092,7 @@ impl Runtime {
             || manage_tool
             || secret_tool
             || device_tool
+            || file_tool
             || skill_tool
             || search_tool
             || reaction
@@ -2062,6 +2105,7 @@ impl Runtime {
                 && !manage_tool
                 && !secret_tool
                 && !device_tool
+                && !file_tool
                 && !skill_tool
                 && !search_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
@@ -2085,6 +2129,11 @@ impl Runtime {
         }
         if device_tool {
             return self.device_tool(state, run, buffer, chat_state, call).await;
+        }
+        if file_tool {
+            return self
+                .workspace_tool(state, run, buffer, chat_state, call)
+                .await;
         }
         if manage_tool {
             return self
@@ -2511,6 +2560,123 @@ impl Runtime {
         Ok(tool_result(&tool.id, result))
     }
 
+    /// Whether the bot configured this file or shell tool.
+    fn offers(&self, name: &str) -> bool {
+        tools::workspace::handles(name)
+            && self
+                .definition
+                .as_ref()
+                .is_some_and(|definition| definition.tools.iter().any(|tool| tool == name))
+    }
+
+    /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.
+    /// A named workspace is used as it stands; without one the bot gets its own
+    /// folder under the data directory, created like Go's session does.
+    fn workspace_dir(&self) -> Result<PathBuf> {
+        let definition = self.definition.as_ref().ok_or("missing bot definition")?;
+        if !definition.workspace.is_empty() {
+            return Ok(PathBuf::from(&definition.workspace));
+        }
+        let dir = self.data.join("agents").join(definition.agent.id());
+        if !dir.is_dir() {
+            fs::create_dir_all(&dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        Ok(dir)
+    }
+
+    /// Runs one file or shell tool, reporting a tool row and a chip like the
+    /// other work tools.
+    async fn workspace_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(brief(&call.name, call.args)),
+            output: None,
+        };
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+        }
+        let result = {
+            let cwd = match self.workspace_dir() {
+                Ok(cwd) => cwd,
+                Err(error) => {
+                    let failed = Err(error.to_string().into());
+                    return self.close_tool(state, run, tool, failed);
+                }
+            };
+            let agent = self
+                .definition
+                .as_ref()
+                .map(|definition| definition.agent.id().to_owned())
+                .unwrap_or_default();
+            let caller = tools::workspace::Tools {
+                state: state.clone(),
+                cwd,
+                turns: self.turns.clone(),
+                thread: &run.conversation_id,
+                agent: &agent,
+                env: self.shell.values(&agent),
+            };
+            caller.execute(&tool.name, call.args).await
+        };
+        self.close_tool(state, run, tool, result)
+    }
+
+    /// Records a file or shell tool's outcome on its row, as Go's stream does.
+    fn close_tool(
+        &self,
+        state: &State,
+        run: &mut Run,
+        tool: ToolActivity,
+        result: Result<String>,
+    ) -> Result<Value> {
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+
     /// Runs one management or output tool, mirroring Go's stream bookkeeping.
     /// The card's `show_html` reports its own render activity like Go does.
     async fn manage_tool(
@@ -2818,6 +2984,39 @@ fn bounded(text: &str, limit: usize) -> String {
         end -= 1;
     }
     text[..end].to_owned()
+}
+
+/// Go's `toolSummary`: the argument a tool's chat row shows, clipped to 200.
+fn brief(name: &str, args: &RawValue) -> String {
+    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, Value>>(args.get()) else {
+        return String::new();
+    };
+    let keys: &[&str] = match name {
+        "bash" | "shell" => &["command"],
+        "read" | "write" | "edit" | "ls" => &["path"],
+        "find" => &["path", "pattern"],
+        _ => &[],
+    };
+    for key in keys {
+        if let Some(Value::String(value)) = fields.get(*key)
+            && !value.is_empty()
+        {
+            return clip(value, 200);
+        }
+    }
+    String::new()
+}
+
+/// Go's `clip`: a byte limit on a character boundary, marked with an ellipsis.
+fn clip(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = (limit - 3).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 fn review_tool_schema() -> Value {

@@ -475,7 +475,7 @@ async fn turn(
                 continue;
             }
             roster
-                .runtime(&http.settings, &store, &target)
+                .runtime(&http.settings, &store, &target, &http.shell_env())
                 .map_err(|error| unbuilt(&http.settings, &store, &target, error))
         };
         if *stop.borrow() || cancel.is_stopped() {
@@ -594,7 +594,9 @@ async fn route_message(
     let lead = &members[0].id;
     let (mut runtime, question) = {
         let store = http.state.lock().unwrap();
-        let runtime = roster.runtime(&http.settings, &store, lead).ok()?;
+        let runtime = roster
+            .runtime(&http.settings, &store, lead, &http.shell_env())
+            .ok()?;
         let names: HashMap<&str, &str> = members
             .iter()
             .map(|m| (m.id.as_str(), m.name.as_str()))

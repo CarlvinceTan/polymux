@@ -265,7 +265,7 @@ async fn one(
     let mut runtime = {
         let store = http.state.lock().unwrap();
         roster
-            .runtime(&http.settings, &store, target)
+            .runtime(&http.settings, &store, target, &http.shell_env())
             .map_err(|_| task_failed())?
     };
     runtime.turns = http.turns.clone();

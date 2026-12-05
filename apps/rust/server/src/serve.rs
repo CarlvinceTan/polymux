@@ -48,6 +48,7 @@ pub(crate) mod attachment;
 mod body;
 mod client_api;
 mod delete;
+pub(crate) mod diffcard;
 mod draft;
 mod first_bot;
 pub(crate) mod group;
@@ -582,6 +583,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
+        runtime.shell = http.shell_env();
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
     }
     if let Some(roster) = roster {
@@ -589,6 +591,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         workers.spawn(roster.run(http.clone(), stop.clone()));
     }
     if http.first.is_some() {
+        if let Some(first) = &http.first {
+            first.set_shell(http.shell_env());
+        }
         workers.spawn(first_bot::FirstBot::run(http.clone(), stop.clone()));
     }
     if let Some(sidecar) = sidecar {
@@ -1082,6 +1087,11 @@ impl Http {
             self.secrets.clone(),
             self.vault.clone(),
         )
+    }
+
+    /// The proxy token and SSH socket a bot's commands run with.
+    fn shell_env(&self) -> crate::octet::tools::workspace::ShellEnv {
+        crate::octet::tools::workspace::ShellEnv::new(self.proxy.clone(), self.ssh.clone())
     }
 
     fn first_agent(&self) -> Option<Arc<str>> {

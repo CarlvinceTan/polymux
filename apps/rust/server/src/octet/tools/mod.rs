@@ -125,6 +125,7 @@ pub(crate) mod schema;
 #[cfg(test)]
 mod tests;
 mod vault;
+pub(crate) mod workspace;
 
 pub(crate) use chat::schemas as chat_schemas;
 pub(crate) use schema::schemas;

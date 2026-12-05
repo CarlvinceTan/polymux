@@ -427,7 +427,7 @@ fn css_external(css: &str) -> bool {
 }
 
 /// Go's `htmlText`: the card's visible text, bounded to 64 KiB.
-fn html_text(source: &str) -> String {
+pub(crate) fn html_text(source: &str) -> String {
     let dom = parse(source);
     let mut text = String::new();
     collect(&dom.document, &mut text);

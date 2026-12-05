@@ -15,6 +15,8 @@ use tokio::sync::Notify;
 struct Active {
     pids: Vec<(String, String, Option<String>, u32)>,
     cancels: Vec<(String, Arc<Cancel>)>,
+    /// Shell process groups a turn started, by thread and agent.
+    shells: Vec<(String, String, u32)>,
 }
 
 /// Abort signal for a multi-step group turn.
@@ -55,6 +57,19 @@ impl Drop for CancelGuard {
         active
             .cancels
             .retain(|(_, item)| !Arc::ptr_eq(item, &self.cancel));
+    }
+}
+
+/// Removes a running shell from the stop registry when its tool call returns.
+pub(crate) struct ShellGuard {
+    turns: Arc<Turns>,
+    pid: u32,
+}
+
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        let mut active = self.turns.0.lock().unwrap();
+        active.shells.retain(|(_, _, pid)| *pid != self.pid);
     }
 }
 
@@ -106,11 +121,32 @@ impl Turns {
         }
     }
 
+    /// Go's `Detach`: a command that outlives its turn stays stoppable by the
+    /// thread or agent that started it.
+    pub(crate) fn began_shell(self: &Arc<Self>, thread: &str, agent: &str, pid: u32) -> ShellGuard {
+        self.0
+            .lock()
+            .unwrap()
+            .shells
+            .push((thread.to_owned(), agent.to_owned(), pid));
+        ShellGuard {
+            turns: self.clone(),
+            pid,
+        }
+    }
+
     pub(crate) fn halt(&self, thread: &str) {
         let active = self.0.lock().unwrap();
         for (id, cancel) in &active.cancels {
             if id == thread {
                 cancel.trip();
+            }
+        }
+        // A shell leads its own process group, so the signal reaches the whole
+        // command, including anything it started.
+        for (id, agent, pid) in &active.shells {
+            if id == thread || agent == thread {
+                unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
             }
         }
         for (id, agent, _, pid) in &active.pids {

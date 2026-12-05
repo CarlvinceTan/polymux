@@ -1,4 +1,5 @@
-//! Go's README activity kinds: the memory facts a bot saves and forgets.
+//! Go's README activity kinds: the memory facts a bot saves and forgets, and the
+//! skill and instructions files its file tools save.
 use crate::journal;
 use crate::{JournalError, Store};
 
@@ -11,9 +12,12 @@ impl Store {
         id: &str,
         label: &str,
     ) -> Result<(), JournalError> {
-        let style = match kind {
-            "memory.saved" => "Saved",
-            "memory.deleted" => "Deleted",
+        // Go's activityKinds: the verb and icon each kind shows.
+        let (verb, icon) = match kind {
+            "memory.saved" => ("Saved", "brain"),
+            "memory.deleted" => ("Deleted", "brain"),
+            "skill.saved" => ("Saved", "sparkles"),
+            "instructions.updated" => ("Updated", "doc.text"),
             _ => return Err(JournalError::Encode),
         };
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -21,10 +25,10 @@ impl Store {
         let at = crate::clock::utc(&self.0)?;
         let payload = journal::Activity {
             kind,
-            verb: style,
+            verb,
             object_id: id,
             object_label: &label,
-            icon_or_agent_id: "brain",
+            icon_or_agent_id: icon,
             at: &at,
         };
         let tx = self.0.transaction()?;
@@ -51,7 +55,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appends_brain_activity_and_refuses_other_kinds() {
+    fn appends_memory_and_file_activity_and_refuses_other_kinds() {
         let mut store = Store::new(rusqlite::Connection::open_in_memory().unwrap());
         store
             .0
@@ -74,6 +78,15 @@ mod tests {
         assert_eq!(event["payload"]["objectID"], "tea");
         assert_eq!(event["payload"]["objectLabel"], "Prefers green tea.");
         assert_eq!(event["payload"]["iconOrAgentID"], "brain");
-        assert!(store.activity("chat", "skill.saved", "x", "y").is_err());
+
+        store
+            .activity("chat", "instructions.updated", "AGENTS.md", "AGENTS.md")
+            .unwrap();
+        let rows = store.event_records("chat", 0, 10).unwrap();
+        let event: serde_json::Value = serde_json::from_str(&rows[1]).unwrap();
+        assert_eq!(event["payload"]["kind"], "instructions.updated");
+        assert_eq!(event["payload"]["verb"], "Updated");
+        assert_eq!(event["payload"]["iconOrAgentID"], "doc.text");
+        assert!(store.activity("chat", "task.created", "x", "y").is_err());
     }
 }
