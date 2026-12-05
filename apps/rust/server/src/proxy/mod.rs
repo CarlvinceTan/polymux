@@ -201,7 +201,7 @@ impl Proxy {
         self.tokens.lock().unwrap().get(token).cloned()
     }
 
-    async fn handle(self: Arc<Self>, mut request: Request<Incoming>) -> Response<ProxyBody> {
+    async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<ProxyBody> {
         let Some(owner) = self.owner(&request) else {
             return unauthorized();
         };
