@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
 use crate::contract::{Block, Detail, Graph, Node, Wire, hex, object};
 use crate::log;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::env;

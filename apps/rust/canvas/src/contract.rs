@@ -246,6 +246,9 @@ mod tests {
         assert_eq!(node.id, "a");
         assert_eq!(node.title, "First");
         assert_eq!(node.blocks[0].value, 1.0);
-        assert_eq!(json(&node), r#"{"id":"a","title":"First","blocks":[{"kind":"text","value":1}]}"#);
+        assert_eq!(
+            json(&node),
+            r#"{"id":"a","title":"First","blocks":[{"kind":"text","value":1}]}"#
+        );
     }
 }

@@ -56,7 +56,9 @@ mod tests {
     fn thumbnails_shrink_and_refuse_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let picture = dir.path().join("frame.png");
-        let image = image::RgbaImage::from_fn(1600, 900, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 40, 255]));
+        let image = image::RgbaImage::from_fn(1600, 900, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 40, 255])
+        });
         image.save(&picture).unwrap();
         let data = thumbnail(picture.to_str().unwrap()).unwrap();
         let small = image::load_from_memory(&data).unwrap();

@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::contract::{Graph, Node, Report, Wire, json, object};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -266,7 +266,10 @@ pub(crate) fn for_chat(graph: Graph, chat: &str) -> Graph {
     for id in visible.iter().cloned().collect::<Vec<_>>() {
         let mut next = parents.get(&id).cloned();
         while let Some(parent) = next {
-            if parent.is_empty() || !parents.contains_key(&parent) || !visible.insert(parent.clone()) {
+            if parent.is_empty()
+                || !parents.contains_key(&parent)
+                || !visible.insert(parent.clone())
+            {
                 break;
             }
             next = parents.get(&parent).cloned();
@@ -311,10 +314,23 @@ mod tests {
         book.apply(
             Report {
                 nodes: vec![
-                    Node { id: "me".into(), title: "Myself".into(), ..Node::default() },
-                    Node { id: "child".into(), title: "Child".into(), parent: "me".into(), ..Node::default() },
+                    Node {
+                        id: "me".into(),
+                        title: "Myself".into(),
+                        ..Node::default()
+                    },
+                    Node {
+                        id: "child".into(),
+                        title: "Child".into(),
+                        parent: "me".into(),
+                        ..Node::default()
+                    },
                 ],
-                wires: vec![Wire { from: "me".into(), to: "child".into(), ..Wire::default() }],
+                wires: vec![Wire {
+                    from: "me".into(),
+                    to: "child".into(),
+                    ..Wire::default()
+                }],
                 remove: Vec::new(),
             },
             "linus",
@@ -340,8 +356,17 @@ mod tests {
             .apply(
                 Report {
                     nodes: vec![
-                        Node { id: "ok".into(), title: "Ok".into(), ..Node::default() },
-                        Node { id: "loop".into(), title: "Loop".into(), parent: "loop".into(), ..Node::default() },
+                        Node {
+                            id: "ok".into(),
+                            title: "Ok".into(),
+                            ..Node::default()
+                        },
+                        Node {
+                            id: "loop".into(),
+                            title: "Loop".into(),
+                            parent: "loop".into(),
+                            ..Node::default()
+                        },
                     ],
                     ..Report::default()
                 },
@@ -355,7 +380,10 @@ mod tests {
         let error = book
             .apply(
                 Report {
-                    wires: vec![Wire { from: "a".into(), ..Wire::default() }],
+                    wires: vec![Wire {
+                        from: "a".into(),
+                        ..Wire::default()
+                    }],
                     ..Report::default()
                 },
                 "",
@@ -371,10 +399,23 @@ mod tests {
         book.apply(
             Report {
                 nodes: vec![
-                    Node { id: "a".into(), title: "A".into(), ..Node::default() },
-                    Node { id: "b".into(), title: "B".into(), ..Node::default() },
+                    Node {
+                        id: "a".into(),
+                        title: "A".into(),
+                        ..Node::default()
+                    },
+                    Node {
+                        id: "b".into(),
+                        title: "B".into(),
+                        ..Node::default()
+                    },
                 ],
-                wires: vec![Wire { id: "a>b".into(), from: "a".into(), to: "b".into(), ..Wire::default() }],
+                wires: vec![Wire {
+                    id: "a>b".into(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    ..Wire::default()
+                }],
                 ..Report::default()
             },
             "",
@@ -382,7 +423,10 @@ mod tests {
         )
         .unwrap();
         book.apply(
-            Report { remove: vec!["a".into(), "a>b".into()], ..Report::default() },
+            Report {
+                remove: vec!["a".into(), "a>b".into()],
+                ..Report::default()
+            },
             "",
             "",
         )
@@ -398,7 +442,14 @@ mod tests {
     fn replacement_keeps_position_and_limits_apply() {
         let (mut book, _dir) = book();
         book.apply(
-            Report { nodes: vec![Node { id: "a".into(), title: "A".into(), ..Node::default() }], ..Report::default() },
+            Report {
+                nodes: vec![Node {
+                    id: "a".into(),
+                    title: "A".into(),
+                    ..Node::default()
+                }],
+                ..Report::default()
+            },
             "",
             "",
         )
@@ -408,8 +459,15 @@ mod tests {
                 nodes: vec![Node {
                     id: "a".into(),
                     title: "A2".into(),
-                    blocks: vec![Block { kind: "text".into(), text: "x".into(), ..Block::default() }],
-                    details: vec![Detail { label: "l".into(), value: "v".into() }],
+                    blocks: vec![Block {
+                        kind: "text".into(),
+                        text: "x".into(),
+                        ..Block::default()
+                    }],
+                    details: vec![Detail {
+                        label: "l".into(),
+                        value: "v".into(),
+                    }],
                     ..Node::default()
                 }],
                 ..Report::default()
@@ -424,7 +482,11 @@ mod tests {
 
         let many = Report {
             nodes: (0..2005)
-                .map(|index| Node { id: format!("n{index}"), title: "N".into(), ..Node::default() })
+                .map(|index| Node {
+                    id: format!("n{index}"),
+                    title: "N".into(),
+                    ..Node::default()
+                })
                 .collect(),
             ..Report::default()
         };
@@ -439,8 +501,18 @@ mod tests {
             data: SavedGraph {
                 revision: 0,
                 nodes: Some(vec![
-                    Node { id: "old".into(), title: "Old".into(), updated_at: old_stamp(8), ..Node::default() },
-                    Node { id: "new".into(), title: "New".into(), updated_at: old_stamp(0), ..Node::default() },
+                    Node {
+                        id: "old".into(),
+                        title: "Old".into(),
+                        updated_at: old_stamp(8),
+                        ..Node::default()
+                    },
+                    Node {
+                        id: "new".into(),
+                        title: "New".into(),
+                        updated_at: old_stamp(0),
+                        ..Node::default()
+                    },
                 ]),
                 wires: Some(vec![Wire {
                     id: "old>new".into(),
@@ -481,8 +553,20 @@ mod tests {
                 node("hidden", "one", &["c2"]),
             ],
             wires: vec![
-                Wire { id: "one>two".into(), from: "one".into(), to: "two".into(), chats: vec!["c1".into()], ..Wire::default() },
-                Wire { id: "two>hidden".into(), from: "two".into(), to: "hidden".into(), chats: vec!["c2".into()], ..Wire::default() },
+                Wire {
+                    id: "one>two".into(),
+                    from: "one".into(),
+                    to: "two".into(),
+                    chats: vec!["c1".into()],
+                    ..Wire::default()
+                },
+                Wire {
+                    id: "two>hidden".into(),
+                    from: "two".into(),
+                    to: "hidden".into(),
+                    chats: vec!["c2".into()],
+                    ..Wire::default()
+                },
             ],
         };
         let scoped = for_chat(graph, "c1");

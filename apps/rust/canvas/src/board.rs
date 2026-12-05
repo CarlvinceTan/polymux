@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
 use crate::book::make_private_dir;
 use crate::contract::{hex, json, object};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -152,9 +152,21 @@ mod tests {
     fn board(revision: i64) -> Board {
         Board {
             revision,
-            cards: Some(vec![Card { id: "card:test".into(), title: "Plan".into(), note: "Ship".into() }]),
-            wires: Some(vec![Connection { id: "wire:1".into(), from: "agent:a".into(), to: "card:test".into(), label: String::new() }]),
-            positions: Some(BTreeMap::from([("card:test".into(), Point { x: -120, y: 20 })])),
+            cards: Some(vec![Card {
+                id: "card:test".into(),
+                title: "Plan".into(),
+                note: "Ship".into(),
+            }]),
+            wires: Some(vec![Connection {
+                id: "wire:1".into(),
+                from: "agent:a".into(),
+                to: "card:test".into(),
+                label: String::new(),
+            }]),
+            positions: Some(BTreeMap::from([(
+                "card:test".into(),
+                Point { x: -120, y: 20 },
+            )])),
         }
     }
 
@@ -206,11 +218,20 @@ mod tests {
         bad_ref.wires.as_mut().unwrap()[0].to = "card:missing".into();
         assert!(!bad_ref.valid());
         let mut far = board(0);
-        far.positions.as_mut().unwrap().get_mut("card:test").unwrap().x = 100001;
+        far.positions
+            .as_mut()
+            .unwrap()
+            .get_mut("card:test")
+            .unwrap()
+            .x = 100001;
         assert!(!far.valid());
         let mut duplicate = board(0);
         duplicate.cards.as_mut().unwrap()[0].id = "card:same".into();
-        duplicate.cards.as_mut().unwrap().push(Card { id: "card:same".into(), title: "Again".into(), note: String::new() });
+        duplicate.cards.as_mut().unwrap().push(Card {
+            id: "card:same".into(),
+            title: "Again".into(),
+            note: String::new(),
+        });
         assert!(!duplicate.valid());
     }
 
