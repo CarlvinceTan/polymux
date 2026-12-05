@@ -1266,6 +1266,20 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
+        // Go's `turnInput` rebuilds memory for group members too, unvoiced.
+        {
+            let mut memory = self.memory.lock().unwrap();
+            let blocks = memory_ctx::context(
+                store,
+                &mut memory,
+                run,
+                &polymux_store::Store::message_text(&work.message),
+                false,
+            )?;
+            for text in blocks.into_iter().rev() {
+                parts.insert(0, text);
+            }
+        }
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
