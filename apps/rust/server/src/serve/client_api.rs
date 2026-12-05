@@ -1,12 +1,13 @@
 use super::body::{self, Element, nul};
 use super::provider::native_denial;
-use crate::client::Clients;
+use crate::client::{ClientAnswer, ClientImage, Clients};
 use crate::{Body, fail, read};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::HeaderValue;
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
+use std::convert::Infallible;
 use std::time::Duration;
 
 // The device-call routes. Go answers a screenshot-sized result on the call's
@@ -32,9 +33,8 @@ pub(crate) fn parse(method: &Method, path: &str) -> Option<Target> {
     }
 }
 
-// contract.ClientResult. The values feed the waiting call once device-tool
-// dispatch lands; today only the decoded shape answers.
-#[allow(dead_code)]
+// contract.ClientResult, decoded off a device's answer and handed to the call
+// waiting for it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClientResult {
@@ -43,17 +43,34 @@ struct ClientResult {
     #[serde(default)]
     error: Option<String>,
     #[serde(default)]
-    images: Option<Vec<Element<ClientImage>>>,
+    images: Option<Vec<Element<ClientImageJson>>>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientImage {
+struct ClientImageJson {
     #[serde(default, deserialize_with = "nul")]
     data: String,
     #[serde(default, deserialize_with = "nul")]
     mime_type: String,
+}
+
+impl ClientResult {
+    fn answer(self) -> ClientAnswer {
+        ClientAnswer {
+            output: self.output,
+            error: self.error,
+            images: self
+                .images
+                .unwrap_or_default()
+                .into_iter()
+                .map(|image| ClientImage {
+                    data: image.0.data,
+                    mime_type: image.0.mime_type,
+                })
+                .collect(),
+        }
+    }
 }
 
 pub(crate) async fn reply(
@@ -79,10 +96,11 @@ async fn answer(
     if let Some(denial) = native_denial(&request) {
         return denial;
     }
-    if let Err(reply) = body::object_limited::<ClientResult>(request, 24 << 20).await {
-        return reply;
-    }
-    if !clients.answer(device, request_id) {
+    let result = match body::object_limited::<ClientResult>(request, 24 << 20).await {
+        Ok(result) => result,
+        Err(reply) => return reply,
+    };
+    if !clients.answer(device, request_id, result.answer()) {
         return fail(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -92,12 +110,12 @@ async fn answer(
     read::json_reply(r#"{"accepted":true}"#.to_owned())
 }
 
-// stream mirrors Go's clientStream: only a reported device may attach, and
-// the live channel stays silent until device-tool dispatch queues calls, so
-// the stream carries Go's ready comment and keepalives until either side
-// ends it. The attach holds the device online for as long as the body lives.
+// stream mirrors Go's clientStream: only a reported device may attach, and a
+// call the server relays arrives as Go's `event: request` frame while
+// keepalives fill the gaps. The attach holds the device online for as long as
+// the body lives.
 fn stream(clients: &Clients, device: &str) -> Response<Body> {
-    let Some(connected) = clients.attach(device) else {
+    let Some((connected, mut calls)) = clients.attach(device) else {
         return fail(
             StatusCode::CONFLICT,
             "client",
@@ -109,7 +127,7 @@ fn stream(clients: &Clients, device: &str) -> Response<Body> {
         "text/event-stream",
         StreamBody::new(async_stream::stream! {
             let _connected = connected;
-            yield Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(
+            yield Ok::<_, Infallible>(Frame::data(Bytes::from_static(
                 b": ready\n\n",
             )));
             let mut heartbeat = tokio::time::interval_at(
@@ -117,8 +135,18 @@ fn stream(clients: &Clients, device: &str) -> Response<Body> {
                 Duration::from_secs(15),
             );
             loop {
-                heartbeat.tick().await;
-                yield Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")));
+                tokio::select! {
+                    call = calls.recv() => {
+                        let Some(call) = call else { break };
+                        let Ok(data) = serde_json::to_string(&call) else { break };
+                        yield Ok(Frame::data(Bytes::from(format!(
+                            "event: request\ndata: {data}\n\n"
+                        ))));
+                    }
+                    _ = heartbeat.tick() => {
+                        yield Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")));
+                    }
+                }
             }
         })
         .boxed_unsync(),

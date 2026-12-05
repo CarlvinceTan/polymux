@@ -74,6 +74,12 @@ pub(crate) struct Runtime {
     pub(crate) memory: Arc<std::sync::Mutex<polymux_store::MemoryStore>>,
     /// Go's `userZone` for this turn: the sending device's zone, else the last used.
     zone: String,
+    /// The paired devices a turn's device tools reach, and the pairing store
+    /// that names them.
+    clients: Clients,
+    auth: Option<Auth>,
+    /// The device the user sent from, Go's `work.DeviceID`.
+    device: String,
     /// Bots a turn's `delete_agent` scheduled, erased once the turn finalises.
     removals: Vec<String>,
     /// The data directory the turn reads settings and writes attachments under.
@@ -318,6 +324,9 @@ impl Runtime {
                     .join("memory"),
             ))),
             zone: String::new(),
+            clients: Clients::default(),
+            auth: None,
+            device: String::new(),
             removals: Vec::new(),
             data: fs::canonicalize(db)?
                 .parent()
@@ -462,6 +471,9 @@ impl Runtime {
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
             names.push(tools::REQUEST_SECRET);
+            // Device tools appear only once a device allows them, so they cost
+            // nothing otherwise.
+            names.extend(tools::device::allowed(&self.clients));
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
             // Without file access, skills load through read_skill rather than the prompt.
@@ -492,6 +504,7 @@ impl Runtime {
         schemas.extend(coordinate::schemas(&names, group, false));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
+        schemas.extend(tools::device::schemas(&names));
         if names.contains(&skills::READ_SKILL) {
             schemas.push(skills::schema());
         }
@@ -606,11 +619,14 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<()> {
+        self.clients = clients.clone();
+        self.auth = auth.cloned();
         let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let start = std::time::Instant::now();
             self.zone = clients.zone(&work.device_id, work.trigger == "message");
+            self.device.clone_from(&work.device_id);
             let _ = (start, &work);
             let id = store.new_run(job, thread, thread, &work.trigger)?.id;
             let mut run = store.run(&id)?;
@@ -1032,6 +1048,9 @@ impl Runtime {
         clients: &Clients,
         auth: Option<&Auth>,
     ) -> Result<(Run, Message, usize)> {
+        self.clients = clients.clone();
+        self.auth = auth.cloned();
+        self.device.clone_from(&work.device_id);
         let (mut run, input, reply) = {
             let mut store = state.lock().unwrap();
             let mut run = store.new_run(&work.message.id, thread, agent, &work.trigger)?;
@@ -1969,6 +1988,10 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && tools::handles(&call.name);
+        let device_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && tools::device::allowed(&self.clients).contains(&call.name.as_str());
         let coord_tool = run.status == "running"
             && run.trigger != "review"
             && self.definition.is_some()
@@ -2004,6 +2027,7 @@ impl Runtime {
             || coord_tool
             || manage_tool
             || secret_tool
+            || device_tool
             || skill_tool
             || search_tool
             || reaction
@@ -2015,6 +2039,7 @@ impl Runtime {
                 && !coord_tool
                 && !manage_tool
                 && !secret_tool
+                && !device_tool
                 && !skill_tool
                 && !search_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
@@ -2035,6 +2060,9 @@ impl Runtime {
         }
         if secret_tool {
             return self.secret_tool(state, run, buffer, chat_state, call).await;
+        }
+        if device_tool {
+            return self.device_tool(state, run, buffer, chat_state, call).await;
         }
         if manage_tool {
             return self
@@ -2380,6 +2408,75 @@ impl Runtime {
         let last = run.tools.len() - 1;
         run.tools[last] = done.clone();
         let mut store = state.lock().unwrap();
+        store.run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&tool.id, result))
+    }
+
+    /// Runs one device tool, relaying the call to the paired device that
+    /// allows it. Go records an effect before an external tool runs.
+    async fn device_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let tool = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: Some(String::new()),
+            output: None,
+        };
+        let external = tools::device::external(&call.name);
+        {
+            let mut store = state.lock().unwrap();
+            run.activity = "tool".to_owned();
+            run.summary = format!("Using {}", tool.name);
+            run.tool_id = Some(tool.id.clone());
+            run.tools.push(tool.clone());
+            store.run_tool_event(run, "tool.start", &tool)?;
+            buffer.message.parts.get_or_insert_default().push(Part {
+                kind: "tool".to_owned(),
+                name: Some(tool.name.clone()),
+                ..Default::default()
+            });
+            let event = reply_event("message.tool_call", &buffer.message, None);
+            buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
+            if external {
+                store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
+            }
+        }
+        let result = {
+            let mut caller = tools::device::Tools {
+                clients: &self.clients,
+                auth: self.auth.as_ref(),
+                device: &self.device,
+            };
+            caller.execute(&tool.name, call.args).await
+        };
+        let failed = result.is_err();
+        let mut done = tool.clone();
+        done.status = if failed { "failed" } else { "completed" }.to_owned();
+        done.output = Some(
+            result
+                .as_deref()
+                .map(|text| bounded(text, 2048))
+                .unwrap_or_default(),
+        );
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        let last = run.tools.len() - 1;
+        run.tools[last] = done.clone();
+        let mut store = state.lock().unwrap();
+        if external {
+            store.end_effect(&run.id, &tool.id, failed)?;
+        }
         store.run_tool_event(run, "tool.done", &done)?;
         Ok(tool_result(&tool.id, result))
     }

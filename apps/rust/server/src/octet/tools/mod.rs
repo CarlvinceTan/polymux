@@ -115,6 +115,7 @@ impl Tools<'_> {
 
 pub(super) mod chat;
 mod credential;
+pub(super) mod device;
 mod http;
 /// How a filled value is escaped for where it lands; the shell proxy shares it.
 pub(crate) use http::Escape;

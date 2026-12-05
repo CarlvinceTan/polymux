@@ -9,8 +9,15 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::{mpsc, oneshot};
 
-#[derive(Default)]
+/// How long a device gets to take a request before it counts as asleep.
+const DELIVERY: Duration = Duration::from_secs(5);
+// A dropped network can leave a stream looking open, so presence also needs a
+// recent check-in.
+const PRESENCE: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Default)]
 pub(crate) struct Clients {
     hub: Arc<Mutex<Hub>>,
 }
@@ -18,35 +25,96 @@ pub(crate) struct Clients {
 #[derive(Default)]
 struct Hub {
     states: HashMap<String, ClientState>,
-    // When each device last reported or called in, and how many call streams
-    // it holds open: Go's clientDevice.seen and .streams, whose pair decides
+    // When each device last reported or called in, and the call streams it
+    // holds open: Go's clientDevice.seen and .streams, whose pair decides
     // whether the device counts as online.
     seen: HashMap<String, Instant>,
-    streams: HashMap<String, usize>,
+    streams: HashMap<String, Vec<mpsc::Sender<ClientRequest>>>,
+    // One lock per device, so a Mac's computer-control calls run in order.
+    locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    // Device calls waiting for an answer, keyed by request id.
+    calls: HashMap<String, Pending>,
     last: String,
-    // Device calls waiting for an answer, keyed by request id. Dispatch
-    // starts to fill this with the device-tool slice; the answer route
-    // already looks calls up exactly as Go's hub does.
-    calls: HashMap<String, String>,
 }
 
-// One open call stream, Go's attach/detach pair. The count drops when the
-// stream body is dropped, which is when the client hangs up.
+/// A call the server has relayed and is waiting on, Go's `clientCall`.
+struct Pending {
+    device: String,
+    // Taken by the first answer, while the call stays findable until its
+    // caller returns, as Go's buffered result channel does.
+    done: Option<oneshot::Sender<ClientAnswer>>,
+}
+
+impl Hub {
+    /// Go's `clientDevice.present`: the app is listening and checked in
+    /// recently.
+    fn present(&self, id: &str) -> bool {
+        self.streams
+            .get(id)
+            .is_some_and(|streams| !streams.is_empty())
+            && self
+                .seen
+                .get(id)
+                .is_some_and(|seen| seen.elapsed() < PRESENCE)
+    }
+
+    /// Whether a device reported allowing a capability.
+    fn allows(&self, id: &str, capability: &str) -> bool {
+        self.states
+            .get(id)
+            .is_some_and(|state| state.capabilities.iter().any(|cap| cap == capability))
+    }
+}
+
+// One open call stream, Go's attach/detach pair. The stream leaves the device
+// when this drops, which is when the client hangs up.
 pub(crate) struct Attached {
     hub: Arc<Mutex<Hub>>,
     id: String,
+    stream: mpsc::Sender<ClientRequest>,
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
         let mut hub = self.hub.lock().unwrap();
-        if let Some(count) = hub.streams.get_mut(&self.id) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(streams) = hub.streams.get_mut(&self.id) {
+            streams.retain(|stream| !stream.same_channel(&self.stream));
+            if streams.is_empty() {
                 hub.streams.remove(&self.id);
             }
         }
     }
+}
+
+/// Go's `contract.ClientRequest`: one call relayed to a device.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClientRequest {
+    pub(crate) id: String,
+    pub(crate) capability: String,
+    pub(crate) input: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expires_at: Option<i64>,
+}
+
+/// Go's `contract.ClientResult`: what a device answers a call with.
+#[derive(Debug, Default)]
+pub(crate) struct ClientAnswer {
+    pub(crate) output: Option<String>,
+    pub(crate) error: Option<String>,
+    // A device's screenshots are accepted with the answer, but the Octet
+    // worker carries tool results as text only, so they stop here.
+    #[allow(dead_code)]
+    pub(crate) images: Vec<ClientImage>,
+}
+
+/// One picture a device answer carried.
+#[derive(Debug)]
+pub(crate) struct ClientImage {
+    #[allow(dead_code)]
+    pub(crate) data: String,
+    #[allow(dead_code)]
+    pub(crate) mime_type: String,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -210,37 +278,52 @@ impl Clients {
         }
     }
 
-    // answer resolves a waiting device call, mirroring Go's clientHub.answer.
-    pub(crate) fn answer(&self, device: &str, request: &str) -> bool {
-        let hub = self.hub.lock().unwrap();
-        hub.calls.get(request).is_some_and(|owner| owner == device)
+    // answer delivers a device's result to the call waiting for it. Only the
+    // device the request went to may answer, as Go's clientHub.answer checks.
+    pub(crate) fn answer(&self, device: &str, request: &str, answer: ClientAnswer) -> bool {
+        let mut hub = self.hub.lock().unwrap();
+        let Some(call) = hub.calls.get_mut(request) else {
+            return false;
+        };
+        if call.device != device {
+            return false;
+        }
+        // A repeated answer finds the call still recorded and is dropped.
+        if let Some(done) = call.done.take() {
+            let _ = done.send(answer);
+        }
+        true
     }
 
     // attach opens a call stream for a device that has reported itself, Go's
-    // hub.attach; the answer keeps the device online until the stream ends.
-    pub(crate) fn attach(&self, id: &str) -> Option<Attached> {
+    // hub.attach; the stream keeps the device online until it ends.
+    pub(crate) fn attach(&self, id: &str) -> Option<(Attached, mpsc::Receiver<ClientRequest>)> {
         let mut hub = self.hub.lock().unwrap();
         if !hub.states.contains_key(id) {
             return None;
         }
-        *hub.streams.entry(id.to_owned()).or_default() += 1;
-        Some(Attached {
+        // Go buffers eight requests per stream; a ninth waits for it to shrink.
+        let (stream, calls) = mpsc::channel(8);
+        hub.streams
+            .entry(id.to_owned())
+            .or_default()
+            .push(stream.clone());
+        let attached = Attached {
             hub: self.hub.clone(),
             id: id.to_owned(),
-        })
+            stream,
+        };
+        Some((attached, calls))
     }
 
     // online lists devices holding a stream that checked in within Go's
     // thirty-second presence window.
     pub(crate) fn online(&self) -> Vec<String> {
         let hub = self.hub.lock().unwrap();
-        hub.seen
-            .iter()
-            .filter(|(id, seen)| {
-                hub.streams.get(*id).is_some_and(|count| *count > 0)
-                    && seen.elapsed() < Duration::from_secs(30)
-            })
-            .map(|(id, _)| id.clone())
+        hub.states
+            .keys()
+            .filter(|id| hub.present(id))
+            .cloned()
             .collect()
     }
 
@@ -253,6 +336,144 @@ impl Clients {
         if hub.last == id {
             hub.last = String::new();
         }
+    }
+
+    /// Everything any device reported allowing, in Go's order. A device that
+    /// has gone offline still counts, as in Go, so its tools stay declared.
+    pub(crate) fn allowed(&self) -> Vec<String> {
+        let hub = self.hub.lock().unwrap();
+        ["location", "home", "alarms", "computer"]
+            .into_iter()
+            .filter(|capability| {
+                hub.states
+                    .values()
+                    .any(|state| state.capabilities.iter().any(|cap| cap == capability))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether a device reported allowing a capability.
+    pub(crate) fn allows(&self, id: &str, capability: &str) -> bool {
+        self.hub.lock().unwrap().allows(id, capability)
+    }
+
+    /// The platform a device reported, for the tool answer's source.
+    pub(crate) fn platform(&self, id: &str) -> String {
+        let hub = self.hub.lock().unwrap();
+        hub.states
+            .get(id)
+            .map(|state| state.platform.clone())
+            .unwrap_or_default()
+    }
+
+    /// Go's `clientHub.pick`: the device the user sent from, then the most
+    /// recently seen connected one. Location and computer control never fall
+    /// back, since each must act on the device it was aimed at.
+    pub(crate) fn pick(
+        &self,
+        preferred: &str,
+        capability: &str,
+    ) -> std::result::Result<String, String> {
+        let hub = self.hub.lock().unwrap();
+        let ready = |id: &str| hub.present(id) && hub.allows(id, capability);
+        if ready(preferred) {
+            return Ok(preferred.to_owned());
+        }
+        if hub.states.contains_key(preferred)
+            && (capability == "location" || capability == "computer")
+        {
+            if !hub.allows(preferred, capability) {
+                return Err(format!(
+                    "that device hasn't allowed {capability}; ask its user to turn it on under Settings > Connections on it"
+                ));
+            }
+            return Err("that device isn't connected; ask its user to open Polymux on it".into());
+        }
+        if capability == "computer" {
+            return Err(
+                "name the device to control; computer control never falls back to another one"
+                    .into(),
+            );
+        }
+        let best = hub
+            .states
+            .keys()
+            .filter(|id| ready(id))
+            .max_by_key(|id| hub.seen.get(*id).copied());
+        match best {
+            Some(id) => Ok(id.clone()),
+            None => Err(format!(
+                "no connected device has {capability} allowed; ask the user to open Polymux on a device and turn on {capability} under Settings > Connections"
+            )),
+        }
+    }
+
+    /// Go's `clientHub.call`: relay one call to a device and wait for its
+    /// answer, giving up when the device is away or too slow.
+    pub(crate) async fn invoke(
+        &self,
+        device: &str,
+        capability: &str,
+        args: &str,
+        timeout: Duration,
+    ) -> std::result::Result<ClientAnswer, String> {
+        // A click and the typing after it must not race.
+        let _serialized = if capability == "computer" {
+            Some(self.lock(device).lock_owned().await)
+        } else {
+            None
+        };
+        let id = new_id();
+        let (stream, done) = {
+            let mut hub = self.hub.lock().unwrap();
+            let stream = if hub.present(device) {
+                hub.streams
+                    .get(device)
+                    .and_then(|streams| streams.last())
+                    .cloned()
+            } else {
+                None
+            };
+            let Some(stream) = stream else {
+                return Err("the device is not connected".into());
+            };
+            let (sender, answer) = oneshot::channel();
+            hub.calls.insert(
+                id.clone(),
+                Pending {
+                    device: device.to_owned(),
+                    done: Some(sender),
+                },
+            );
+            (stream, answer)
+        };
+        // A device that wakes late must not run what the server has given up on.
+        let expiring = (DELIVERY + timeout).as_millis() as i64;
+        let request = ClientRequest {
+            id: id.clone(),
+            capability: capability.to_owned(),
+            input: args.to_owned(),
+            expires_at: Some(Timestamp::now().as_millisecond() + expiring),
+        };
+        let _waiter = Waiter {
+            hub: self.hub.clone(),
+            id,
+        };
+        let taken = tokio::time::timeout(DELIVERY, stream.send(request)).await;
+        if !matches!(taken, Ok(Ok(()))) {
+            return Err("the device did not take the request; it may be asleep or offline".into());
+        }
+        match tokio::time::timeout(timeout, done).await {
+            Ok(Ok(answer)) => Ok(answer),
+            _ => Err("the device did not answer in time; it may be asleep or offline".into()),
+        }
+    }
+
+    /// The lock that serializes a device's computer-control calls.
+    fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut hub = self.hub.lock().unwrap();
+        Arc::clone(hub.locks.entry(id.to_owned()).or_default())
     }
 
     pub(crate) fn touch(&self, id: &str) {
@@ -321,6 +542,37 @@ impl Clients {
     }
 }
 
+/// Drops a call's waiter when its caller returns, whatever the outcome.
+struct Waiter {
+    hub: Arc<Mutex<Hub>>,
+    id: String,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.hub.lock().unwrap().calls.remove(&self.id);
+    }
+}
+
+/// How long a device gets to answer a capability's request: driving a Mac can
+/// mean launching an app or waiting on a page, so it gets longer than a sensor
+/// read.
+pub(crate) fn timeout(capability: &str) -> Duration {
+    if capability == "computer" {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
+/// Go's `ID`: sixteen random bytes in hex.
+fn new_id() -> String {
+    let mut bytes = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .expect("system randomness");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +610,88 @@ mod tests {
                 .contains("Friday 2 January 2026 10:04 +11:00 (Australia/Sydney).")
         );
         assert!(input("a", summer).contains("(Europe/London)."));
+    }
+
+    fn report(clients: &Clients, id: &str, capabilities: &[&str]) {
+        let mut state = ClientState {
+            platform: "ios".into(),
+            timezone: "UTC".into(),
+            capabilities: capabilities.iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Default::default()
+        };
+        assert!(state.validate());
+        clients.remember(id, state);
+    }
+
+    #[test]
+    fn only_a_listening_device_runs_a_connection() {
+        let clients = Clients::default();
+        report(&clients, "phone", &["home", "location"]);
+        assert_eq!(clients.allowed(), ["location", "home"]);
+        assert!(clients.allows("phone", "home"));
+        assert_eq!(clients.platform("phone"), "ios");
+        // Reported but not listening: no call goes to it.
+        assert_eq!(clients.online(), Vec::<String>::new());
+        assert_eq!(
+            clients.pick("phone", "location").unwrap_err(),
+            "that device isn't connected; ask its user to open Polymux on it"
+        );
+        let (_attached, _calls) = clients.attach("phone").expect("a reported device attaches");
+        assert_eq!(clients.online(), ["phone"]);
+        assert_eq!(clients.pick("phone", "location").expect("ready"), "phone");
+        assert_eq!(
+            clients.pick("phone", "alarms").unwrap_err(),
+            "no connected device has alarms allowed; ask the user to open Polymux on a device and turn on alarms under Settings > Connections"
+        );
+        assert!(clients.attach("absent").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_answer_reaches_the_call_waiting_for_it() {
+        let clients = Clients::default();
+        report(&clients, "phone", &["location"]);
+        let (_attached, mut calls) = clients.attach("phone").expect("a reported device attaches");
+        let mut sent = String::new();
+        let responder = async {
+            let call = calls.recv().await.expect("one call frame");
+            assert_eq!(call.capability, "location");
+            assert_eq!(call.input, "{}");
+            assert!(call.expires_at.is_some_and(|at| at > 0));
+            // Only the device the call went to may answer it.
+            assert!(!clients.answer("other", &call.id, ClientAnswer::default()));
+            assert!(clients.answer(
+                "phone",
+                &call.id,
+                ClientAnswer {
+                    output: Some("51.5,-0.1".into()),
+                    ..Default::default()
+                }
+            ));
+            sent.clone_from(&call.id);
+        };
+        let ((), answer) = tokio::join!(
+            responder,
+            clients.invoke("phone", "location", "{}", Duration::from_secs(30))
+        );
+        assert_eq!(
+            answer.expect("the device answered").output.as_deref(),
+            Some("51.5,-0.1")
+        );
+        // The waiter leaves with its caller, so a late answer finds nothing.
+        assert!(!clients.answer("phone", &sent, ClientAnswer::default()));
+    }
+
+    #[tokio::test]
+    async fn a_silent_device_gives_up_after_its_timeout() {
+        let clients = Clients::default();
+        report(&clients, "phone", &["alarms"]);
+        let (_attached, _calls) = clients.attach("phone").expect("a reported device attaches");
+        let result = clients
+            .invoke("phone", "alarms", "{}", Duration::from_millis(10))
+            .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "the device did not answer in time; it may be asleep or offline"
+        );
     }
 }
