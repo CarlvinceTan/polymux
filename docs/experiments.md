@@ -4,10 +4,8 @@ Experimental work lives on `experimental/*` branches so `dev` and `main` stay fr
 
 | Branch | About |
 | --- | --- |
-| `experimental/kmp` | A Kotlin Multiplatform client and shared Compose Multiplatform UI in `apps/kmp/` for Android, iOS, macOS, Windows and Linux, generated from `contracts/`. |
 | `experimental/dreaming` | Ambient ingestion through an attention filter, short-lived impressions, and dreaming that turns goals and references into ideas, replayed over past repository days. See [Proactivity](proactivity.md). |
 | `experimental/rust` | Ports Polymux to Rust in parity-tested slices, starting with Octet as a replacement for embedded PiG. No default changes yet. |
-| `experimental/canvas` | Native graph and board prototypes, separate from the Canvas plugin's packaged workspace. |
 
 Add a row when you start a new experimental branch, and remove it when the branch is merged or deleted.
 
