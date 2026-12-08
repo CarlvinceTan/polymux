@@ -16,7 +16,15 @@ pub(super) fn syntax_error(input: &str) -> Option<String> {
                 .then(|| parser.at("Unexpected non-whitespace character after JSON"))
         }
     };
-    message.map(|units| String::from_utf16_lossy(&units))
+    message.map(|units| without_lone_surrogates(&units))
+}
+
+/// The message as text. A lone surrogate, which a Rust string cannot hold, is left out: the Go server's request body
+/// carries nothing for the half of a pair that V8 cuts, so the text around it joins up.
+fn without_lone_surrogates(units: &[u16]) -> String {
+    char::decode_utf16(units.iter().copied())
+        .filter_map(Result::ok)
+        .collect()
 }
 
 struct Parser {
