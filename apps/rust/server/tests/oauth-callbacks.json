@@ -1,0 +1,484 @@
+[
+  {
+    "name": "success",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "unknown path",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/nope?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 404,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eCallback route not found.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "post",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 404,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eCallback route not found.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "state mismatch",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=bad"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eState mismatch.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "state missing",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eState mismatch.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "no state expected",
+    "provider": "OpenRouter",
+    "state": null,
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to OpenRouter. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "missing code",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eMissing authorization code.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "empty code",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eMissing authorization code.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "provider error",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?error=access_denied\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eAnthropic authorization failed.\u003c/p\u003e\n    \u003cdiv class=\"details\"\u003eaccess_denied\u003c/div\u003e\n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "error:Anthropic authorization failed: access_denied"
+  },
+  {
+    "name": "provider error description",
+    "provider": "OpenAI",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?error=access_denied\u0026error_description=Not%20today%20%3Cb%3E\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eOpenAI authorization failed.\u003c/p\u003e\n    \u003cdiv class=\"details\"\u003eNot today \u0026lt;b\u0026gt;\u003c/div\u003e\n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "error:OpenAI authorization failed: Not today \u003cb\u003e"
+  },
+  {
+    "name": "provider error empty description",
+    "provider": "OpenAI",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?error=access_denied\u0026error_description=\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eOpenAI authorization failed.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "error:OpenAI authorization failed: "
+  },
+  {
+    "name": "error before state",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?error=access_denied\u0026state=bad"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eState mismatch.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "encoded path",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/%63allback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 404,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eCallback route not found.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "dot segment",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/./callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "parent segment",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/x/../callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "encoded dot segment",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/%2e/callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "authority form",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "//callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 404,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eCallback route not found.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "pending"
+  },
+  {
+    "name": "first code wins",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=S\u0026code=d"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "exchange fails",
+    "provider": "OpenRouter",
+    "state": null,
+    "complete": "exchange",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=bad"
+      }
+    ],
+    "replies": [
+      {
+        "status": 502,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eOpenRouter sign-in failed.\u003c/p\u003e\n    \u003cdiv class=\"details\"\u003eexchange refused\u003c/div\u003e\n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "error:exchange refused"
+  },
+  {
+    "name": "exchange succeeds",
+    "provider": "OpenRouter",
+    "state": null,
+    "complete": "exchange",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=good"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to OpenRouter. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:key-good"
+  },
+  {
+    "name": "replay after success",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=S"
+      },
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      },
+      {
+        "status": 409,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eThis sign-in has already been handled.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  },
+  {
+    "name": "retry after refusal",
+    "provider": "Anthropic",
+    "state": "S",
+    "complete": "code",
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=bad"
+      },
+      {
+        "method": "GET",
+        "target": "/callback?code=c\u0026state=S"
+      }
+    ],
+    "replies": [
+      {
+        "status": 400,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication failed\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication failed\u003c/h1\u003e\n    \u003cp\u003eState mismatch.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      },
+      {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\" /\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /\u003e\n  \u003ctitle\u003eAuthentication successful\u003c/title\u003e\n  \u003cstyle\u003e\n    :root {\n      --text: #fafafa;\n      --text-dim: #a1a1aa;\n      --page-bg: #09090b;\n      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace;\n    }\n    * { box-sizing: border-box; }\n    html { color-scheme: dark; }\n    body {\n      margin: 0;\n      min-height: 100vh;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 24px;\n      background: var(--page-bg);\n      color: var(--text);\n      font-family: var(--font-sans);\n      text-align: center;\n    }\n    main {\n      width: 100%;\n      max-width: 560px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      justify-content: center;\n    }\n    .logo {\n      width: 72px;\n      height: 72px;\n      display: block;\n      margin-bottom: 24px;\n    }\n    h1 {\n      margin: 0 0 10px;\n      font-size: 28px;\n      line-height: 1.15;\n      font-weight: 650;\n      color: var(--text);\n    }\n    p {\n      margin: 0;\n      line-height: 1.7;\n      color: var(--text-dim);\n      font-size: 15px;\n    }\n    .details {\n      margin-top: 16px;\n      font-family: var(--font-mono);\n      font-size: 13px;\n      color: var(--text-dim);\n      white-space: pre-wrap;\n      word-break: break-word;\n    }\n  \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cmain\u003e\n    \u003cdiv class=\"logo\"\u003e\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 800\" aria-hidden=\"true\"\u003e\u003cpath fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/\u003e\u003cpath fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/\u003e\u003cpath fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/\u003e\u003c/svg\u003e\u003c/div\u003e\n    \u003ch1\u003eAuthentication successful\u003c/h1\u003e\n    \u003cp\u003eSigned in to Anthropic. You may now close this page.\u003c/p\u003e\n    \n  \u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+      }
+    ],
+    "outcome": "code:c"
+  }
+]
