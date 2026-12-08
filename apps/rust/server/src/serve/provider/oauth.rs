@@ -1860,10 +1860,13 @@ mod tests {
         hosts: &Hosts,
     ) -> (u16, Value, polymux_settings::Provider) {
         use http_body_util::BodyExt;
+        // Tests of one provider run side by side, so each gets its own directory.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "polymux-oauth-route-{}-{}",
+            "polymux-oauth-route-{}-{}-{}",
             std::process::id(),
-            kind
+            kind,
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
