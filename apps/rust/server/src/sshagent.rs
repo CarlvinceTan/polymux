@@ -6,7 +6,6 @@
 //! a one-byte message number, then the payload.
 
 use base64::Engine as _;
-use ring::signature::Ed25519KeyPair;
 use std::{
     collections::HashMap,
     fs,
@@ -15,26 +14,25 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+mod material;
+
+use material::Material;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
 };
 
-/// A key a bot saved, parsed from its OpenSSH private key.
+/// A key a bot saved: its private key and the name it is offered under.
 #[derive(Clone)]
 pub(crate) struct AgentKey {
-    seed: [u8; 32],
-    public: [u8; 32],
+    material: Material,
     comment: String,
 }
 
 impl AgentKey {
     /// The public key as SSH writes it: the algorithm, then the key bytes.
     fn blob(&self) -> Vec<u8> {
-        let mut blob = Vec::new();
-        put_string(&mut blob, ALGORITHM);
-        put_string(&mut blob, &self.public);
-        blob
+        self.material.blob()
     }
 
     /// Go names an offered key after the saved secret, not its own file comment.
@@ -48,14 +46,15 @@ impl AgentKey {
 /// on the next command.
 pub(crate) type Keys = Arc<dyn Fn(&str) -> Vec<AgentKey> + Send + Sync>;
 
-const ALGORITHM: &[u8] = b"ssh-ed25519";
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
-/// Changes that belong to the host's own agent.
-const MUTATING: [u8; 5] = [17, 18, 19, 22, 23];
+/// Changes that belong to the host's own agent: add (plain and constrained),
+/// remove, remove all, lock and unlock. Extensions are not forwarded; Go's agent
+/// answers them with failure too.
+const MUTATING: [u8; 6] = [17, 18, 19, 22, 23, 25];
 /// One message can carry a few keys; anything larger is not a real request.
 const LIMIT: usize = 256 * 1024;
 
@@ -234,18 +233,16 @@ fn identities(keys: &[AgentKey], parent: Option<&str>) -> Vec<u8> {
 /// Signs with the bot's own key, or asks the host agent for one it does not hold.
 fn sign(keys: &[AgentKey], parent: Option<&str>, request: &[u8]) -> (u8, Vec<u8>) {
     let mut cursor = Cursor::new(request);
-    let (Some(blob), Some(data), Some(_flags)) = (cursor.string(), cursor.string(), cursor.u32())
+    let (Some(blob), Some(data), Some(flags)) = (cursor.string(), cursor.string(), cursor.u32())
     else {
         return (FAILURE, Vec::new());
     };
-    if let Some(key) = keys.iter().find(|key| key.blob() == blob) {
-        let Ok(pair) = Ed25519KeyPair::from_seed_and_public_key(&key.seed, &key.public) else {
-            return (FAILURE, Vec::new());
-        };
-        let signature = pair.sign(data);
-        let mut signed = Vec::new();
-        put_string(&mut signed, ALGORITHM);
-        put_string(&mut signed, signature.as_ref());
+    // As in Go, a key that cannot give the signature asked for falls through to the host agent.
+    if let Some(signed) = keys
+        .iter()
+        .find(|key| key.blob() == blob)
+        .and_then(|key| key.material.sign(data, flags))
+    {
         let mut reply = Vec::new();
         put_string(&mut reply, &signed);
         return (SIGN_RESPONSE, reply);
@@ -335,58 +332,11 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Parses an unencrypted OpenSSH Ed25519 private key; other keys are skipped.
-pub(crate) fn parse_openssh(text: &str) -> Option<AgentKey> {
-    let body: String = text
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(body)
-        .ok()?;
-    let magic = b"openssh-key-v1\0";
-    let mut at = magic.len();
-    if !raw.starts_with(magic) {
-        return None;
-    }
-    let cipher = field(&raw, &mut at)?;
-    let kdf = field(&raw, &mut at)?;
-    let _options = field(&raw, &mut at)?;
-    let count = Cursor::new(&raw[at..]).u32()?;
-    at += 4;
-    if cipher != b"none" || kdf != b"none" || count != 1 {
-        return None;
-    }
-    let _public = field(&raw, &mut at)?;
-    let private = field(&raw, &mut at)?;
-    let mut cursor = Cursor::new(private);
-    let check = cursor.u32()?;
-    if check != cursor.u32()? {
-        return None;
-    }
-    if cursor.string()? != ALGORITHM {
-        return None;
-    }
-    let public = cursor.string()?;
-    let secret = cursor.string()?;
-    let comment = cursor.string().unwrap_or_default();
-    if public.len() != 32 || secret.len() != 64 || secret[32..] != *public {
-        return None;
-    }
-    Some(AgentKey {
-        seed: secret[..32].try_into().ok()?,
-        public: public.try_into().ok()?,
-        comment: String::from_utf8_lossy(comment).into_owned(),
-    })
-}
-
-/// Reads one length-prefixed field and advances past it.
-fn field<'a>(raw: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
-    let mut cursor = Cursor::new(raw);
-    cursor.at = *at;
-    let value = cursor.string()?;
-    *at = cursor.at;
-    Some(value)
+/// Parses an unencrypted OpenSSH or PEM private key (Ed25519, RSA or ECDSA).
+/// Encrypted and other keys are skipped, as Go's agent skips them.
+pub(crate) fn parse_private_key(text: &str) -> Option<AgentKey> {
+    let (material, comment) = material::parse(text)?;
+    Some(AgentKey { material, comment })
 }
 
 /// Go's owner-name rule: no path characters can reach the socket path.
@@ -424,7 +374,7 @@ fn hex(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{ED25519, KeyPair as _, UnparsedPublicKey};
+    use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
     use std::sync::Arc;
 
     /// A fresh Ed25519 key, as if the bot had saved one.
@@ -433,8 +383,10 @@ mod tests {
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut seed).unwrap();
         let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
         AgentKey {
-            seed,
-            public: pair.public_key().as_ref().try_into().unwrap(),
+            material: Material::Ed25519 {
+                seed,
+                public: pair.public_key().as_ref().try_into().unwrap(),
+            },
             comment: comment.to_owned(),
         }
     }
@@ -484,9 +436,9 @@ mod tests {
         let mut cursor = Cursor::new(&payload);
         let signed = cursor.string().expect("signature blob");
         let mut cursor = Cursor::new(signed);
-        assert_eq!(cursor.string(), Some(ALGORITHM));
+        assert_eq!(cursor.string(), Some(b"ssh-ed25519".as_slice()));
         let signature = cursor.string().expect("signature");
-        UnparsedPublicKey::new(&ED25519, saved.public)
+        UnparsedPublicKey::new(&ED25519, ed_public(&saved))
             .verify(data, signature)
             .expect("the signature verifies");
 
@@ -566,33 +518,186 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_an_unencrypted_openssh_key() {
-        let saved = key("laptop");
-        let mut blob = b"openssh-key-v1\0".to_vec();
-        for value in [b"none".as_slice(), b"none", b""] {
-            put_string(&mut blob, value);
+    fn ed_public(key: &AgentKey) -> [u8; 32] {
+        let Material::Ed25519 { public, .. } = &key.material else {
+            panic!("not an Ed25519 key")
+        };
+        *public
+    }
+
+    /// Keys written by ssh-keygen and OpenSSL, with the public key ssh-keygen derived.
+    fn fixture(name: &str) -> (String, Option<Vec<u8>>) {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sshagent/fixtures/");
+        let private = fs::read_to_string(format!("{dir}{name}")).expect("fixture");
+        let public = fs::read_to_string(format!("{dir}{name}.pub"))
+            .ok()
+            .map(|text| {
+                let body = text.split_whitespace().nth(1).expect("public key");
+                base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .expect("base64")
+            });
+        (private, public)
+    }
+
+    /// The two mpints of an ECDSA signature, as fixed-width big-endian halves.
+    fn halves(signature: &[u8], width: usize) -> Vec<u8> {
+        let mut cursor = Cursor::new(signature);
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let value = cursor.string().expect("mpint");
+            let value = &value[value.iter().position(|b| *b != 0).unwrap_or(value.len())..];
+            out.extend(std::iter::repeat_n(0, width - value.len()));
+            out.extend_from_slice(value);
         }
-        blob.extend_from_slice(&1u32.to_be_bytes());
-        put_string(&mut blob, &saved.blob());
-        let mut private = Vec::new();
-        private.extend_from_slice(&7u32.to_be_bytes());
-        private.extend_from_slice(&7u32.to_be_bytes());
-        put_string(&mut private, ALGORITHM);
-        put_string(&mut private, &saved.public);
-        let mut secret = saved.seed.to_vec();
-        secret.extend_from_slice(&saved.public);
-        put_string(&mut private, &secret);
-        put_string(&mut private, b"laptop");
-        put_string(&mut blob, &private);
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&blob);
-        let pem = format!(
-            "-----BEGIN OPENSSH PRIVATE KEY-----\n{encoded}\n-----END OPENSSH PRIVATE KEY-----\n"
-        );
-        let parsed = parse_openssh(&pem).expect("parsed");
-        assert_eq!(parsed.seed, saved.seed);
-        assert_eq!(parsed.public, saved.public);
-        assert_eq!(parsed.comment, "laptop");
-        assert!(parse_openssh("not a key").is_none());
+        out
+    }
+
+    fn verify(material: &Material, data: &[u8], flags: u32) {
+        let public = material.blob();
+        let mut cursor = Cursor::new(&public);
+        cursor.string().expect("algorithm");
+        let signed = material.sign(data, flags).expect("signature");
+        let mut cursor = Cursor::new(&signed);
+        let algorithm = cursor.string().expect("algorithm").to_vec();
+        let signature = cursor.string().expect("signature").to_vec();
+        let mut key = Cursor::new(&public);
+        key.string().unwrap();
+        match material {
+            Material::Ed25519 { public, .. } => {
+                assert_eq!(algorithm, b"ssh-ed25519");
+                UnparsedPublicKey::new(&ED25519, public)
+                    .verify(data, &signature)
+                    .expect("ed25519 verifies");
+            }
+            Material::Rsa(_) => {
+                use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+                use sha2::Digest as _;
+                let e = BigUint::from_bytes_be(key.string().unwrap());
+                let n = BigUint::from_bytes_be(key.string().unwrap());
+                let public = RsaPublicKey::new(n, e).unwrap();
+                match flags {
+                    0 => {
+                        assert_eq!(algorithm, b"ssh-rsa");
+                        public.verify(
+                            Pkcs1v15Sign::new::<sha1::Sha1>(),
+                            &sha1::Sha1::digest(data),
+                            &signature,
+                        )
+                    }
+                    2 => {
+                        assert_eq!(algorithm, b"rsa-sha2-256");
+                        public.verify(
+                            Pkcs1v15Sign::new::<sha2::Sha256>(),
+                            &sha2::Sha256::digest(data),
+                            &signature,
+                        )
+                    }
+                    _ => {
+                        assert_eq!(algorithm, b"rsa-sha2-512");
+                        public.verify(
+                            Pkcs1v15Sign::new::<sha2::Sha512>(),
+                            &sha2::Sha512::digest(data),
+                            &signature,
+                        )
+                    }
+                }
+                .expect("rsa verifies");
+            }
+            Material::P256(_) => {
+                use p256::ecdsa::signature::Verifier as _;
+                key.string().unwrap();
+                let point = key.string().unwrap();
+                let verifier = p256::ecdsa::VerifyingKey::from_sec1_bytes(point).unwrap();
+                let signature =
+                    p256::ecdsa::Signature::from_slice(&halves(&signature, 32)).unwrap();
+                verifier.verify(data, &signature).expect("p256 verifies");
+            }
+            Material::P384(_) => {
+                use p384::ecdsa::signature::Verifier as _;
+                key.string().unwrap();
+                let point = key.string().unwrap();
+                let verifier = p384::ecdsa::VerifyingKey::from_sec1_bytes(point).unwrap();
+                let signature =
+                    p384::ecdsa::Signature::from_slice(&halves(&signature, 48)).unwrap();
+                verifier.verify(data, &signature).expect("p384 verifies");
+            }
+            Material::P521(_) => {
+                use p521::ecdsa::signature::Verifier as _;
+                key.string().unwrap();
+                let point = key.string().unwrap();
+                let verifier = p521::ecdsa::VerifyingKey::from_sec1_bytes(point).unwrap();
+                let signature =
+                    p521::ecdsa::Signature::from_slice(&halves(&signature, 66)).unwrap();
+                verifier.verify(data, &signature).expect("p521 verifies");
+            }
+        }
+    }
+
+    #[test]
+    fn parses_and_signs_every_supported_key() {
+        let names = [
+            "ed-openssh",
+            "ed-pkcs8",
+            "rsa-openssh",
+            "rsa-pkcs1",
+            "rsa-pkcs8",
+            "p256-openssh",
+            "p256-sec1",
+            "p256-pkcs8",
+            "p384-openssh",
+            "p384-sec1",
+            "p384-pkcs8",
+            "p521-openssh",
+            "p521-sec1",
+            "p521-pkcs8",
+        ];
+        for name in names {
+            let (private, public) = fixture(name);
+            let key = parse_private_key(&private).unwrap_or_else(|| panic!("{name} did not parse"));
+            if let Some(public) = public {
+                assert_eq!(key.blob(), public, "{name} public key");
+            }
+            let flags: &[u32] = if name.starts_with("rsa") {
+                &[0, 2, 4]
+            } else {
+                &[0]
+            };
+            for flag in flags {
+                verify(&key.material, b"data to sign", *flag);
+            }
+            // Only RSA has a choice of signature algorithm; other keys refuse a flag.
+            if !name.starts_with("rsa") {
+                assert!(
+                    key.material.sign(b"x", 2).is_none(),
+                    "{name} accepted flags"
+                );
+            } else {
+                assert!(
+                    key.material.sign(b"x", 6).is_none(),
+                    "{name} accepted both flags"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn openssh_comment_names_the_key() {
+        let (private, _) = fixture("p256-openssh");
+        assert_eq!(parse_private_key(&private).unwrap().comment, "p256-openssh");
+    }
+
+    #[test]
+    fn skips_locked_and_malformed_keys() {
+        for name in ["ed-locked", "rsa-locked"] {
+            assert!(parse_private_key(&fixture(name).0).is_none(), "{name}");
+        }
+        for text in [
+            "",
+            "not a key",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+        ] {
+            assert!(parse_private_key(text).is_none());
+        }
     }
 }

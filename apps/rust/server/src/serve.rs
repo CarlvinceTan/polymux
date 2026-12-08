@@ -1361,7 +1361,7 @@ fn start_ssh(
                 .iter()
                 .filter(|credential| credential.is_ssh())
                 .filter_map(|credential| {
-                    crate::sshagent::parse_openssh(&credential.value)
+                    crate::sshagent::parse_private_key(&credential.value)
                         .map(|key| key.named(&credential.name))
                 })
                 .collect()

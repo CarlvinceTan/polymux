@@ -1155,8 +1155,19 @@ unencrypted OpenSSH key built in the test.
 cargo test --manifest-path apps/rust/server/Cargo.toml --bins sshagent::
 ```
 
-Not ported: RSA, ECDSA and encrypted OpenSSH keys, and agent forwardings of
-extensions beyond signing.
+Keys: the agent now serves Ed25519, RSA and ECDSA (P-256, P-384, P-521) keys,
+from OpenSSH, PKCS#1, SEC1 and PKCS#8 encodings. An RSA key signs `ssh-rsa`,
+`rsa-sha2-256` or `rsa-sha2-512` as the sign flags ask; other keys refuse a flag,
+and a key that cannot give the signature falls through to the host agent, as in Go.
+A key with a passphrase (OpenSSH or legacy PEM) is accepted when saved but never
+loaded, because Go's agent skips it too (`PassphraseMissingError`); it stays usable
+as a file. Constrained adds (message 25) forward to the host agent with the other
+changes. Extensions are not forwarded: Go's keyring answers them with failure and
+so does Rust. DSA keys are not served. `parses_and_signs_every_supported_key`
+parses key files written by `ssh-keygen` and OpenSSL
+(`apps/rust/server/src/sshagent/fixtures`), compares each public key with the one
+`ssh-keygen` derived and verifies every signature; `TestRustKeyFixtures` in
+`apps/server/internal/sshagent` holds Go to the same files and the same flag rules.
 
 ### APNs push delivery
 
@@ -1857,8 +1868,8 @@ POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
   go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
 ```
 
-reports 80 passing, one skipped and none failing. The skip is
-`TestRustServeImportStoppedPiG`, which needs `POLYMUX_PIG_STOP_IMPORT=1`. Every
+reports 81 passing and none failing. `TestRustServeImportStoppedPiG` used to
+skip unless `POLYMUX_PIG_STOP_IMPORT=1`; it now always runs and passes. Every
 crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
 `settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
 clean in each of those; `canvas` has pre-existing formatting drift and is not
