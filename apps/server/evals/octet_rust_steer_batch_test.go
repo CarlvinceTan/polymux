@@ -385,7 +385,7 @@ func projectBatchSSE(t *testing.T, trace []string, runtime string) []string {
 	t.Helper()
 	call, excerpt := scriptedCall, "effect-ok"
 	if runtime == "rust" {
-		call, excerpt = "call-0", ""
+		call, excerpt = scriptedCall, ""
 	}
 	normalizeTool := func(tool *contract.ToolActivity) {
 		if tool.ID != call || tool.Output != nil && *tool.Output != excerpt {

@@ -154,7 +154,7 @@ func TestRustServerOctetReactionRecovery(t *testing.T) {
 					CallID  string `json:"call_id"`
 					Content string
 				}
-				return json.Unmarshal(raw, &frame) == nil && frame.CallID == "call-0" && frame.Content == reactionResult(job)
+				return json.Unmarshal(raw, &frame) == nil && frame.CallID == scriptedCall && frame.Content == reactionResult(job)
 			})
 			stop()
 			stop = nil
@@ -276,7 +276,7 @@ func checkReactionState(t *testing.T, db *store.Store, job, message, status stri
 	t.Helper()
 	checkStoredReaction(t, db, message, allowed)
 	run, err := db.Run(t.Context(), RunID(job, agentID))
-	if err != nil || run.Status != "running" || len(run.Tools) != 1 || run.Tools[0].ID != "call-0" ||
+	if err != nil || run.Status != "running" || len(run.Tools) != 1 || run.Tools[0].ID != scriptedCall ||
 		run.Tools[0].Name != reactionTool || run.Tools[0].Status != status {
 		t.Fatalf("wrong persisted tool state: %+v (%v)", run, err)
 	}

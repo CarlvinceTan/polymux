@@ -180,8 +180,14 @@ impl Tool for HostTool {
         ReplaySafety::Unsafe
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
-        let call = format!("call-{}", self.next.fetch_add(1, Ordering::Relaxed));
+    async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
+        // The model's own call ID names the call, as Go's tool IDs do; the counter stands in
+        // only when a call arrives without one.
+        let ordinal = self.next.fetch_add(1, Ordering::Relaxed);
+        let call = match ctx.progress.tool_call_identity().0 {
+            Some(id) if valid_id(id) => id.to_owned(),
+            _ => format!("call-{ordinal}"),
+        };
         write(&json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args}))
             .map_err(|error| ToolError::new(error.to_string()))?;
         let result = {

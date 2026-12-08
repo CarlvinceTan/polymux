@@ -250,8 +250,8 @@ func checkLedgerCut(t *testing.T, db *store.Store, id, job string, restarted boo
 	}
 	run, err := db.Run(t.Context(), id)
 	if err != nil || run.Status != runStatus || run.Attempt != 1 || len(run.Tools) != 1 ||
-		run.Tools[0].ID != "call-0" || run.Tools[0].Status != toolStatus ||
-		!restarted && (run.ToolID == nil || *run.ToolID != "call-0") ||
+		run.Tools[0].ID != scriptedCall || run.Tools[0].Status != toolStatus ||
+		!restarted && (run.ToolID == nil || *run.ToolID != scriptedCall) ||
 		restarted && (run.ToolID != nil || run.Error == nil || run.Error.Code != "interrupted") {
 		t.Fatalf("unexpected run at ledger %s: %+v (%v)", effectStatus, run, err)
 	}
@@ -310,7 +310,7 @@ func checkUnsavedToolState(t *testing.T, db *store.Store, id, job, state string,
 		wantRun, wantReply = "completed", "done"
 	}
 	if err != nil || run.Status != wantRun || run.Attempt != attempt || run.ToolID != nil ||
-		len(run.Tools) != 1 || run.Tools[0].Name != name || run.Tools[0].ID != "call-0" || run.Tools[0].Status != "completed" {
+		len(run.Tools) != 1 || run.Tools[0].Name != name || run.Tools[0].ID != scriptedCall || run.Tools[0].Status != "completed" {
 		t.Fatalf("unexpected tool run at %s: %+v (%v)", state, run, err)
 	}
 	reply, err := db.Message(t.Context(), "reply:"+id)
@@ -433,7 +433,7 @@ func waitOctetResultFence(t *testing.T, path string) {
 			Content string
 			IsError bool `json:"is_error"`
 		}
-		return json.Unmarshal(data, &m) == nil && m.CallID == "call-0" && m.Content == "effect-ok" && !m.IsError
+		return json.Unmarshal(data, &m) == nil && m.CallID == scriptedCall && m.Content == "effect-ok" && !m.IsError
 	})
 }
 

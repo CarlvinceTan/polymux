@@ -167,7 +167,7 @@ impl ToolCall<'_> {
     fn allowed(&self, enabled: bool) -> bool {
         enabled
             && self.name == EFFECT_TOOL
-            && self.call_id == "call-0"
+            && self.call_id == "scripted-call"
             && serde_json::from_str::<serde_json::Map<String, Value>>(self.args.get())
                 .is_ok_and(|args| args.is_empty())
     }
@@ -2257,13 +2257,13 @@ impl Runtime {
             && call.name == tool_search::TOOL;
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
-            && call.call_id == "call-0"
+            && call.call_id == "scripted-call"
             && run.status == "running"
             && run.trigger == "message"
             && run.agent_id == run.conversation_id;
         let image = self.approval.as_ref().filter(|_| {
             call.name == approval::TOOL
-                && call.call_id == "call-0"
+                && call.call_id == "scripted-call"
                 && run.status == "running"
                 && run.trigger == "message"
                 && run.agent_id == run.conversation_id
@@ -3829,18 +3829,18 @@ mod tests {
     #[test]
     fn tool_declaration_does_not_authorize_execution() {
         for (enabled, name, call_id, args, allowed) in [
-            (true, EFFECT_TOOL, "call-0", json!({}), true),
-            (false, EFFECT_TOOL, "call-0", json!({}), false),
-            (true, "other", "call-0", json!({}), false),
-            (true, EFFECT_TOOL, "call-1", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call", json!({}), true),
+            (false, EFFECT_TOOL, "scripted-call", json!({}), false),
+            (true, "other", "scripted-call", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call-1", json!({}), false),
             (
                 true,
                 EFFECT_TOOL,
-                "call-0",
+                "scripted-call",
                 json!({"path": "elsewhere"}),
                 false,
             ),
-            (true, EFFECT_TOOL, "call-0", json!([]), false),
+            (true, EFFECT_TOOL, "scripted-call", json!([]), false),
         ] {
             let call = ToolCall {
                 name: name.to_owned(),

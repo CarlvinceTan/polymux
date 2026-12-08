@@ -138,6 +138,14 @@ index 7c9a01f..dc7714d 100644
 +                        user.content = content;
 +                    }
 +                }
+diff --git a/crates/octet-agent/src/tool.rs b/crates/octet-agent/src/tool.rs
+index 6d5d22a..0e6446e 100644
+--- a/crates/octet-agent/src/tool.rs
++++ b/crates/octet-agent/src/tool.rs
+@@ -692 +692,2 @@ impl ToolProgressSink {
+-    pub(crate) fn tool_call_identity(&self) -> (Option<&str>, Option<&str>) {
++    /// The provider's ID of the call this sink serves, and of its parent call.
++    pub fn tool_call_identity(&self) -> (Option<&str>, Option<&str>) {
 diff --git a/crates/octet-ai/src/auth.rs b/crates/octet-ai/src/auth.rs
 index 6f9a401..7cb26e8 100644
 --- a/crates/octet-ai/src/auth.rs
