@@ -167,7 +167,7 @@ fn non_empty<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-pub(super) fn credential(access: &str, refresh: &str, expires: f64, order: &[&str]) -> Credential {
+pub(crate) fn credential(access: &str, refresh: &str, expires: f64, order: &[&str]) -> Credential {
     let mut credential = Credential {
         kind: text("oauth"),
         access: text(access),
@@ -962,7 +962,7 @@ impl Source {
     }
 
     #[cfg(test)]
-    fn custom(open: impl Fn() -> Box<dyn SecretStore + Send> + Send + Sync + 'static) -> Self {
+    pub(crate) fn custom(open: impl Fn() -> Box<dyn SecretStore + Send> + Send + Sync + 'static) -> Self {
         Source(Arc::new(move || Credentials::new(open())))
     }
 

@@ -511,7 +511,7 @@ pub(super) async fn test_with(
 }
 
 /// Whether PiG lists a model for GitHub Copilot, which a sign-in may enable.
-pub(super) fn copilot_model_known(id: &str) -> bool {
+pub(crate) fn copilot_model_known(id: &str) -> bool {
     CATALOGUE.providers.iter().any(|provider| {
         provider.id == "github-copilot" && provider.models.iter().any(|model| model.id == id)
     })

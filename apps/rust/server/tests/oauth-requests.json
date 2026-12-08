@@ -1,0 +1,1058 @@
+[
+ {
+  "provider": "anthropic",
+  "model": "claude-fable-5",
+  "api": "anthropic-messages",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.anthropic.com/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-beta": "claude-code-20250219,oauth-2025-04-20,server-side-fallback-2026-07-01",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "authorization": "Bearer sk-ant-oat01-recorded",
+   "content-type": "application/json",
+   "user-agent": "claude-cli/2.1.280",
+   "x-app": "cli"
+  },
+  "body": {
+   "fallbacks": [
+    {
+     "model": "claude-opus-4-8"
+    },
+    {
+     "model": "claude-opus-5"
+    }
+   ],
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "claude-fable-5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "You are Claude Code, Anthropic's official CLI for Claude.",
+     "type": "text"
+    },
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "anthropic",
+  "model": "claude-fable-5",
+  "api": "anthropic-messages",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.anthropic.com/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-beta": "claude-code-20250219,oauth-2025-04-20,server-side-fallback-2026-07-01",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "authorization": "Bearer sk-ant-oat01-recorded",
+   "content-type": "application/json",
+   "user-agent": "claude-cli/2.1.280",
+   "x-app": "cli"
+  },
+  "body": {
+   "fallbacks": [
+    {
+     "model": "claude-opus-4-8"
+    },
+    {
+     "model": "claude-opus-5"
+    }
+   ],
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "id": "call_1",
+       "input": {
+        "q": "x"
+       },
+       "name": "lookup",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "done",
+       "is_error": false,
+       "tool_use_id": "call_1",
+       "type": "tool_result"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "claude-fable-5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "You are Claude Code, Anthropic's official CLI for Claude.",
+     "type": "text"
+    },
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "openai-codex",
+  "model": "gpt-5.6-luna",
+  "api": "openai-codex-responses",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer h.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC0xMjMifX0.s",
+   "chatgpt-account-id": "acct-123",
+   "content-encoding": "zstd",
+   "content-type": "application/json",
+   "openai-beta": "responses=experimental",
+   "originator": "pig",
+   "session-id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": null
+ },
+ {
+  "provider": "openai-codex",
+  "model": "gpt-5.6-luna",
+  "api": "openai-codex-responses",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer h.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC0xMjMifX0.s",
+   "chatgpt-account-id": "acct-123",
+   "content-encoding": "zstd",
+   "content-type": "application/json",
+   "openai-beta": "responses=experimental",
+   "originator": "pig",
+   "session-id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": null
+ },
+ {
+  "provider": "openai",
+  "model": "chat-latest",
+  "api": "openai-responses",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "chat-latest",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "openai",
+  "model": "chat-latest",
+  "api": "openai-responses",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    }
+   ],
+   "model": "chat-latest",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "claude-fable-5",
+  "api": "anthropic-messages",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-initiator": "user"
+  },
+  "body": {
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "claude-fable-5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "claude-fable-5",
+  "api": "anthropic-messages",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-initiator": "agent"
+  },
+  "body": {
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "id": "call_1",
+       "input": {
+        "q": "x"
+       },
+       "name": "lookup",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "done",
+       "is_error": false,
+       "tool_use_id": "call_1",
+       "type": "tool_result"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "claude-fable-5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "gemini-3.8-flash",
+  "api": "openai-completions",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-initiator": "user"
+  },
+  "body": {
+   "max_completion_tokens": 64000,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    }
+   ],
+   "model": "gemini-3.8-flash",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "gemini-3.8-flash",
+  "api": "openai-completions",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-initiator": "agent"
+  },
+  "body": {
+   "max_completion_tokens": 64000,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    }
+   ],
+   "model": "gemini-3.8-flash",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": []
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "gpt-5.3-codex",
+  "api": "openai-responses",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "gpt-5.3-codex",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "github-copilot",
+  "model": "gpt-5.3-codex",
+  "api": "openai-responses",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "agent"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "gpt-5.3-codex",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "xai",
+  "model": "grok-4.3",
+  "api": "openai-responses",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.x.ai/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer xai-oauth-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 30000,
+   "model": "grok-4.3",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "xai",
+  "model": "grok-4.3",
+  "api": "openai-responses",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.x.ai/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer xai-oauth-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    }
+   ],
+   "max_output_tokens": 30000,
+   "model": "grok-4.3",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "meta",
+  "model": "muse-spark-1.1",
+  "api": "openai-responses",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.meta.ai/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer meta-oauth-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 131072,
+   "model": "muse-spark-1.1",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "meta",
+  "model": "muse-spark-1.1",
+  "api": "openai-responses",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.meta.ai/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer meta-oauth-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    }
+   ],
+   "max_output_tokens": 131072,
+   "model": "muse-spark-1.1",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  }
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "k3",
+  "api": "openai-completions",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 131072,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    }
+   ],
+   "model": "k3",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  }
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "k3",
+  "api": "openai-completions",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 131072,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "reasoning_content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    }
+   ],
+   "model": "k3",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": []
+  }
+ },
+ {
+  "provider": "openrouter",
+  "model": "~anthropic/claude-fable-latest",
+  "api": "anthropic-messages",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~anthropic/claude-fable-latest",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "openrouter",
+  "model": "~anthropic/claude-fable-latest",
+  "api": "anthropic-messages",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 128000,
+   "messages": [
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "id": "call_1",
+       "input": {
+        "q": "x"
+       },
+       "name": "lookup",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "done",
+       "is_error": false,
+       "tool_use_id": "call_1",
+       "type": "tool_result"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~anthropic/claude-fable-latest",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest",
+  "api": "openai-completions",
+  "turn": "first",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 943718,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-flash-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  }
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest",
+  "api": "openai-completions",
+  "turn": "tool",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 943718,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": "hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    }
+   ],
+   "model": "~deepseek/deepseek-flash-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": []
+  }
+ }
+]

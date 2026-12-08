@@ -19,8 +19,8 @@ use std::sync::LazyLock;
 pub(super) mod discovery;
 pub(crate) mod login;
 pub(crate) mod migrate;
-pub(super) mod oauth;
-pub(super) mod scope;
+pub(crate) mod oauth;
+pub(crate) mod scope;
 
 // Recorded from the same pinned PiG catalogue as the provider parity corpus.
 pub(super) static CATALOGUE: LazyLock<Meta> = LazyLock::new(|| {

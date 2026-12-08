@@ -1,0 +1,265 @@
+//! Chat-time use of a signed-in provider.
+//!
+//! Go streams a turn through PiG's own provider: the stored sign-in is resolved
+//! (and refreshed) at each request, and PiG shapes that request for the provider
+//! (endpoint, headers, the account a ChatGPT token names, Copilot's headers).
+//! This module resolves the sign-in the same way and hands the worker what it
+//! needs: the endpoint, the credential, the provider's own headers and the wire
+//! protocol. The worker speaks the protocol; Copilot's per-request headers are
+//! derived there from the request body, since they depend on the transcript.
+//!
+//! The recorded PiG requests in tests/oauth-requests.json pin the result.
+
+use crate::serve::provider::oauth::{self, Hosts, Source};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::LazyLock};
+use zeroize::Zeroizing;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// PiG's providers that sign in with OAuth and that chat can use. Radius signs
+/// in but has no chat route, in Go as here.
+pub(crate) const KINDS: [&str; 8] = [
+    "anthropic",
+    "openai-codex",
+    "openai",
+    "github-copilot",
+    "xai",
+    "meta",
+    "kimi-coding",
+    "openrouter",
+];
+
+/// PiG's wire API and endpoint for every model of every signed-in provider,
+/// recorded from the pinned catalogue.
+static MODELS: LazyLock<BTreeMap<String, BTreeMap<String, Vec<Value>>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../tests/oauth-models.json"))
+        .expect("invalid embedded provider models")
+});
+
+/// PiG's User-Agent for requests that are its own.
+const PIG_VERSION: &str = "pig/0.7.0+1.5.0";
+/// The identity PiG gives an Anthropic subscription.
+const CLAUDE_CODE: &str = "claude-cli/2.1.280";
+/// PiG's cap on a session identifier it sends as a header.
+const SESSION_LIMIT: usize = 64;
+
+/// What the worker is told about the wire.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shape {
+    pub api: &'static str,
+    pub auth: &'static str,
+}
+
+/// Where and how to send one turn's requests.
+pub(crate) struct Resolved {
+    pub api_key: Zeroizing<String>,
+    pub base_url: String,
+    pub headers: BTreeMap<String, String>,
+    pub shape: Shape,
+}
+
+/// A signed-in provider a bot is pinned to.
+#[derive(Clone)]
+pub(crate) struct Route {
+    kind: String,
+    model: String,
+    /// The connection whose sign-in this is.
+    account: String,
+    api: String,
+    base: String,
+    model_headers: BTreeMap<String, String>,
+    source: Source,
+    hosts: Hosts,
+    /// A loopback server standing in for the provider (debug builds only).
+    base_override: Option<String>,
+}
+
+impl Route {
+    /// The route for one model of a signed-in provider, or why there is none.
+    pub(crate) fn new(
+        kind: &str,
+        model: &str,
+        account: &str,
+        key_dir: &std::path::Path,
+    ) -> Result<Self> {
+        if !KINDS.contains(&kind) {
+            return Err("serve model does not support this provider's sign-in".into());
+        }
+        let row = MODELS
+            .get(kind)
+            .and_then(|models| models.get(model))
+            .ok_or("serve model requires a model the provider offers")?;
+        let text = |index: usize| row.get(index).and_then(Value::as_str).unwrap_or_default();
+        let model_headers = row
+            .get(2)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect();
+        Ok(Self {
+            kind: kind.to_owned(),
+            model: model.to_owned(),
+            account: account.to_owned(),
+            api: text(0).to_owned(),
+            base: text(1).trim_end_matches('/').to_owned(),
+            model_headers,
+            source: Source::keychain(key_dir.to_owned()),
+            hosts: Hosts::live(),
+            base_override: test_url(),
+        })
+    }
+
+    /// Reads the sign-in, refreshing it when it expires within five minutes,
+    /// and shapes the request PiG would send for it.
+    pub(crate) async fn resolve(&self, session: &str) -> Result<Resolved> {
+        let credential = oauth::resolve(
+            &self.source,
+            &self.hosts,
+            &self.kind,
+            true,
+            &self.account,
+            crate::serve::provider::scope::copilot_model_known,
+        )
+        .await
+        .filter(|credential| credential.is_oauth())
+        .ok_or("the provider sign-in could not be resolved")?;
+        let access = String::from_utf8_lossy(&credential.access).into_owned();
+        let domain = oauth::normalize_domain(&String::from_utf8_lossy(&credential.enterprise_url));
+        self.shape(&access, &domain, session)
+    }
+
+    /// The request PiG shapes for a token: pure, so tests can pin it.
+    pub(crate) fn shape(&self, access: &str, domain: &str, session: &str) -> Result<Resolved> {
+        let kind = self.kind.as_str();
+        let mut headers = BTreeMap::new();
+        headers.insert("accept".to_owned(), "application/json".to_owned());
+        let mut base = if kind == "github-copilot" {
+            oauth::copilot_base(access, domain)
+        } else {
+            self.base.clone()
+        };
+        let session = session.chars().take(SESSION_LIMIT).collect::<String>();
+        let (api, auth) = match self.api.as_str() {
+            "anthropic-messages" => {
+                headers.insert(
+                    "anthropic-dangerous-direct-browser-access".to_owned(),
+                    "true".to_owned(),
+                );
+                // PiG reaches /v1/messages?beta=true; Octet takes no such query, and the
+                // beta features it needs travel in the anthropic-beta header.
+                base = format!("{base}/v1");
+                match kind {
+                    "anthropic" => {
+                        headers.insert("user-agent".to_owned(), CLAUDE_CODE.to_owned());
+                        headers.insert("x-app".to_owned(), "cli".to_owned());
+                        ("anthropic-messages", "anthropic-oauth")
+                    }
+                    "openrouter" => ("anthropic-messages", "x-api-key"),
+                    _ => ("anthropic-messages", "copilot"),
+                }
+            }
+            "openai-codex-responses" => {
+                let account = oauth::codex_account_id(access);
+                if account.is_empty() {
+                    return Err("the ChatGPT sign-in names no account".into());
+                }
+                headers.insert("accept".to_owned(), "text/event-stream".to_owned());
+                headers.insert("chatgpt-account-id".to_owned(), account);
+                headers.insert("openai-beta".to_owned(), "responses=experimental".to_owned());
+                headers.insert("originator".to_owned(), "pig".to_owned());
+                if !session.is_empty() {
+                    headers.insert("session-id".to_owned(), session.clone());
+                    headers.insert("x-client-request-id".to_owned(), session.clone());
+                }
+                base = format!("{base}/codex");
+                ("codex-responses", "bearer")
+            }
+            "openai-responses" => {
+                if !session.is_empty() {
+                    headers.insert("session_id".to_owned(), session.clone());
+                    headers.insert("x-client-request-id".to_owned(), session.clone());
+                }
+                ("openai-responses", if kind == "github-copilot" { "copilot" } else { "bearer" })
+            }
+            "openai-completions" => {
+                if kind == "openrouter" && !session.is_empty() {
+                    headers.insert("x-session-id".to_owned(), session.clone());
+                }
+                ("openai-chat", if kind == "github-copilot" { "copilot" } else { "bearer" })
+            }
+            _ => return Err("serve model does not support this provider's API".into()),
+        };
+        if kind == "openrouter" && api == "anthropic-messages" && !session.is_empty() {
+            headers.insert("x-session-id".to_owned(), session);
+        }
+        if !headers.contains_key("user-agent") {
+            headers.insert("user-agent".to_owned(), pig_agent());
+        }
+        // The model's own headers (Copilot's identity) win over PiG's defaults.
+        for (name, value) in &self.model_headers {
+            headers.insert(name.to_ascii_lowercase(), value.clone());
+        }
+        if let Some(url) = &self.base_override {
+            base = url.clone();
+            // A stand-in server has no path; the worker still adds the API's own.
+            if api == "anthropic-messages" {
+                base = format!("{base}/v1");
+            } else if api == "codex-responses" {
+                base = format!("{base}/codex");
+            }
+        }
+        Ok(Resolved {
+            api_key: Zeroizing::new(access.to_owned()),
+            base_url: base,
+            headers,
+            shape: Shape { api, auth },
+        })
+    }
+}
+
+/// PiG's detailed User-Agent: its version, the kernel release and the CPU.
+fn pig_agent() -> String {
+    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+    let (os, release, arch) = if unsafe { libc::uname(&mut name) } == 0 {
+        let text = |field: &[libc::c_char]| {
+            let bytes: Vec<u8> = field.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        (
+            text(&name.sysname).to_ascii_lowercase(),
+            text(&name.release),
+            text(&name.machine),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
+    };
+    // Node's vocabulary for the CPU, as PiG reports it.
+    let arch = match arch.as_str() {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "i386" | "i686" => "ia32",
+        other => other,
+    };
+    format!("{PIG_VERSION} ({os} {release}; {arch})")
+}
+
+/// A stand-in provider for tests: only a literal loopback HTTP address, and
+/// only in debug builds, so a token can never be sent to one by environment.
+fn test_url() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let url = std::env::var("POLYMUX_TEST_PROVIDER_URL").ok()?;
+    let parsed = url::Url::parse(&url).ok()?;
+    (parsed.scheme() == "http"
+        && parsed.host_str() == Some("127.0.0.1")
+        && parsed.port().is_some()
+        && parsed.path() == "/"
+        && parsed.query().is_none())
+    .then(|| url.trim_end_matches('/').to_owned())
+}
+
+#[cfg(test)]
+mod tests;

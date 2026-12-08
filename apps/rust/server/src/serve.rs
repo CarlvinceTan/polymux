@@ -60,7 +60,7 @@ mod network_api;
 mod notices;
 mod plugin_service;
 mod plugins_api;
-mod provider;
+pub(crate) mod provider;
 mod reaction;
 mod roster;
 mod search_api;
