@@ -2651,9 +2651,11 @@ impl Runtime {
             store.end_effect(&run.id, &tool.id, failed)?;
         }
         store.run_tool_event(run, "tool.done", &tool)?;
+        // A roster turn reads Go's harness block around a failure; the fixture turns keep the bare text.
+        let roster = self.definition.is_some();
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
-            "content": result.unwrap_or_else(|err| error_text(&*err)),
+            "content": result.unwrap_or_else(|err| if roster { error_text(&*err) } else { err.to_string() }),
             "is_error": failed,
         }))
     }

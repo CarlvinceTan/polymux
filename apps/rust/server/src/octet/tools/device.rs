@@ -87,7 +87,10 @@ impl Tools<'_> {
         let source =
             format!("device {name} ({})", platform_name(&platform)).replace(['"', '<', '>'], "");
         if let Some(error) = answer.error {
-            return Err(polymux_store::wrap(&source, &error).into());
+            // Go returns a device's own error as a failed result, with no harness block around it.
+            return Err(Box::new(super::output::Rendered(polymux_store::wrap(
+                &source, &error,
+            ))));
         }
         let output = answer.output.unwrap_or_default();
         Ok(format!(

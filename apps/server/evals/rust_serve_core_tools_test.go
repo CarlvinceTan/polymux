@@ -22,8 +22,8 @@ import (
 // track_work (open -> park waiting_for=user, which makes the turn waiting_input),
 // the three memory tools, manage_routines (create -> list -> pause -> resume ->
 // proactivity -> cancel) and recall_history, all driven through the model. Go
-// defers manage_projects and manage_triggers to tool_search, so this seeds their
-// rows, reads them back and fires POST /triggers/{id}/events at the binding.
+// defers manage_projects and manage_triggers to tool_search, so the turn loads them first;
+// it reads the rows back and fires POST /triggers/{id}/events at the binding.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeCoreTools$' .
 func TestRustServeCoreTools(t *testing.T) {
@@ -87,23 +87,17 @@ func TestRustServeCoreTools(t *testing.T) {
 				answers("r4", "\"status\":\"active\"", ToolReply("r5", "manage_routines", map[string]any{"action": "proactivity"})),
 				echoed("r6", "r1", "r5", "id", "manage_routines", "pause proactivity", map[string]any{"action": "cancel"}),
 			}
-			// Go reaches projects and triggers only through tool_search, which Rust
-			// does not port; Rust declares both directly, so only its turn calls
-			// them. Both servers still get identical project and trigger rows.
-			if bin.runtime == "Octet" {
+			// Both servers defer projects and triggers behind tool_search: the turn loads them, then calls them.
+			{
 				steps = append(steps,
-					answers("r6", "\"cancelled\":true", ToolReply("p1", "manage_projects", map[string]any{"action": "create", "slug": "launch", "name": "Launch"})),
+					answers("r6", "\"cancelled\":true", ToolReply("ts", "tool_search", map[string]any{"query": "manage_projects manage_triggers", "limit": 2})),
+					answers("ts", "Loaded 2 tools", ToolReply("p1", "manage_projects", map[string]any{"action": "create", "slug": "launch", "name": "Launch"})),
 					answers("p1", "\"joined\":true", ToolReply("p2", "manage_projects", map[string]any{"action": "list"})),
 					answers("p2", "\"slug\":\"launch\"", ToolReply("p3", "manage_projects", map[string]any{"action": "join", "slug": "launch"})),
 					answers("p3", "\"joined\":true", ToolReply("p4", "manage_projects", map[string]any{"action": "leave", "slug": "launch"})),
 					answers("p4", "\"joined\":false", ToolReply("t1", "manage_triggers", map[string]any{"action": "save", "id": "trig", "source": "sensor", "prompt": "Handle the gate.", "enabled": true})),
 					answers("t1", "\"source\":\"sensor\"", ToolReply("t2", "manage_triggers", map[string]any{"action": "list"})),
 					answers("t2", "Handle the gate.", ToolReply("w5", "track_work", map[string]any{"action": "save", "id": "wait", "text": "Await the launch date", "state": "parked", "waiting_for": "user"})),
-					answers("w5", "Await the launch date", TextReply("All set.")),
-				)
-			} else {
-				steps = append(steps,
-					answers("r6", "\"cancelled\":true", ToolReply("w5", "track_work", map[string]any{"action": "save", "id": "wait", "text": "Await the launch date", "state": "parked", "waiting_for": "user"})),
 					answers("w5", "Await the launch date", TextReply("All set.")),
 				)
 			}
@@ -176,10 +170,6 @@ func TestRustServeCoreTools(t *testing.T) {
 
 			if fails := emulator.Failures(); len(fails) > 0 {
 				t.Fatalf("core tools: %s", strings.Join(fails, " | "))
-			}
-			// Go's turn cannot reach these tools, so its rows are seeded directly.
-			if bin.runtime == "PiG" {
-				seedDeferred(t, db, bot.ID)
 			}
 			recordProjects(t, db, bot.ID, &seen)
 			// Fire the trigger binding and check the turn it starts.
@@ -263,20 +253,6 @@ func fieldValue(text, field string) string {
 		return ""
 	}
 	return rest[:end]
-}
-
-// seedDeferred writes a project and a trigger binding. Go reaches these tools
-// only through tool_search, which this slice does not port; the Rust dispatch
-// for both is proven by the octet core unit tests.
-func seedDeferred(t *testing.T, db *sql.DB, agent string) {
-	t.Helper()
-	if _, err := db.Exec(`INSERT INTO projects(slug,name,description) VALUES('launch','Launch','')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO triggers(id,agent_id,data) VALUES('trig',?,?)`, agent,
-		`{"id":"trig","agentID":"`+agent+`","source":"sensor","prompt":"Handle the gate.","enabled":true}`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // awaitJob waits for a job to settle, then lets the test read why it failed.

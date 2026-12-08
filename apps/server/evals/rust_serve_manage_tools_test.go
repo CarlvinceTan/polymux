@@ -16,6 +16,11 @@ import (
 // the limits on who may do what.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeManageTools$' .
+// answer2 dismisses a question card.
+func answer2(e *deferredEnv, thread, id string) string {
+	return string(e.call("POST", "/threads/"+thread+"/messages/"+url.PathEscape(id)+"/answer", `{"optionID":"_dismissed"}`, 200))
+}
+
 func TestRustServeManageTools(t *testing.T) {
 	learn := func(name, key string) func(e *deferredEnv) { return func(e *deferredEnv) { e.learn(name, key) } }
 	skillDir := filepath.Join(t.TempDir(), "plan-trip")
@@ -75,6 +80,22 @@ func TestRustServeManageTools(t *testing.T) {
 			lines = append(lines, fmt.Sprintf("installed file: %v", err == nil))
 			_, err = os.Stat(filepath.Join(e.data, "plugins", ".pending", "hello"))
 			lines = append(lines, fmt.Sprintf("pending kept: %v", err == nil))
+			// A card still waiting is dismissed by the next message, a race with the next turn's start on both servers.
+			rows, err := e.db.Query(`SELECT id FROM messages WHERE id LIKE 'install_plugin:%' AND id != ? ORDER BY rowid`, id)
+			if err != nil {
+				return append(lines, "cards: "+err.Error())
+			}
+			var rest []string
+			for rows.Next() {
+				var other string
+				if err := rows.Scan(&other); err == nil {
+					rest = append(rest, other)
+				}
+			}
+			rows.Close()
+			for _, other := range rest {
+				lines = append(lines, "dismiss: "+answer2(e, thread, other))
+			}
 			e.settle()
 			return lines
 		}},
