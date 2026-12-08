@@ -36,6 +36,6 @@ pub use credentials::{
 };
 pub use keychain::{Backend, Keychain, SERVICE};
 pub use meta::{AuthKind, Meta, ModelMeta, ProviderMeta};
-pub use models::{models, options, with_levels, ProviderOption};
+pub use models::{models, models_for, options, with_levels, ProviderOption};
 pub use registry::{save, set_key, Refusal};
 pub use sha256::{hex, sha256};

@@ -2,6 +2,7 @@
 //! `Models`.
 
 use crate::catalogue;
+use crate::codec::Credential;
 use crate::meta::{AuthKind, Meta};
 use polymux_settings::{GoList, Provider, ProviderModel};
 use serde::{Deserialize, Serialize};
@@ -100,9 +101,58 @@ pub fn models(
     auth: AuthKind,
     previous: &[ProviderModel],
 ) -> Option<Vec<ProviderModel>> {
+    listed_models(meta, kind, auth, None, previous)
+}
+
+/// `Models` for a stored credential: its kind picks the list, and a GitHub Copilot
+/// sign-in keeps only the model IDs its account can use (`filterGitHubCopilotModels`).
+pub fn models_for(
+    meta: &Meta,
+    kind: &str,
+    credential: Option<&Credential>,
+    previous: &[ProviderModel],
+) -> Option<Vec<ProviderModel>> {
+    let auth = match credential {
+        None => AuthKind::None,
+        Some(credential) if credential.is_oauth() => AuthKind::OAuth,
+        Some(credential) if credential.is_api_key() => AuthKind::ApiKey,
+        Some(_) => AuthKind::Empty,
+    };
+    let available = credential
+        .filter(|credential| credential.is_oauth())
+        .and_then(|credential| credential.available_model_ids.as_deref())
+        .and_then(available_ids);
+    listed_models(meta, kind, auth, available.as_deref(), previous)
+}
+
+/// The IDs of an `availableModelIds` array; anything that is not an array of
+/// strings leaves the list unfiltered.
+fn available_ids(raw: &str) -> Option<Vec<String>> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(raw) else {
+        return None;
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            serde_json::Value::String(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn listed_models(
+    meta: &Meta,
+    kind: &str,
+    auth: AuthKind,
+    available: Option<&[String]>,
+    previous: &[ProviderModel],
+) -> Option<Vec<ProviderModel>> {
     meta.builtin(kind)?;
     let id = catalogue::builtin_id(kind);
-    let all = meta.listed(id, auth);
+    let mut all = meta.listed(id, auth);
+    if let (Some(available), "github-copilot") = (available, id) {
+        all.retain(|model| available.contains(&model.id));
+    }
     let mut out: Vec<ProviderModel> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
 
@@ -188,6 +238,41 @@ mod tests {
             ]}]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_copilot_sign_in_keeps_only_the_models_its_account_can_use() {
+        let meta = Meta::load(
+            r#"{"providers":[{"id":"github-copilot","name":"Copilot","models":[
+                {"id":"a","input":["text"],"contextWindow":1},
+                {"id":"b","input":["text"],"contextWindow":2}
+            ]}]}"#,
+        )
+        .unwrap();
+        let credential = |ids: Option<&str>| Credential {
+            kind: b"oauth".to_vec(),
+            available_model_ids: ids.map(str::to_owned),
+            ..Default::default()
+        };
+        let ids = |credential: &Credential| -> Vec<String> {
+            models_for(&meta, "github-copilot", Some(credential), &[])
+                .unwrap()
+                .into_iter()
+                .map(|model| model.id)
+                .collect()
+        };
+        assert_eq!(ids(&credential(Some(r#"["b"]"#))), ["b"]);
+        assert_eq!(ids(&credential(Some("[]"))), Vec::<String>::new());
+        // Not filtered: no list, a null, or an element that is not a string.
+        assert_eq!(ids(&credential(None)), ["a", "b"]);
+        assert_eq!(ids(&credential(Some("null"))), ["a", "b"]);
+        assert_eq!(ids(&credential(Some(r#"["b",2]"#))), ["a", "b"]);
+        // An API key is never filtered.
+        let key = Credential {
+            available_model_ids: Some(r#"["b"]"#.to_owned()),
+            ..Credential::api_key("k")
+        };
+        assert_eq!(ids(&key), ["a", "b"]);
     }
 
     #[test]

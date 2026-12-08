@@ -12,6 +12,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod route;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Default, Deserialize)]
@@ -32,6 +34,9 @@ pub(crate) struct Model {
     pub configured_https: bool,
     #[serde(skip)]
     registry_key: Option<RegistryKey>,
+    /// A signed-in provider, whose endpoint and credential come from the sign-in.
+    #[serde(skip)]
+    pub route: Option<route::Route>,
 }
 
 impl Model {
@@ -68,7 +73,7 @@ impl Model {
             Err(err) => return Err(err.into()),
         };
         config.validate_profile()?;
-        if config.registry_key.is_some() {
+        if config.registry_key.is_some() || config.route.is_some() {
             return Ok(config);
         }
         if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
@@ -151,9 +156,13 @@ impl Model {
         let mut matching = providers
             .iter()
             .filter(|provider| provider.id == provider_id);
-        let provider = matching.next().filter(|p| p.kind == "custom").ok_or(
-            "serve registry model requires a configured custom OpenAI-compatible provider",
-        )?;
+        let provider = matching
+            .next()
+            .filter(|p| p.kind == "custom" || route::KINDS.contains(&p.kind.as_str()))
+            .ok_or(
+                "serve registry model requires a configured custom OpenAI-compatible provider",
+            )?;
+        let signed_in = provider.kind != "custom";
         let connections = active(provider).unwrap_or_default();
         // Go registers endpoints by connection ID, but the agent names the provider ID.
         if matching.next().is_some()
@@ -198,12 +207,24 @@ impl Model {
         if !provider.session_header.is_empty() {
             check_registry_header(&provider.session_header, &mut names)?;
         }
+        let context_window = u64::try_from(model.context_window).unwrap_or_default();
+        if signed_in {
+            // The sign-in is read and refreshed at each request, not here.
+            return Ok(Self {
+                model: model_id.to_owned(),
+                headers,
+                session_header: provider.session_header.clone(),
+                context_window,
+                route: Some(route::Route::new(&provider.kind, model_id, provider_id, key_dir)?),
+                ..Self::default()
+            });
+        }
         Ok(Self {
             url: provider.base_url.trim_end_matches('/').to_owned(),
             model: model_id.to_owned(),
             headers,
             session_header: provider.session_header.clone(),
-            context_window: u64::try_from(model.context_window).unwrap_or_default(),
+            context_window,
             registry_key: Some(RegistryKey {
                 directory: key_dir.into(),
                 id: provider_id.into(),

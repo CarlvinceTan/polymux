@@ -572,6 +572,29 @@ impl Store {
         .transpose()
     }
 
+    /// Rewrites the stored profile of every agent `change` returns a new document
+    /// for, all in one transaction (Go's `RemapProviders` shape).
+    pub fn rewrite_agents(
+        &mut self,
+        change: impl Fn(&str) -> Option<String>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        let rows = {
+            let mut query = tx.prepare("SELECT id,data FROM agents")?;
+            query
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, data) in rows {
+            if let Some(next) = change(&data) {
+                tx.execute("UPDATE agents SET data=?1 WHERE id=?2", params![next, id])?;
+            }
+        }
+        tx.commit()
+    }
+
     /// Go's Store.ConfigureAgent: patches the stored definition in place and
     /// hands back the saved document; no definition row is no rows.
     pub fn configure_agent(
@@ -1661,6 +1684,34 @@ mod tests {
         );
         assert_eq!(list[1]["id"], "aaa");
         assert_eq!(list[2]["id"], "zzz");
+    }
+
+    #[test]
+    fn rewrite_agents_changes_only_the_documents_it_is_given() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute("CREATE TABLE agents(id TEXT PRIMARY KEY,data TEXT)", [])
+            .unwrap();
+        let mut store = Store::new(db);
+        for (id, data) in [
+            ("a", r#"{"id":"a","provider":"old"}"#),
+            ("b", r#"{"id":"b"}"#),
+        ] {
+            store
+                .0
+                .execute("INSERT INTO agents VALUES(?,?)", (id, data))
+                .unwrap();
+        }
+        store
+            .rewrite_agents(|data| data.contains("old").then(|| data.replace("old", "new")))
+            .unwrap();
+        let read = |id: &str| -> String {
+            store
+                .0
+                .query_row("SELECT data FROM agents WHERE id=?", [id], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read("a"), r#"{"id":"a","provider":"new"}"#);
+        assert_eq!(read("b"), r#"{"id":"b"}"#);
     }
 
     #[test]

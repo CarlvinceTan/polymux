@@ -60,7 +60,7 @@ mod network_api;
 mod notices;
 mod plugin_service;
 mod plugins_api;
-mod provider;
+pub(crate) mod provider;
 mod reaction;
 mod roster;
 mod search_api;
@@ -770,6 +770,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let settings = settings::Settings::open(&data, key_root.join("provider-keys"))
         .map_err(|err| err.to_string())?;
+    provider::migrate::run(&mut store, &settings);
     let first = match config.first_bot {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
         None => None,

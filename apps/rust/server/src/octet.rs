@@ -54,6 +54,8 @@ pub(crate) struct Runtime {
     model: String,
     api_key: zeroize::Zeroizing<String>,
     headers: HashMap<String, String>,
+    /// The signed-in provider this bot is pinned to, resolved again at every request.
+    route: Option<crate::model::route::Route>,
     session_header: String,
     context_window: u64,
     provider_diagnostics: bool,
@@ -97,6 +99,15 @@ pub(crate) struct Runtime {
     pub(crate) shell: tools::workspace::ShellEnv,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
+}
+
+/// One request's resolved route to a signed-in provider.
+struct SignedIn {
+    base_url: String,
+    https: bool,
+    api_key: zeroize::Zeroizing<String>,
+    headers: HashMap<String, String>,
+    shape: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -305,6 +316,7 @@ impl Runtime {
             model,
             api_key: zeroize::Zeroizing::new("test-key".into()),
             headers: HashMap::new(),
+            route: None,
             session_header: String::new(),
             context_window: 131072,
             provider_diagnostics: false,
@@ -352,9 +364,36 @@ impl Runtime {
     pub(crate) fn for_serve(
         db: &Path,
         worker: OsString,
-        config: crate::model::Model,
+        mut config: crate::model::Model,
         definition: &polymux_store::StoredDefinition,
     ) -> Result<Self> {
+        if let Some(route) = config.route.take() {
+            // A signed-in provider: the endpoint and credential come from the
+            // sign-in at each request, not from the configuration.
+            let mut runtime = Self::build(
+                db,
+                worker,
+                "http://127.0.0.1:1".parse()?,
+                config.model,
+                RequestProfile::default(),
+            )?;
+            runtime.route = Some(route);
+            runtime.headers = config.headers;
+            runtime.session_header = config.session_header;
+            runtime.image_input = config.image_input;
+            if config.context_window > 0 {
+                runtime.context_window = config.context_window;
+            }
+            runtime.foreground = true;
+            runtime.definition = Some(definition.clone());
+            if let Some(data) = fs::canonicalize(db)?.parent() {
+                runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
+                    data.join("memory"),
+                )));
+                runtime.installed = skills::install(&data.join("skills"));
+            }
+            return Ok(runtime);
+        }
         let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
         // Check the worker's URL grammar before opening the configured key.
         let worker_url =
@@ -1499,6 +1538,7 @@ impl Runtime {
                 "Saturday",
             ][usize::from(day)];
             let clock = format!("Current UTC time: {utc} ({weekday})");
+            let signed_in = self.signed_in(&session, &hello).await?;
             let mut request = json!({
                 "protocol_version": 1,
                 "request_id": "run",
@@ -1510,22 +1550,30 @@ impl Runtime {
                 "resume": false,
                 "resume_without_input": false,
                 "model": self.model,
-                "base_url": self.provider.to_string(),
+                "base_url": signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),
                 "context_window_tokens": self.context_window,
-                "api_key": self.api_key.as_str(),
+                "api_key": signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
                 "display_text": question,
                 "system_prompt": system_prompt,
                 "tools": [],
                 "input_parts": [clock, question],
                 "stop_on_host_eof": true,
             });
-            if !self.headers.is_empty() {
-                request["headers"] = json!(self.headers);
-            }
-            if self.provider_https {
-                request["provider_https"] = json!(true);
-                if let Some(ca) = &self.provider_ca {
-                    request["provider_ca"] = json!(ca);
+            if let Some(signed_in) = &signed_in {
+                request["headers"] = json!(signed_in.headers);
+                request["shape"] = signed_in.shape.clone();
+                if signed_in.https {
+                    request["provider_https"] = json!(true);
+                }
+            } else {
+                if !self.headers.is_empty() {
+                    request["headers"] = json!(self.headers);
+                }
+                if self.provider_https {
+                    request["provider_https"] = json!(true);
+                    if let Some(ca) = &self.provider_ca {
+                        request["provider_ca"] = json!(ca);
+                    }
                 }
             }
             timeout_at(deadline, send(&mut input, request)).await??;
@@ -1725,6 +1773,32 @@ impl Runtime {
         Ok(path)
     }
 
+    /// The endpoint, credential and headers of a signed-in provider for one
+    /// request, resolved now as PiG does at every stream call; `None` for a
+    /// provider that is not signed in.
+    async fn signed_in(&self, session: &str, hello: &Frame) -> Result<Option<SignedIn>> {
+        let Some(route) = &self.route else {
+            return Ok(None);
+        };
+        if hello.data["features"]["provider_shapes"] != true {
+            return Err("Octet worker does not support signed-in providers".into());
+        }
+        let resolved = route.resolve(session).await?;
+        // Settings headers go on top of the provider's own, as in Go.
+        let mut headers: HashMap<String, String> = resolved.headers.into_iter().collect();
+        for (name, value) in &self.headers {
+            headers.retain(|existing, _| !existing.eq_ignore_ascii_case(name));
+            headers.insert(name.clone(), value.clone());
+        }
+        Ok(Some(SignedIn {
+            https: resolved.base_url.starts_with("https://"),
+            base_url: resolved.base_url,
+            api_key: resolved.api_key,
+            headers,
+            shape: json!({"api": resolved.shape.api, "auth": resolved.shape.auth}),
+        }))
+    }
+
     async fn worker_turn(
         &mut self,
         state: &State,
@@ -1805,7 +1879,10 @@ impl Runtime {
         if session_commit && hello.data["features"]["session_commit"] != true {
             return Err(SESSION_COMMIT_UNSUPPORTED.into());
         }
-        let mut headers = self.headers.clone();
+        let signed_in = self.signed_in(session, &hello).await?;
+        let mut headers = signed_in
+            .as_ref()
+            .map_or_else(|| self.headers.clone(), |s| s.headers.clone());
         if !self.session_header.is_empty() {
             headers.retain(|name, _| !name.eq_ignore_ascii_case(&self.session_header));
             let hash = ring::digest::digest(&ring::digest::SHA256, session.as_bytes());
@@ -1828,7 +1905,7 @@ impl Runtime {
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
-            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":self.context_window,"api_key":self.api_key.as_str(),
+            "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
             "display_text":"","system_prompt":profile.prompt,"tools":profile.tools,
         });
         if !headers.is_empty() {
@@ -1862,7 +1939,15 @@ impl Runtime {
             }
             request["wait_for_prompt_commit"] = json!(true);
         }
-        if self.provider_https {
+        if let Some(signed_in) = &signed_in {
+            request["shape"] = signed_in.shape.clone();
+            if signed_in.https {
+                if hello.data["features"]["provider_https"] != true {
+                    return Err("Octet worker does not support HTTPS providers".into());
+                }
+                request["provider_https"] = json!(true);
+            }
+        } else if self.provider_https {
             if hello.data["features"]["provider_https"] != true {
                 return Err("Octet worker does not support HTTPS providers".into());
             }

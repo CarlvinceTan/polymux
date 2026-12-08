@@ -15,9 +15,10 @@ use octet_agent::{
     UserInput,
 };
 use octet_ai::{
-    Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
+    Auth, AuthError, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
     Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
-    ReasoningConfig, ReasoningMode, RequestRuntime, ToolDef,
+    ReasoningConfig, ReasoningMode, RequestBodyEncoding, RequestRuntime, RequestSigner,
+    ResponsesRuntimeProfile, SignedRequestHeaders, SigningRequest, ToolDef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -84,6 +85,18 @@ struct Turn {
     provider_ca: Option<String>,
     #[serde(default)]
     image_input: bool,
+    /// The wire protocol and credential presentation of a signed-in provider.
+    #[serde(default)]
+    shape: Option<Shape>,
+}
+
+/// How a signed-in provider is reached: the host resolves the credential and
+/// the URL, the worker speaks the protocol and presents the credential.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shape {
+    api: String,
+    auth: String,
 }
 
 fn fixture_key() -> String {
@@ -278,6 +291,15 @@ impl Turn {
                 "invalid or duplicate tool"
             );
         }
+        if let Some(shape) = &self.shape {
+            ensure!(
+                ["openai-chat", "openai-responses", "anthropic-messages", "codex-responses"]
+                    .contains(&shape.api.as_str())
+                    && ["bearer", "x-api-key", "anthropic-oauth", "copilot"]
+                        .contains(&shape.auth.as_str()),
+                "unsupported provider shape"
+            );
+        }
         let local_http = self.base_url.scheme() == "http"
             && match self.base_url.host() {
                 Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -339,20 +361,55 @@ impl Turn {
             "{}/",
             self.base_url.as_str().trim_end_matches('/')
         ))?;
+        let key = if self.api_key.is_empty() {
+            "fixture"
+        } else {
+            &self.api_key
+        };
+        let (protocol, auth, runtime) = match &self.shape {
+            None => (
+                Protocol::OpenAiChat,
+                Auth::bearer(key),
+                RequestRuntime {
+                    openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
+                    ..Default::default()
+                },
+            ),
+            Some(shape) => {
+                let mut runtime = RequestRuntime::default();
+                let protocol = match shape.api.as_str() {
+                    "openai-chat" => Protocol::OpenAiChat,
+                    "openai-responses" => Protocol::OpenAiResponses,
+                    "anthropic-messages" => Protocol::AnthropicMessages,
+                    _ => {
+                        runtime.responses_profile = ResponsesRuntimeProfile::Codex;
+                        runtime.body_encoding = RequestBodyEncoding::Zstd;
+                        Protocol::OpenAiResponses
+                    }
+                };
+                let auth = match shape.auth.as_str() {
+                    "x-api-key" => Auth::header(http::HeaderName::from_static("x-api-key"), key),
+                    // Octet sends Anthropic's subscription betas when the route's
+                    // bearer comes from this variable.
+                    "anthropic-oauth" => {
+                        std::env::set_var("ANTHROPIC_OAUTH_TOKEN", key);
+                        Auth::bearer_env("ANTHROPIC_OAUTH_TOKEN")
+                    }
+                    "copilot" => Auth::request_signer(Arc::new(CopilotSigner {
+                        token: key.to_owned(),
+                    })),
+                    _ => Auth::bearer(key),
+                };
+                (protocol, auth, runtime)
+            }
+        };
         catalog.register_endpoint(Endpoint {
             id: endpoint.clone(),
             base_url: url,
-            auth: Auth::bearer(if self.api_key.is_empty() {
-                "fixture"
-            } else {
-                &self.api_key
-            }),
+            auth,
             default_headers: (&self.headers).try_into()?,
             transport: EndpointTransport::Http,
-            runtime: RequestRuntime {
-                openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
-                ..Default::default()
-            },
+            runtime,
             timeout: Duration::from_secs(30),
         })?;
         catalog.register_model(ModelSpec {
@@ -360,7 +417,7 @@ impl Turn {
             endpoint,
             api_name: self.model.clone(),
             display_name: None,
-            protocol: Protocol::OpenAiChat,
+            protocol,
             capabilities: Capabilities {
                 responses_features: Default::default(),
                 input_modalities: if self.image_input {
@@ -387,6 +444,66 @@ impl Turn {
             preset: Default::default(),
         })?;
         Ok(catalog.resolve(&model)?)
+    }
+}
+
+/// GitHub Copilot's bearer and the per-request headers PiG derives from the
+/// transcript: who started the request and whether it carries an image.
+struct CopilotSigner {
+    token: String,
+}
+
+fn copilot_initiator(body: &Value) -> &'static str {
+    // PiG looks at the last transcript message: a user message starts the
+    // request, an assistant message or tool result continues it.
+    let last = body
+        .get("messages")
+        .or_else(|| body.get("input"))
+        .and_then(Value::as_array)
+        .and_then(|items| items.last());
+    let Some(last) = last else { return "user" };
+    let tool_result = last["type"] == "function_call_output"
+        || last["role"] == "tool"
+        || last["content"].as_array().is_some_and(|blocks| {
+            !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+        });
+    if last["role"] == "user" && !tool_result {
+        "user"
+    } else {
+        "agent"
+    }
+}
+
+fn copilot_vision(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            matches!(map.get("type").and_then(Value::as_str), Some("image" | "image_url" | "input_image"))
+                || map.values().any(copilot_vision)
+        }
+        Value::Array(items) => items.iter().any(copilot_vision),
+        _ => false,
+    }
+}
+
+#[async_trait::async_trait]
+impl RequestSigner for CopilotSigner {
+    async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
+        let body: Value = serde_json::from_slice(request.body()).map_err(|_| AuthError::Resolve)?;
+        let mut headers = request.headers().clone();
+        let value = |text: &str| http::HeaderValue::from_str(text).map_err(|_| AuthError::Resolve);
+        headers.insert(
+            http::header::AUTHORIZATION,
+            value(&format!("Bearer {}", self.token))?,
+        );
+        headers.insert("x-initiator", value(copilot_initiator(&body))?);
+        headers.insert("openai-intent", value("conversation-edits")?);
+        if copilot_vision(&body) {
+            headers.insert("copilot-vision-request", value("true")?);
+        }
+        Ok(SignedRequestHeaders::new(
+            headers,
+            vec![octet_ai::Secret::from(self.token.as_str())],
+        ))
     }
 }
 
@@ -1266,6 +1383,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
+                "provider_shapes": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
@@ -1290,6 +1408,42 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PiG's transcripts as the three wire APIs carry them (recorded from PiG v0.7.0).
+    #[test]
+    fn copilot_headers_follow_the_last_message_as_pig_does() {
+        let user = json!([{"content":"hi","role":"user"}]);
+        let responses_user = json!([{"content":[{"text":"hi","type":"input_text"}],"role":"user"}]);
+        let anthropic_tool = json!([
+            {"content":"hi","role":"user"},
+            {"content":[{"id":"call_1","input":{"q":"x"},"name":"lookup","type":"tool_use"}],"role":"assistant"},
+            {"content":[{"content":"done","is_error":false,"tool_use_id":"call_1","type":"tool_result"}],"role":"user"}
+        ]);
+        let chat_tool = json!([
+            {"content":"hi","role":"user"},
+            {"content":null,"role":"assistant","tool_calls":[{"function":{"arguments":"{}","name":"lookup"},"id":"call_1","type":"function"}]},
+            {"content":"done","role":"tool","tool_call_id":"call_1"}
+        ]);
+        let responses_tool = json!([
+            {"content":[{"text":"hi","type":"input_text"}],"role":"user"},
+            {"arguments":"{}","call_id":"call_1","name":"lookup","type":"function_call"},
+            {"call_id":"call_1","output":"done","type":"function_call_output"}
+        ]);
+        assert_eq!(copilot_initiator(&json!({"messages": user})), "user");
+        assert_eq!(copilot_initiator(&json!({"input": responses_user})), "user");
+        assert_eq!(copilot_initiator(&json!({"messages": anthropic_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"messages": chat_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"input": responses_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"messages": []})), "user");
+        assert!(!copilot_vision(&json!({"messages": chat_tool})));
+        for image in [
+            json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:"}}]}]}),
+            json!({"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{}}]}]}]}),
+            json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:"}]}]}),
+        ] {
+            assert!(copilot_vision(&image));
+        }
+    }
 
     #[test]
     fn validates_entire_steer_batch_before_filling_run_control() {
