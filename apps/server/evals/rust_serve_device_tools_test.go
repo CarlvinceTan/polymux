@@ -44,6 +44,7 @@ func TestRustServeDeviceTools(t *testing.T) {
 		if !t.Run(bin.runtime, func(t *testing.T) {
 			var seen []string
 			var declared, schemas, answered, refused, alarms string
+			var bad []string
 			steps := []Step{
 				// The introduction, before the device reports itself.
 				Fixed(nil, TextReply("Orchard here.")),
@@ -65,6 +66,23 @@ func TestRustServeDeviceTools(t *testing.T) {
 				}, ToolReply("call-2", "manage_alarms", map[string]any{"action": "list"})),
 				Fixed(func(req *ChatRequest) error {
 					alarms = toolContent(req, "call-2")
+					return nil
+				}, ToolReply("bad-0", "manage_alarms", map[string]any{})),
+				// Arguments a device tool's schema refuses never reach the device.
+				Fixed(func(req *ChatRequest) error {
+					bad = append(bad, toolContent(req, "bad-0"))
+					return nil
+				}, ToolReply("bad-1", "manage_alarms", map[string]any{"zz_unknown": 1, "action": map[string]any{"k": 1}})),
+				Fixed(func(req *ChatRequest) error {
+					bad = append(bad, toolContent(req, "bad-1"))
+					return nil
+				}, ToolReply("bad-2", "control_home", map[string]any{})),
+				Fixed(func(req *ChatRequest) error {
+					bad = append(bad, toolContent(req, "bad-2"))
+					return nil
+				}, ToolReply("bad-3", "get_location", map[string]any{"zz_unknown": "x"})),
+				Fixed(func(req *ChatRequest) error {
+					bad = append(bad, toolContent(req, "bad-3"))
 					return nil
 				}, TextReply("You are at the pier.")),
 			}
@@ -108,7 +126,7 @@ func TestRustServeDeviceTools(t *testing.T) {
 			}
 
 			// The device reports the connections it allows, then listens for calls.
-			call("report", "PUT", "/client", `{"platform":"ios","timezone":"Europe/London","capabilities":["location","alarms"]}`, 200)
+			call("report", "PUT", "/client", `{"platform":"ios","timezone":"Europe/London","capabilities":["location","alarms","home"]}`, 200)
 			stream := openDeviceStream(t, client, process.url, owner)
 			defer stream.close()
 			seen = append(seen, "stream: "+stream.opening)
@@ -135,6 +153,7 @@ func TestRustServeDeviceTools(t *testing.T) {
 			seen = append(seen, "answer: "+answered)
 			seen = append(seen, "refused: "+refused)
 			seen = append(seen, "alarms: "+alarms)
+			seen = append(seen, "refused calls: "+strings.Join(bad, " | "))
 			seen = append(seen, "effects: "+effects(t, db, turn.id))
 
 			// The call is gone once its tool returned, so a late answer is refused.

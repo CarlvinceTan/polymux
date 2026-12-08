@@ -434,9 +434,6 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 			sort.Strings(intros)
 			got := append(append([]string(nil), seen...), intros...)
 			mu.Unlock()
-			if path := os.Getenv("POLYMUX_DUMP_SEEN"); path != "" {
-				_ = os.WriteFile(path+"."+bin.runtime, []byte(strings.Join(got, "\n")), 0o644)
-			}
 			if reference == nil {
 				reference = got
 				return

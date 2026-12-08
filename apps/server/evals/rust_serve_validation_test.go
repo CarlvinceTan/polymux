@@ -5,7 +5,6 @@ package evals
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -57,8 +56,31 @@ func TestRustServeToolValidation(t *testing.T) {
 				return calls
 			}})
 	}
+	// handoff_agent is declared only in a group chat.
 	scenarios = append(scenarios,
-		deferredScenario{label: "coerce", chat: "direct", calls: []deferredCall{
+		deferredScenario{label: "group probe", chat: "group", quiet: true},
+		deferredScenario{label: "refuse handoff", chat: "group", quiet: true, build: func(e *deferredEnv) []deferredCall {
+			e.schemaMu.Lock()
+			raw, ok := e.schemas["handoff_agent"]
+			e.schemaMu.Unlock()
+			if !ok {
+				t.Error("a group turn did not declare handoff_agent")
+				return nil
+			}
+			var schema map[string]any
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			var calls []deferredCall
+			for _, args := range badCalls(schema) {
+				calls = append(calls, plain("handoff_agent", args))
+			}
+			return calls
+		}},
+	)
+	scenarios = append(scenarios,
+		// A new bot has loaded nothing yet, so a search shows its limit was coerced.
+		deferredScenario{label: "coerce", chat: "direct", bot: "Coercer", calls: []deferredCall{
 			plain("tool_search", map[string]any{"query": "vault", "limit": "2"}),
 			plain("tool_search", map[string]any{"query": "vault", "limit": " 0x2 "}),
 			plain("tool_search", map[string]any{"query": "vault", "limit": 2.0}),
@@ -66,19 +88,11 @@ func TestRustServeToolValidation(t *testing.T) {
 			plain("tool_search", map[string]any{"query": true, "limit": nil}),
 			plain("tool_search", map[string]any{"query": "vault", "limit": "two"}),
 			plain("tool_search", map[string]any{"query": "vault", "limit": []any{2}}),
+			plain("tool_search", map[string]any{"query": "organize_chats create_agent create_group_chat", "limit": "5"}),
 			plain("organize_chats", map[string]any{"action": "create_section", "name": 7}),
 			plain("organize_chats", map[string]any{"action": "create_section", "name": "Seven", "after_section_id": nil}),
 			plain("create_agent", map[string]any{"name": 8, "role": true, "prompt": 3.5}),
 			plain("create_group_chat", map[string]any{"title": 9, "agent_ids": "missing-id"}),
-		}},
-		deferredScenario{label: "unavailable", chat: "direct", build: func(e *deferredEnv) []deferredCall {
-			if path := os.Getenv("POLYMUX_DUMP_SCHEMAS"); path != "" {
-				e.schemaMu.Lock()
-				data, _ := json.MarshalIndent(e.schemas, "", " ")
-				e.schemaMu.Unlock()
-				_ = os.WriteFile(path+"."+e.runtime, data, 0o644)
-			}
-			return nil
 		}},
 	)
 	runDeferredScenarios(t, scenarios, deferredOptions{})

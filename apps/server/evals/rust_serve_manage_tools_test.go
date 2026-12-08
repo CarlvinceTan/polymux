@@ -16,8 +16,9 @@ import (
 // the limits on who may do what.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeManageTools$' .
-// answer2 dismisses a question card.
-func answer2(e *deferredEnv, thread, id string) string {
+//
+// dismissCard dismisses a question card.
+func dismissCard(e *deferredEnv, thread, id string) string {
 	return string(e.call("POST", "/threads/"+thread+"/messages/"+url.PathEscape(id)+"/answer", `{"optionID":"_dismissed"}`, 200))
 }
 
@@ -94,7 +95,7 @@ func TestRustServeManageTools(t *testing.T) {
 			}
 			rows.Close()
 			for _, other := range rest {
-				lines = append(lines, "dismiss: "+answer2(e, thread, other))
+				lines = append(lines, "dismiss: "+dismissCard(e, thread, other))
 			}
 			e.settle()
 			return lines
