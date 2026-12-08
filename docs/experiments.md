@@ -1884,3 +1884,14 @@ gates (`TestRustServeLaunchd*`, `TestRustReleaseUpgradeGate`,
 `TestRustReleaseDrain`, `TestRustServeApp*`). They remain the gate before any
 default switch, together with the divergences each subsection records.
 
+
+### Keychain guard
+
+No eval or unit test may touch the macOS login Keychain. `POLYMUX_KEYCHAIN_BACKEND=file` keeps provider and vault
+secrets in owner-only files in Go (`providers.FileBackend`, always on inside a Go test binary), the hub plugin
+and Rust (`apps/rust/.cargo/config.toml` sets it for `cargo test` and `cargo run`). With it, the Octet-era
+mover skips Keychain items too. The evals' `TestMain` sets it for every server and CLI it spawns, points
+`POLYMUX_SECURITY_BIN` (honoured only with the file backend) and a `security` on PATH at a stand-in that
+records the call and fails, and fails the run if the stand-in was ever called
+(`TestRustKeychainGuardCatchesSecurity`, `TestRustNoEvalReachedKeychain`). A new spawn that builds its own
+environment must add `guardEnv()`.

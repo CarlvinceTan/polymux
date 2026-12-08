@@ -170,7 +170,7 @@ func TestRustServeMultiHandback(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, goBin, "handback-fixture", data, worker, update)
-		cmd.Env = []string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "POLYMUX_RUST_HANDBACK_FIXTURE=1"}
+		cmd.Env = append([]string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "POLYMUX_RUST_HANDBACK_FIXTURE=1"}, guardEnv()...)
 		out, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {
 			t.Fatalf("offline fixture timed out: %s", out)
@@ -292,7 +292,7 @@ func TestRustServeIntroHandback(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, goBin, "handback-fixture", data, worker, update)
-		cmd.Env = []string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "POLYMUX_RUST_HANDBACK_FIXTURE=1"}
+		cmd.Env = append([]string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "POLYMUX_RUST_HANDBACK_FIXTURE=1"}, guardEnv()...)
 		out, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {
 			t.Fatalf("offline fixture timed out: %s", out)

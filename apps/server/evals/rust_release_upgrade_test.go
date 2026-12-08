@@ -394,6 +394,7 @@ func (signer fixtureSigner) runReleaseUpgrade(t *testing.T, previous string, can
 		"HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
 		"POLYMUX_TOKEN_FILE=" + filepath.Join(data, "devices", "local-token"),
 	}
+	env = append(env, guardEnv()...)
 	run := func(body string) ([]byte, error) {
 		t.Helper()
 		const setup = `. "$1"

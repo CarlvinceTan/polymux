@@ -560,7 +560,7 @@ fn patient_client() -> Result<reqwest::Client, Box<dyn std::error::Error + Send 
 
 /// What lives outside the data folder. Off macOS these are files in it already.
 fn move_keys(data: &Path) -> Result<Vec<MovedKey>, Box<dyn std::error::Error + Send + Sync>> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") || polymux_providers::keychain::file_backend() {
         return Ok(Vec::new());
     }
     let mut wanted = vec![
@@ -629,7 +629,7 @@ fn keychain_find(
     service: &str,
     account: &str,
 ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
-    let output = std::process::Command::new("/usr/bin/security")
+    let output = std::process::Command::new(polymux_providers::keychain::security_bin())
         .args(["find-generic-password", "-s", service, "-a", account, "-w"])
         .output()?;
     if output.status.code() == Some(44) {
