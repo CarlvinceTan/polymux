@@ -957,7 +957,7 @@ impl Runtime {
         #[cfg(unix)]
         let mut receipt = None;
         let prepared = self
-            .prepare_worktree(thread, &checkout_scope, thread, intro, isolated)
+            .prepare_worktree(thread, &checkout_scope, thread, &run.id, intro, isolated)
             .await;
         let result = if let Err(error) = prepared {
             Err(error)
@@ -1315,7 +1315,7 @@ impl Runtime {
         #[cfg(unix)]
         let mut receipt = None;
         let prepared = self
-            .prepare_worktree(agent, thread, thread, false, false)
+            .prepare_worktree(agent, thread, thread, &run.id, false, false)
             .await;
         let result = if let Err(error) = prepared {
             Err(error)
@@ -2754,6 +2754,7 @@ impl Runtime {
         agent: &str,
         scope: &str,
         stop: &str,
+        run_id: &str,
         intro: bool,
         isolated: bool,
     ) -> Result<()> {
@@ -2776,8 +2777,8 @@ impl Runtime {
             return Ok(());
         }
         worktree::closed(agent, scope);
-        // Stop reaches a checkout that is still being prepared.
-        let (cancel, _guard) = self.turns.track_turn(stop);
+        // A thread Stop or a run cancel reaches a checkout that is still being prepared.
+        let (cancel, _guard) = self.turns.track_run(stop, run_id);
         let checkout = worktree::ensure(
             self.data.clone(),
             workspace,
