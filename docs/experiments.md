@@ -189,6 +189,37 @@ through an injectable `security` command. Startup migration
 repoints bots, fallbacks, the default model and media orders;
 `TestRustServeProviderMigration` compares Go and Rust on the same legacy
 settings and bots.
+Chat with a signed-in provider (`model/route.rs`): a bot pinned to a provider
+that signed in with OAuth (anthropic, openai-codex, openai, github-copilot, xai,
+meta, kimi-coding, openrouter; radius has no chat route in Go either) resolves
+and refreshes its sign-in at every request, as PiG does, and sends the request
+PiG shapes for it: the provider's endpoint (Copilot's from the token or the
+enterprise domain), the wire API each model uses (recorded from the catalogue
+in `tests/oauth-models.json`), PiG's headers (Claude Code identity, the ChatGPT
+account id, the Codex originator, session headers, Copilot's static headers) and
+the credential. The worker takes a `shape` (wire protocol and how the credential
+is presented) and derives Copilot's per-request `X-Initiator` and vision
+headers from each request body. `TestRecordOAuthRequests`
+(`packages/runtime`) records the request PiG sends per provider and wire API
+through the real runtime registry with an in-memory store, and fails when the
+golden files are stale. In the server crate,
+`a_signed_in_turn_sends_the_request_pig_sends` drives the worker (set
+`POLYMUX_OCTET_HOST`) against a loopback server and requires the same method,
+path and header set as the recording; the refresh tests cover a near-expiry
+sign-in, a failed refresh and a plain key. `TestRustServeSignedInChat` runs a
+whole turn through the Rust server for a Kimi Code sign-in (refresh at the
+loopback host, refreshed bearer and PiG's user agent at the provider, rotated
+credential stored; a debug build honours `POLYMUX_TEST_PROVIDER_URL` for a
+loopback address only). `TestRustServeProviderRefresh` signs in to Kimi Code
+on both servers, refreshes through a loopback host and compares the refresh
+request and the stored credential after each step. Known differences: Octet
+cannot send Anthropic's `?beta=true` query (the beta features travel in the
+`anthropic-beta` header); the catalogue's Anthropic fallback models and their
+beta marker are not replayed; request bodies come from Octet's codecs and are
+not compared with PiG's (only the Polymux chat profile has an exact-body eval);
+a turn that outlives the five-minute margin keeps its token, as Go's does for one
+request; API-key credentials on built-in providers are still refused.
+
 The Linux runs also fixed two environment-dependent checks: IANA zone
 names are case-sensitive off APFS, and Stop recovery accepts the group-writable
 directories produced by umask `0002`.
@@ -1900,15 +1931,12 @@ script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
 is not installed here, so a macOS host remains the only way to check them. The
 release and launchd activation gates need a macOS GUI login for the same reason.
 
-Provider gaps still open: chat-time use of an OAuth credential (the Rust model
-route refuses structured credentials and the Octet worker needs the provider's
-request shaping), a Go-versus-Rust refresh eval (PiG's Keychain calls
-`/usr/bin/security` on macOS with no test switch, so it needs a Linux run),
-the real Keychain adapter, `TestRustServeProviderDeviceLogin` and other evals
-that sign in (they write temp-scoped provider items to the macOS login Keychain,
-because PiG's Keychain has no test switch and the Rust provider Keychain is
-separate from `POLYMUX_VAULT_TEST_KEYS`; a Linux run avoids that), and live provider accounts for Copilot, Kimi, Meta,
-xAI and the other OAuth hosts.
+Provider gaps still open: body parity for the signed-in chat routes (see the
+OAuth chat paragraph under Provider scope: Anthropic's `?beta=true` query and
+fallback models, and API-key credentials on built-in providers), the real
+Keychain adapter, and live provider accounts for Copilot, Kimi, Meta, xAI and
+the other OAuth hosts. Evals that sign in now run on macOS through
+`POLYMUX_KEYCHAIN_BACKEND=file` and the eval Keychain guard.
 
 The eval fixture was gated to `darwin` while the differential tests that use it
 are gated to `unix`, so the suite did not build off macOS at all. It only uses
