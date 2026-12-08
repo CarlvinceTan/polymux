@@ -114,6 +114,9 @@ struct ToolSpec {
     name: String,
     description: String,
     parameters: Value,
+    /// Callable, but left out of the model's tool list until a tool result loads it.
+    #[serde(default)]
+    deferred: bool,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +127,9 @@ struct ToolResult {
     is_error: bool,
     #[serde(default)]
     terminate: bool,
+    /// Deferred tools this result loads, which the model is offered from its next request.
+    #[serde(default)]
+    add_tools: Vec<String>,
     /// Images a tool returns beside its text, as base64 of the file's bytes.
     #[serde(default)]
     images: Vec<ResultImage>,
@@ -156,12 +162,22 @@ struct HostTool {
     spec: ToolSpec,
     next: Arc<AtomicU64>,
     results: Results,
+    /// The registry the agent runs on, set once every tool is registered.
+    host: Arc<std::sync::OnceLock<ExtensionHost>>,
 }
 
 /// A host tool parks on the parent's result for this exact call. It is never
 /// replayed automatically; the parent decides what an unresolved call means.
 #[async_trait::async_trait]
 impl Tool for HostTool {
+    fn exposure(&self) -> octet_agent::tool::ToolExposure {
+        if self.spec.deferred {
+            octet_agent::tool::ToolExposure::Deferred
+        } else {
+            octet_agent::tool::ToolExposure::Direct
+        }
+    }
+
     fn definition(&self) -> ToolDef {
         ToolDef {
             async_execution: false,
@@ -204,6 +220,13 @@ impl Tool for HostTool {
         };
         if result.is_error {
             return Err(ToolError::new(result.content));
+        }
+        if !result.add_tools.is_empty() {
+            self.host
+                .get()
+                .context("tool host missing")
+                .and_then(|host| host.load_tools(&result.add_tools).map_err(anyhow::Error::msg))
+                .map_err(|error| ToolError::new(error.to_string()))?;
         }
         let mut output = ToolOutput::new(result.content);
         for image in result.images {
@@ -1156,13 +1179,16 @@ async fn run_turn(
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
+    let host = Arc::new(std::sync::OnceLock::new());
     for spec in &turn.tools {
         extensions.tool(HostTool {
             spec: spec.clone(),
             next: next.clone(),
             results: results.clone(),
+            host: host.clone(),
         });
     }
+    let _ = host.set(extensions.clone());
     let policy = if turn.tools.is_empty() {
         EffectPolicy::Controlled
     } else {
@@ -1425,7 +1451,7 @@ async fn main() -> Result<()> {
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
-                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
+                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "provider_shapes": true,

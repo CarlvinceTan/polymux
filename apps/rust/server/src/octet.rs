@@ -70,6 +70,8 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// Where the conversation's loaded tools are kept.
+    loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -148,6 +150,63 @@ const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
+/// The tool names a `tool_search` result lists.
+fn loaded_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// The tools a conversation's searches have loaded, in the order they were loaded.
+fn read_loaded(path: &Path) -> Vec<String> {
+    fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_loaded(path: &Path, loaded: &[String]) -> Result<()> {
+    Ok(fs::write(path, serde_json::to_vec(loaded)?)?)
+}
+
+/// Marks the tools Go defers as deferred unless the conversation loaded them, and moves the
+/// loaded ones to the end of the list in the order they were loaded.
+fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut deferred = Vec::new();
+    let mut late = Vec::new();
+    for mut tool in tools {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        if !tool_search::DEFERRED.contains(&name.as_str()) {
+            kept.push(tool);
+        } else if loaded.contains(&name) {
+            late.push(tool);
+        } else {
+            tool["deferred"] = json!(true);
+            deferred.push(name);
+            kept.push(tool);
+        }
+    }
+    late.sort_by_key(|tool| loaded.iter().position(|name| tool["name"] == *name));
+    kept.extend(late);
+    (kept, deferred)
+}
+
+/// The order Go registers a turn's own tools in: the tools it lists, then the file and shell
+/// tools. A tool left out of its list stays where it was added (the device tools).
+const GO_HEAD: &[&str] = &[
+    "set_status", "organize_chats", "message_agent", "handoff_agent", "create_group_chat",
+    "manage_routines", "manage_triggers", "create_agent", "update_agent", "delete_agent",
+    "update_group_chat", "send_to_user", "ask_user", "react_to_message", "task", "select_model",
+    "manage_integrations", "install_plugin", "create_task", "track_work", "manage_tasks",
+    "recall_history", "read_task", "update_task", "save_memory", "recall_memory", "forget_memory",
+    "manage_projects", "finish_review", "show_html", "attach_file", "generate_image",
+    "generate_video", "http_request", "request_secret", "list_secrets", "forget_secret",
+    "write_secret", "vault_list", "vault_manage", "vault_import", "vault_reveal", "vault_request",
+    "vault_write", "vault_fill", "vault_passkey",
+];
 const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const SESSION_COMMIT_UNSUPPORTED: &str =
@@ -333,6 +392,7 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -549,6 +609,7 @@ impl Runtime {
                     names.push(name);
                 }
             }
+            names.sort_by_key(|name| GO_HEAD.iter().position(|head| head == name).unwrap_or(GO_HEAD.len()));
             names
         };
         let worker = child || trigger == "task";
@@ -559,7 +620,12 @@ impl Runtime {
                 role: definition.agent.role(),
                 prompt: &definition.prompt,
             },
-            tools: &names,
+            // Go's prompt never sees the tools it defers behind tool_search.
+            tools: &names
+                .iter()
+                .copied()
+                .filter(|name| !tool_search::DEFERRED.contains(name))
+                .collect::<Vec<_>>(),
             scope,
             intro,
             automatic,
@@ -581,6 +647,10 @@ impl Runtime {
         if names.contains(&tool_search::TOOL) {
             schemas.push(tool_search::schema());
         }
+        // Go declares its tools in the order it registers them, which is the order of the names.
+        schemas.sort_by_key(|schema| {
+            names.iter().position(|name| schema["name"] == *name).unwrap_or(usize::MAX)
+        });
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -1979,11 +2049,23 @@ impl Runtime {
                     .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
                     .collect(),
             });
+        let sidecar = turn.path.with_extension("tools");
+        // A roster turn defers what Go defers; a fixture turn sends the tools it was given.
+        let (tools, unloaded) = if self.definition.is_some() {
+            defer_tools(profile.tools, &read_loaded(&sidecar))
+        } else {
+            (profile.tools, Vec::new())
+        };
+        if !unloaded.is_empty() && hello.data["features"]["deferred_tools"] != true {
+            return Err(WRONG_WORKER.into());
+        }
+        self.turn_names = unloaded;
+        self.loaded_path = Some(sidecar);
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
-            "display_text":"","system_prompt":profile.prompt,"tools":profile.tools,
+            "display_text":"","system_prompt":profile.prompt,"tools":tools,
         });
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
@@ -3146,13 +3228,33 @@ impl Runtime {
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let declared = self.turn_names();
-        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
-            tool_search::execute(args, &declared)
-        })
-        .await
+        let mut found = Vec::new();
+        let mut reply = self
+            .lookup_tool(state, run, buffer, chat_state, call, |args| {
+                let text = tool_search::execute(args, &declared)?;
+                found = loaded_names(&text);
+                Ok(text)
+            })
+            .await?;
+        if !found.is_empty() {
+            // What a search finds stays on the conversation's list, as in Go, and the
+            // worker offers it from the next request.
+            if let Some(path) = &self.loaded_path {
+                let mut loaded = read_loaded(path);
+                for name in &found {
+                    if !loaded.contains(name) {
+                        loaded.push(name.clone());
+                    }
+                }
+                write_loaded(path, &loaded)?;
+            }
+            self.turn_names.retain(|name| !found.contains(name));
+            reply["add_tools"] = json!(found);
+        }
+        Ok(reply)
     }
 
-    /// The tool names this turn declared, for `tool_search`.
+    /// The tool names this turn defers and the conversation has not loaded, for `tool_search`.
     fn turn_names(&self) -> Vec<String> {
         self.turn_names.clone()
     }

@@ -78,7 +78,7 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..dc7714d 100644
+index 7c9a01f..3a9a24e 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
 @@ -73,0 +74 @@ impl Agent {
@@ -122,10 +122,29 @@ index 7c9a01f..dc7714d 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
-@@ -946 +968 @@ impl Agent {
+@@ -436,0 +459,10 @@ impl Agent {
++            // A deferred tool is never offered, but a call to it still runs.
++            if tools_enabled {
++                for tool in &callable_tools {
++                    if tool.exposure() == crate::tool::ToolExposure::Deferred {
++                        tool_map
++                            .entry(tool.definition().name)
++                            .or_insert_with(|| Arc::clone(tool));
++                    }
++                }
++            }
+@@ -835,0 +868,7 @@ impl Agent {
++                        for tool in &callable_tools {
++                            if tool.exposure() == crate::tool::ToolExposure::Deferred {
++                                tool_map
++                                    .entry(tool.definition().name)
++                                    .or_insert_with(|| Arc::clone(tool));
++                            }
++                        }
+@@ -946 +985 @@ impl Agent {
 -                let messages = match session.context() {
 +                let mut messages = match session.context() {
-@@ -949,0 +972,12 @@ impl Agent {
+@@ -949,0 +989,12 @@ impl Agent {
 +                if !fresh_context.is_empty() {
 +                    // The latest prompt is the last user message that carries no tool result.
 +                    if let Some(Message::User(user)) = messages.iter_mut().rev().find(|message| {
@@ -138,6 +157,57 @@ index 7c9a01f..dc7714d 100644
 +                        user.content = content;
 +                    }
 +                }
+diff --git a/crates/octet-agent/src/extension.rs b/crates/octet-agent/src/extension.rs
+index 8a9fa20..58d7ee9 100644
+--- a/crates/octet-agent/src/extension.rs
++++ b/crates/octet-agent/src/extension.rs
+@@ -739,0 +740,3 @@ pub(crate) struct DynamicToolRegistry {
++    /// Tools loaded after the run began, in the order they were loaded; they follow
++    /// every other tool in the model's list.
++    loaded_order: Vec<String>,
+@@ -1767,0 +1771,30 @@ impl ExtensionHost {
++    /// Offers registered tools to the model from its next request, after every other tool
++    /// and in the order given, as a search that finds deferred tools does.
++    pub fn load_tools(&self, names: &[String]) -> Result<(), String> {
++        let mut dynamic = self
++            .dynamic_tools
++            .write()
++            .unwrap_or_else(|poisoned| poisoned.into_inner());
++        dynamic.retire_closed_groups();
++        let policed = self.policed_tool_names_locked(&dynamic);
++        if let Some(name) = names.iter().find(|name| !policed.contains(*name)) {
++            return Err(format!("tool {name} is not registered after host policy"));
++        }
++        let mut active = dynamic.active_names.clone().unwrap_or_else(|| {
++            self.policed_tools(&dynamic)
++                .filter(|tool| tool.default_active() && tool.exposure().activated_on_registration())
++                .map(|tool| tool.definition().name)
++                .collect()
++        });
++        for name in names {
++            active.insert(name.clone());
++            if !dynamic.loaded_order.contains(name) {
++                dynamic.loaded_order.push(name.clone());
++            }
++        }
++        dynamic.active_names = Some(active);
++        dynamic.revision = dynamic.revision.saturating_add(1);
++        dynamic.catalog_policy_epoch = dynamic.catalog_policy_epoch.saturating_add(1);
++        Ok(())
++    }
++
+@@ -1956 +1989,10 @@ impl ExtensionHost {
+-                .collect();
++                .collect::<Vec<_>>();
++            let mut tools = tools;
++            tools.sort_by_key(|tool| {
++                let name = tool.definition().name;
++                dynamic
++                    .loaded_order
++                    .iter()
++                    .position(|loaded| *loaded == name)
++                    .map_or(0, |at| at + 1)
++            });
 diff --git a/crates/octet-agent/src/tool.rs b/crates/octet-agent/src/tool.rs
 index 6d5d22a..0e6446e 100644
 --- a/crates/octet-agent/src/tool.rs
