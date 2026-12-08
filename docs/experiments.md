@@ -152,8 +152,10 @@ because Go's map order is unspecified.
 
 This is crate-level parity on the recorded inputs. Foreground `serve` checks
 scoped speech-key availability and supports one pinned registry chat route.
-The catalogue uses recorded PiG metadata; live provider discovery,
-OAuth login and refresh, and macOS Keychain migration are not covered.
+The catalogue uses recorded PiG metadata. The server adds OAuth refresh for
+every provider PiG refreshes, GitHub Copilot catalogue discovery and
+startup provider migration (see below); the macOS Keychain adapter is covered
+by fake-`security` unit tests only.
 Credential decode error wording is not compared.
 
 `TestRustServeProviderScope` compares the provider write and login routes on
@@ -166,9 +168,25 @@ onto stored connections, discovery headers and every pre-engine refusal.
 matching Go across single-key and multi-step API-key flows (including Bedrock,
 Vertex and Cloudflare), Anthropic/OpenAI/OpenRouter PKCE callback and manual
 code flows, stale/blank/invalid-choice refusals, the 4-session concurrency cap,
-cancellation, and credential persistence with rollback. Remaining OAuth
-device-code providers (`kimi-coding`, `meta`, `radius`, `xai`, and headless
-OpenAI/Copilot device polling) wait for their provider-specific OAuth modules.
+cancellation, and credential persistence with rollback. Device-code sign-in
+for `kimi-coding`, `meta`, `xai`, headless OpenAI and GitHub Copilot (domain
+prompt, device code, polling, token exchange, model enabling) is ported;
+`radius` is not offered by either engine.
+
+OAuth refresh (`serve/provider/oauth.rs`) mirrors PiG's `ResolveProviderAuth`:
+a credential refreshes once now plus five minutes passes its expiry (an absent
+expiry never does), under one lock with a second check, a 15 second limit, and
+persisted even if the requesting call is dropped. Anthropic, Codex, ChatGPT,
+xAI, Meta, Kimi (three retries, 1/2/4 second backoff), Radius, OpenRouter and
+Copilot are unit-tested against loopback fake servers, including the failed
+refresh that keeps the old credential. `POST /providers/{id}/test` resolves a
+signed-in connection this way and, for Copilot, filters the catalogue by the
+account's `availableModelIds`. The Keychain legacy-item move is unit-tested
+through an injectable `security` command. Startup migration
+(`serve/provider/migrate.rs`) merges legacy single-account records and
+repoints bots, fallbacks, the default model and media orders;
+`TestRustServeProviderMigration` compares Go and Rust on the same legacy
+settings and bots.
 The Linux runs also fixed two environment-dependent checks: IANA zone
 names are case-sensitive off APFS, and Stop recovery accepts the group-writable
 directories produced by umask `0002`.
@@ -693,8 +711,9 @@ move unscoped Keychain items. `TestRustServeSettingsPatch` compares native
 PATCH responses, persisted settings, failed-save rollback and cross-engine
 restart on profiles with current provider records. Rust refuses pairing
 transport changes; it stores speech, media and default-agent preferences
-without applying those integrations. Legacy provider migration and positive
-macOS Keychain lookup remain unverified.
+without applying those integrations. Legacy provider migration is compared by
+`TestRustServeProviderMigration`; positive macOS Keychain lookup remains
+unverified.
 
 `TestRustServeProviderReads` compares authenticated `GET` and `HEAD` for
 `/providers` and `/providers/options`, including catalogue order, native-only
@@ -732,7 +751,8 @@ loopback HTTP base with `POLYMUX_FIXTURE_DISCOVERY_BASE`. Use it only with
 a disposable endpoint and synthetic keys. `TestRustServeProviderDiscovery`
 checks `/models` discovery, persistence, redirect refusal, and key rotation
 during a request. Existing provider edits, remote discovery, OAuth and
-macOS Keychain writes remain outside this fixture.
+macOS Keychain writes remain outside this fixture; Copilot discovery and
+refresh are covered by loopback unit tests.
 
 The separate `--octet-agents ID,ID` mode runs explicitly listed direct
 bots in one loopback-only disposable server. Each bot needs a saved,
@@ -1795,8 +1815,8 @@ POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... POLYMUX_OCTET_HOST=... \
 
 Deliberate differences: a stored credential keeps the Rust codec's refresh-first
 key order where PiG writes what its provider built (kimi access-first, meta
-refresh-first), and the OpenAI Codex `accountId` claim is not extracted, as on
-the browser path already.
+refresh-first), and the OpenAI Codex `accountId` claim is not extracted at
+sign-in, as on the browser path already (refresh does extract it, as PiG does).
 
 ### Workspace and shell tools
 
@@ -1874,6 +1894,13 @@ been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s buil
 script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
 is not installed here, so a macOS host remains the only way to check them. The
 release and launchd activation gates need a macOS GUI login for the same reason.
+
+Provider gaps still open: chat-time use of an OAuth credential (the Rust model
+route refuses structured credentials and the Octet worker needs the provider's
+request shaping), a Go-versus-Rust refresh eval (PiG's Keychain calls
+`/usr/bin/security` on macOS with no test switch, so it needs a Linux run),
+the real Keychain adapter, and live provider accounts for Copilot, Kimi, Meta,
+xAI and the other OAuth hosts.
 
 The eval fixture was gated to `darwin` while the differential tests that use it
 are gated to `unix`, so the suite did not build off macOS at all. It only uses
