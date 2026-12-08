@@ -1044,10 +1044,11 @@ POLYMUX_RUST_SERVER=... \
 Deliberate differences from Go. `pair` prints a QR block rendered from the
 `qrcode` crate rather than `rsc.io/qr`, so the module pattern can differ because
 each picks its own mask, though a test decodes the printed text back to the link
-to prove it scans. `move-worker` and `handback-fixture` are not ported: neither
-has a counterpart to run, because the transfer happens in-process while the
-server is sealed where Go hands it to a worker, and `handback-fixture` exists to
-mint a Go PiG transcript for tests. `--public-url` is validated but not yet used
+to prove it scans. `move-worker` and `handback-fixture` are replaced, not ported: the transfer
+happens in-process while the server is sealed (`serve/mover.rs`, compared with
+Go by `TestRustServeMover`) where Go hands it to a worker, and `handback-fixture`
+only mints a Go PiG transcript for Go-side tests. Both names now fail with a
+message saying so (`tests/replaced_commands.rs`) instead of `unknown command`. `--public-url` is validated but not yet used
 to advertise an origin, and `POLYMUX_AGENTS` is refused. The device identity
 names the device listener's host, as Go does, so a LAN address is covered; Go's
 fallback to a discovered LAN address for an unspecified listener is not ported.
@@ -1904,10 +1905,11 @@ clean in each of those; `canvas` has pre-existing formatting drift and is not
 part of this port.
 
 Still missing, each recorded with the subsection that would have covered it:
-`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
-has a counterpart to run: the transfer happens in-process while the server is
-sealed, where Go hands it to a worker that waits for the server to exit, and
-`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
+`move-worker` and `handback-fixture` are replaced by the in-process move (see
+above) and say so when invoked. Closed since the last sweep: `PUT /vault/sync`
+with merge, the Keychain adapter, RSA/ECDSA/encrypted SSH keys, the PiG stop
+import test and the settings JSON divergences. Still open: DSA SSH keys are not
+served, and history-version attachments are not carried across a vault merge. The macOS-only
 code paths (`dns-sd`, `app download`, `permissions` on darwin) still have never
 been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s build
 script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
