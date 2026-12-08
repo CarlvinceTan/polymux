@@ -50,6 +50,7 @@ func TestRustServeAgentTools(t *testing.T) {
 	calls := []agentToolCall{
 		{id: "ls-default", name: "ls", args: map[string]any{"path": "lsdir"}},
 		{id: "ls-collate", name: "ls", args: map[string]any{"path": "collate"}},
+		{id: "ls-collate-marks", name: "ls", args: map[string]any{"path": "collate-marks"}},
 		{id: "ls-limit", name: "ls", args: map[string]any{"path": "lsdir", "limit": 3}},
 		{id: "ls-empty", name: "ls", args: map[string]any{"path": "emptydir"}},
 		{id: "ls-missing", name: "ls", args: map[string]any{"path": "nope"}},
@@ -295,6 +296,11 @@ func agentToolFixtures(t *testing.T, folder string) {
 	}
 	for _, name := range []string{"中文", "日本", "Åland", "ångström", "a1", "a10", "a2", "A1", "Ä", "ä", "ae", "æ", "ø", "o", "ö", "O", "z", "Z", "_", "~", "#", "$", "@a", "[x]", "(p)", "a_b", " lead", "a.b.c", "a..b", "Straße", "strasse", "Ωmega", "omega", "Ελλάδα", "Привет", "ﬁle", "file", "ǅ", "İstanbul", "istanbul", "ı", "i", "I", "co-op", "coop", "co_op", "résumé", "resume", "Resume", "1", "01", "001", "١", "٢", "½", "x\ty"} {
 		write(filepath.Join("collate", name), []byte("x"))
+	}
+	// Names where x/text's collation and lowercasing are hardest: marks, contractions, prefix vowels,
+	// Hangul, other digits and U+FFFD, none canonically equivalent to another (APFS would merge those).
+	for _, name := range []string{"e\u0301x", "ex", "a\u0323\u0301", "a\u0301", "\u0e40\u0e01", "\u0e01", "\u0e40", "\u0ec0\u0e81", "\u0e81", "\u1100\u1161", "\uac01", "\uac00", "\u1100", "\u0627\u064b", "ch", "cz", "l\u00b7l", "ll", "\u0f40\u0fb1", "\u0f40", "٣", "४", "①", "ａ", "𝐚", "ǆ", "Ꜳ", "ᴀ", "\u0300", "\u0301a", "a\u200d", "a\u034f", "𠀀", "a\ufffdb", "ab\u0334\u0303\u0316", "Σ", "ΑΣ", "ΑΣ.", "Σα", "\u00e5\u0323", "\u01c5\u0308", "\u0ba4\u0bc6", "\ufb01\u0301", "\u2460\u0338"} {
+		write(filepath.Join("collate-marks", name), []byte("x"))
 	}
 	for _, name := range []string{"Subdir", "emptydir"} {
 		if err := os.MkdirAll(filepath.Join(folder, name), 0o755); err != nil {

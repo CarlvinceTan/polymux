@@ -1,2 +1,2 @@
 # File names with trailing spaces and odd bytes are the data of this fixture.
-apps/rust/server/src/octet/tools/ls-names.golden -whitespace
+apps/rust/collate/tests/ls-names.golden -whitespace

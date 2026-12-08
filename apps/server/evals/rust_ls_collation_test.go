@@ -19,8 +19,8 @@ import (
 // lsOrderGolden is where Go's ordering of single-character names is kept for
 // the Rust server's own test, which has no Go to ask.
 const (
-	lsOrderGolden = "../../rust/server/src/octet/tools/ls-order.golden"
-	lsNamesGolden = "../../rust/server/src/octet/tools/ls-names.golden"
+	lsOrderGolden = "../../rust/collate/tests/ls-order.golden"
+	lsNamesGolden = "../../rust/collate/tests/ls-names.golden"
 )
 
 // lsNames is a fixed set of file-name-like strings: ASCII, accented Latin and a
@@ -116,6 +116,6 @@ func TestRustLsCollationGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(want) != out.String() {
-		t.Fatal("Go's ls ordering changed; run with UPDATE_LS_ORDER=1 and re-pin the Rust residual set")
+		t.Fatal("Go's ls ordering changed; run with UPDATE_LS_ORDER=1 and refresh the goldens")
 	}
 }
