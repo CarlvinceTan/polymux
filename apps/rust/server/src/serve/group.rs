@@ -368,6 +368,7 @@ async fn turn(
     submissions: &mut i64,
 ) -> Result<()> {
     let (cancel, _guard) = http.turns.track_turn(thread);
+    let mut listed = Vec::new();
     let (mut work, members, request_text, targets) = {
         let store = http.state.lock().unwrap();
         let Some(info) = store.thread(thread)? else {
@@ -379,6 +380,7 @@ async fn turn(
         let (req_text, req_mentions) = store.job_request(job).unwrap_or_default();
         let mut work = store.work(job)?;
         let members = store.member_cards(thread)?;
+        listed = info.agent_ids().to_vec();
         let mut targets = work.targets.clone().unwrap_or_default();
         match work.routing.as_str() {
             // A task thread and an assignment run its owner alone, never the group.
@@ -400,6 +402,7 @@ async fn turn(
         }
         (work, members, req_text, targets)
     };
+    crate::octet::close_removed(thread, &listed).await;
     let mut targets = targets;
     // Unaddressed message: ask the first member's model who should answer so others skip a turn.
     if work.routing == "auto"

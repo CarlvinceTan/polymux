@@ -48,6 +48,11 @@ pub(crate) async fn close_deleted(agent: Option<&str>, scope: Option<&str>) {
     .await;
 }
 
+/// Go's groupTurn closes the session of a member the group no longer lists, when its next turn starts.
+pub(crate) async fn close_removed(scope: &str, members: &[String]) {
+    codemode_turn::close_where(|a, s| s == scope && !members.iter().any(|id| id == a)).await;
+}
+
 mod coord;
 mod coordinate;
 mod core;
