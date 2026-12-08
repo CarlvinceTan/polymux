@@ -34,6 +34,15 @@ pub struct Order {
 }
 
 impl Order {
+    /// The member order of a credential literal a provider builds (`refreshFirstCredentialMembers`
+    /// and its kin): these names first, whatever else the credential holds after.
+    pub fn literal(names: &[&str]) -> Self {
+        Order {
+            keys: Some(names.iter().map(|name| text(name)).collect()),
+            env: None,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.keys.is_none() && self.env.is_none()
     }
@@ -46,6 +55,8 @@ impl Order {
 pub struct Expiry {
     /// The `JSON.stringify` form of the retained value.
     value: Option<String>,
+    /// The exact number the retained value reads as (NaN when absent).
+    number: f64,
     projection: i64,
     set: bool,
 }
@@ -55,6 +66,7 @@ impl Default for Expiry {
     fn default() -> Self {
         Expiry {
             value: None,
+            number: 0.0,
             projection: 0,
             set: false,
         }
@@ -73,6 +85,7 @@ impl Expiry {
     pub fn absent() -> Self {
         Expiry {
             value: None,
+            number: f64::NAN,
             projection: 0,
             set: true,
         }
@@ -92,19 +105,55 @@ impl Expiry {
             }
         }
         let canonical = jsjson::canonicalize(raw)?;
-        let projection = expiry_projection(token_number(raw));
+        let number = token_number(raw);
+        let projection = expiry_projection(number);
         Ok((
             projection,
             Expiry {
                 value: Some(canonical),
+                number,
                 projection,
                 set: true,
             },
         ))
     }
 
+    /// `expiryFromNumber`: the int64 projection and retained exact value of an
+    /// in-memory JavaScript number.
+    fn from_number(value: f64) -> (i64, Expiry) {
+        if let Some(integer) = exact_int64(value) {
+            return (integer, Expiry::default());
+        }
+        let projection = expiry_projection(value);
+        let token = if value.is_finite() {
+            jsjson::js_number_string(value)
+        } else {
+            // JSON.stringify writes a non-finite number as null.
+            "null".to_owned()
+        };
+        (
+            projection,
+            Expiry {
+                value: Some(token),
+                number: value,
+                projection,
+                set: true,
+            },
+        )
+    }
+
     fn current(&self, expires: i64) -> bool {
         self.set && self.projection == expires
+    }
+
+    /// `ToNumber(expires)`, the operand of Pi's relational expiry checks. An
+    /// absent value is NaN, so both orderings compare false.
+    fn millis(&self, expires: i64) -> f64 {
+        if self.current(expires) {
+            self.number
+        } else {
+            expires as f64
+        }
     }
 
     /// The `expires` property to write, and whether it is present at all.
@@ -169,6 +218,19 @@ impl Credential {
             key: text(key),
             ..Default::default()
         }
+    }
+
+    /// The value Pi compares with `Date.now()` to decide an expiry: NaN when the
+    /// credential carries no `expires`.
+    pub fn expires_millis(&self) -> f64 {
+        self.expiry.millis(self.expires)
+    }
+
+    /// Stores a JavaScript number as `expires`, a fraction included.
+    pub fn set_expires_millis(&mut self, value: f64) {
+        let (projection, expiry) = Expiry::from_number(value);
+        self.expires = projection;
+        self.expiry = expiry;
     }
 
     pub fn is_api_key(&self) -> bool {
@@ -717,6 +779,43 @@ fn expiry_projection(number: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_reads_as_the_number_pi_compares() {
+        let read = |doc: &str| unmarshal(doc).unwrap().expires_millis();
+        assert_eq!(read(r#"{"type":"oauth","expires":1700000000000}"#), 1.7e12);
+        assert_eq!(read(r#"{"type":"oauth","expires":1.5}"#), 1.5);
+        assert_eq!(read(r#"{"type":"oauth","expires":"42"}"#), 42.0);
+        assert!(
+            read(r#"{"type":"oauth"}"#).is_nan(),
+            "absent expires never expires"
+        );
+        let mut credential = Credential::default();
+        credential.set_expires_millis(2.5);
+        assert_eq!(credential.expires_millis(), 2.5);
+        assert_eq!(credential.expires, 2);
+        credential.set_expires_millis(10.0);
+        assert_eq!(credential.expires_millis(), 10.0);
+        credential.set_expires_millis(f64::INFINITY);
+        assert_eq!(credential.expires_millis(), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_provider_literal_orders_the_members_it_names_first() {
+        let mut credential = Credential {
+            kind: text("oauth"),
+            access: text("a"),
+            refresh: text("r"),
+            account_id: text("acct"),
+            ..Default::default()
+        };
+        credential.set_expires_millis(5.0);
+        credential.order = Order::literal(&["type", "access", "refresh", "expires"]);
+        assert_eq!(
+            credential.encoded().unwrap(),
+            r#"{"type":"oauth","access":"a","refresh":"r","expires":5,"accountId":"acct"}"#
+        );
+    }
 
     fn api_key(key: &str) -> Credential {
         Credential {

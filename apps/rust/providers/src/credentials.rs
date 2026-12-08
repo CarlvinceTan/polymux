@@ -21,6 +21,20 @@ pub trait SecretStore {
     fn delete(&mut self, id: &str) -> Result<(), String>;
 }
 
+impl<T: SecretStore + ?Sized> SecretStore for Box<T> {
+    fn set(&mut self, id: &str, value: &[u8]) -> Result<(), String> {
+        (**self).set(id, value)
+    }
+
+    fn get(&mut self, id: &str) -> Result<Vec<u8>, String> {
+        (**self).get(id)
+    }
+
+    fn delete(&mut self, id: &str) -> Result<(), String> {
+        (**self).delete(id)
+    }
+}
+
 /// A store held in memory, for tests and the parity replay.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {

@@ -8,8 +8,8 @@
 //! `login_runtime`, and testing a builtin whose credential this serve cannot
 //! resolve shows the same 502 Go prints when its sign-in cannot be resolved.
 
-use super::login;
 use super::{CATALOGUE, Http, describe, json_reply, native_denial, no_store, scalar, valid_url};
+use super::{login, oauth};
 use crate::serve::settings::{
     INVALID_JSON, ONE_OBJECT, Settings, StructList, field, json_text, object,
 };
@@ -449,25 +449,26 @@ async fn test(settings: &Settings, id: &str, query: Option<&str>) -> Response<Bo
     {
         return connection_missing();
     }
-    if CATALOGUE.builtin(&provider.kind).is_some() {
-        // Go resolves the stored sign-in, refreshing it where that needs the
-        // network. This serve carries only the stored API key and reports the
-        // same 502 Go answers once resolution fails.
-        let mut credentials = credentials(settings);
-        let credential = tokio::task::block_in_place(|| {
-            let _ = &mut credentials;
-            credentials.read(&account).ok().flatten()
-        });
-        let Some(credential) = credential else {
+    if let Some(builtin) = CATALOGUE.builtin(&provider.kind) {
+        // Go resolves the stored sign-in, refreshing it first when it expires
+        // within five minutes, and answers one 502 when resolution fails.
+        let source = oauth::Source::keychain(settings.key_dir.clone());
+        let resolved = oauth::resolve(
+            &source,
+            &oauth::Hosts::live(),
+            &provider.kind,
+            builtin.oauth.is_some(),
+            &account,
+            copilot_model_known,
+        )
+        .await;
+        let Some(credential) = resolved else {
             return fail(StatusCode::BAD_GATEWAY, "provider_test", TEST_SIGNIN);
         };
-        if !credential.is_api_key() || credential.key.is_empty() {
-            return fail(StatusCode::BAD_GATEWAY, "provider_test", TEST_SIGNIN);
-        }
         let previous = provider.models.0.clone().unwrap_or_default();
         let kind = provider.kind.clone();
         provider.models = GoList(Some(
-            polymux_providers::models(&CATALOGUE, &kind, AuthKind::ApiKey, &previous)
+            polymux_providers::models_for(&CATALOGUE, &kind, Some(&credential), &previous)
                 .unwrap_or_default(),
         ));
     } else {
@@ -497,6 +498,13 @@ async fn test(settings: &Settings, id: &str, query: Option<&str>) -> Response<Bo
         return reply;
     }
     json_reply(projection(settings, &submitted))
+}
+
+/// Whether PiG lists a model for GitHub Copilot, which a sign-in may enable.
+pub(super) fn copilot_model_known(id: &str) -> bool {
+    CATALOGUE.providers.iter().any(|provider| {
+        provider.id == "github-copilot" && provider.models.iter().any(|model| model.id == id)
+    })
 }
 
 /// Go's `discovery`: the model list an OpenAI-compatible endpoint lists.

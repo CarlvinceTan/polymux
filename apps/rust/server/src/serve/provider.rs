@@ -18,6 +18,7 @@ use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
 pub(super) mod discovery;
 pub(crate) mod login;
+pub(super) mod oauth;
 pub(super) mod scope;
 
 // Recorded from the same pinned PiG catalogue as the provider parity corpus.
