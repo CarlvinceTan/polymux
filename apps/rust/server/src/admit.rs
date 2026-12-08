@@ -185,6 +185,10 @@ pub(crate) async fn post(
     {
         clients.touch(device);
     }
+    if matches!(&result, Ok(DirectAdmission::Accepted(_))) {
+        // The user may have just topped up a spent provider, so waiting turns check now.
+        crate::octet::fallback::health().recheck(tokio::time::Instant::now());
+    }
     if matches!(
         &result,
         Ok(DirectAdmission::Accepted(_) | DirectAdmission::Replayed(_))

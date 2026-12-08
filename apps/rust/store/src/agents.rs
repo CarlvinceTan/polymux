@@ -1662,6 +1662,27 @@ impl Agent {
             == Some("off")
     }
 
+    /// The bot's policy for a model that cannot answer: its mode ("" is auto) and a custom order's steps.
+    pub fn fallback_policy(&self) -> (&str, Vec<(&str, &str, &str)>) {
+        self.fallback.as_ref().map_or(("", Vec::new()), |fallback| {
+            (
+                fallback.mode.as_str(),
+                fallback
+                    .models
+                    .iter()
+                    .flatten()
+                    .map(|step| {
+                        (
+                            step.provider.as_str(),
+                            step.model.as_str(),
+                            step.reasoning.as_str(),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+    }
+
     /// Returns the model pinned in a Go agent definition with both policies off.
     pub fn pinned_model(&self) -> Option<(&str, &str)> {
         self.chat_model()

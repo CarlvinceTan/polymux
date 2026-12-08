@@ -105,6 +105,9 @@ struct Turn {
     /// The reasoning level the agent asked for, already held to what the model offers; absent for none.
     #[serde(default)]
     thinking: Option<String>,
+    /// The host retries, switches and waits on failed requests, so the worker makes none of its own.
+    #[serde(default)]
+    host_retries: bool,
 }
 
 /// Octet's effort for one of PiG's thinking levels.
@@ -133,6 +136,19 @@ struct Shape {
     /// The catalogue's facts about the model: what its request may carry.
     #[serde(default)]
     facts: Value,
+}
+
+/// Watches each provider response of a run for the host.
+struct ObserveFactory(pig::Observe);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for ObserveFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(self.0.clone())))
+    }
 }
 
 /// Binds PiG's request shaping to each run of a signed-in route.
@@ -1315,6 +1331,8 @@ async fn run_turn(
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
+    let observed = pig::Observe::default();
+    extensions.provider_request_hook(ObserveFactory(observed.clone()));
     let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
     if let Some(shape) = &turn.shape {
         extensions.provider_request_hook(PigFactory(pig::PigWire {
@@ -1405,6 +1423,8 @@ async fn run_turn(
     })?;
     agent.set_cache_warming_mode(CacheWarmMode::Off)?;
     agent.set_max_network_wait(Some(Duration::ZERO));
+    agent.set_provider_retries_enabled(!turn.host_retries);
+    agent.set_resumable_failure(turn.host_retries);
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
     agent.set_fresh_context(turn.fresh_parts.clone());
     agent.set_abort_pending_tools(turn.abort_pending_tools);
@@ -1449,9 +1469,11 @@ async fn run_turn(
     let mut output = String::new();
     let mut pending = None;
     let mut boundary_seen = false;
+    let mut started = false;
     while let Some(event) = active.next().await {
         match event {
             AgentEvent::OutputDelta { channel, text } => {
+                started = true;
                 let channel = match channel {
                     OutputChannel::Text => "text",
                     OutputChannel::Reasoning => "reasoning",
@@ -1529,26 +1551,27 @@ async fn run_turn(
                         }
                     }
                 }
-                if turn.shape.is_some() {
-                    // The transcript fills the window: PiG's fallback layer sends no request and leaves the model unavailable.
-                    if let FinishReason::Failed(AgentError::ContextExceeded { .. }) = &reason {
-                        return events.emit(
-                            "final_result",
-                            json!({"status": "error", "provider_failure": {"kind": "unavailable"}}),
-                        );
-                    }
-                    if let FinishReason::Failed(AgentError::Ai(error)) = &reason {
-                        return events.emit(
-                            "final_result",
-                            json!({
-                                "status": "error",
-                                "provider_failure": pig::provider_failure(
-                                    error,
-                                    rejection.lock().unwrap_or_else(|e| e.into_inner()).take()
-                                ),
-                            }),
-                        );
-                    }
+                // The transcript fills the window: PiG's fallback layer sends no request and leaves the model unavailable.
+                if let FinishReason::Failed(AgentError::ContextExceeded { .. }) = &reason {
+                    return events.emit(
+                        "final_result",
+                        json!({"status": "error", "provider_failure": {"kind": "unavailable", "context_full": true, "started": started}}),
+                    );
+                }
+                if let FinishReason::Failed(AgentError::Ai(error)) = &reason {
+                    let seen = observed.0.lock().unwrap_or_else(|e| e.into_inner());
+                    return events.emit(
+                        "final_result",
+                        json!({
+                            "status": "error",
+                            "provider_failure": pig::provider_failure(
+                                error,
+                                rejection.lock().unwrap_or_else(|e| e.into_inner()).take(),
+                                &seen,
+                                started,
+                            ),
+                        }),
+                    );
                 }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 drop(active);

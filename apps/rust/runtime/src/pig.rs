@@ -12,16 +12,95 @@ use serde_json::{json, Value};
 const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const INTERLEAVED_BETA: &str = "interleaved-thinking-2025-05-14";
 const INLINE_TOOLS_BETA: &str = "inline-tools-2026-09-15";
+/// What the provider's last response carried, for the host's retry and fallback decisions.
+#[derive(Default)]
+pub struct Observed {
+    /// The status of the last response; 0 while none arrived.
+    pub status: u16,
+    /// The headers that say when a provider is back.
+    pub headers: Vec<(String, String)>,
+}
+
+/// Watches every response of the run, signed-in or not, without touching the request.
+#[derive(Clone, Default)]
+pub struct Observe(pub std::sync::Arc<std::sync::Mutex<Observed>>);
+
+const RESET_HEADERS: [&str; 7] = [
+    "retry-after-ms",
+    "retry-after",
+    "x-ratelimit-reset",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset-tokens",
+    "anthropic-ratelimit-requests-reset",
+    "anthropic-ratelimit-tokens-reset",
+];
+
+impl Observe {
+    fn note(&self, status: http::StatusCode, headers: &http::HeaderMap) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        seen.status = status.as_u16();
+        seen.headers = RESET_HEADERS
+            .iter()
+            .filter_map(|name| {
+                let value = headers.get(*name)?.to_str().ok()?;
+                Some(((*name).to_owned(), value.to_owned()))
+            })
+            .collect();
+    }
+}
+
+#[async_trait]
+impl ProviderRequestHook for Observe {
+    async fn before_request(
+        &self,
+        _context: &ProviderRequestContext,
+        _payload: Value,
+    ) -> Result<Option<Value>, AiError> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Observed::default();
+        Ok(None)
+    }
+
+    async fn after_response(
+        &self,
+        _context: &ProviderRequestContext,
+        status: http::StatusCode,
+        headers: &http::HeaderMap,
+    ) -> Result<(), AiError> {
+        self.note(status, headers);
+        Ok(())
+    }
+}
+
 /// How a failed provider request ends the turn, as PiG's fallback layer settles it: a refusal (400, 413, 422 that is not
-/// a usage limit) shows the provider's own reason, and anything else leaves the bot's model unavailable.
-pub fn provider_failure(error: &AiError, captured: Option<String>) -> Value {
+/// a usage limit) shows the provider's own reason, and anything else leaves the bot's model unavailable. The host also
+/// gets what its retry and fallback policy reads: the status (0 when no response came), the headers that carry a reset
+/// time, the provider's words, and whether any output had started.
+pub fn provider_failure(
+    error: &AiError,
+    captured: Option<String>,
+    observed: &Observed,
+    started: bool,
+) -> Value {
     let mut error = error;
     while let AiError::StreamFailure { inner, .. } = error {
         error = inner;
     }
+    let mut report = json!({
+        "kind": "unavailable",
+        "status": observed.status,
+        "headers": observed.headers.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+        "started": started,
+        "transport": matches!(error, AiError::Transport(_) | AiError::NetworkUnavailable(_)) && observed.status == 0,
+        "text": error.to_string().chars().take(300).collect::<String>(),
+    });
+    if error.to_string().contains(CONTEXT_FULL) {
+        report["context_full"] = json!(true);
+    }
     if let AiError::Http(http) = error {
         let status = http.status.as_u16();
         let body = http.body_snippet.clone().unwrap_or_default();
+        report["status"] = json!(status);
+        report["body"] = json!(body);
         let lowered = body.to_lowercase();
         let quota = [
             "insufficient_quota",
@@ -36,8 +115,10 @@ pub fn provider_failure(error: &AiError, captured: Option<String>) -> Value {
         .iter()
         .any(|pattern| lowered.contains(pattern));
         if matches!(status, 400 | 413 | 422) && !quota {
+            report["kind"] = json!("rejected");
             if let Some(text) = captured {
-                return json!({"kind": "rejected", "detail": text});
+                report["detail"] = json!(text);
+                return report;
             }
             let reason = match status {
                 400 => "Bad Request",
@@ -53,14 +134,15 @@ pub fn provider_failure(error: &AiError, captured: Option<String>) -> Value {
             if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
                 text.push_str(&format!(" ({code})"));
             }
-            return json!({"kind": "rejected", "detail": text});
+            report["detail"] = json!(text);
         }
     }
-    json!({"kind": "unavailable"})
+    report
 }
 
-/// What the worker reports when PiG would send no request: the transcript fills the window.
+/// The error a request that leaves no room in the window ends with, before anything is sent.
 pub const CONTEXT_FULL: &str = "context window full";
+
 const PLACEHOLDER: &str = "__pi_deferred_placeholder__";
 
 /// What the hook needs to know about one signed-in route.
