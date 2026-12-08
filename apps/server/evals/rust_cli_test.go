@@ -238,6 +238,9 @@ func runCLI(t *testing.T, bin string, env []string, args ...string) cliResult {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
 	cmd.Env = env
+	// A command that writes to its working directory (app download) must not find the
+	// other binary's file there, or leave one in the repository.
+	cmd.Dir = t.TempDir()
 	cmd.Stdin = strings.NewReader("")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

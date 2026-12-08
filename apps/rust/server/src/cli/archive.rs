@@ -10,12 +10,31 @@ use std::{
 
 type Result<T> = super::Result<T>;
 
+/// The path Go's EvalSymlinks names when it fails: the part that exists, with its
+/// symlinks resolved (macOS's /var is /private/var), then the unresolved rest.
+pub(super) fn resolved_prefix(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut head = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(head) {
+            return rest.iter().rev().fold(real, |base, name| base.join(name));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                head = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Packs `root` into `out`, in the lexical order Go's WalkDir uses.
 pub(super) fn write(out: &mut dyn Write, root: &Path) -> Result<()> {
     let root = fs::canonicalize(root).map_err(|err| {
         fail(format!(
             "data directory is unavailable: {}",
-            path_error("lstat", root, &err)
+            path_error("lstat", &resolved_prefix(root), &err)
         ))
     })?;
     let mut archive = tar::Builder::new(GzEncoder::new(out, Compression::default()));

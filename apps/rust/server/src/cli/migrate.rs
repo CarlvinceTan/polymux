@@ -26,7 +26,7 @@ fn export(path: &Path) -> Result<()> {
     fs::canonicalize(&root).map_err(|err| {
         fail(format!(
             "data directory is unavailable: {}",
-            path_error("lstat", &root, &err)
+            path_error("lstat", &archive::resolved_prefix(&root), &err)
         ))
     })?;
     let mut file = OpenOptions::new()
