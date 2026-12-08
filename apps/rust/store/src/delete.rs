@@ -169,6 +169,14 @@ impl Store {
     }
 
     /// The threads an agent appears in: its own chat plus the groups it joined.
+    /// The agents in a thread's membership, which a group deletion retires the checkouts of.
+    pub fn thread_agents(&self, thread: &str) -> rusqlite::Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT agent_id FROM thread_members WHERE thread_id=? ORDER BY position")?;
+        query.query_map([thread], |row| row.get(0))?.collect()
+    }
+
     pub fn agent_threads(&self, agent: &str) -> rusqlite::Result<Vec<String>> {
         let mut query = self.0.prepare(
             "SELECT id FROM threads WHERE agent_id=?1

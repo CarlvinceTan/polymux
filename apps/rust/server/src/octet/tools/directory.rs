@@ -8,7 +8,6 @@ use super::output::{self, MAX_BYTES};
 use super::workspace::{number, resolve};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 pub(crate) const FIND: &str = "find";
