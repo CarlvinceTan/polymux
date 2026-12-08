@@ -8,6 +8,8 @@ use regex::Regex;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+
+mod gojson;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -269,6 +271,56 @@ where
 /// Compactly stored JSON, as Go's `json.RawMessage` keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawJson(String);
+
+impl RawJson {
+    /// A value as the file holds it, bytes that are not UTF-8 included.
+    fn from_bytes(raw: &[u8]) -> Self {
+        let text = lossless(raw);
+        RawJson(compact(&text).unwrap_or(text))
+    }
+}
+
+/// Bytes that are not valid UTF-8 ride through a string as private-use characters
+/// (U+10FF00 plus the byte), so a `json.RawMessage` keeps them as Go does.
+const SPILL: u32 = 0x10ff00;
+
+fn lossless(raw: &[u8]) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.push_str(text);
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                out.push_str(std::str::from_utf8(&rest[..valid]).unwrap_or_default());
+                let bad = error.error_len().unwrap_or(rest.len() - valid);
+                for byte in &rest[valid..valid + bad] {
+                    out.extend(char::from_u32(SPILL + u32::from(*byte)));
+                }
+                rest = &rest[valid + bad..];
+            }
+        }
+    }
+    out
+}
+
+/// The bytes a string stands for, undoing `lossless`.
+pub fn spilled(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut buffer = [0u8; 4];
+    for c in text.chars() {
+        let code = c as u32;
+        if (SPILL..SPILL + 0x100).contains(&code) {
+            out.push((code - SPILL) as u8);
+        } else {
+            out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+        }
+    }
+    out
+}
 
 impl Default for RawJson {
     fn default() -> Self {
@@ -797,110 +849,112 @@ fn valid_capabilities(values: &GoMap<String, Capability>) -> bool {
 
 /// A choice of `"auto"` defers to the provider list.
 fn choice_auto(choice: &RawJson) -> bool {
-    serde_json::from_str::<String>(&choice.0).is_ok_and(|text| text == "auto")
+    let bytes = spilled(&choice.0);
+    gojson::with_parsed(&bytes, |node| {
+        matches!(
+            node,
+            Some(gojson::Node { kind: gojson::Kind::Str(text), .. }) if text == "auto"
+        )
+    })
 }
 
 /// Otherwise the choice names a provider and a model, and nothing else. Go's
 /// decoder matches field names case-insensitively, keeps the last duplicate,
 /// leaves a `null` field untouched and rejects anything else.
 fn choice_model(choice: &RawJson) -> bool {
-    let Ok(Some(Entries(entries))) = serde_json::from_str(&choice.0) else {
-        return false;
-    };
-    let mut provider = String::new();
-    let mut model = String::new();
-    for (key, value) in entries {
-        let field = match key.to_ascii_lowercase().as_str() {
-            "provider" => &mut provider,
-            "model" => &mut model,
-            _ => return false,
+    let bytes = spilled(&choice.0);
+    gojson::with_parsed(&bytes, |node| {
+        let Some(gojson::Node {
+            kind: gojson::Kind::Object(members),
+            ..
+        }) = node
+        else {
+            return false;
         };
-        match serde_json::from_str::<Option<String>>(value.get()) {
-            Ok(Some(text)) => *field = text,
-            Ok(None) => {}
-            Err(_) => return false,
+        let mut provider = String::new();
+        let mut model = String::new();
+        for (key, value) in members {
+            let field = match gojson::fold(key).as_str() {
+                "provider" => &mut provider,
+                "model" => &mut model,
+                _ => return false,
+            };
+            match &value.kind {
+                gojson::Kind::Str(text) => field.clone_from(text),
+                gojson::Kind::Null => {}
+                _ => return false,
+            }
         }
-    }
-    !provider.trim().is_empty() && !model.trim().is_empty()
+        !provider.trim().is_empty() && !model.trim().is_empty()
+    })
 }
 
-/// Map entries in document order, which Go's decoder keeps and `Value` does not.
-struct Entries<'a>(Vec<(String, &'a RawValue)>);
-
-struct EntriesVisitor;
-
-impl<'de> serde::de::Visitor<'de> for EntriesVisitor {
-    type Value = Entries<'de>;
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a JSON object")
-    }
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut entries = vec![];
-        while let Some(key) = map.next_key::<String>()? {
-            entries.push((key, map.next_value()?));
-        }
-        Ok(Entries(entries))
-    }
-}
-
-impl<'de> Deserialize<'de> for Entries<'de> {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        de.deserialize_map(EntriesVisitor)
-    }
-}
-
-/// Go's case folding for field names with ASCII JSON tags.
-fn field_matches(name: &str, tag: &str) -> bool {
-    name.chars()
-        .map(|c| match c {
-            'ſ' => 's',
-            'K' => 'k',
-            _ => c.to_ascii_lowercase(),
-        })
-        .eq(tag.chars())
-}
-
-fn load_capability(raw: &RawValue) -> serde_json::Result<Capability> {
+/// A capability as Go decodes one into a fresh value: `choice` keeps the bytes it was
+/// written with, and a `null` `fallback` leaves the flag alone.
+fn load_capability(node: &gojson::Node<'_>) -> Result<Capability, ()> {
+    use gojson::Kind;
     let mut capability = Capability::default();
-    if let Some(Entries(fields)) = serde_json::from_str(raw.get())? {
-        for (name, value) in fields {
-            if field_matches(&name, "choice") {
-                capability.choice = serde_json::from_str(value.get())?;
-            } else if field_matches(&name, "fallback") {
-                if let Some(fallback) = serde_json::from_str(value.get())? {
-                    capability.fallback = fallback;
+    match &node.kind {
+        Kind::Null => {}
+        Kind::Object(fields) => {
+            for (name, value) in fields {
+                match gojson::fold(name).as_str() {
+                    "choice" => capability.choice = RawJson::from_bytes(value.raw),
+                    "fallback" => match value.kind {
+                        Kind::Bool(flag) => capability.fallback = flag,
+                        Kind::Null => {}
+                        _ => return Err(()),
+                    },
+                    _ => {}
                 }
             }
         }
+        _ => return Err(()),
     }
     Ok(capability)
 }
 
-fn load_document(text: &str) -> serde_json::Result<(Document, bool)> {
-    let mut fields = serde_json::Map::new();
+/// Reads the document as Go's `json.Unmarshal` would, and whether it still carries the
+/// plaintext voice key older versions saved.
+fn load_document(data: &[u8]) -> Result<(Document, bool), ()> {
+    gojson::with_parsed(data, |root| read_document(root.ok_or(())?))
+}
+
+fn read_document(root: &gojson::Node<'_>) -> Result<(Document, bool), ()> {
+    use gojson::Kind;
+    let members = match &root.kind {
+        Kind::Null => &[][..],
+        Kind::Object(members) => members.as_slice(),
+        _ => return Err(()),
+    };
+    let mut fields = None;
     let mut capabilities = None;
-    if let Some(Entries(entries)) = serde_json::from_str(text)? {
-        for (name, raw) in entries {
-            if !field_matches(&name, "capabilities") {
-                // Leave non-capability fields on the existing typed decode path.
-                fields.insert(name, serde_json::from_str(raw.get())?);
-                continue;
-            }
-            // Go merges repeated maps, replaces their individual entries, and
-            // clears the map on null. The keys inside the map are case-sensitive.
-            match serde_json::from_str(raw.get())? {
-                Some(Entries(items)) => {
-                    let capabilities = capabilities.get_or_insert_with(BTreeMap::new);
-                    for (name, value) in items {
-                        capabilities.insert(name, load_capability(value)?);
-                    }
+    let mut stale_key = false;
+    for (name, value) in members {
+        // The key check reads the document as a plain map: exact names, last one wins.
+        if name == "geminiKey" {
+            stale_key = true;
+        }
+        if gojson::fold(name) != "capabilities" {
+            continue;
+        }
+        // Go merges repeated maps, replaces their individual entries, and clears the
+        // map on null. The keys inside the map are case-sensitive.
+        match &value.kind {
+            Kind::Null => capabilities = None,
+            Kind::Object(items) => {
+                let capabilities: &mut BTreeMap<String, Capability> =
+                    capabilities.get_or_insert_with(BTreeMap::new);
+                for (name, item) in items {
+                    capabilities.insert(name.clone(), load_capability(item)?);
                 }
-                None => capabilities = None,
             }
+            _ => return Err(()),
         }
     }
-    let stale_key = fields.contains_key("geminiKey");
-    let mut document: Document = map_only(serde_json::Value::Object(fields))?;
+    gojson::decode(&gojson::DOCUMENT, root, &mut fields)?;
+    let mut document: Document =
+        map_only(fields.unwrap_or(serde_json::Value::Null)).map_err(|_| ())?;
     document.capabilities = GoMap(capabilities);
     Ok((document, stale_key))
 }
@@ -966,8 +1020,7 @@ impl Store {
             Err(_) => return Err(Error::Io),
             Ok(bytes) => bytes,
         };
-        let text = String::from_utf8(bytes).map_err(|_| Error::Load)?;
-        let (mut data, stale_key) = load_document(&text).map_err(|_| Error::Load)?;
+        let (mut data, stale_key) = load_document(&bytes).map_err(|_| Error::Load)?;
         fill_fallback(&mut data.settings);
         if !valid(&data.settings)
             || data.settings.revision < 1
@@ -1135,7 +1188,7 @@ impl Store {
                 .map_err(|_| Error::Io)?;
             #[cfg(not(unix))]
             let mut file = fs::File::create(&temp).map_err(|_| Error::Io)?;
-            file.write_all(data.as_bytes()).map_err(|_| Error::Io)?;
+            file.write_all(&spilled(&data)).map_err(|_| Error::Io)?;
             file.sync_all().map_err(|_| Error::Io)?;
             drop(file);
             fs::rename(&temp, &self.path).map_err(|_| Error::Io)

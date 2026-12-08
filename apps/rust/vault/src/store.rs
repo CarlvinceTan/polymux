@@ -6,7 +6,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use keepass::{
     Database, DatabaseKey,
-    config::{CompressionConfig, DatabaseVersion, InnerCipherConfig, KdfConfig, OuterCipherConfig},
+    config::{CompressionConfig, InnerCipherConfig, KdfConfig, OuterCipherConfig},
     db::{CustomDataItem, CustomDataValue, Entry, EntryId, GroupRef, History, Value},
 };
 use ring::{
@@ -23,6 +23,11 @@ use std::{
     time::SystemTime,
 };
 use uuid::Uuid;
+
+mod merge;
+mod sync;
+
+pub use sync::{SyncError, SyncStatus};
 
 #[derive(Debug, Serialize)]
 pub struct Status {
@@ -53,13 +58,13 @@ struct Open {
     stamp: Option<Stamp>,
 }
 
-/// vault.Store over the embedded copy. A vault with a sync location is refused
-/// until sync is ported, so no change is made that Go would have to reconcile.
+/// vault.Store over the embedded copy, kept in step with a sync location when one is set.
 pub struct Store {
     dir: PathBuf,
     keys: Box<dyn Keys>,
     open: Option<Open>,
     config: Option<Config>,
+    sync: sync::SyncState,
 }
 
 fn stamp_of(file: &Path) -> Option<Stamp> {
@@ -79,6 +84,14 @@ fn write_atomic(file: &Path, data: &[u8]) -> Result<(), Error> {
         .and_then(|()| fs::rename(&temporary, file));
     let _ = fs::remove_file(&temporary);
     Ok(written?)
+}
+
+/// Serializes a vault under its password.
+fn encode(db: &Database, password: &str) -> Result<Vec<u8>, Error> {
+    let mut data = Vec::new();
+    db.save(&mut data, DatabaseKey::new().with_password(password))
+        .map_err(|_| Error::Io)?;
+    Ok(data)
 }
 
 fn new_database() -> Database {
@@ -551,6 +564,7 @@ impl Store {
             keys,
             open: None,
             config: None,
+            sync: sync::SyncState::default(),
         }
     }
 
@@ -575,45 +589,57 @@ impl Store {
         self.config()
     }
 
-    // Opens the embedded vault, creating it on first use.
+    // Opens the embedded vault, creating it on first use, and brings in outside changes.
     fn load(&mut self) -> Result<&mut Open, Error> {
-        if !self.config()?.sync.is_empty() {
-            return Err(Error::Unavailable);
-        }
+        self.open_embedded()?;
+        self.pull();
+        // Merging in the sync location's changes can fail to save locally.
+        self.open.as_mut().ok_or(Error::Unavailable)
+    }
+
+    fn open_embedded(&mut self) -> Result<(), Error> {
         let current = stamp_of(&self.file());
         let fresh = self
             .open
             .as_ref()
             .is_some_and(|open| current.is_some() && open.stamp == current);
-        if !fresh {
-            match current {
-                None => self.create()?,
-                Some(_) => {
-                    let password = self.keys.load().map_err(|_| Error::Unavailable)?;
-                    let password = String::from_utf8(password).map_err(|_| Error::Unavailable)?;
-                    if password.is_empty() {
-                        return Err(Error::Unavailable);
-                    }
-                    let data = fs::read(self.file()).map_err(|_| Error::Unavailable)?;
-                    let mut db =
-                        Database::parse(&data, DatabaseKey::new().with_password(&password))
-                            .map_err(|_| Error::Unavailable)?;
-                    // Go writes KDBX 4.0; the writer here only emits 4.1, which Go reads.
-                    if matches!(db.config.version, DatabaseVersion::KDB4(_)) {
-                        db.config.version = DatabaseVersion::KDB4(1);
-                    }
-                    self.open = Some(Open {
-                        db,
-                        password,
-                        stamp: current,
-                    });
-                }
-            }
+        if fresh {
+            return Ok(());
         }
-        self.open.as_mut().ok_or(Error::Unavailable)
+        if current.is_none() {
+            return self.create();
+        }
+        let password = self.keys.load().map_err(|_| Error::Unavailable)?;
+        let password = String::from_utf8(password).map_err(|_| Error::Unavailable)?;
+        if password.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let db = sync::read_database(&self.file(), &password).map_err(|_| Error::Unavailable)?;
+        self.open = Some(Open {
+            db,
+            password,
+            stamp: current,
+        });
+        Ok(())
     }
 
+    // Starts an embedded vault with a random password. With a sync location set and
+    // its password still held, it starts from the synced file instead.
     fn create(&mut self) -> Result<(), Error> {
+        let location = self.config()?.sync;
+        if !location.is_empty()
+            && let Ok(password) = self.keys.load()
+            && let Ok(password) = String::from_utf8(password)
+            && !password.is_empty()
+            && let Ok(db) = sync::read_database(Path::new(&location), &password)
+        {
+            self.open = Some(Open {
+                db,
+                password,
+                stamp: None,
+            });
+            return self.write();
+        }
         let mut key = [0u8; 32];
         SystemRandom::new()
             .fill(&mut key)
@@ -633,12 +659,7 @@ impl Store {
     fn write(&mut self) -> Result<(), Error> {
         let file = self.file();
         let open = self.open.as_mut().ok_or(Error::Unavailable)?;
-        let mut data = Vec::new();
-        let written = open
-            .db
-            .save(&mut data, DatabaseKey::new().with_password(&open.password))
-            .map_err(|_| Error::Io)
-            .and_then(|()| write_atomic(&file, &data));
+        let written = encode(&open.db, &open.password).and_then(|data| write_atomic(&file, &data));
         match written {
             Ok(()) => open.stamp = stamp_of(&file),
             Err(_) => self.open = None,
@@ -674,6 +695,7 @@ impl Store {
             write_atomic(&self.file(), &previous)?;
             return Err(err);
         }
+        self.push();
         Ok(result)
     }
 

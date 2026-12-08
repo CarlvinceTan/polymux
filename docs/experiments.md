@@ -143,9 +143,21 @@ cd apps/rust/settings && cargo test
 ```
 
 Foreground `serve` uses the crate for settings reads and writes. Unrelated
-writes preserve capability choice escapes and duplicate members. Invalid UTF-8,
-unpaired surrogate escapes, and some duplicate or case variants in settings
-and provider records still differ from Go.
+writes preserve capability choice escapes and duplicate members.
+
+The settings file, provider records and capability choices now load the way Go's
+`json.Unmarshal` reads them ([`gojson.rs`](../apps/rust/settings/src/gojson.rs)): the file is
+read as bytes, so an invalid UTF-8 byte or an unpaired surrogate escape in a string becomes
+U+FFFD, a byte outside a string is a load error, and the scanner's own
+rules apply (nesting to 10000 levels, no raw control characters, no BOM). Member names match
+struct fields case-insensitively (including the two non-ASCII letters that fold to ASCII),
+and a repeated member merges into what it already filled: structs field by field, arrays
+element by element, maps key by key, and a `null` clears only a slice, map or pointer. A
+`json.RawMessage` (a capability choice) keeps its bytes, so invalid UTF-8 inside one survives
+a rewrite; in memory those bytes ride as private-use characters U+10FF00 to U+10FFFF, which
+only the file writer turns back into bytes. The golden corpus grew from 83 to 157 cases
+for this (`utf8-*`, `surrogate-*`, `dup-*`, `case-*`, `deep-*`, `number-*`, `string-*`), with
+`fileB64` for files that are not UTF-8 and `b64:` golden bytes.
 
 ### Providers
 
@@ -380,8 +392,12 @@ routes, and `{{vault:id:field}}` in MCP headers.
 
 `TestRustServeVault` compares those routes, then has each side read what the
 other wrote. Go runs in process, and `POLYMUX_VAULT_TEST_KEYS` points Rust at a
-password folder, so neither touches the Keychain; the Keychain adapter itself
-is therefore unverified.
+password folder, so neither touches the login Keychain. The Keychain adapter
+(`MacKeys`) has its own macOS test, `keychain_round_trips_the_password_per_vault_folder`,
+which makes a throwaway keychain file, saves, loads, replaces and isolates two
+folders through `/usr/bin/security`, and deletes it; `MacKeys.keychain` is the only
+hook and stays `None` in the server. The test found that the account name did not
+resolve `..` the way `filepath.Abs` does; both languages now pin the same digest.
 
 ```sh
 POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
@@ -393,10 +409,21 @@ imported. Identity and mapped extras are written to notes in a fixed order
 where Go's map order varies. Explicit CSV column mappings belong to the unported
 agent tool.
 
-Not ported: `PUT /vault/sync`
-(a vault that already syncs is reported unavailable), the vault agent tools,
-outbound requests and Chromium fill and passkeys. Unlike Go, a Rust save writes
-KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
+`PUT /vault/sync` and sync itself are ported
+([`store/sync.rs`](../apps/rust/vault/src/store/sync.rs) and
+[`store/merge.rs`](../apps/rust/vault/src/store/merge.rs)): the embedded copy merges the
+synced file and its iCloud, Syncthing, Dropbox and Drive conflict copies (newer edit wins,
+the loser joins history, deletes beat older edits), pushes back, reports `synced`,
+`pending`, `unavailable` or `locked`, and re-keys to the shared password. The crate's
+`tests/sync.rs` ports Go's `TestSyncFolder` and `TestSyncUnwritable`.
+`TestRustServeVaultSync` compares the routes' replies step by step and then has a Go
+server and a Rust server share one folder, each joining the other's file and seeing its
+entries, edits, stale-edit refusals and deletes. Merging a moved server's vault in a host
+merge uses the same code. Attachments inside history versions are not carried across a merge
+(Polymux items have none).
+
+Not ported: the vault agent tools, outbound requests and Chromium fill and passkeys. Unlike
+Go, a Rust save writes KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
 drop XML the `keepass` crate does not model.
 
 ### HTTP restart fixture
@@ -678,7 +705,7 @@ Call IDs and names, raw argument strings, and exact result text match in order,
 with no additional tool starts recorded. The comparison excludes
 host-generated prompt text.
 
-`TestRustServeImportStoppedPiG` (`POLYMUX_PIG_STOP_IMPORT=1`) covers a
+`TestRustServeImportStoppedPiG` covers a
 settled Go Stop both at cutover and before a later completed turn. Rust
 keeps the stopped user prompt separate and omits the aborted assistant
 partial. This accepts only matched, tool-free text stops with a persisted
@@ -1083,10 +1110,11 @@ POLYMUX_RUST_SERVER=... \
 Deliberate differences from Go. `pair` prints a QR block rendered from the
 `qrcode` crate rather than `rsc.io/qr`, so the module pattern can differ because
 each picks its own mask, though a test decodes the printed text back to the link
-to prove it scans. `move-worker` and `handback-fixture` are not ported: neither
-has a counterpart to run, because the transfer happens in-process while the
-server is sealed where Go hands it to a worker, and `handback-fixture` exists to
-mint a Go PiG transcript for tests. `--public-url` is validated but not yet used
+to prove it scans. `move-worker` and `handback-fixture` are replaced, not ported: the transfer
+happens in-process while the server is sealed (`serve/mover.rs`, compared with
+Go by `TestRustServeMover`) where Go hands it to a worker, and `handback-fixture`
+only mints a Go PiG transcript for Go-side tests. Both names now fail with a
+message saying so (`tests/replaced_commands.rs`) instead of `unknown command`. `--public-url` is validated but not yet used
 to advertise an origin, and `POLYMUX_AGENTS` is refused. The device identity
 names the device listener's host, as Go does, so a LAN address is covered; Go's
 fallback to a discovered LAN address for an unspecified listener is not ported.
@@ -1129,8 +1157,9 @@ first, so it writes the SQLite journals back before packing and leaves the
 activation protocol is not ported: the source keeps its data folder instead of
 renaming it aside, and a destination does not exit after a plain commit (it
 would refuse to start again with a pending incoming copy) though it does exit
-after a merge. The vault itself is not merged; its password is still read up
-front so a missing key stops the merge the way it stops Go's.
+after a merge. The vault is merged with the same newer-edit-wins rule as a sync
+(`Store::merge_file`, Go's `MergeFile`); its password is read up front so a
+missing key stops the merge the way it stops Go's.
 
 `TestRustServeMover` runs both flows between two loopback servers per runtime
 and compares the received copy and the destination's tables, attachment files
@@ -1221,8 +1250,19 @@ unencrypted OpenSSH key built in the test.
 cargo test --manifest-path apps/rust/server/Cargo.toml --bins sshagent::
 ```
 
-Not ported: RSA, ECDSA and encrypted OpenSSH keys, and agent forwardings of
-extensions beyond signing.
+Keys: the agent now serves Ed25519, RSA and ECDSA (P-256, P-384, P-521) keys,
+from OpenSSH, PKCS#1, SEC1 and PKCS#8 encodings. An RSA key signs `ssh-rsa`,
+`rsa-sha2-256` or `rsa-sha2-512` as the sign flags ask; other keys refuse a flag,
+and a key that cannot give the signature falls through to the host agent, as in Go.
+A key with a passphrase (OpenSSH or legacy PEM) is accepted when saved but never
+loaded, because Go's agent skips it too (`PassphraseMissingError`); it stays usable
+as a file. Constrained adds (message 25) forward to the host agent with the other
+changes. Extensions are not forwarded: Go's keyring answers them with failure and
+so does Rust. DSA keys are not served. `parses_and_signs_every_supported_key`
+parses key files written by `ssh-keygen` and OpenSSL
+(`apps/rust/server/src/sshagent/fixtures`), compares each public key with the one
+`ssh-keygen` derived and verifies every signature; `TestRustKeyFixtures` in
+`apps/server/internal/sshagent` holds Go to the same files and the same flag rules.
 
 ### APNs push delivery
 
@@ -2034,18 +2074,19 @@ POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
   go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
 ```
 
-reports 80 passing, one skipped and none failing. The skip is
-`TestRustServeImportStoppedPiG`, which needs `POLYMUX_PIG_STOP_IMPORT=1`. Every
+reports 81 passing and none failing. `TestRustServeImportStoppedPiG` used to
+skip unless `POLYMUX_PIG_STOP_IMPORT=1`; it now always runs and passes. Every
 crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
 `settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
 clean in each of those; `canvas` has pre-existing formatting drift and is not
 part of this port.
 
 Still missing, each recorded with the subsection that would have covered it:
-`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
-has a counterpart to run: the transfer happens in-process while the server is
-sealed, where Go hands it to a worker that waits for the server to exit, and
-`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
+`move-worker` and `handback-fixture` are replaced by the in-process move (see
+above) and say so when invoked. Closed since the last sweep: `PUT /vault/sync`
+with merge, the Keychain adapter, RSA/ECDSA/encrypted SSH keys, the PiG stop
+import test and the settings JSON divergences. Still open: DSA SSH keys are not
+served, and history-version attachments are not carried across a vault merge. The macOS-only
 code paths (`dns-sd`, `app download`, `permissions` on darwin) still have never
 been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s build
 script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that

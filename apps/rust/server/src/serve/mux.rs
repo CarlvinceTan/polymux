@@ -133,6 +133,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/threads/{id}/messages/{messageID}/reaction"),
     ("PUT", "/vault/browser"),
     ("PUT", "/vault/items/{id}"),
+    ("PUT", "/vault/sync"),
 ];
 
 pub(super) enum Lookup {

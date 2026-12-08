@@ -28,6 +28,7 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::{
     collections::BTreeMap,
     fmt, fs,
@@ -117,6 +118,8 @@ impl MoveNote {
 /// What a merge must decrypt with the other server's keys. Reading it all up
 /// front means a missing key stops the merge before anything here changes.
 struct Imports {
+    /// The other server's vault file and its password.
+    vault: Option<(PathBuf, String)>,
     credentials: Option<CredentialImports>,
     providers: Vec<Provider>,
     keys: BTreeMap<String, Vec<u8>>,
@@ -766,17 +769,17 @@ fn read_imports(
     note: &MoveNote,
 ) -> Result<Imports, Box<dyn std::error::Error + Send + Sync>> {
     // The vault password is read up front as Go does, so a missing key stops the
-    // merge before anything here changes. Merging the vault itself is not ported.
-    if folder.join("vault").join(VAULT_FILE).exists() {
-        match note.key(VAULT_SERVICE, "/password") {
-            Some(value) => {
-                unhex(value)?;
-            }
-            None => {
-                vault_password(&folder.join("vault"))?;
-            }
-        }
-    }
+    // merge before anything here changes.
+    let vault_file = folder.join("vault").join(VAULT_FILE);
+    let vault = if vault_file.exists() {
+        let password = match note.key(VAULT_SERVICE, "/password") {
+            Some(value) => unhex(value)?,
+            None => vault_password(&folder.join("vault"))?,
+        };
+        Some((vault_file, String::from_utf8(password)?))
+    } else {
+        None
+    };
     let source = Store::open_existing(&folder.join("polymux.db"))?;
     let credentials = CredentialStore::read_imports(&source, &folder.join("credentials"))?;
     let theirs = polymux_settings::Store::open(&folder.join("settings.json"))?;
@@ -793,6 +796,7 @@ fn read_imports(
         providers.push(provider);
     }
     Ok(Imports {
+        vault,
         credentials: Some(credentials),
         providers,
         keys,
@@ -803,6 +807,7 @@ fn vault_password(dir: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error + Sen
     let keys: Box<dyn Keys> = if cfg!(target_os = "macos") {
         Box::new(polymux_vault::MacKeys {
             dir: dir.to_path_buf(),
+            keychain: None,
         })
     } else {
         Box::new(polymux_vault::FileKeys {
@@ -818,6 +823,12 @@ fn vault_password(dir: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error + Sen
 /// others go on.
 fn apply(http: &Http, found: Imports) -> Vec<String> {
     let mut failed = Vec::new();
+    // This server's version wins; the other's newer edits and its entries join.
+    if let Some((file, password)) = &found.vault
+        && let Err(err) = http.vault.lock().unwrap().merge_file(file, password)
+    {
+        failed.push(format!("merge the vault: {err}"));
+    }
     if let Some(imports) = found.credentials {
         let state = http.state.lock().unwrap();
         let mut secrets = http.secrets.lock().unwrap();
