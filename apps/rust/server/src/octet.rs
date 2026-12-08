@@ -915,7 +915,7 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(thread, &checkout_scope, intro, isolated).await;
+        let prepared = self.prepare_worktree(thread, &checkout_scope, thread, intro, isolated).await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if let Some(delegated) = &delegated {
@@ -1271,7 +1271,7 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(agent, thread, false, false).await;
+        let prepared = self.prepare_worktree(agent, thread, thread, false, false).await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if self.foreground && input.parts.is_none() {
@@ -2639,6 +2639,7 @@ impl Runtime {
         &mut self,
         agent: &str,
         scope: &str,
+        stop: &str,
         intro: bool,
         isolated: bool,
     ) -> Result<()> {
@@ -2661,11 +2662,14 @@ impl Runtime {
             return Ok(());
         }
         worktree::closed(agent, scope);
+        // Stop reaches a checkout that is still being prepared.
+        let (cancel, _guard) = self.turns.track_turn(stop);
         let checkout = worktree::ensure(
             self.data.clone(),
             workspace,
             agent.to_owned(),
             scope.to_owned(),
+            &cancel,
         )
         .await?;
         if keep {

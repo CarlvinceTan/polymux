@@ -81,17 +81,91 @@ fn check_pair(agent: &str, thread: &str) -> Result<(), RepoError> {
     Ok(())
 }
 
+thread_local! {
+    /// Set while a checkout is prepared for a turn that can be stopped: Go runs
+    /// each git command under the turn's context, so a cancel kills it.
+    static CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+enum Interrupted {
+    Cancelled,
+    Io(std::io::Error),
+}
+
+/// Runs a command to completion, or kills it and its process group as soon as
+/// the turn's cancel is set.
+fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::sync::atomic::Ordering;
+    let cancel = CANCEL.with(|cancel| cancel.borrow().clone());
+    let cancelled = || {
+        cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    };
+    if cancelled() {
+        return Err(Interrupted::Cancelled);
+    }
+    command.process_group(0);
+    let mut child = command.spawn().map_err(Interrupted::Io)?;
+    let readers: Vec<_> = [
+        child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+        child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .map(|pipe| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    })
+    .collect();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if cancelled() => {
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                let _ = child.wait();
+                for reader in readers {
+                    let _ = reader.join();
+                }
+                return Err(Interrupted::Cancelled);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(err) => return Err(Interrupted::Io(err)),
+        }
+    };
+    let mut outputs = readers.into_iter().map(|reader| reader.join().unwrap_or_default());
+    Ok(std::process::Output {
+        status,
+        stdout: outputs.next().unwrap_or_default(),
+        stderr: outputs.next().unwrap_or_default(),
+    })
+}
+
 /// Go's `gitOutput`: one git command, its trimmed output, and on failure git's
 /// own message.
 fn output(repo: &Path, args: &[&str]) -> Result<String, RepoError> {
-    let result = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .output();
-    let result = result.map_err(|err| RepoError::new(format!("git {}: {err}", args.join(" "))))?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = run(command).map_err(|err| match err {
+        Interrupted::Cancelled => {
+            RepoError::new(format!("git {}: context canceled", args.join(" ")))
+        }
+        Interrupted::Io(err) => RepoError::new(format!("git {}: {err}", args.join(" "))),
+    })?;
     let mut text = String::from_utf8_lossy(&result.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&result.stderr));
     let text = text.trim().to_owned();
@@ -111,16 +185,16 @@ fn git(repo: &Path, args: &[&str]) -> Result<(), RepoError> {
 }
 
 fn succeeds(repo: &Path, args: &[&str]) -> bool {
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    run(command).is_ok_and(|result| result.status.success())
 }
 
 fn ref_exists(repo: &Path, name: &str) -> bool {
@@ -237,15 +311,32 @@ pub(crate) fn ensure_blocking(
 }
 
 /// Runs `ensure_blocking` off the async runtime's threads.
+///
+/// When `cancel` trips, the running git command is killed and the step fails, as
+/// Go's context cancel does.
 pub(crate) async fn ensure(
     data: PathBuf,
     repo: String,
     agent: String,
     thread: String,
+    cancel: &crate::stop::Cancel,
 ) -> Result<PathBuf, RepoError> {
-    tokio::task::spawn_blocking(move || ensure_blocking(&data, &repo, &agent, &thread))
-        .await
-        .map_err(|err| RepoError::new(err))?
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = flag.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        CANCEL.with(|slot| *slot.borrow_mut() = Some(worker));
+        let result = ensure_blocking(&data, &repo, &agent, &thread);
+        CANCEL.with(|slot| *slot.borrow_mut() = None);
+        result
+    });
+    let result = tokio::select! {
+        result = &mut task => result,
+        () = cancel.wait() => {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+            task.await
+        }
+    };
+    result.map_err(|err| RepoError::new(err))?
 }
 
 /// Go's `integrated`: whether the checkout's commit is already in dev or main.
@@ -368,6 +459,30 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "{args:?}");
+    }
+
+    #[test]
+    fn a_cancel_kills_a_running_command_and_its_children() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        CANCEL.with(|slot| *slot.borrow_mut() = Some(flag.clone()));
+        let trip = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            trip.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & wait"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        assert!(matches!(run(command), Err(Interrupted::Cancelled)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Once cancelled, nothing else starts.
+        let mut command = Command::new("true");
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        assert!(matches!(run(command), Err(Interrupted::Cancelled)));
+        CANCEL.with(|slot| *slot.borrow_mut() = None);
     }
 
     #[test]
