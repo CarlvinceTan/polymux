@@ -370,12 +370,6 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        // Go finds the runs to stop in one step, so work released by the stop itself,
-        // such as a message steered into the stopped run, is not stopped with them.
-        let seen = {
-            let tx = self.recovery_tx()?;
-            peer::active_tree(&tx, "thread_id", thread)?
-        };
         let mut stopped = false;
         for (index, (id, attempt)) in active.iter().enumerate() {
             if self.stop_direct_run(thread, Some((id, *attempt)), withdraw && index == 0)? {
@@ -389,7 +383,7 @@ impl Store {
         // child task delegated to an external agent, which the direct attempt above
         // does not own.
         let tx = self.recovery_tx()?;
-        let ids = peer::stop_tree_of(&tx, "thread_id", thread, Some(&seen))?;
+        let ids = peer::stop_tree(&tx, "thread_id", thread)?;
         tx.commit()?;
         Ok(stopped || !ids.is_empty())
     }
@@ -1394,12 +1388,15 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
             message.status = "error".to_owned();
             // Go's Stop drops what the reply had streamed; only the error remains. A child run
             // an external agent owns keeps its partial reply.
-            // The tool chips it had posted stay, as they were saved when each call began.
+            // What a tool call had closed stays, as Go saved it when the call began; the words
+            // after the last call, which were still streaming, go.
             if run.summary == "Reply stopped" && run.external.is_none() {
-                message
-                    .parts
-                    .get_or_insert_default()
-                    .retain(|part| part.kind == "tool");
+                let parts = message.parts.get_or_insert_default();
+                let kept = parts
+                    .iter()
+                    .rposition(|part| part.kind == "tool")
+                    .map_or(0, |last| last + 1);
+                parts.truncate(kept);
             }
             journal::append_waking(
                 tx,

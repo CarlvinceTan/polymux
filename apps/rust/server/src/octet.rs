@@ -2823,7 +2823,7 @@ impl Runtime {
         let scope = serde_json::to_string(&servers).unwrap_or_default();
         let fingerprint = format!(
             "{}\u{0}{}\u{0}{}\u{0}{}",
-            definition.session_key(),
+            polymux_store::session_revision(agent),
             self.model,
             scope,
             self.clients.allowed().join(","),

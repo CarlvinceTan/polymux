@@ -65,8 +65,6 @@ pub struct StoredDefinition {
     pub skills: Vec<String>,
     /// Go's `Definition.Workspace`: an absolute git repository a turn works in.
     pub workspace: String,
-    /// Go's `Definition.DelegationDisabled`.
-    pub delegation_disabled: bool,
 }
 
 impl StoredDefinition {
@@ -78,29 +76,53 @@ impl StoredDefinition {
             tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
             skills: Vec::new(),
             workspace: String::new(),
-            delegation_disabled: false,
         }
     }
+}
 
-    /// What Go's actor revision tracks: a session opened on one key stays open until
-    /// the key changes. A new name, role, prompt, delegation, workspace, model,
-    /// reasoning, fallback, tool list or skill list reopens it; an avatar does not.
-    pub fn session_key(&self) -> String {
-        serde_json::json!([
-            self.agent.name,
-            self.agent.role,
-            self.agent.model,
-            self.agent.provider,
-            self.agent.reasoning,
-            self.agent.fallback,
-            self.prompt,
-            self.delegation_disabled,
-            self.workspace,
-            self.tools,
-            self.skills,
-        ])
-        .to_string()
-    }
+/// Go's `actor.revision`: how many times an edit changed what an open session was built
+/// from, since the server started. A session opened at one revision is reopened at another,
+/// even when the edits since have restored its old values.
+static REVISIONS: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
+    std::sync::Mutex::new(None);
+
+pub fn session_revision(agent: &str) -> u64 {
+    REVISIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|revisions| revisions.get(agent).copied())
+        .unwrap_or_default()
+}
+
+fn revised(agent: &str) {
+    *REVISIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_default()
+        .entry(agent.to_owned())
+        .or_default() += 1;
+}
+
+/// What Go's `editAgent` compares to bump the revision: everything but the avatar.
+fn profile_key(definition: &Definition) -> String {
+    serde_json::json!([
+        definition.agent.name,
+        definition.agent.role,
+        definition.agent.model,
+        definition.agent.provider,
+        definition.agent.reasoning,
+        definition.agent.fallback,
+        definition.prompt,
+        definition.delegation_disabled,
+        definition.workspace,
+    ])
+    .to_string()
+}
+
+/// What Go's `configureAgent` compares: the configuration the app shows.
+fn configuration_key(definition: &Definition) -> String {
+    serde_json::json!([definition.workspace, definition.tools, definition.skills]).to_string()
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -590,7 +612,6 @@ impl Store {
                 tools: definition.tools.unwrap_or_default(),
                 skills: definition.skills,
                 workspace: definition.workspace,
-                delegation_disabled: definition.delegation_disabled,
             })
         })
         .transpose()
@@ -629,14 +650,19 @@ impl Store {
         skills: Option<&[String]>,
     ) -> Result<Option<String>, JournalError> {
         let tx = self.0.transaction()?;
-        let listed = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_definitions WHERE agent_id=?)",
-            [id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !listed {
+        let Some(opened) = tx
+            .query_row(
+                "SELECT data FROM agent_definitions WHERE agent_id=?",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
             return Ok(None);
-        }
+        };
+        let old_key = serde_json::from_str::<Definition>(&opened)
+            .map(|definition| configuration_key(&definition))
+            .ok();
         if let Some(workspace) = workspace {
             tx.execute(
                 "UPDATE agent_definitions SET data=json_set(data,'$.workspace',?1,'$.workspaceSet',json('true')) WHERE agent_id=?2",
@@ -663,6 +689,12 @@ impl Store {
             |row| row.get::<_, String>(0),
         )?;
         tx.commit()?;
+        let new_key = serde_json::from_str::<Definition>(&saved)
+            .map(|definition| configuration_key(&definition))
+            .ok();
+        if old_key != new_key {
+            revised(id);
+        }
         Ok(Some(saved))
     }
 
@@ -719,6 +751,7 @@ impl Store {
         let mut definition: Definition =
             serde_json::from_str(&stored).map_err(JournalError::Decode)?;
         let before = definition.prompt.clone();
+        let old_key = profile_key(&definition);
         if let Some(name) = edit.name {
             definition.agent.name = name.trim().to_owned();
         }
@@ -751,6 +784,7 @@ impl Store {
             definition.delegation_disabled = !task_delegation;
         }
         definition.agent.active = false;
+        let new_key = profile_key(&definition);
         let data = journal::encoded(&definition)?;
         if tx.execute(
             "UPDATE agent_definitions SET data=?1 WHERE agent_id=?2",
@@ -788,6 +822,9 @@ impl Store {
             tx.execute("UPDATE agents SET data=?1 WHERE id=?2", params![row, id])?;
         }
         tx.commit()?;
+        if old_key != new_key {
+            revised(id);
+        }
         let changed = before != definition.prompt;
         let saved = journal::encoded(&saved)?;
         if changed {

@@ -176,7 +176,9 @@ pub(crate) async fn post(
         &request.text,
         request.attachments.as_deref(),
         device,
-        shutdown.is_some(),
+        // Go queues only while it is not accepting steers (a drain); a message sent while the
+        // bot works is a steer that its run releases when it ends.
+        false,
         reply,
         (&targets, routing, request.mentions.as_deref()),
     );

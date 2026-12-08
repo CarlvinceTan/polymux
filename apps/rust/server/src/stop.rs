@@ -250,10 +250,13 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
-    let stopping = turns.snapshot(&target);
-    let direct = {
+    let (stopping, direct) = {
         let mut store = state.lock().unwrap();
-        match store.has_thread(&target) {
+        // Taken under the store lock, so no run can start between what is stopped in the
+        // journal and what is signalled: the work a stop releases, such as a message
+        // steered into the stopped run, is not signalled with it.
+        let stopping = turns.snapshot(&target);
+        let direct = match store.has_thread(&target) {
             Ok(false) => return missing(),
             Err(_) => return server_error(),
             Ok(true) => match store.has_direct_thread(&target) {
@@ -273,7 +276,8 @@ pub(crate) async fn post(
                 }
                 Err(_) => return server_error(),
             },
-        }
+        };
+        (stopping, direct)
     };
     stopping.halt();
     if direct {

@@ -41,8 +41,8 @@ func lastUserText(req *ChatRequest) string {
 // message queued behind the stopped turn, and a child task running a command. Each run
 // must settle as cancelled, the tool's work must stop, the stopped reply must keep its
 // tool chips, and the next turn must send the same provider history. A Stop that
-// withdraws the queue (`?queued=1`) is left out: Go steers a message sent mid-run
-// where Rust queues it, so only Go keeps it.
+// withdraws the queue (`?queued=1`) keeps a message sent mid-run, which Go holds as a
+// steer for the run.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeStopTools$' .
 func TestRustServeStopTools(t *testing.T) {
@@ -60,7 +60,12 @@ func TestRustServeStopTools(t *testing.T) {
 				mu   sync.Mutex
 				seen []string
 			)
-			t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 310[78]").Run() })
+			// Durations no other process shares, so the checks and the cleanup find only these.
+			childSleep, parentSleep := fmt.Sprint(40000+os.Getpid()%9000), fmt.Sprint(50000+os.Getpid()%9000)
+			t.Cleanup(func() {
+				_ = exec.Command("pkill", "-f", "sleep "+childSleep).Run()
+				_ = exec.Command("pkill", "-f", "sleep "+parentSleep).Run()
+			})
 			note := func(format string, args ...any) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -69,7 +74,7 @@ func TestRustServeStopTools(t *testing.T) {
 			// The slow server answers nothing until its caller goes away, and says which.
 			reached := map[string]chan struct{}{}
 			dropped := map[string]chan struct{}{}
-			for _, name := range []string{"direct-chatty", "direct-http", "group-http", "direct-queued", "direct-withdrawn", "group-both"} {
+			for _, name := range []string{"direct-chatty", "direct-http", "group-http", "direct-queued", "direct-withdrawn", "group-both", "direct-texty", "direct-batch"} {
 				reached[name], dropped[name] = make(chan struct{}, 2), make(chan struct{}, 2)
 			}
 			slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +102,7 @@ func TestRustServeStopTools(t *testing.T) {
 				}
 				// A group turn reads the whole room, so the newest marker decides.
 				newest, at := "", -1
-				for _, marker := range []string{"Chatty.", "Slow direct.", "Slow both.", "Slow group.", "Slow queued.", "Slow withdrawn.", "Slow read.", "Delegate.", "Child sleep.", "Parent sleep.", "Next direct-http", "Next group-http", "Next queued", "Next withdrawn", "Next fifo", "Next chatty", "Next both"} {
+				for _, marker := range []string{"Chatty.", "Slow direct.", "Texty.", "Batch.", "Slow both.", "Slow group.", "Slow queued.", "Slow withdrawn.", "Slow read.", "Delegate.", "Child sleep.", "Parent sleep.", "Next direct-http", "Next group-http", "Next queued", "Next withdrawn", "Next fifo", "Next chatty", "Next both", "Next texty", "Next batch", "Next queued", "Next withdrawn"} {
 					if i := strings.LastIndex(user, marker); i > at {
 						newest, at = marker, i
 					}
@@ -107,6 +112,15 @@ func TestRustServeStopTools(t *testing.T) {
 					return ToolReply("s-chat", "send_to_user", map[string]any{"text": "On it."})
 				case "Slow direct.":
 					return ToolReply("h-direct", "http_request", map[string]any{"url": slow.URL + "/direct-http"})
+				case "Texty.":
+					reply := ToolReply("h-texty", "http_request", map[string]any{"url": slow.URL + "/direct-texty"})
+					reply.AssistantText = "Looking into it."
+					return reply
+				case "Batch.":
+					return Response{Kind: "tool", ToolBatch: []ScriptedTool{
+						{ID: "b-slow", Name: "http_request", Arguments: `{"url":"` + slow.URL + `/direct-batch"}`},
+						{ID: "b-touch", Name: "bash", Arguments: `{"command":"touch batch-second.txt"}`},
+					}}
 				case "Slow both.":
 					return ToolReply("h-both", "http_request", map[string]any{"url": slow.URL + "/group-both"})
 				case "Slow group.":
@@ -120,9 +134,9 @@ func TestRustServeStopTools(t *testing.T) {
 				case "Delegate.":
 					return ToolReply("t-child", "task", map[string]any{"action": "run", "prompt": "Child sleep."})
 				case "Child sleep.":
-					return ToolReply("c-sleep", "bash", map[string]any{"command": "sleep 3107; touch child-done.txt"})
+					return ToolReply("c-sleep", "bash", map[string]any{"command": "sleep " + childSleep + "; touch child-done.txt"})
 				case "Parent sleep.":
-					return ToolReply("p-sleep", "bash", map[string]any{"command": "sleep 3108"})
+					return ToolReply("p-sleep", "bash", map[string]any{"command": "sleep " + parentSleep + ""})
 				case "":
 				default:
 					note("%s history:\n%s", newest, sendID.ReplaceAllString(stopHistory(req), "send_to_user:<run>:<call>"))
@@ -264,6 +278,26 @@ func TestRustServeStopTools(t *testing.T) {
 			settled("group http next", "g-http-next")
 			stoppedReply("group http", "g-http")
 
+			// Words beside the slow call, and a second call queued behind it in the same step.
+			message(orchard, "d-texty", "Texty.")
+			waitServeSignal(t, reached["direct-texty"], "the texty request never reached the slow server")
+			call("stop texty", "POST", "/threads/"+orchard+"/stop", "", 200)
+			settled("direct texty", "d-texty")
+			disconnected("direct-texty")
+			stoppedReply("direct texty", "d-texty")
+			message(orchard, "d-texty-next", "Next texty")
+			settled("direct texty next", "d-texty-next")
+			message(orchard, "d-batch", "Batch.")
+			waitServeSignal(t, reached["direct-batch"], "the batch request never reached the slow server")
+			call("stop batch", "POST", "/threads/"+orchard+"/stop", "", 200)
+			settled("direct batch", "d-batch")
+			disconnected("direct-batch")
+			stoppedReply("direct batch", "d-batch")
+			_, batchErr := os.Stat(filepath.Join(agentDir, "batch-second.txt"))
+			note("the call queued behind the slow one ran: %t", batchErr == nil)
+			message(orchard, "d-batch-next", "Next batch")
+			settled("direct batch next", "d-batch-next")
+
 			// Two members of a group, both waiting on the slow server.
 			message(group.ID, "g-both", "@Orchard @Notebook Slow both.")
 			waitServeSignal(t, reached["group-both"], "the first member's request never reached the slow server")
@@ -283,6 +317,18 @@ func TestRustServeStopTools(t *testing.T) {
 			message(orchard, "d-chatty-next", "Next chatty")
 			settled("direct chatty next", "d-chatty-next")
 
+			// A Stop that also withdraws the queue: a message sent mid-run is a steer, which
+			// the withdrawal leaves alone.
+			message(orchard, "d-queued", "Slow queued.")
+			waitServeSignal(t, reached["direct-queued"], "the queued-case request never reached the slow server")
+			message(orchard, "d-queued-next", "Next queued")
+			call("stop queued", "POST", "/threads/"+orchard+"/stop?queued=1", "", 200)
+			settled("direct queued", "d-queued")
+			disconnected("direct-queued")
+			settled("direct queued next", "d-queued-next")
+			message(orchard, "d-after-withdraw", "Next withdrawn")
+			settled("after withdraw", "d-after-withdraw")
+
 			// A read that blocks on a pipe.
 			message(orchard, "d-fifo", "Slow read.")
 			started("fifo read", "d-fifo", "read")
@@ -295,7 +341,7 @@ func TestRustServeStopTools(t *testing.T) {
 			// A child task running a command, and a parent running its own, when Stop arrives.
 			message(orchard, "d-child", "Delegate.")
 			settled("delegating turn", "d-child", false)
-			for end := time.Now().Add(12 * time.Second); exec.Command("pgrep", "-f", "sleep 3107").Run() != nil; time.Sleep(40 * time.Millisecond) {
+			for end := time.Now().Add(12 * time.Second); exec.Command("pgrep", "-f", "sleep "+childSleep+"").Run() != nil; time.Sleep(40 * time.Millisecond) {
 				if time.Now().After(end) {
 					t.Fatalf("the child's command never started (%v)", emulator.Failures())
 				}
@@ -305,8 +351,8 @@ func TestRustServeStopTools(t *testing.T) {
 			call("stop child", "POST", "/threads/"+orchard+"/stop", "", 200)
 			settled("parent and child", "d-parent")
 			stoppedReply("parent command", "d-parent")
-			alive("child command", "sleep 3107")
-			alive("parent command", "sleep 3108")
+			alive("child command", "sleep "+childSleep+"")
+			alive("parent command", "sleep "+parentSleep+"")
 			_, statErr := os.Stat(filepath.Join(agentDir, "child-done.txt"))
 			note("child finished its command: %t", statErr == nil)
 
@@ -319,9 +365,6 @@ func TestRustServeStopTools(t *testing.T) {
 			mu.Unlock()
 			for i := range got {
 				got[i] = strings.ReplaceAll(got[i], slow.URL, "SLOW")
-			}
-			if dir := os.Getenv("POLYMUX_EVAL_DUMP"); dir != "" {
-				_ = os.WriteFile(filepath.Join(dir, "stop-tools-"+bin.runtime+".txt"), []byte(strings.Join(got, "\n")), 0o600)
 			}
 			if reference == nil {
 				reference = got
