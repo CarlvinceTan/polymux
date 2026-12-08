@@ -1,6 +1,7 @@
 //! Fill and the passkey ceremony drive a real Chromium over its debugging port, the same
-//! way Go's packages/vault does. Skipped unless Chromium is installed (or POLYMUX_CHROME
-//! names it); TestRustServeVaultTools compares the protocol traffic with Go's.
+//! way Go's packages/vault does. Like Go's `integration`-tagged browser test it runs only
+//! when asked: set POLYMUX_CHROME to a Chromium or Chrome binary. TestRustServeVaultTools
+//! compares the protocol traffic with Go's.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use polymux_vault::{FileKeys, Item, Store};
@@ -39,11 +40,7 @@ setInterval(async () => {
 fn chromium() -> Option<PathBuf> {
     std::env::var_os("POLYMUX_CHROME")
         .map(PathBuf::from)
-        .into_iter()
-        .chain([PathBuf::from(
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        )])
-        .find(|path| path.exists())
+        .filter(|path| path.exists())
 }
 
 fn free_port() -> u16 {
@@ -118,6 +115,11 @@ fn launch(binary: &Path, debugging: u16, page: &str) -> Browser {
             "--no-default-browser-check",
             "--disable-gpu",
             "--mute-audio",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-extensions",
+            "--use-mock-keychain",
+            "--password-store=basic",
         ])
         .arg(format!("--remote-debugging-port={debugging}"))
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -205,7 +207,7 @@ fn key(origin: &str) -> Item {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_browser_is_filled_and_uses_a_passkey() {
     let Some(binary) = chromium() else {
-        eprintln!("skipped: no Chromium installed");
+        eprintln!("skipped: set POLYMUX_CHROME to a Chromium binary");
         return;
     };
     let seen = Arc::new(Mutex::new(Seen::default()));

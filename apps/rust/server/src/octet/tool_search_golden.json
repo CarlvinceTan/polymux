@@ -1,0 +1,201 @@
+{
+  "documents": [
+    {
+      "Name": "vault_list",
+      "Text": "List vault IDs, labels and revisions; never values. id label origins",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "vault_fill",
+      "Text": "Fill visible fields in a configured Chromium browser without returning credential values. bindings field selector target",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "vault_passkey",
+      "Text": "Use an imported software passkey in Chromium without receiving key material. operation target id",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "forget_secret",
+      "Text": "Delete a saved named API credential or SSH key for this bot. name",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "organize_chats",
+      "Text": "Organize the user's chat list: sections, pins and placement. list_sections first to get stable IDs. kind section_id",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "manage_projects",
+      "Text": "List projects, create one, join, or leave. A project's memory is shared by the bots that joined it. slug action",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "recoveryCodes",
+      "Text": "Spend one of the recoveryCodes, then HTTPServer boxes and searches and categories",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "über_tool",
+      "Text": "Straße und Café: déjà vu with naïve résumé text",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "mcp__app__thread_read",
+      "Text": "Read a thread from the app. thread_id limit",
+      "NamespaceText": ""
+    },
+    {
+      "Name": "empty_tool",
+      "Text": "",
+      "NamespaceText": ""
+    }
+  ],
+  "cases": [
+    {
+      "query": "vault",
+      "limit": 8,
+      "names": [
+        "vault_list",
+        "vault_fill",
+        "vault_passkey"
+      ]
+    },
+    {
+      "query": "vault",
+      "limit": 2,
+      "names": [
+        "vault_list",
+        "vault_fill"
+      ]
+    },
+    {
+      "query": "the vault of fill",
+      "limit": 8,
+      "names": [
+        "vault_fill",
+        "vault_list",
+        "vault_passkey"
+      ]
+    },
+    {
+      "query": "VAULT_FILL",
+      "limit": 8,
+      "names": [
+        "vault_fill",
+        "vault_list",
+        "vault_passkey"
+      ]
+    },
+    {
+      "query": "vault fill",
+      "limit": 8,
+      "names": [
+        "vault_fill",
+        "vault_list",
+        "vault_passkey"
+      ]
+    },
+    {
+      "query": "passkey sign in chromium",
+      "limit": 8,
+      "names": [
+        "vault_passkey",
+        "vault_fill"
+      ]
+    },
+    {
+      "query": "forgetting credentials",
+      "limit": 8,
+      "names": [
+        "forget_secret",
+        "vault_fill"
+      ]
+    },
+    {
+      "query": "organize chat list into sections",
+      "limit": 3,
+      "names": [
+        "organize_chats",
+        "vault_list",
+        "manage_projects"
+      ]
+    },
+    {
+      "query": "recoveryCodes",
+      "limit": 8,
+      "names": [
+        "recoveryCodes"
+      ]
+    },
+    {
+      "query": "recovery codes http server",
+      "limit": 8,
+      "names": [
+        "recoveryCodes"
+      ]
+    },
+    {
+      "query": "box search category",
+      "limit": 8,
+      "names": [
+        "recoveryCodes"
+      ]
+    },
+    {
+      "query": "strasse",
+      "limit": 8,
+      "names": []
+    },
+    {
+      "query": "straße café",
+      "limit": 8,
+      "names": [
+        "über_tool"
+      ]
+    },
+    {
+      "query": "thread_read",
+      "limit": 8,
+      "names": [
+        "mcp__app__thread_read"
+      ]
+    },
+    {
+      "query": "app thread read",
+      "limit": 8,
+      "names": [
+        "mcp__app__thread_read"
+      ]
+    },
+    {
+      "query": "list_sections",
+      "limit": 8,
+      "names": [
+        "organize_chats",
+        "vault_list",
+        "manage_projects"
+      ]
+    },
+    {
+      "query": "zzzz",
+      "limit": 8,
+      "names": []
+    },
+    {
+      "query": "a an the of",
+      "limit": 8,
+      "names": []
+    },
+    {
+      "query": "id",
+      "limit": 8,
+      "names": [
+        "mcp__app__thread_read",
+        "vault_list",
+        "vault_passkey",
+        "organize_chats"
+      ]
+    }
+  ]
+}

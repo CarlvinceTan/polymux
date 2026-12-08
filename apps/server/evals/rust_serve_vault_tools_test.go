@@ -388,6 +388,13 @@ func TestRustServeVaultTools(t *testing.T) {
 				record(calls[len(calls)-1], req)
 				return nil
 			}, TextReply("Tools done.")))
+			// A later turn starts with the deferred tools unloaded again.
+			steps = append(steps,
+				Fixed(func(*ChatRequest) error { return nil }, ToolReply("again", "tool_search", map[string]any{"query": "passkey authenticator virtual presence", "limit": 3})),
+				Fixed(func(req *ChatRequest) error {
+					seen = append(seen, "again: "+vaultToolText(toolTranscript(req, "again")))
+					return nil
+				}, TextReply("Searched again.")))
 			emulator := &Emulator{model: evalModel, key: evalKey, steps: steps}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
@@ -440,6 +447,8 @@ func TestRustServeVaultTools(t *testing.T) {
 				"fields": map[string]any{"rpID": "localhost", "credentialID": "AQID", "userHandle": "BAUG", "privateKey": passkeyPEM, "username": "ann", "signCount": "2"}, "codes": []any{}, "revision": 0}))
 			call("files", "POST", "/threads/"+bot.ID+"/messages", `{"id":"files","text":"Use the vault."}`, 202)
 			awaitServeTurn(t, db, "files", "completed", "done")
+			call("again", "POST", "/threads/"+bot.ID+"/messages", `{"id":"again","text":"Search once more."}`, 202)
+			awaitServeTurn(t, db, "again", "completed", "done")
 			seen = append(seen, "declared: "+declared)
 			cdp.settled()
 			seen = append(seen, "final cdp: "+cdp.drain())

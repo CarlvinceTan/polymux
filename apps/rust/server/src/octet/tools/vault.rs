@@ -361,7 +361,7 @@ async fn fill(tools: &mut Tools<'_>, input: FillInput) -> Result<String> {
 
 /// Go's `vaultOperation`: the state of one passkey operation its caller started.
 fn operation(tools: &Tools<'_>, id: &str) -> Result<String> {
-    let jobs = tools.access.jobs.0.lock().unwrap();
+    let jobs = tools.access.jobs().map.lock().unwrap();
     let Some(job) = jobs
         .get(id)
         .filter(|job| job.owner == tools.run.agent_id && std::time::Instant::now() <= job.expires)
@@ -383,7 +383,7 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
     }
     let owner = tools.run.agent_id.clone();
     let id = {
-        let mut jobs = tools.access.jobs.0.lock().unwrap();
+        let mut jobs = tools.access.jobs().map.lock().unwrap();
         let now = std::time::Instant::now();
         jobs.retain(|_, job| now <= job.expires);
         if jobs
@@ -416,8 +416,10 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
         .parts()
         .expect("vault tools need a vault store");
     let vault = vault.clone();
-    let jobs = tools.access.jobs.clone();
+    let jobs = tools.access.jobs_arc();
     let host = tools.access.host.clone();
+    // Counted as active work before the task starts, as Go's `admission.fork` is.
+    let fork = host.clone().map(|host| host.fork());
     let signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let background = {
         let (id, signal, item, target) = (
@@ -427,7 +429,7 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
             input.target.clone(),
         );
         async move {
-            let _fork = host.clone().map(|host| host.fork());
+            let _fork = fork;
             let cancel = host
                 .map(|host| host.stopped())
                 .unwrap_or_else(|| tokio::sync::watch::channel(false).1);
@@ -436,7 +438,7 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
                 Err(error) => Err(error),
                 Ok(plan) => {
                     let ready = || {
-                        if let Some(job) = jobs.0.lock().unwrap().get_mut(&id) {
+                        if let Some(job) = jobs.map.lock().unwrap().get_mut(&id) {
                             job.state = "ready".to_owned();
                         }
                         signal.notify_one();
@@ -448,7 +450,7 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
                     .await
                 }
             };
-            if let Some(job) = jobs.0.lock().unwrap().get_mut(&id) {
+            if let Some(job) = jobs.map.lock().unwrap().get_mut(&id) {
                 match outcome {
                     Ok(()) => job.state = "completed".to_owned(),
                     Err(error) => {

@@ -154,7 +154,15 @@ fn endpoint(raw: &str) -> Result<reqwest::Url, Error> {
         || bare
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.to_canonical().is_loopback());
-    if !local || url.port().is_none() || !matches!(url.path(), "" | "/") {
+    // The parser drops a port that is the scheme's default, so look for one in the text.
+    let explicit = raw
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|authority| authority.rsplit_once(':'))
+        .is_some_and(|(_, port)| {
+            !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    if !local || !(url.port().is_some() || explicit) || !matches!(url.path(), "" | "/") {
         return Err(Error::Browser(
             "use a loopback Chromium debugging address with a port",
         ));

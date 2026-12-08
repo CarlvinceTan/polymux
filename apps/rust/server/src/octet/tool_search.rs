@@ -423,6 +423,35 @@ mod tests {
         );
     }
 
+    /// Go's BM25 ranking of a fixed document set (TestToolSearchGolden writes the file).
+    #[test]
+    fn ranks_the_documents_as_go_does() {
+        let golden: Value = serde_json::from_str(include_str!("tool_search_golden.json")).unwrap();
+        let pool: Vec<Candidate> = golden["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|document| Candidate {
+                name: document["Name"].as_str().unwrap().to_owned(),
+                description: String::new(),
+                text: document["Text"].as_str().unwrap().to_owned(),
+            })
+            .collect();
+        for case in golden["cases"].as_array().unwrap() {
+            let query = case["query"].as_str().unwrap();
+            let limit = case["limit"].as_u64().unwrap() as usize;
+            let want: Vec<&str> = case["names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap())
+                .collect();
+            let have = ranked(query, limit, &pool);
+            let have: Vec<&str> = have.iter().map(|tool| tool.name.as_str()).collect();
+            assert_eq!(have, want, "query {query:?}");
+        }
+    }
+
     #[test]
     fn a_vault_search_lists_the_tools_in_go_s_order() {
         let found = ranked("vault", DEFAULT_LIMIT, &candidates(&declared()));

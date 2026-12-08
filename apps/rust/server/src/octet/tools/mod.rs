@@ -77,9 +77,28 @@ pub(super) struct Job {
     pub(super) expires: std::time::Instant,
 }
 
-/// Go's `Server.vaultJobs`.
+/// Go's `Server.vaultJobs`, plus the deferred tools each bot's `tool_search` has
+/// loaded: Go keeps a loaded tool active for that bot's later turns.
 #[derive(Default)]
-pub(crate) struct Jobs(pub(super) Mutex<std::collections::HashMap<String, Job>>);
+pub(crate) struct Jobs {
+    pub(super) map: Mutex<std::collections::HashMap<String, Job>>,
+    loaded: Mutex<std::collections::HashMap<String, Vec<String>>>,
+}
+
+impl Jobs {
+    pub(super) fn loaded(&self, agent: &str) -> Vec<String> {
+        self.loaded
+            .lock()
+            .unwrap()
+            .get(agent)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_loaded(&self, agent: &str, names: Vec<String>) {
+        self.loaded.lock().unwrap().insert(agent.to_owned(), names);
+    }
+}
 
 /// A turn's handle on the server's encrypted secret and KeePass vault stores.
 #[derive(Clone, Default)]
@@ -104,6 +123,20 @@ impl Access {
             jobs: Arc::default(),
             host: None,
         }
+    }
+
+    /// Shares one set of jobs and loaded tools across every bot's turns.
+    pub(crate) fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    pub(super) fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    pub(super) fn jobs_arc(&self) -> Arc<Jobs> {
+        self.jobs.clone()
     }
 
     /// Lends the server's admission count and stop signal to background jobs.

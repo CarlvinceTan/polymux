@@ -70,8 +70,6 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
-    /// The deferred tools a `tool_search` has already offered this turn.
-    loaded_tools: Vec<String>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -334,7 +332,6 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
-            loaded_tools: Vec::new(),
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -954,7 +951,6 @@ impl Runtime {
         let scope = automatic.then(|| run.conversation_id.as_str());
         let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
         self.turn_names = profile.names.clone();
-        self.loaded_tools.clear();
         self.turn = Some(profile);
 
         let mut buffer = ReplyBuffer {
@@ -1323,7 +1319,6 @@ impl Runtime {
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
         let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
         self.turn_names = profile.names.clone();
-        self.loaded_tools.clear();
         self.turn = Some(profile);
         if input.create {
             self.ids += 1;
@@ -3103,13 +3098,14 @@ impl Runtime {
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let declared = self.turn_names();
-        let mut loaded = std::mem::take(&mut self.loaded_tools);
+        let agent = run.agent_id.clone();
+        let mut loaded = self.tools.jobs().loaded(&agent);
         let reply = self
             .lookup_tool(state, run, buffer, chat_state, call, |args| {
                 tool_search::execute(args, &declared, &mut loaded)
             })
             .await;
-        self.loaded_tools = loaded;
+        self.tools.jobs().set_loaded(&agent, loaded);
         reply
     }
 

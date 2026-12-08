@@ -916,6 +916,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         move_key: Mutex::new(None),
         secrets,
         vault,
+        vault_jobs: Arc::default(),
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
@@ -1407,6 +1408,8 @@ pub(crate) struct Http {
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
     secrets: Arc<Mutex<CredentialStore>>,
     vault: Arc<Mutex<polymux_vault::Store>>,
+    /// Passkey jobs and the deferred tools each bot has loaded, shared by every turn.
+    vault_jobs: Arc<crate::octet::tools::Jobs>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
@@ -1461,6 +1464,7 @@ impl Http {
             self.vault.clone(),
         )
         .with_host(self.clone())
+        .with_jobs(self.vault_jobs.clone())
     }
 
     /// The proxy token and SSH socket a bot's commands run with.
