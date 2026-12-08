@@ -33,6 +33,31 @@ type deferredEnv struct {
 	ids     map[string]string
 	runtime string
 	loose   bool
+
+	schemaMu sync.Mutex
+	// schemas holds the parameters of every tool a request has declared, by name.
+	schemas map[string]json.RawMessage
+}
+
+// record remembers the tools a provider request declares.
+func (e *deferredEnv) record(req *ChatRequest) {
+	var tools []struct {
+		Function struct {
+			Name       string          `json:"name"`
+			Parameters json.RawMessage `json:"parameters"`
+		} `json:"function"`
+	}
+	if len(req.Tools) == 0 || json.Unmarshal(req.Tools, &tools) != nil {
+		return
+	}
+	e.schemaMu.Lock()
+	defer e.schemaMu.Unlock()
+	if e.schemas == nil {
+		e.schemas = map[string]json.RawMessage{}
+	}
+	for _, tool := range tools {
+		e.schemas[tool.Function.Name] = tool.Function.Parameters
+	}
 }
 
 func (e *deferredEnv) call(method, path, body string, want int) []byte {
@@ -110,6 +135,10 @@ type deferredScenario struct {
 	after func(e *deferredEnv) []string
 	// quiet skips the snapshot taken once the turn ends, for a scenario whose after reads state that settles on its own clock.
 	quiet bool
+	// bot, when set, names a new bot that takes this turn in its own chat, so a long script does not outgrow one context.
+	bot string
+	// build, when set, makes the calls once the turn starts, from what the server has declared by then (env.schemas).
+	build func(e *deferredEnv) []deferredCall
 	// erases names the bot this scenario deletes: its turn leaves no run behind, so the scenario waits for the bot to go.
 	erases string
 }
@@ -263,6 +292,7 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 			}
 			respond := func(req *ChatRequest) Response {
 				names := declaredTools(t, req)
+				env.record(req)
 				if len(names) == 1 {
 					mu.Lock()
 					intros = append(intros, env.normalise(lastUserText(req)))
@@ -274,7 +304,10 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "tool" {
 					id = req.Messages[n-1].ToolCallID
 				}
-				for index, scenario := range scenarios {
+				mu.Lock()
+				current := append([]deferredScenario(nil), scenarios...)
+				mu.Unlock()
+				for index, scenario := range current {
 					prefix := fmt.Sprintf("s%d-", index)
 					switch {
 					case id == "" && strings.HasSuffix(strings.TrimSpace(text), fmt.Sprintf("Scenario %d.", index)):
@@ -296,7 +329,7 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				}
 				return TextReply("NO_RESPONSE")
 			}
-			steps := make([]Step, 600)
+			steps := make([]Step, 4000)
 			for i := range steps {
 				steps[i] = Step{Response: respond}
 			}
@@ -353,7 +386,18 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				if scenario.prepare != nil {
 					scenario.prepare(env)
 				}
+				if scenario.build != nil {
+					calls := scenario.build(env)
+					mu.Lock()
+					scenarios[index].calls = calls
+					mu.Unlock()
+					scenario.calls = calls
+				}
 				thread, text := env.ids["orchard"], fmt.Sprintf("Scenario %d.", index)
+				if scenario.bot != "" {
+					create(scenario.bot, fmt.Sprintf(`{"name":%q}`, scenario.bot))
+					thread = env.ids[scenario.bot]
+				}
 				if scenario.chat == "group" {
 					thread, text = env.ids["garden"], fmt.Sprintf("@Orchard Scenario %d.", index)
 				}
@@ -390,6 +434,9 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 			sort.Strings(intros)
 			got := append(append([]string(nil), seen...), intros...)
 			mu.Unlock()
+			if path := os.Getenv("POLYMUX_DUMP_SEEN"); path != "" {
+				_ = os.WriteFile(path+"."+bin.runtime, []byte(strings.Join(got, "\n")), 0o644)
+			}
 			if reference == nil {
 				reference = got
 				return

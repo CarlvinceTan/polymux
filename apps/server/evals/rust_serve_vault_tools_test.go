@@ -489,17 +489,8 @@ func TestRustServeVaultTools(t *testing.T) {
 	}
 }
 
-var validationFailed = regexp.MustCompile(`(?s)^tool: <harness>\n\[error\] Validation failed for tool.*|^tool: tool call was not executed because its arguments do not satisfy the advertised schema.*`)
-
-// vaultToolText hides what the two runtimes word differently: the harness block
-// around a failed call, and the report of arguments that fail the schema.
-func vaultToolText(text string) string {
-	if validationFailed.MatchString(text) {
-		return "tool: arguments refused by the schema"
-	}
-	text = strings.TrimSuffix(strings.Replace(text, "<harness>\n[error] ", "", 1), "\n</harness>")
-	return text
-}
+// vaultToolText is what the model read for a call, exactly as the server gave it.
+func vaultToolText(text string) string { return text }
 
 // withHome turns @home in a call's arguments into this run's home folder.
 func withHome(t *testing.T, args map[string]any, home string) map[string]any {

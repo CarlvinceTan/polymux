@@ -145,6 +145,15 @@ fn update(manage: &mut Manage<'_>, input: Input) -> Result<String> {
 }
 
 fn create(manage: &mut Manage<'_>, input: Input) -> Result<String> {
+    // A first task has no parent run, so it would start free of this chat's rules.
+    if input.initial_task.is_some()
+        && crate::serve::plugins_api::gated(
+            manage.store,
+            std::slice::from_ref(&manage.run.conversation_id),
+        )
+    {
+        return Err("this chat's rules don't let a new bot start work alone; create it without initial_task, then message it".into());
+    }
     let name = input.name.as_deref().unwrap_or_default().trim().to_owned();
     let name = if name.is_empty() {
         crate::serve::agents_api::random_name()

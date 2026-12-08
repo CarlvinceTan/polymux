@@ -45,6 +45,7 @@ pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+mod validate;
 mod words;
 pub(crate) mod worktree;
 
@@ -73,6 +74,8 @@ pub(crate) struct Runtime {
     turn_names: Vec<String>,
     /// The deferred tools this turn's `tool_search` can still load.
     turn_pool: tool_search::Pool,
+    /// The parameters of every tool this turn declared, for Go's argument validation.
+    turn_schemas: HashMap<String, Value>,
     /// Where the conversation's loaded tools are kept.
     loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
@@ -435,6 +438,7 @@ impl Runtime {
             turn: None,
             turn_names: Vec::new(),
             turn_pool: tool_search::Pool::default(),
+            turn_schemas: HashMap::new(),
             loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
@@ -2143,6 +2147,11 @@ impl Runtime {
                     .collect(),
             });
         let sidecar = turn.path.with_extension("tools");
+        self.turn_schemas = profile
+            .tools
+            .iter()
+            .filter_map(|tool| Some((tool["name"].as_str()?.to_owned(), tool.get("parameters")?.clone())))
+            .collect();
         // A roster turn defers what Go defers; a fixture turn sends the tools it was given.
         let (tools, unloaded) = if self.definition.is_some() {
             defer_tools(profile.tools, &read_loaded(&sidecar))
@@ -2402,6 +2411,28 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // Go checks a call's arguments against the tool's schema before anything runs, and runs the tool on the
+        // coerced ones.
+        let coerced;
+        let call = match self
+            .turn_schemas
+            .get(&call.name)
+            .filter(|_| run.status == "running" && self.definition.is_some())
+            .map(|schema| validate::parse(&call.name, schema, call.args.get()))
+        {
+            Some(Err(message)) => {
+                return self.refused_tool(state, run, buffer, chat_state, call, message);
+            }
+            Some(Ok(Some(arguments))) => {
+                coerced = RawValue::from_string(arguments)?;
+                ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    args: &coerced,
+                }
+            }
+            _ => call,
+        };
         let finish_review =
             call.name == "finish_review" && run.status == "running" && run.trigger == "review";
         let chat_tool =
@@ -3337,6 +3368,24 @@ impl Runtime {
         chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        let message = format!("Tool {} is not available", call.name);
+        self.refused_tool(state, run, buffer, chat_state, call, message)
+    }
+
+    /// A call the harness refuses before it runs: the run only reports the failed tool.
+    fn refused_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+        message: String,
+    ) -> Result<Value> {
+        if call.name == "set_status" {
+            // Go's stream ignores the end of a status call: no row and no event.
+            return Ok(tool_result(&call.call_id, Err(message.into())));
+        }
         let mut step = std::mem::take(&mut buffer.step);
         chat_state.end_step(&mut step, &call.name);
         let done = ToolActivity {
@@ -3355,10 +3404,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .run_tool_event(run, "tool.done", &done)?;
-        Ok(tool_result(
-            &done.id,
-            Err(format!("Tool {} is not available", call.name).into()),
-        ))
+        Ok(tool_result(&done.id, Err(message.into())))
     }
 
     /// Go's `userZone`: the sending device's zone, else the last used device's.

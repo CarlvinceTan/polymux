@@ -78,7 +78,7 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..3a9a24e 100644
+index 7c9a01f..0b5d747 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
 @@ -73,0 +74 @@ impl Agent {
@@ -157,6 +157,11 @@ index 7c9a01f..3a9a24e 100644
 +                        user.content = content;
 +                    }
 +                }
+@@ -1704,3 +1755 @@ impl Agent {
+-                            call.argument_error = if matches!(octet_ai::validate_tool_arguments(&call.name, &arguments, &request_tool_defs), Ok(octet_ai::ToolArgumentValidation::Valid)) {
+-                                None
+-                            } else { Some(ToolCallArgumentError::SchemaMismatch) };
++                            call.argument_error = None;
 diff --git a/crates/octet-agent/src/extension.rs b/crates/octet-agent/src/extension.rs
 index 8a9fa20..58d7ee9 100644
 --- a/crates/octet-agent/src/extension.rs
@@ -430,6 +435,32 @@ index 2c01c49..42ae415 100644
 +fn user_content(parts: Vec<ChatContentPart>, preserve_parts: bool) -> ChatInstructionContent {
 +    if !preserve_parts
 +        && !parts.is_empty()
+diff --git a/crates/octet-ai/src/protocol/openai_chat/response.rs b/crates/octet-ai/src/protocol/openai_chat/response.rs
+index c52d737..ca9b1a1 100644
+--- a/crates/octet-ai/src/protocol/openai_chat/response.rs
++++ b/crates/octet-ai/src/protocol/openai_chat/response.rs
+@@ -465,4 +465,4 @@ fn decode_response_inner(
+-                        ToolArgumentValidation::SchemaMismatch => {
+-                            Some(ToolCallArgumentError::SchemaMismatch)
+-                        }
+-                        ToolArgumentValidation::Valid | ToolArgumentValidation::UnknownTool => None,
++                        // The host validates, coerces and reports a mismatch as Pi does.
++                        ToolArgumentValidation::SchemaMismatch
++                        | ToolArgumentValidation::Valid
++                        | ToolArgumentValidation::UnknownTool => None,
+diff --git a/crates/octet-ai/src/stream.rs b/crates/octet-ai/src/stream.rs
+index a25618c..3b4a99a 100644
+--- a/crates/octet-ai/src/stream.rs
++++ b/crates/octet-ai/src/stream.rs
+@@ -727,4 +727,4 @@ impl ResponseBuilder {
+-                ToolArgumentValidation::SchemaMismatch => {
+-                    Some(ToolCallArgumentError::SchemaMismatch)
+-                }
+-                ToolArgumentValidation::Valid | ToolArgumentValidation::UnknownTool => None,
++                // The host validates, coerces and reports a mismatch as Pi does.
++                ToolArgumentValidation::SchemaMismatch
++                | ToolArgumentValidation::Valid
++                | ToolArgumentValidation::UnknownTool => None,
 diff --git a/crates/octet-ai/src/types.rs b/crates/octet-ai/src/types.rs
 index 030d3a7..23c276f 100644
 --- a/crates/octet-ai/src/types.rs
