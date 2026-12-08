@@ -138,6 +138,7 @@ impl Runtime {
     ) -> Result<()> {
         self.connections = Connections::none();
         self.transient = None;
+        self.open_dir();
         if intro {
             close_session(agent, scope).await;
             return Ok(());
@@ -207,6 +208,29 @@ impl Runtime {
         }
         self.connections = connections;
         Ok(())
+    }
+
+    /// Go's session open makes the working folder (private, with its parents) before anything connects, so a probe or a
+    /// local server started from it finds it.
+    fn open_dir(&self) {
+        let Some(definition) = self.definition.as_ref() else {
+            return;
+        };
+        let dir = match (&self.worktree, definition.workspace.is_empty()) {
+            (Some(worktree), _) => worktree.clone(),
+            (None, false) => PathBuf::from(&definition.workspace),
+            (None, true) => self.data.join("agents").join(definition.agent.id()),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir);
+        }
+        #[cfg(not(unix))]
+        let _ = std::fs::create_dir_all(dir);
     }
 
     /// Ends the connections an isolated turn opened.

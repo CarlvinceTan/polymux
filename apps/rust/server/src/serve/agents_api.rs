@@ -267,6 +267,7 @@ pub(super) async fn write(
     secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
     vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     data: &std::path::Path,
+    shell: &crate::octet::tools::workspace::ShellEnv,
     target: Write,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -380,11 +381,12 @@ pub(super) async fn write(
         }
         Write::Avatar(id) => avatar(state, &id, request).await,
         // Go probes from the agent's session directory, falling back to its
-        // own folder under the data directory; the Rust serve opens no
-        // sessions, so it always uses that folder, existing or not.
+        // own folder under the data directory, which every session creates;
+        // a turn here creates it the same way (`open_dir`).
         Write::Status(id) => {
             let workdir = data.join("agents").join(&id);
-            let mut reply = mcp_status(state, secrets, vault, &id, &workdir).await;
+            let shell = shell.values(&id);
+            let mut reply = mcp_status(state, secrets, vault, &id, &workdir, &shell).await;
             no_store(&mut reply);
             reply
         }
@@ -1038,6 +1040,7 @@ async fn mcp_status(
     vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     id: &str,
     workdir: &std::path::Path,
+    shell: &[(String, String)],
 ) -> Response<Body> {
     let entries = match inventory(state, id, false) {
         Ok(entries) => entries,
@@ -1068,7 +1071,7 @@ async fn mcp_status(
         let tools = match config {
             Some(config) => {
                 match resolve_headers(state, secrets, vault, id, &config.url, &config.headers) {
-                    Some(headers) => probe_server(config, &headers, workdir).await,
+                    Some(headers) => probe_server(config, &headers, workdir, shell).await,
                     None => None,
                 }
             }
@@ -1243,6 +1246,7 @@ async fn probe_server(
     config: &McpServer,
     headers: &std::collections::BTreeMap<String, String>,
     workdir: &std::path::Path,
+    shell: &[(String, String)],
 ) -> Option<Vec<String>> {
     if !config.url.is_empty() {
         return tokio::time::timeout(
@@ -1257,7 +1261,7 @@ async fn probe_server(
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        probe_stdio(config, workdir),
+        probe_stdio(config, workdir, shell),
     )
     .await
     .ok()?
@@ -1479,12 +1483,18 @@ async fn send(
     stdin.flush().await
 }
 
-async fn probe_stdio(config: &McpServer, workdir: &std::path::Path) -> Option<Vec<String>> {
+/// Go's mcpTransport: the shell environment is layered under the server's own variables.
+async fn probe_stdio(
+    config: &McpServer,
+    workdir: &std::path::Path,
+    shell: &[(String, String)],
+) -> Option<Vec<String>> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
     let mut child = Command::new(&config.command)
         .args(config.args.iter())
         .current_dir(workdir)
+        .envs(shell.iter().map(|(name, value)| (name, value)))
         .envs(config.env.iter().flatten())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
