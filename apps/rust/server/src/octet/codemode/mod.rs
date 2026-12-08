@@ -217,7 +217,57 @@ struct Row {
     status: &'static str,
 }
 
+/// Where a turn's waiting message and background jobs are found, as Go's ShellHost.
+pub(crate) struct Host {
+    pub(crate) state: crate::State,
+    pub(crate) turns: Arc<crate::stop::Turns>,
+    pub(crate) run: String,
+    pub(crate) thread: String,
+    pub(crate) agent: String,
+}
+
+impl Host {
+    fn waiting(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .has_steers(&self.run)
+            .unwrap_or(false)
+    }
+}
+
+/// Go's `pauseAfter` and `shellPoll`: a script or call this short stays whole, even when a message waits.
+const PAUSE_AFTER: Duration = Duration::from_secs(5);
+const PAUSE_POLL: Duration = Duration::from_secs(1);
+
+/// Go's `clip`.
+fn clip(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit - 3;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// What one nested call ended with, and what a later note says of it.
+struct Ended {
+    value: Result<Option<String>, String>,
+    text: String,
+    /// The text as the tool's own envelope has it, which a background note keeps.
+    wrapped: String,
+    failed: bool,
+}
+
 struct Nested {
+    host: Option<Host>,
+    started: Instant,
+    /// Calls that finished before a pause, and calls that moved to the background.
+    finished: Mutex<Vec<String>>,
+    background: Mutex<Vec<String>>,
+    paused: AtomicBool,
     entries: Vec<Entry>,
     call_id: String,
     hooks: Arc<dyn Hooks>,
@@ -285,6 +335,16 @@ impl Calls for Arc<Nested> {
             self.set(row, "error");
             return Box::pin(async { Err("codemode_blocked: turn stopped".to_owned()) });
         }
+        if let Some(host) = &self.host
+            && self.started.elapsed() >= PAUSE_AFTER
+            && host.waiting()
+        {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.paused.store(true, Ordering::SeqCst);
+            self.set(row, "cancelled");
+            return Box::pin(async { Err("codemode_paused: the user sent a message".to_owned()) });
+        }
+        let raw = call.args.clone().unwrap_or_else(|| "{}".to_owned());
         let id = format!(
             "{}/{}",
             self.call_id,
@@ -297,8 +357,10 @@ impl Calls for Arc<Nested> {
                 return Box::pin(async move { Err(message) });
             }
         };
-        let cancel = call.cancel;
-        Box::pin(async move {
+        let outer = call.cancel;
+        let (sid, sname) = (id.clone(), name.clone());
+        let (own, cancel) = exec::cancel_pair();
+        let work = async move {
             let decision = {
                 let _turn = nested.asked.lock().await;
                 nested.hooks.before(&id, &name, &args).await
@@ -308,7 +370,12 @@ impl Calls for Arc<Nested> {
             }
             if let Some(reason) = decision.block {
                 nested.set(row, "error");
-                return Err(reason);
+                return Ended {
+                    value: Err(reason.clone()),
+                    wrapped: reason.clone(),
+                    text: reason,
+                    failed: true,
+                };
             }
             // Secret references reach the server as values; the result never shows them.
             let (sent, secrets) = match &entry.fill {
@@ -363,11 +430,36 @@ impl Calls for Arc<Nested> {
                 );
             }
             nested.hooks.after(&id, &name, false);
-            Ok(Some(Nested::envelope(
-                &content,
-                structured.as_deref(),
-                is_error_flag,
-            )))
+            let texts: Vec<&str> = content
+                .iter()
+                .filter_map(|block| block["text"].as_str())
+                .collect();
+            let text = texts.join("\n");
+            let wrapped = if matches!(&entry.backend, Backend::Mcp(_)) {
+                texts
+                    .iter()
+                    .map(|piece| wrap(&name, piece))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                text.clone()
+            };
+            Ended {
+                wrapped,
+                value: Ok(Some(Nested::envelope(
+                    &content,
+                    structured.as_deref(),
+                    is_error_flag,
+                ))),
+                text,
+                failed: is_error_flag || result.is_err(),
+            }
+        };
+        let nested = self.clone();
+        Box::pin(async move {
+            nested
+                .supervise(row, sid, sname, raw, outer, own, Box::pin(work))
+                .await
         })
     }
 }
@@ -465,6 +557,106 @@ impl Entry {
 }
 
 impl Nested {
+    /// Go's runCall: a call still running after `PAUSE_AFTER` while the user waits moves to the
+    /// background, the script gets a notice and stops at its next call, and the result arrives as a
+    /// new message.
+    #[allow(clippy::too_many_arguments)]
+    async fn supervise(
+        self: &Arc<Self>,
+        row: usize,
+        id: String,
+        name: String,
+        raw: String,
+        outer: Cancel,
+        own: exec::Canceller,
+        mut work: std::pin::Pin<Box<dyn std::future::Future<Output = Ended> + Send>>,
+    ) -> Result<Option<String>, String> {
+        let begun = Instant::now();
+        let mut poll =
+            tokio::time::interval_at(tokio::time::Instant::now() + PAUSE_POLL, PAUSE_POLL);
+        let mut forwarded = false;
+        let ended = loop {
+            tokio::select! {
+                ended = &mut work => break ended,
+                reason = outer.cancelled(), if !forwarded => {
+                    own.cancel(&reason);
+                    forwarded = true;
+                }
+                _ = poll.tick(), if self.host.is_some() => {
+                    let Some(host) = &self.host else { continue };
+                    if begun.elapsed() < PAUSE_AFTER || !host.waiting() {
+                        continue;
+                    }
+                    let own = Arc::new(own);
+                    let abort = own.clone();
+                    let job = host.turns.began_job(
+                        &host.thread,
+                        &host.agent,
+                        Arc::new(move || abort.cancel(exec::PLAIN_ABORT)),
+                    );
+                    let fork = crate::maintenance::Fork::new();
+                    self.stopped.store(true, Ordering::SeqCst);
+                    self.paused.store(true, Ordering::SeqCst);
+                    self.background.lock().unwrap().push(name.clone());
+                    let (state, run, thread, agent) = (
+                        host.state.clone(),
+                        host.run.clone(),
+                        host.thread.clone(),
+                        host.agent.clone(),
+                    );
+                    let command = format!("{name} {raw}");
+                    tokio::spawn(async move {
+                        let _own = own;
+                        let ended = work.await;
+                        if !job.quiet() {
+                            let queued = state.lock().unwrap().queue_shell(
+                                &run, &thread, &agent, &id, &command, &ended.wrapped, ended.failed,
+                            );
+                            if let Err(error) = queued {
+                                eprintln!("level=ERROR msg=\"report background command\" run={run} error={error}");
+                            }
+                        }
+                        drop(job);
+                        drop(fork);
+                    });
+                    self.set(row, "ok");
+                    let notice = "Still running in the background, because the user sent a message. Its result arrives by itself as a new message, so don't call it again.";
+                    // The script reads the notice as the call's whole result.
+                    return Ok(Some(Value::String(notice.to_owned()).to_string()));
+                }
+            }
+        };
+        if ended.value.is_ok() {
+            self.finished
+                .lock()
+                .unwrap()
+                .push(format!("{name} {raw}: {}", clip(&ended.text, 2048)));
+        }
+        ended.value
+    }
+
+    /// The note a paused script's result ends with.
+    fn pause_note(&self) -> Option<String> {
+        if !self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut note = "The script paused at a tool call because the user sent a message. Answer it first, then continue the work only if it still makes sense, without repeating calls that already finished.".to_owned();
+        let finished = self.finished.lock().unwrap();
+        if !finished.is_empty() {
+            note.push_str("\nCalls that finished, with their results:\n");
+            note.push_str(&wrap("codemode", &clip(&finished.join("\n"), 16 << 10)));
+        }
+        let background = self.background.lock().unwrap();
+        if !background.is_empty() {
+            note.push_str(
+                "\nStill running in the background, with results to come by themselves as new messages: ",
+            );
+            note.push_str(&background.join(", "));
+            note.push('.');
+        }
+        Some(note)
+    }
+
     /// searchTools, describeTool and describeNamespace.
     fn global(&self, call: Call) -> Result<Option<String>, String> {
         let args: Vec<Box<serde_json::value::RawValue>> =
@@ -858,6 +1050,7 @@ pub(crate) async fn run(
     hooks: Arc<dyn Hooks>,
     cancel: Cancel,
     vision: bool,
+    host: Option<Host>,
 ) -> Result<Reply, String> {
     let started = Instant::now();
     #[derive(serde::Deserialize)]
@@ -868,6 +1061,11 @@ pub(crate) async fn run(
         serde_json::from_str(&input).map_err(|e| format!("invalid codemode input: {e}"))?;
     let parsed = source::parse(&input.code)?;
     let nested = Arc::new(Nested {
+        host,
+        started: Instant::now(),
+        finished: Mutex::new(Vec::new()),
+        background: Mutex::new(Vec::new()),
+        paused: AtomicBool::new(false),
         entries: connections.entries.clone(),
         call_id,
         hooks,
@@ -955,6 +1153,9 @@ pub(crate) async fn run(
                 }
             }
         }
+    }
+    if let Some(note) = nested.pause_note() {
+        parts.push(note);
     }
     let text = parts.join("\n");
     if ok {

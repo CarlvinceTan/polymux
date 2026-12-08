@@ -382,6 +382,13 @@ impl Runtime {
             hooks.clone(),
             cancel,
             self.image_input,
+            Some(codemode::Host {
+                state: state.clone(),
+                turns: self.turns.clone(),
+                run: run.id.clone(),
+                thread: run.conversation_id.clone(),
+                agent: run.agent_id.clone(),
+            }),
         ));
         let joined = task.await;
         drop(stop);
