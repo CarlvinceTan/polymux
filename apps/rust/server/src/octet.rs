@@ -70,6 +70,8 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// The deferred tools this turn's `tool_search` can still load.
+    turn_pool: tool_search::Pool,
     /// Where the conversation's loaded tools are kept.
     loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
@@ -173,7 +175,7 @@ fn write_loaded(path: &Path, loaded: &[String]) -> Result<()> {
 
 /// Marks the tools Go defers as deferred unless the conversation loaded them, and moves the
 /// loaded ones to the end of the list in the order they were loaded.
-fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>) {
+fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<Value>) {
     let mut kept = Vec::new();
     let mut deferred = Vec::new();
     let mut late = Vec::new();
@@ -184,8 +186,8 @@ fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>
         } else if loaded.contains(&name) {
             late.push(tool);
         } else {
+            deferred.push(tool.clone());
             tool["deferred"] = json!(true);
-            deferred.push(name);
             kept.push(tool);
         }
     }
@@ -429,6 +431,7 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            turn_pool: tool_search::Pool::default(),
             loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
@@ -602,7 +605,15 @@ impl Runtime {
                 "forget_memory",
                 "manage_routines",
             ]);
+            // Go defers these behind tool_search; they are declared so a search can load them.
+            names.push(manage::schema::ORGANIZE_CHATS);
             if !child {
+                names.extend([
+                    manage::schema::CREATE_GROUP_CHAT,
+                    manage::schema::CREATE_AGENT,
+                    manage::schema::DELETE_AGENT,
+                    manage::schema::UPDATE_GROUP_CHAT,
+                ]);
                 names.push("manage_projects");
                 names.push("manage_triggers");
                 names.push(coordinate::MESSAGE);
@@ -700,6 +711,17 @@ impl Runtime {
                 .position(|name| schema["name"] == *name)
                 .unwrap_or(usize::MAX)
         });
+        if !has_models {
+            // Go offers a model only once a provider has some.
+            for schema in &mut schemas {
+                if schema["name"] == manage::schema::CREATE_AGENT {
+                    if let Some(properties) = schema["parameters"]["properties"].as_object_mut() {
+                        properties.remove("model");
+                        properties.remove("provider");
+                    }
+                }
+            }
+        }
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -2105,10 +2127,15 @@ impl Runtime {
         } else {
             (profile.tools, Vec::new())
         };
+        let unloaded_names: Vec<String> = unloaded
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
         if !unloaded.is_empty() && hello.data["features"]["deferred_tools"] != true {
             return Err(WRONG_WORKER.into());
         }
-        self.turn_names = unloaded;
+        self.turn_pool = tool_search::Pool::of_schemas(&unloaded);
+        self.turn_names = unloaded_names;
         self.loaded_path = Some(sidecar);
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
@@ -2427,6 +2454,10 @@ impl Runtime {
         {
             return Err("unsupported Octet fixture tool call".into());
         }
+        if run.status == "running" && self.definition.is_some() && self.turn_pool.contains(&call.name)
+        {
+            return self.unavailable_tool(state, run, buffer, chat_state, call);
+        }
         if search_tool {
             return self.search_tool(state, run, buffer, chat_state, call).await;
         }
@@ -2567,7 +2598,7 @@ impl Runtime {
         store.run_tool_event(run, "tool.done", &tool)?;
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
-            "content": result.unwrap_or_else(|err| err.to_string()),
+            "content": result.unwrap_or_else(|err| error_text(&*err)),
             "is_error": failed,
         }))
     }
@@ -3202,12 +3233,14 @@ impl Runtime {
         let failed = result.is_err();
         let mut done = tool.clone();
         done.status = if failed { "failed" } else { "completed" }.to_owned();
-        done.output = Some(
-            result
-                .as_deref()
-                .map(|text| bounded(text, 2048))
+        // A failure that is itself a result (Go's `IsError` text) keeps its text as the output.
+        done.output = Some(match &result {
+            Ok(text) => bounded(text, 2048),
+            Err(err) => err
+                .downcast_ref::<tools::output::Rendered>()
+                .map(|rendered| bounded(&rendered.0, 2048))
                 .unwrap_or_default(),
-        );
+        });
         run.activity = "generating".to_owned();
         run.summary = "Composing reply".to_owned();
         run.tool_id = None;
@@ -3216,6 +3249,40 @@ impl Runtime {
         let mut store = state.lock().unwrap();
         store.run_tool_event(run, "tool.done", &done)?;
         Ok(tool_result(&tool.id, result))
+    }
+
+    /// Go refuses a deferred tool the model has not loaded with `tool_search`: the run only
+    /// reports the failed tool, with no start and no chip.
+    fn unavailable_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let done = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "failed".to_owned(),
+            summary: None,
+            output: Some(String::new()),
+        };
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        run.tools.push(done.clone());
+        state
+            .lock()
+            .unwrap()
+            .run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(
+            &done.id,
+            Err(format!("Tool {} is not available", call.name).into()),
+        ))
     }
 
     /// Go's `userZone`: the sending device's zone, else the last used device's.
@@ -3285,11 +3352,11 @@ impl Runtime {
         chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
-        let declared = self.turn_names();
+        let pool = self.turn_pool.clone();
         let mut found = Vec::new();
         let mut reply = self
             .lookup_tool(state, run, buffer, chat_state, call, |args| {
-                let text = tool_search::execute(args, &declared)?;
+                let text = tool_search::execute(args, &pool)?;
                 found = loaded_names(&text);
                 Ok(text)
             })
@@ -3307,14 +3374,10 @@ impl Runtime {
                 write_loaded(path, &loaded)?;
             }
             self.turn_names.retain(|name| !found.contains(name));
+            self.turn_pool.remove(&found);
             reply["add_tools"] = json!(found);
         }
         Ok(reply)
-    }
-
-    /// The tool names this turn defers and the conversation has not loaded, for `tool_search`.
-    fn turn_names(&self) -> Vec<String> {
-        self.turn_names.clone()
     }
 
     /// Shared bookkeeping for the tools that only report text: a tool row, its
@@ -3445,6 +3508,16 @@ impl Runtime {
         Ok(tool_result(&tool.id, result))
     }
 }
+/// What the model reads for a failed tool: Go's `<harness>` block around the error, unless the
+/// tool already rendered its own text.
+fn error_text(err: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if err.is::<tools::output::Rendered>() {
+        err.to_string()
+    } else {
+        tools::output::render("", &[tools::output::Diagnostic::new("error", err.to_string())])
+    }
+}
+
 fn tool_result(call_id: &str, result: Result<String>) -> Value {
     tool_result_with(call_id, result, false)
 }
@@ -3454,7 +3527,7 @@ fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> V
     let failed = result.is_err();
     json!({
         "type": "tool_result", "call_id": call_id,
-        "content": result.unwrap_or_else(|err| err.to_string()),
+        "content": result.unwrap_or_else(|err| error_text(&*err)),
         "is_error": failed,
         "terminate": terminate,
     })

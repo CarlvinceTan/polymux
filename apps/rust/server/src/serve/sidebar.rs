@@ -617,6 +617,11 @@ fn failed(error: SidebarError) -> Response<Body> {
             "not_found",
             "The sidebar item could not be found.",
         ),
+        SidebarError::Rate => fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit",
+            "Try again in a minute.",
+        ),
         SidebarError::Fixed => fail(
             StatusCode::BAD_REQUEST,
             "fixed_section",

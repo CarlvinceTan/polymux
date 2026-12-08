@@ -2540,6 +2540,7 @@ async fn create(
                 model,
                 reasoning,
                 avatar,
+                creator: None,
             },
             patch.initial_task.as_deref(),
             patch.section_id.as_deref(),
@@ -2578,7 +2579,7 @@ fn default_model(settings: &super::settings::Settings) -> (String, String, Strin
 }
 
 // server.randomName: the friendly pool a nameless bot draws from.
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     const NAMES: [&str; 86] = [
         "Adam", "Aidan", "Alex", "Alice", "Alma", "Amir", "Anika", "Arlo", "Asher", "Avery",
         "Beau", "Blake", "Cora", "Daisy", "Dana", "Daria", "Eden", "Elena", "Elise", "Ella",

@@ -26,14 +26,28 @@ pub(super) fn emit<T: serde::Serialize>(value: &T) -> Result<String> {
     polymorph_settings_to_json(value)
 }
 
+/// Go marshals maps with sorted keys; this puts a built object in the same order.
+pub(super) fn sorted(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 /// Go's `sidebarFailure`: an error tool result carrying the saved error code.
 pub(super) fn failure(code: &str, message: &str) -> Result<String> {
-    let value = emit(&serde_json::json!({
+    let value = emit(&sorted(serde_json::json!({
         "error": code,
         "message": message,
         "changed": false,
-    }))?;
-    Err(value.into())
+    })))?;
+    Err(crate::octet::tools::output::Rendered(value).into())
 }
 
 fn polymorph_settings_to_json<T: serde::Serialize>(value: &T) -> Result<String> {

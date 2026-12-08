@@ -245,6 +245,8 @@ pub struct NewAgent {
     pub model: String,
     pub reasoning: String,
     pub avatar: Avatar,
+    /// The bot that asked for this one, as its id and name; none when the user did.
+    pub creator: Option<(String, String)>,
 }
 
 /// Why Go's create route answers something other than 201.
@@ -407,7 +409,7 @@ impl Store {
              WHERE id=?",
             [id],
         )?;
-        queue_intro(&tx, id)?;
+        queue_intro(&tx, id, None)?;
         publish_placement(&tx, id)?;
         if first {
             tx.execute_batch(
@@ -868,7 +870,7 @@ impl Store {
             provider: new.provider,
             reasoning: new.reasoning,
             fallback: None,
-            created_by: String::new(),
+            created_by: new.creator.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
         };
         let id = agent.id.clone();
         let profile = journal::encoded(&agent)?;
@@ -932,6 +934,8 @@ impl Store {
                     thread_id: id.clone(),
                     role: "user".into(),
                     status: "done".into(),
+                    // The task comes from the creating bot, so the chat shows it as that bot's message.
+                    agent_id: new.creator.as_ref().map(|(id, _)| id.clone()),
                     created_at: clock::utc(&tx)?,
                     parts: Some(vec![Part {
                         kind: "text".into(),
@@ -965,7 +969,7 @@ impl Store {
                     [&id],
                 )?;
             }
-            _ => queue_intro(&tx, &id)?,
+            _ => queue_intro(&tx, &id, new.creator.as_ref().map(|(_, name)| name.as_str()))?,
         }
         let changed = crate::sections::sidebar_commit(&tx, before, None, &[])?;
         tx.commit()?;
@@ -1479,7 +1483,39 @@ const INTRO: &str = concat!(
     "Keep it to one to three short sentences. Use ask_user only when a few concrete options would help the user choose. Do not start the work yet.",
 );
 
-fn queue_intro(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError> {
+/// Go's `strconv.Quote`, for the names a prompt quotes.
+fn go_quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Go's `introText`: the first request names who created the bot.
+fn queue_intro(tx: &Transaction<'_>, id: &str, creator: Option<&str>) -> Result<(), JournalError> {
+    let text = match creator {
+        None => INTRO.to_owned(),
+        Some(name) => INTRO.replacen(
+            "The user created you.",
+            &format!("The bot {} created you; the user can see this chat.", go_quote(name)),
+            1,
+        ),
+    };
     let job = format!("created:{id}");
     let work = Work {
         trigger: "created".into(),
@@ -1489,7 +1525,7 @@ fn queue_intro(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError> {
             role: "user".into(),
             parts: Some(vec![Part {
                 kind: "text".into(),
-                text: Some(INTRO.into()),
+                text: Some(text),
                 ..Default::default()
             }]),
             created_at: clock::utc(tx)?,

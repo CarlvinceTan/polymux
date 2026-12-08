@@ -67,10 +67,11 @@ struct Candidate {
 /// declares them and this only lists the ones the request really carries.
 fn candidates(declared: &[String]) -> Vec<Candidate> {
     let mut out = Vec::new();
-    for name in DEFERRED {
-        if !declared.iter().any(|declared| declared == name) {
-            continue;
-        }
+    for name in declared
+        .iter()
+        .map(String::as_str)
+        .filter(|name| DEFERRED.contains(name))
+    {
         let mut schema = manage::declared(&[name]);
         schema.extend(super::core::declared(&[name]));
         schema.extend(coordinate_schemas(name));
@@ -333,11 +334,34 @@ fn first_line(text: &str) -> &str {
         .trim_end_matches('\r')
 }
 
+/// The deferred tools a search can still load, in the order Go registers them.
+#[derive(Clone, Default)]
+pub(super) struct Pool(Vec<Candidate>);
+
+impl Pool {
+    /// The pool of the deferred tools a request declared, from their schemas.
+    pub(super) fn of_schemas(schemas: &[Value]) -> Self {
+        Self(schemas.iter().map(candidate).collect())
+    }
+
+    /// The pool of the deferred tools named, from their stored schemas.
+    pub(super) fn of_names(names: &[String]) -> Self {
+        Self(candidates(names))
+    }
+
+    /// Whether the tool is still deferred: declared but not loaded yet.
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.0.iter().any(|candidate| candidate.name == name)
+    }
+
+    /// Drops the tools a search loaded.
+    pub(super) fn remove(&mut self, found: &[String]) {
+        self.0.retain(|candidate| !found.contains(&candidate.name));
+    }
+}
+
 /// Runs one `tool_search` call, answering Go's tool result text.
-pub(super) fn execute(
-    args: &RawValue,
-    declared: &[String],
-) -> Result<String> {
+pub(super) fn execute(args: &RawValue, pool: &Pool) -> Result<String> {
     #[derive(serde::Deserialize)]
     struct Input {
         query: String,
@@ -351,8 +375,8 @@ pub(super) fn execute(
     if !limit.is_finite() || limit.fract() != 0.0 || limit <= 0.0 {
         return Err("limit must be a positive integer".into());
     }
-    let pool = candidates(declared);
-    let loaded = ranked(&input.query, limit.min(i32::MAX as f64) as usize, &pool);
+    let pool = &pool.0;
+    let loaded = ranked(&input.query, limit.min(i32::MAX as f64) as usize, pool);
     if loaded.is_empty() {
         return Ok("No matching tools found.".to_owned());
     }
@@ -389,7 +413,7 @@ mod tests {
             serde_json::value::RawValue::from_string(args)
                 .unwrap()
                 .as_ref(),
-            &declared(),
+            &Pool::of_names(&declared()),
         )
         .unwrap();
         assert!(text.starts_with("Loaded "));
@@ -405,14 +429,14 @@ mod tests {
             serde_json::json!({"query": "vault", "limit": 1.5}),
         ] {
             let raw = serde_json::value::RawValue::from_string(args.to_string()).unwrap();
-            assert!(execute(raw.as_ref(), &declared(),).is_err());
+            assert!(execute(raw.as_ref(), &Pool::of_names(&declared())).is_err());
         }
         let raw = serde_json::value::RawValue::from_string(
             serde_json::json!({"query": "zzzznothing"}).to_string(),
         )
         .unwrap();
         assert_eq!(
-            execute(raw.as_ref(), &declared(),).unwrap(),
+            execute(raw.as_ref(), &Pool::of_names(&declared())).unwrap(),
             "No matching tools found."
         );
     }
@@ -469,14 +493,14 @@ mod tests {
     fn a_tool_already_loaded_is_not_offered_again() {
         let args = serde_json::json!({"query": "vault"}).to_string();
         let raw = serde_json::value::RawValue::from_string(args).unwrap();
-        let first = execute(raw.as_ref(), &declared()).unwrap();
+        let first = execute(raw.as_ref(), &Pool::of_names(&declared())).unwrap();
         assert!(first.starts_with("Loaded 8 tools."));
         let left: Vec<String> = declared()
             .into_iter()
             .filter(|name| !first.contains(&format!("- {name}: ")))
             .collect();
         assert_eq!(
-            execute(raw.as_ref(), &left).unwrap(),
+            execute(raw.as_ref(), &Pool::of_names(&left)).unwrap(),
             "No matching tools found."
         );
     }

@@ -88,7 +88,7 @@ pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
 pub use sections::{
-    Placement, PlacementRequest, Section, SidebarError, SidebarImport, SidebarOrder, SidebarReport,
+    Placement, PlacementRequest, Section, SidebarActor, SidebarError, SidebarImport, SidebarOrder, SidebarReport,
     SourceSection, UNASSIGNED,
 };
 pub use threads::{TaskEdit, TaskInfo, Thread, ThreadError};
@@ -104,11 +104,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub struct Store(Connection, Arc<()>, wake::Wakes);
+pub struct Store(
+    Connection,
+    Arc<()>,
+    wake::Wakes,
+    Option<sections::SidebarActor>,
+);
 
 impl Store {
     fn new(connection: Connection) -> Self {
-        Self(connection, Arc::new(()), wake::Wakes::default())
+        Self(connection, Arc::new(()), wake::Wakes::default(), None)
     }
 
     pub fn thread_changed(&self, thread: &str) -> Wake {

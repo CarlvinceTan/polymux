@@ -35,6 +35,7 @@ fn bot(store: &mut Store, id: &str) {
                 model: String::new(),
                 reasoning: String::new(),
                 avatar: default_avatar(),
+                creator: None,
             },
             None,
             None,

@@ -376,7 +376,7 @@ impl Runtime {
         let result = match name.as_str() {
             chat::SEND => sent(publish, &call_id, call.args),
             coordinate::MESSAGE => forwarded(publish, run, call.args),
-            tool_search::TOOL => tool_search::execute(call.args, declared),
+            tool_search::TOOL => tool_search::execute(call.args, &tool_search::Pool::of_names(declared)),
             skills::READ_SKILL => {
                 let configured = self
                     .definition

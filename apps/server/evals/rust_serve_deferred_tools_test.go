@@ -25,43 +25,6 @@ import (
 // model calls without loading it runs all the same.
 //
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeDeferredTools$' .
-// notPorted are the tools Go defers that the Rust server does not offer yet: each belongs to a
-// port of its own (agents and groups, the chat list, integrations and plugins, media, saved
-// secrets and the vault), so a comparison of what both offer leaves them out.
-var notPorted = map[string]bool{
-	"create_group_chat": true, "create_agent": true, "update_group_chat": true, "delete_agent": true,
-	"organize_chats": true, "manage_integrations": true, "install_plugin": true, "generate_image": true,
-	"generate_video": true, "list_secrets": true, "forget_secret": true, "write_secret": true,
-	"vault_list": true, "vault_manage": true, "vault_import": true, "vault_reveal": true,
-	"vault_request": true, "vault_write": true, "vault_fill": true, "vault_passkey": true,
-}
-
-// ported drops the tools that only Go offers.
-func ported(names []string) []string {
-	var kept []string
-	for _, name := range names {
-		if !notPorted[name] {
-			kept = append(kept, name)
-		}
-	}
-	return kept
-}
-
-// loadedLines are the tools a tool_search result lists, by name; the count and the descriptions
-// of tools only Go has are not compared.
-func loadedLines(text string) []string {
-	var names []string
-	for _, line := range strings.Split(text, "\n") {
-		if name, _, ok := strings.Cut(strings.TrimPrefix(line, "- "), ": "); ok && strings.HasPrefix(line, "- ") {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return []string{text}
-	}
-	return names
-}
-
 func TestRustServeDeferredTools(t *testing.T) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
@@ -96,13 +59,12 @@ func TestRustServeDeferredTools(t *testing.T) {
 					return TextReply("Orchard here.")
 				}
 				id, text := last(req), lastUserText(req)
-				names = ported(names)
 				if id != "" {
-					note("%s result: %s", id, strings.Join(ported(loadedLines(toolText(toolContent(req, id)))), " | "))
+					note("%s result: %s", id, toolText(toolContent(req, id)))
 				}
 				step := id
 				if step == "" {
-					for _, marker := range []string{"One.", "Two.", "Group.", "Three.", "Four."} {
+					for _, marker := range []string{"One.", "Two.", "Group.", "Three.", "Four.", "Five."} {
 						if strings.HasSuffix(strings.TrimSpace(text), marker) {
 							step = marker
 						}
@@ -122,6 +84,24 @@ func TestRustServeDeferredTools(t *testing.T) {
 					return ToolReply("ts4", "tool_search", map[string]any{"query": "external watcher source binding"})
 				case "ts4":
 					return ToolReply("ts5", "tool_search", map[string]any{"query": "project slug join leave shared memory"})
+				case "Five.":
+					return ToolReply("tt1", "tool_search", map[string]any{"query": "hire a persistent bot with a role", "limit": 2})
+				case "tt1":
+					return ToolReply("tt2", "tool_search", map[string]any{"query": "organize the chat list sections pins"})
+				case "tt2":
+					return ToolReply("tt3", "tool_search", map[string]any{"query": "group chat members title"})
+				case "tt3":
+					return ToolReply("tt4", "tool_search", map[string]any{"query": "connect MCP server skill integrations"})
+				case "tt4":
+					return ToolReply("tt5", "tool_search", map[string]any{"query": "install plugin from folder"})
+				case "tt5":
+					return ToolReply("tt6", "tool_search", map[string]any{"query": "generate an image or video"})
+				case "tt6":
+					return ToolReply("tt7", "tool_search", map[string]any{"query": "remove a bot and its chat"})
+				case "tt7":
+					return ToolReply("tt8", "tool_search", map[string]any{"query": "vault secret saved credential"})
+				case "tt8":
+					return ToolReply("tt9", "tool_search", map[string]any{"query": "café 日本語 ภาษาไทย straße"})
 				}
 				return TextReply("NO_RESPONSE")
 			}
@@ -179,6 +159,8 @@ func TestRustServeDeferredTools(t *testing.T) {
 			send("m4", bot.ID, "Three.")
 			send("m5", bot.ID, "Four.")
 			send("m6", bot.ID, "Three.")
+			send("m7", bot.ID, "Five.")
+			send("m8", group.ID, "@Orchard Five.")
 
 			process.stop(t)
 			mu.Lock()

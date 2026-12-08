@@ -25,7 +25,7 @@ pub(super) fn agent(manage: &mut Manage<'_>, action: &str, args: &RawValue) -> R
         "update" => update(manage, input),
         _ => {
             if manage.store.profile(&input.agent_id)?.is_none() {
-                return Err("Agent not found.".into());
+                return Err("sql: no rows in result set".into());
             }
             if !manage.removals.contains(&input.agent_id) {
                 manage.removals.push(input.agent_id.clone());
@@ -146,6 +146,16 @@ fn update(manage: &mut Manage<'_>, input: Input) -> Result<String> {
 
 fn create(manage: &mut Manage<'_>, input: Input) -> Result<String> {
     let name = input.name.as_deref().unwrap_or_default().trim().to_owned();
+    let name = if name.is_empty() {
+        crate::serve::agents_api::random_name()
+    } else {
+        name
+    };
+    let creator = manage
+        .store
+        .profile(&manage.run.agent_id)?
+        .map(|profile| (profile.agent.id().to_owned(), profile.agent.name().to_owned()))
+        .ok_or("Agent not found.")?;
     let role = input.role.as_deref().unwrap_or_default().trim().to_owned();
     let prompt = start_prompt(input.prompt.as_deref().unwrap_or_default());
     if name.len() > 128
@@ -202,6 +212,7 @@ fn create(manage: &mut Manage<'_>, input: Input) -> Result<String> {
             model,
             reasoning,
             avatar,
+            creator: Some(creator),
         },
         input.initial_task.as_deref(),
         None,

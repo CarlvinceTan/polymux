@@ -22,6 +22,12 @@ pub(super) fn create(manage: &mut Manage<'_>, args: &RawValue) -> Result<String>
     if title.len() > 128 {
         return Err("keep the chat name within 128 characters".into());
     }
+    // Go checks every member against its live bots before the store sees them.
+    for member in &members {
+        if manage.store.profile(member)?.is_none() {
+            return Err("choose existing agents from the peer roster".into());
+        }
+    }
     let created = manage.store.create_thread(
         &polymux_store::new_id(),
         &members,
@@ -29,12 +35,13 @@ pub(super) fn create(manage: &mut Manage<'_>, args: &RawValue) -> Result<String>
         None,
     );
     match created {
+        // Go marshals a map, so its keys come out sorted.
         Ok(thread) => super::emit(&json!({
+            "agent_ids": thread.agent_ids(),
             "chat_id": thread.id(),
             "title": thread.title(),
-            "agent_ids": thread.agent_ids(),
         })),
-        Err(ThreadError::Members) => Err("choose existing agents from the peer roster".into()),
+        Err(ThreadError::Members) => Err("invalid group members".into()),
         Err(_) => Err("the server could not create the group chat".into()),
     }
 }
@@ -64,6 +71,15 @@ pub(super) fn update(manage: &mut Manage<'_>, args: &RawValue) -> Result<String>
         }
         title = Some(trimmed.to_owned());
     }
+    // Go keeps a live group per chat that is not a bot's own.
+    if manage.store.thread(&chat)?.is_none_or(|thread| thread.is_main()) {
+        return Err("choose a group chat".into());
+    }
+    for member in input.agent_ids.iter().flatten() {
+        if manage.store.profile(member)?.is_none() {
+            return Err("unknown group member".into());
+        }
+    }
     manage
         .store
         .update_thread(
@@ -75,7 +91,7 @@ pub(super) fn update(manage: &mut Manage<'_>, args: &RawValue) -> Result<String>
         )
         .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
             match error {
-                ThreadError::Members => "choose existing agents from the peer roster".into(),
+                ThreadError::Members => "invalid group members".into(),
                 _ => "the server could not update the group chat".into(),
             }
         })?;
