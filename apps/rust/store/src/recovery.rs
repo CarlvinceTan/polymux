@@ -1386,8 +1386,9 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
         )?;
         if let Some(mut message) = messages.into_iter().next() {
             message.status = "error".to_owned();
-            // Go's Stop drops what the reply had streamed; only the error remains.
-            if run.summary == "Reply stopped" {
+            // Go's Stop drops what the reply had streamed; only the error remains. A child run
+            // an external agent owns keeps its partial reply.
+            if run.summary == "Reply stopped" && run.external.is_none() {
                 message.parts = Some(Vec::new());
             }
             journal::append_waking(
@@ -2867,10 +2868,12 @@ mod tests {
             assert_eq!(store.run(&run.id).unwrap().status, status);
             let reply = store.saved_message("a", &reply_id).unwrap().unwrap();
             assert_eq!(reply.status, if stop_first { "error" } else { "done" });
-            assert_eq!(
-                reply.parts.unwrap()[0].text.as_deref(),
-                Some(if stop_first { "partial" } else { "complete" })
-            );
+            // Go's Stop drops the streamed text; a completed reply keeps its own.
+            if stop_first {
+                assert!(reply.parts.unwrap_or_default().is_empty());
+            } else {
+                assert_eq!(reply.parts.unwrap()[0].text.as_deref(), Some("complete"));
+            }
             assert_eq!(store.event_records("a", 0, 100).unwrap().len(), before + 2);
             assert_eq!(
                 job_state(&store, "first"),
