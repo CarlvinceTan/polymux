@@ -562,6 +562,8 @@ impl Runtime {
             }
             names
         };
+        let mut names = names;
+        names.sort_by_key(|name| go_tool_rank(name));
         let worker = child || trigger == "task";
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
@@ -592,6 +594,7 @@ impl Runtime {
         if names.contains(&tool_search::TOOL) {
             schemas.push(tool_search::schema());
         }
+        schemas.sort_by_key(|schema| go_tool_rank(schema["name"].as_str().unwrap_or_default()));
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -2077,6 +2080,7 @@ impl Runtime {
         if self.chain.is_some() {
             request["host_retries"] = json!(true);
         }
+        request["conversation_digits"] = json!(sessions_made(&self.sessions).to_string().len());
         if signed_in.is_none() {
             if let Some(level) = &self.thinking {
                 request["thinking"] = json!(level);
@@ -3929,6 +3933,77 @@ fn provider_detail(data: &Value) -> Option<&str> {
     data["provider_http_400"]
         .as_str()
         .filter(|detail| detail.starts_with(PROVIDER_400) && sound(detail))
+}
+
+/// How many conversations the data directory holds, the number Go's own would have reached.
+fn sessions_made(directory: &Path) -> usize {
+    fn count(directory: &Path, depth: usize) -> usize {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth < 4 => count(&entry.path(), depth + 1),
+                Ok(kind)
+                    if kind.is_file()
+                        && entry.path().extension().is_some_and(|ext| ext == "jsonl") =>
+                {
+                    1
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+    count(directory, 0).max(1)
+}
+
+/// Where Go's `turnTools` puts a tool in the list a request declares: the host tools in its registration order, the
+/// device tools after the secret tools, then `tool_search`, the skill reader and the configured file and shell tools.
+fn go_tool_rank(name: &str) -> usize {
+    const HOST: [&str; 25] = [
+        chat::STATUS,
+        coordinate::MESSAGE,
+        coordinate::HANDOFF,
+        "manage_routines",
+        "manage_triggers",
+        manage::schema::UPDATE_AGENT,
+        chat::SEND,
+        chat::ASK,
+        chat::REACT,
+        coordinate::TASK,
+        manage::schema::SELECT_MODEL,
+        coordinate::CREATE_TASK,
+        "track_work",
+        coordinate::MANAGE_TASKS,
+        "recall_history",
+        coordinate::READ_TASK,
+        coordinate::UPDATE_TASK,
+        "save_memory",
+        "recall_memory",
+        "forget_memory",
+        "manage_projects",
+        manage::schema::SHOW_HTML,
+        manage::schema::ATTACH_FILE,
+        tools::HTTP_REQUEST,
+        tools::REQUEST_SECRET,
+    ];
+    const LAST: [&str; 3] = ["find", "ls", tool_search::TOOL];
+    if let Some(at) = HOST.iter().position(|known| *known == name) {
+        return at;
+    }
+    if let Some(at) = LAST.iter().position(|known| *known == name) {
+        return HOST.len() + 1 + at;
+    }
+    if name == skills::READ_SKILL {
+        return HOST.len() + 1 + LAST.len();
+    }
+    // Device tools follow the secret tools; the file and shell tools come last.
+    if tools::workspace::HANDLED.contains(&name) {
+        HOST.len() + 2 + LAST.len()
+    } else {
+        HOST.len()
+    }
 }
 
 /// A provider's words are shown only when they are short and carry no control or direction-changing characters.

@@ -150,9 +150,6 @@ type radiusScenario struct {
 	wantRequests int
 }
 
-// failing reports a scenario that ends in a failed run.
-func (s radiusScenario) failing() bool { return strings.HasPrefix(s.id, "gw-4") || s.id == "gw-error" }
-
 // radiusOutcome is what the two servers must agree on for one turn.
 type radiusOutcome struct {
 	run, code, detail, reply string
@@ -292,10 +289,6 @@ func compareGateway(t *testing.T, window int64, scenarios []radiusScenario) (res
 				outcome.events = gatewayEvents(t, db, scenario.id)
 				for _, request := range gateway.take() {
 					described := describeGatewayRequest(request)
-					// A turn after a failed one carries the harness's recovery notes, which are not the gateway's business here.
-					if scenario.failing() {
-						described = stripHistory(described)
-					}
 					outcome.requests = append(outcome.requests, described)
 				}
 				if dump := os.Getenv("POLYMUX_EVAL_DUMP"); dump != "" {
@@ -421,21 +414,6 @@ var (
 	gatewayDirectory = regexp.MustCompile(`/private/var/folders/[^ ']*/data/`)
 )
 
-// stripHistory drops the transcript from a recorded request, leaving the path, headers and options a failed turn is judged by.
-func stripHistory(request string) string {
-	var value map[string]any
-	if json.Unmarshal([]byte(request), &value) != nil {
-		return request
-	}
-	if body, ok := value["body"].(map[string]any); ok {
-		if context, ok := body["context"].(map[string]any); ok {
-			delete(context, "messages")
-		}
-	}
-	out, _ := json.Marshal(value)
-	return string(out)
-}
-
 func scrubGateway(value any) any {
 	switch v := value.(type) {
 	case string:
@@ -447,11 +425,12 @@ func scrubGateway(value any) any {
 	case map[string]any:
 		out := map[string]any{}
 		for key, item := range v {
-			if key == "timestamp" || key == "sessionId" || key == "durationMs" {
+			if key == "timestamp" || key == "sessionId" {
 				continue
 			}
-			// Octet keeps no usage on a saved reply, so the history it sends carries zeros where PiG's carries the counts.
-			if key == "usage" && v["role"] == "assistant" {
+			// How long a request took is a clock; that the history carries it is not.
+			if key == "durationMs" {
+				out[key] = "<ms>"
 				continue
 			}
 			out[key] = scrubGateway(item)
@@ -477,11 +456,6 @@ func scrubGateway(value any) any {
 			}
 			tools = kept
 			out["toolsAdded"] = tools
-			sort.SliceStable(tools, func(i, j int) bool {
-				a, _ := tools[i].(map[string]any)
-				b, _ := tools[j].(map[string]any)
-				return fmt.Sprint(a["name"]) < fmt.Sprint(b["name"])
-			})
 		}
 		return out
 	case []any:

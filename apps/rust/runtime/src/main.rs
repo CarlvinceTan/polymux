@@ -109,6 +109,9 @@ struct Turn {
     /// The host retries, switches and waits on failed requests, so the worker makes none of its own.
     #[serde(default)]
     host_retries: bool,
+    /// How many digits the conversation's number has, which PiG's estimate counts in the id it keeps in the prompt.
+    #[serde(default)]
+    conversation_digits: usize,
 }
 
 /// Octet's effort for one of PiG's thinking levels.
@@ -732,6 +735,53 @@ impl Events<'_> {
     }
 }
 
+/// The bot's earlier replies on the active branch, oldest first, with the usage the provider reported and how long
+/// each took (the time since the message before it was saved, which is what a later process can know).
+fn session_replies(session: &Session) -> pig::Transcript {
+    let usage = session.assistant_usage_index();
+    let mut path = Vec::new();
+    let mut at = session.head();
+    while let Some(id) = at {
+        let Some(entry) = session.entry(&id) else { break };
+        at = entry.parent.clone();
+        path.push(entry);
+    }
+    path.reverse();
+    let mut replies = Vec::new();
+    let mut results = Vec::new();
+    let mut before = None;
+    for entry in path {
+        if !matches!(entry.value, EntryValue::Message(_)) {
+            continue;
+        }
+        if let EntryValue::Message(octet_ai::Message::User(user)) = &entry.value {
+            let took = entry.metadata.as_ref().and_then(|metadata| metadata.tool_duration_us).map(|micros| micros / 1000);
+            for part in &user.content {
+                if matches!(part, octet_ai::UserPart::ToolResult(_)) {
+                    results.push(took);
+                }
+            }
+        }
+        if matches!(entry.value, EntryValue::Message(octet_ai::Message::Assistant(_))) {
+            let synthetic = entry.metadata.as_ref().is_some_and(|metadata| metadata.local_synthetic_assistant);
+            match usage.get(&entry.id).filter(|_| !synthetic) {
+                Some(record) => replies.push(pig::Reply {
+                    input: record.usage.input_tokens,
+                    output: record.usage.output_tokens,
+                    cache_read: record.usage.cache_read_tokens,
+                    cache_write: record.usage.cache_write_tokens,
+                    total: record.usage.total_tokens,
+                    millis: entry.timestamp_unix_ms.zip(before).map(|(end, start): (u64, u64)| end.saturating_sub(start)),
+                    counts: true,
+                }),
+                None => replies.push(pig::Reply::default()),
+            }
+        }
+        before = entry.timestamp_unix_ms;
+    }
+    pig::Transcript { replies, results }
+}
+
 fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
     if turn.create {
         return Ok(Session::create(path)?);
@@ -1331,6 +1381,8 @@ async fn run_turn(
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
     let observed = pig::Observe::default();
+    let history = pig::History::default();
+    let requested = Arc::new(std::sync::Mutex::new(None));
     extensions.provider_request_hook(ObserveFactory(observed.clone()));
     let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
     if let Some(shape) = &turn.shape {
@@ -1349,6 +1401,9 @@ async fn run_turn(
             max_output_tokens: turn.output_cap.unwrap_or_default(),
             window: turn.context_window_tokens,
             thinking: turn.thinking.clone().unwrap_or_else(|| "off".into()),
+            history: history.clone(),
+            requested: requested.clone(),
+            marker_digits: turn.conversation_digits,
         }));
     }
     for spec in &turn.tools {
@@ -1370,6 +1425,7 @@ async fn run_turn(
         client = client.capture_polymux_rejection(rejection.clone());
     }
     let mut session = open_session(&path, turn)?;
+    *history.lock().unwrap_or_else(|e| e.into_inner()) = session_replies(&session);
     if let Some(origin) = &turn.fresh_origin {
         session.append_extension_entry(
             PIG_HANDOFF,
@@ -1471,6 +1527,13 @@ async fn run_turn(
     let mut boundary_seen = false;
     let mut started = false;
     while let Some(event) = active.next().await {
+        if let AgentEvent::ToolFinished { duration, .. } = &event {
+            history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .results
+                .push(Some(duration.as_millis() as u64));
+        }
         match event {
             AgentEvent::OutputDelta { channel, text } => {
                 started = true;
@@ -1480,7 +1543,8 @@ async fn run_turn(
                 };
                 events.emit("model_delta", json!({"channel": channel, "text": text}))?;
             }
-            AgentEvent::TurnFinished { message, usage, .. } => {
+            AgentEvent::TurnFinished { message, usage, turn_usage, .. } => {
+                pig::note_reply(&history, &requested, &turn_usage, true);
                 output = message
                     .content
                     .into_iter()

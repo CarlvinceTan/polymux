@@ -170,6 +170,66 @@ pub struct PigWire {
     pub window: u64,
     /// Present when the host hands out the current sign-in before each request.
     pub refresh: Option<Refresh>,
+    /// The bot's earlier replies, which PiG's history carries with their usage and which anchor its estimate.
+    pub history: History,
+    /// When the request now in flight went out, for the reply's duration.
+    pub requested: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// How many digits the conversation's number has.
+    pub marker_digits: usize,
+}
+
+impl PigWire {
+    /// PiG's history carries each reply's usage and duration; the pi-messages codec writes zeros and no duration.
+    fn stamp(&self, payload: &mut Value, replies: &[Reply], results: &[Option<u64>]) {
+        if self.api != "pi-messages" {
+            return;
+        }
+        let Some(messages) = payload["context"]["messages"].as_array_mut() else {
+            return;
+        };
+        let tools = messages.iter().filter(|message| message["role"] == "toolResult").count();        if tools == results.len() {
+            let mut known = results.iter();
+            for message in messages.iter_mut().filter(|message| message["role"] == "toolResult") {
+                if let Some(Some(millis)) = known.next() {
+                    message["durationMs"] = (*millis).into();
+                }
+            }
+        }
+        let mut sent: Vec<&mut Value> = messages.iter_mut().filter(|message| message["role"] == "assistant").collect();
+        if sent.len() != replies.len() {
+            return;
+        }
+        for (message, reply) in sent.iter_mut().zip(replies) {
+            if let Some(usage) = message.get_mut("usage").and_then(Value::as_object_mut) {
+                usage.insert("input".into(), reply.input.into());
+                usage.insert("output".into(), reply.output.into());
+                usage.insert("cacheRead".into(), reply.cache_read.into());
+                usage.insert("cacheWrite".into(), reply.cache_write.into());
+                usage.insert("totalTokens".into(), reply.total.into());
+            }
+            if let Some(millis) = reply.millis {
+                message["durationMs"] = millis.into();
+            }
+        }
+    }
+}
+
+/// Records the reply a turn just ended with.
+pub fn note_reply(history: &History, requested: &std::sync::Mutex<Option<std::time::Instant>>, usage: &octet_ai::Usage, counts: bool) {
+    let millis = requested
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .map(|started| started.elapsed().as_millis() as u64);
+    history.lock().unwrap_or_else(|e| e.into_inner()).replies.push(Reply {
+        input: usage.input_tokens,
+        output: usage.output_tokens,
+        cache_read: usage.cache_read_tokens,
+        cache_write: usage.cache_write_tokens,
+        total: usage.total_tokens,
+        millis,
+        counts,
+    });
 }
 
 /// PiG sizes a transcript at 3.5 characters a token, counted in UTF-16 units, and an image at 4800 characters.
@@ -178,9 +238,44 @@ fn units(text: &str) -> usize {
 }
 
 /// Go keeps the durable conversation's id in the system message ("\npolymux-conversation-id:" and its digits, joined to
-/// the instructions with a blank line) and PiG counts it. The id is Go's own row number, which a run here does not have,
-/// so a one-digit id stands in: the estimate is exact for the first nine conversations and a token or so low after.
-const MARKER: usize = 1 + "polymux-conversation-id:".len() + 1 + 2;
+/// the instructions with a blank line) and PiG counts it. The id is Go's own row number, which a run here does not have:
+/// the host says how many digits its conversation number has (the order the data directory made them in).
+fn marker(digits: usize) -> usize {
+    1 + "polymux-conversation-id:".len() + digits.max(1) + 2
+}
+
+/// What a saved reply carried when PiG sent the history on: the provider's usage and how long the request took.
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total: u64,
+    pub millis: Option<u64>,
+    /// The reply ended normally, so its usage still describes the transcript before it.
+    pub counts: bool,
+}
+
+impl Reply {
+    /// PiG's `CalculateContextTokens`: the provider total, else the sum of its parts.
+    fn tokens(&self) -> u64 {
+        if self.total != 0 {
+            self.total
+        } else {
+            self.input + self.output + self.cache_read + self.cache_write
+        }
+    }
+}
+
+/// Every reply and tool result of the conversation, oldest first, with how long the tool took where it is known.
+#[derive(Default)]
+pub struct Transcript {
+    pub replies: Vec<Reply>,
+    pub results: Vec<Option<u64>>,
+}
+
+pub type History = std::sync::Arc<std::sync::Mutex<Transcript>>;
 
 fn tokens(chars: usize) -> u64 {
     (chars as f64 / 3.5).ceil() as u64
@@ -231,8 +326,11 @@ fn declaration(tool: &Value) -> Value {
 
 /// PiG's estimate of the request before it is reshaped: the system text, each message, and the tool declarations.
 /// It has no earlier reply's usage to start from (Octet keeps none on the wire), so it sizes the whole transcript.
-fn estimate(api: &str, body: &Value) -> u64 {
-    let mut total = 0u64;
+fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize) -> u64 {
+    let mut base = 0u64;
+    // Each message of the transcript with its size, and which reply of the bot it is when it is one.
+    let mut items: Vec<(u64, Option<usize>)> = Vec::new();
+    let mut ordinal = 0usize;
     let mut system = String::new();
     let mut tools: Vec<Value>;
     let messages: Vec<Value>;
@@ -272,7 +370,7 @@ fn estimate(api: &str, body: &Value) -> u64 {
         }
     }
     if !system.is_empty() {
-        total += tokens(units(&system) + MARKER);
+        base += tokens(units(&system) + marker(digits));
     }
     // Go's harness defers these behind tool_search, so PiG's estimate never counts them; Octet declares them directly.
     tools.retain(|tool| {
@@ -280,7 +378,7 @@ fn estimate(api: &str, body: &Value) -> u64 {
         !matches!(name, "manage_projects" | "manage_triggers")
     });
     if !tools.is_empty() {
-        total += tokens(json_units(&Value::Array(tools.iter().map(declaration).collect())));
+        base += tokens(json_units(&Value::Array(tools.iter().map(declaration).collect())));
     }
     // A Responses transcript is flat: the parts of one reply are one PiG message.
     let flat = api.contains("responses");
@@ -290,7 +388,8 @@ fn estimate(api: &str, body: &Value) -> u64 {
         let assistant = message["role"] == "assistant" || matches!(kind, "function_call" | "reasoning");
         if !(flat && assistant) {
             if let Some(chars) = reply.take() {
-                total += tokens(chars);
+                items.push((tokens(chars), Some(ordinal)));
+                ordinal += 1;
             }
         }
         if message["role"] == "system" {
@@ -301,7 +400,7 @@ fn estimate(api: &str, body: &Value) -> u64 {
                 .flatten()
                 .map(|(_, value)| units(value.as_str().unwrap_or_default()))
                 .sum::<usize>();
-            total += tokens(chars);
+            items.push((tokens(chars), None));
             continue;
         }
         if message["role"] == "user" {
@@ -309,7 +408,7 @@ fn estimate(api: &str, body: &Value) -> u64 {
             if blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result")) {
                 // Each result is its own PiG message.
                 for block in blocks.into_iter().flatten() {
-                    total += tokens(block_chars(block));
+                    items.push((tokens(block_chars(block)), None));
                 }
                 continue;
             }
@@ -325,14 +424,29 @@ fn estimate(api: &str, body: &Value) -> u64 {
         }
         if flat && assistant {
             *reply.get_or_insert(0) += chars;
+        } else if assistant {
+            items.push((tokens(chars), Some(ordinal)));
+            ordinal += 1;
         } else {
-            total += tokens(chars);
+            items.push((tokens(chars), None));
         }
     }
     if let Some(chars) = reply {
-        total += tokens(chars);
+        items.push((tokens(chars), Some(ordinal)));
+        ordinal += 1;
     }
-    total
+    // PiG starts from the last reply whose usage still describes its prefix, then adds the messages after it; the
+    // reply counts only when every reply of the transcript is known (a compaction or a dropped reply would shift them).
+    if ordinal == replies.len() {
+        let anchor = items.iter().rposition(|(_, reply)| {
+            reply.is_some_and(|at| replies[at].counts && replies[at].tokens() > 0)
+        });
+        if let Some(at) = anchor {
+            let used = replies[items[at].1.unwrap_or_default()].tokens();
+            return used + items[at + 1..].iter().map(|(size, _)| size).sum::<u64>();
+        }
+    }
+    base + items.iter().map(|(size, _)| size).sum::<u64>()
 }
 
 fn block_chars_text(content: &Value) -> String {
@@ -903,8 +1017,14 @@ impl ProviderRequestHook for PigWire {
             refresh.renew().await?;
         }
         self.wrap_system(&mut payload);
+        *self.requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        let (replies, results) = {
+            let seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
+            (seen.replies.clone(), seen.results.clone())
+        };
+        self.stamp(&mut payload, &replies, &results);
         // PiG's fallback layer sizes the reply by what the transcript leaves of the window, per request.
-        let used = estimate(&self.api, &payload);
+        let used = estimate(&self.api, &payload, &replies, self.marker_digits);
         let room = self.window as i64 - used as i64 - 1024;
         if self.window > 0 && room <= 0 {
             return Err(AiError::Config(octet_ai::ConfigError::ExtensionHook(CONTEXT_FULL.into())));
@@ -948,5 +1068,81 @@ impl ProviderRequestHook for PigWire {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(replies: usize) -> Value {
+        let mut messages = Vec::new();
+        for turn in 0..replies {
+            messages.push(json!({"role": "user", "content": [{"type": "text", "text": format!("question {turn} with some words in it")}]}));
+            messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "an answer of a few words"}]}));
+        }
+        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "and the next question"}]}));
+        json!({"context": {"systemPrompt": "You are a bot.", "tools": [], "messages": messages}})
+    }
+
+    #[test]
+    fn a_reply_with_usage_anchors_the_estimate() {
+        let body = body(2);
+        let unanchored = estimate("pi-messages", &body, &[], 1);
+        let known = |total| Reply { total, counts: true, ..Reply::default() };
+        // The last reply's usage stands for everything before it; only the question after it is estimated.
+        let after = tokens(units("and the next question"));
+        assert_eq!(estimate("pi-messages", &body, &[known(10), known(5000)], 1), 5000 + after);
+        // A reply that reports nothing, or ended badly, is skipped for the one before it.
+        let spent = Reply { counts: false, total: 9000, ..Reply::default() };
+        let between = tokens(units("question 1 with some words in it")) + tokens(units("an answer of a few words")) + after;
+        assert_eq!(estimate("pi-messages", &body, &[known(700), spent], 1), 700 + between);
+        // Replies the transcript cannot be matched to are not trusted.
+        assert_eq!(estimate("pi-messages", &body, &[known(5000)], 1), unanchored);
+    }
+
+    #[test]
+    fn the_conversation_id_is_counted_by_its_digits() {
+        let body = body(0);
+        let one = estimate("pi-messages", &body, &[], 1);
+        let many = estimate("pi-messages", &body, &[], 12);
+        assert!(many >= one);
+        assert_eq!(marker(12) - marker(1), 11);
+        assert_eq!(marker(0), marker(1));
+    }
+
+    #[test]
+    fn a_saved_replys_usage_and_duration_ride_on_the_history() {
+        let wire = PigWire {
+            api: "pi-messages".into(),
+            provider: "radius".into(),
+            oauth: false,
+            facts: Value::Null,
+            has_tools: false,
+            max_output_tokens: 0,
+            thinking: "off".into(),
+            window: 0,
+            refresh: None,
+            history: History::default(),
+            requested: Default::default(),
+            marker_digits: 1,
+        };
+        let mut payload = json!({"context": {"messages": [
+            {"role": "user", "content": []},
+            {"role": "assistant", "content": [], "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0}},
+            {"role": "toolResult", "content": []},
+        ]}});
+        let reply = Reply { input: 11, output: 7, total: 18, millis: Some(4), counts: true, ..Reply::default() };
+        wire.stamp(&mut payload, &[reply], &[Some(2)]);
+        let messages = &payload["context"]["messages"];
+        assert_eq!(messages[1]["usage"]["totalTokens"], 18);
+        assert_eq!(messages[1]["usage"]["input"], 11);
+        assert_eq!(messages[1]["durationMs"], 4);
+        assert_eq!(messages[2]["durationMs"], 2);
+        // A history that does not line up with the replies is left as the codec wrote it.
+        let mut other = payload.clone();
+        other["context"]["messages"][1]["usage"]["totalTokens"] = 0.into();
+        wire.stamp(&mut other, &[], &[]);
+        assert_eq!(other["context"]["messages"][1]["usage"]["totalTokens"], 0);
     }
 }
