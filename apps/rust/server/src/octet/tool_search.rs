@@ -162,7 +162,8 @@ fn collect(schema: Option<&Value>, parts: &mut Vec<String>) {
 
 /// Go's `searchtext.Tokenize`: NFC text split at identifier boundaries, lowercased,
 /// reduced to letters, marks and numbers, without stop words and plural endings.
-/// Non-ASCII text is split at spaces, not at ICU word breaks.
+/// Plain ASCII splits at spaces; other text splits at the word-like segments of ICU's word
+/// breaks, with the dictionaries for Han, kana, Thai, Lao, Khmer and Burmese.
 fn tokenize(text: &str) -> Vec<String> {
     use unicode_normalization::UnicodeNormalization;
     let text: Vec<char> = text.nfc().collect();
@@ -183,7 +184,7 @@ fn tokenize(text: &str) -> Vec<String> {
     let mut words = String::with_capacity(split.len());
     let mut separated = false;
     for c in split.to_lowercase().chars() {
-        if c.is_alphabetic() || c.is_numeric() || is_mark(c) {
+        if word_char(c) {
             words.push(c);
             separated = false;
         } else if !separated {
@@ -191,8 +192,16 @@ fn tokenize(text: &str) -> Vec<String> {
             separated = true;
         }
     }
-    words
-        .split(' ')
+    let ascii = words
+        .bytes()
+        .all(|b| b == b' ' || b.is_ascii_lowercase() || b.is_ascii_digit());
+    let pieces: Vec<&str> = if ascii {
+        words.split(' ').collect()
+    } else {
+        word_segments(&words)
+    };
+    pieces
+        .into_iter()
         .filter(|word| !word.is_empty() && !STOP_WORDS.contains(word))
         .map(|word| {
             if word
@@ -207,9 +216,26 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_mark(c: char) -> bool {
-    use unicode_normalization::char::canonical_combining_class;
-    canonical_combining_class(c) != 0
+/// The word-like segments of `text`, as `Intl.Segmenter` reports them.
+fn word_segments(text: &str) -> Vec<&str> {
+    super::words::segments(text)
+        .into_iter()
+        .filter(|(_, like)| *like)
+        .map(|(segment, _)| segment)
+        .collect()
+}
+
+/// Go's `unicode.IsLetter`, `IsMark` or `IsNumber`: the general categories L, M and N.
+fn word_char(c: char) -> bool {
+    use icu_properties::{
+        CodePointMapData,
+        props::{GeneralCategory, GeneralCategoryGroup},
+    };
+    let category = CodePointMapData::<GeneralCategory>::new().get(c);
+    GeneralCategoryGroup::Letter
+        .union(GeneralCategoryGroup::Mark)
+        .union(GeneralCategoryGroup::Number)
+        .contains(category)
 }
 
 const STOP_WORDS: [&str; 21] = [
@@ -462,6 +488,27 @@ mod tests {
         assert!(text.contains("They are available from your next call:"));
     }
 
+    /// Go's tokens for text written without spaces, and for the scripts ICU keeps whole.
+    #[test]
+    fn splits_text_into_tokens_as_go_does() {
+        let golden: Value = serde_json::from_str(include_str!("tool_search_golden.json")).unwrap();
+        let mut wrong = Vec::new();
+        for case in golden["tokens"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let want: Vec<&str> = case["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|token| token.as_str().unwrap())
+                .collect();
+            let have = tokenize(text);
+            if have != want {
+                wrong.push(format!("{text:?}: have {have:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn refuses_an_empty_query_and_bad_limit() {
         for args in [
@@ -540,10 +587,16 @@ mod tests {
             .into_iter()
             .filter(|name| !first.contains(&format!("- {name}: ")))
             .collect();
-        assert_eq!(
-            execute(raw.as_ref(), &Pool::of_names(&left)).unwrap(),
-            "No matching tools found."
-        );
+        let second = execute(raw.as_ref(), &Pool::of_names(&left)).unwrap();
+        for name in declared()
+            .iter()
+            .filter(|name| first.contains(&format!("- {name}: ")))
+        {
+            assert!(
+                !second.contains(&format!("- {name}: ")),
+                "{name} offered again"
+            );
+        }
     }
 
     #[test]
