@@ -82,6 +82,18 @@ func TestRustKeyFixtures(t *testing.T) {
 			}
 		})
 	}
+	// Go cannot serve DSA keys in either container, so neither can Rust (it skips them).
+	for _, name := range []string{"dsa-pem", "dsa-openssh"} {
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ssh.ParseRawPrivateKey(text)
+		var locked *ssh.PassphraseMissingError
+		if err == nil || errors.As(err, &locked) {
+			t.Fatalf("%s: Go parsed a DSA key: %v", name, err)
+		}
+	}
 	for _, name := range []string{"ed-locked", "rsa-locked"} {
 		text, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
