@@ -230,7 +230,7 @@ impl Tool for HostTool {
             Some(id) if valid_id(id) => id.to_owned(),
             _ => format!("call-{ordinal}"),
         };
-        let mut frame = json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args});
+        let mut frame = json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": scrub_surrogates(args)});
         if let Some(text) = ctx
             .progress
             .tool_call_identity()
@@ -301,6 +301,18 @@ fn write(frame: &Value) -> Result<()> {
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
+}
+
+/// A lone surrogate in the arguments reaches the tool as U+FFFD, as Go's decoder gives it; the private character
+/// that carries it back to the model is for the request body only.
+fn scrub_surrogates(args: Value) -> Value {
+    let text = args.to_string();
+    let lone = |c: char| (0x10_d800..0x10_e000).contains(&u32::from(c));
+    if !text.chars().any(lone) {
+        return args;
+    }
+    let scrubbed: String = text.chars().map(|c| if lone(c) { '\u{fffd}' } else { c }).collect();
+    serde_json::from_str(&scrubbed).unwrap_or(args)
 }
 
 fn valid_id(id: &str) -> bool {
