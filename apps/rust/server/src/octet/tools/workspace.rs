@@ -220,6 +220,15 @@ impl Tools<'_> {
         let input: ReadInput = serde_json::from_str(args.get())?;
         let path = read_path(&self.cwd, &input.path);
         let shown = path.display().to_string();
+        // Go's FileInfo refuses what is neither a file, a folder nor a link, such as a pipe
+        // or a socket, before anything opens it; opening a pipe would wait for a writer.
+        #[cfg(unix)]
+        if let Ok(info) = std::fs::symlink_metadata(&path) {
+            let kind = info.file_type();
+            if !(kind.is_file() || kind.is_dir() || kind.is_symlink()) {
+                return Err("Unsupported file type".into());
+            }
+        }
         let bytes = std::fs::read(&path).map_err(|error| {
             if error.raw_os_error() == Some(21) {
                 "EISDIR: illegal operation on a directory, read".to_owned()

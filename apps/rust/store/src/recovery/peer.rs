@@ -304,12 +304,43 @@ pub(crate) fn stop_tree(
     column: &str,
     value: &str,
 ) -> Result<Vec<String>, JournalError> {
+    stop_tree_of(tx, column, value, None)
+}
+
+/// The runs a Stop would reach: the active ones and everything below them.
+pub(crate) fn active_tree(
+    tx: &RecoveryTx<'_>,
+    column: &str,
+    value: &str,
+) -> Result<Vec<String>, JournalError> {
+    Ok(tree_runs(tx, column, value)?
+        .into_iter()
+        .map(|run| run.id)
+        .collect())
+}
+
+/// `stop_tree` limited to runs seen earlier: Go marks the runs it found stopped in one
+/// step, so a run that began from a message steered into a stopped one is left alone.
+pub(crate) fn stop_tree_of(
+    tx: &RecoveryTx<'_>,
+    column: &str,
+    value: &str,
+    only: Option<&[String]>,
+) -> Result<Vec<String>, JournalError> {
+    let mut runs = tree_runs(tx, column, value)?;
+    if let Some(only) = only {
+        runs.retain(|run| only.contains(&run.id));
+    }
+    stop_runs(tx, runs)
+}
+
+fn tree_runs(tx: &RecoveryTx<'_>, column: &str, value: &str) -> Result<Vec<Run>, JournalError> {
     let scope = match column {
         "thread_id" => "thread_id",
         "id" => "id",
         _ => return Err(JournalError::InvalidRun),
     };
-    let mut runs: Vec<Run> = recovery_rows_with(
+    recovery_rows_with(
         tx,
         &format!(
             "WITH RECURSIVE stopped(id, depth) AS (
@@ -323,7 +354,10 @@ pub(crate) fn stop_tree(
              ORDER BY s.depth DESC"
         ),
         [value],
-    )?;
+    )
+}
+
+fn stop_runs(tx: &RecoveryTx<'_>, mut runs: Vec<Run>) -> Result<Vec<String>, JournalError> {
     let mut ids = Vec::with_capacity(runs.len());
     for run in &mut runs {
         if runs::terminal(&run.status) {

@@ -370,6 +370,12 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
+        // Go finds the runs to stop in one step, so work released by the stop itself,
+        // such as a message steered into the stopped run, is not stopped with them.
+        let seen = {
+            let tx = self.recovery_tx()?;
+            peer::active_tree(&tx, "thread_id", thread)?
+        };
         let mut stopped = false;
         for (index, (id, attempt)) in active.iter().enumerate() {
             if self.stop_direct_run(thread, Some((id, *attempt)), withdraw && index == 0)? {
@@ -383,7 +389,7 @@ impl Store {
         // child task delegated to an external agent, which the direct attempt above
         // does not own.
         let tx = self.recovery_tx()?;
-        let ids = peer::stop_tree(&tx, "thread_id", thread)?;
+        let ids = peer::stop_tree_of(&tx, "thread_id", thread, Some(&seen))?;
         tx.commit()?;
         Ok(stopped || !ids.is_empty())
     }
@@ -1388,8 +1394,12 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
             message.status = "error".to_owned();
             // Go's Stop drops what the reply had streamed; only the error remains. A child run
             // an external agent owns keeps its partial reply.
+            // The tool chips it had posted stay, as they were saved when each call began.
             if run.summary == "Reply stopped" && run.external.is_none() {
-                message.parts = Some(Vec::new());
+                message
+                    .parts
+                    .get_or_insert_default()
+                    .retain(|part| part.kind == "tool");
             }
             journal::append_waking(
                 tx,
@@ -2734,6 +2744,31 @@ mod tests {
             store.saved_message("a", reply_id).unwrap().unwrap().status,
             "streaming"
         );
+    }
+
+    #[test]
+    fn a_stop_leaves_the_work_it_releases_for_a_steered_message() {
+        // Go finds the runs to stop in one step, so the run that a steered message gets
+        // when its parent ends is not stopped with the parent, and a stop that withdraws the
+        // queue keeps a steer, which is not queued.
+        for withdraw in [false, true] {
+            let mut store = text_profile();
+            first_run(&store);
+            store
+                .admit_text("a", "next", "Next", None, None, false, (None, None))
+                .unwrap();
+            assert_eq!(job_state(&store, "next"), "steer");
+            assert!(store.stop_direct("a", withdraw).unwrap());
+            assert_eq!(first_run(&store).status, "cancelled");
+            assert_eq!(job_state(&store, "next"), "queued");
+            let status: String = store
+                .0
+                .query_row("SELECT status FROM runs WHERE job_id='next'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(status, "queued");
+        }
     }
 
     #[test]
