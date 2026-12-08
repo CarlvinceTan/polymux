@@ -28,6 +28,41 @@ impl std::error::Error for RepoError {}
 /// One lock for every checkout, as Go's manager holds one per server.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The conversations whose session is open, with the definition it opened on and
+/// the checkout it works in. Go prepares a checkout only when a session opens, so
+/// a turn on an open session keeps its folder without another look at it.
+static OPEN: std::sync::Mutex<Option<std::collections::HashMap<(String, String), (String, PathBuf)>>> =
+    std::sync::Mutex::new(None);
+
+/// The checkout of an open session that was opened on this definition.
+pub(crate) fn open_session(agent: &str, scope: &str, definition: &str) -> Option<PathBuf> {
+    let open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (opened, checkout) = open.as_ref()?.get(&(agent.to_owned(), scope.to_owned()))?;
+    (opened == definition).then(|| checkout.clone())
+}
+
+/// Records that a session opened on this definition in this checkout.
+pub(crate) fn opened(agent: &str, scope: &str, definition: &str, checkout: &Path) {
+    OPEN.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_default()
+        .insert(
+            (agent.to_owned(), scope.to_owned()),
+            (definition.to_owned(), checkout.to_owned()),
+        );
+}
+
+/// Ends the open session of a conversation, so the next turn prepares again.
+pub(crate) fn closed(agent: &str, scope: &str) {
+    if let Some(open) = OPEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        open.remove(&(agent.to_owned(), scope.to_owned()));
+    }
+}
+
 /// Go's `Path`: the checkout a conversation uses. The name carries the agent
 /// as well as the thread, so agents in one group never share a checkout.
 pub(crate) fn path(data: &Path, agent: &str, thread: &str) -> PathBuf {

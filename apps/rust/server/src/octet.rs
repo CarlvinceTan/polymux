@@ -915,7 +915,7 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(thread, &checkout_scope, intro).await;
+        let prepared = self.prepare_worktree(thread, &checkout_scope, intro, isolated).await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if let Some(delegated) = &delegated {
@@ -1271,7 +1271,7 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(agent, thread, false).await;
+        let prepared = self.prepare_worktree(agent, thread, false, false).await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if self.foreground && input.parts.is_none() {
@@ -2631,16 +2631,36 @@ impl Runtime {
 
     /// Go's `Ensure` call before a session opens: the turn's own checkout of the
     /// bot's workspace, none for an introduction or a bot without a workspace.
-    async fn prepare_worktree(&mut self, agent: &str, scope: &str, intro: bool) -> Result<()> {
+    ///
+    /// Go prepares it only when a session opens: a conversation's later turns
+    /// reuse the open session while its definition is unchanged, and an isolated
+    /// turn or an introduction never keeps one.
+    async fn prepare_worktree(
+        &mut self,
+        agent: &str,
+        scope: &str,
+        intro: bool,
+        isolated: bool,
+    ) -> Result<()> {
         self.worktree = None;
         let workspace = self
             .definition
             .as_ref()
             .map(|definition| definition.workspace.clone())
             .unwrap_or_default();
+        if intro {
+            worktree::closed(agent, scope);
+        }
         if intro || workspace.is_empty() {
             return Ok(());
         }
+        let keep = !isolated;
+        let fingerprint = self.definition_fingerprint();
+        if keep && let Some(checkout) = worktree::open_session(agent, scope, &fingerprint) {
+            self.worktree = Some(checkout);
+            return Ok(());
+        }
+        worktree::closed(agent, scope);
         let checkout = worktree::ensure(
             self.data.clone(),
             workspace,
@@ -2648,8 +2668,28 @@ impl Runtime {
             scope.to_owned(),
         )
         .await?;
+        if keep {
+            worktree::opened(agent, scope, &fingerprint, &checkout);
+        }
         self.worktree = Some(checkout);
         Ok(())
+    }
+
+    /// What Go compares to decide an open session is still current: the bot's
+    /// stored definition and the model it runs on.
+    fn definition_fingerprint(&self) -> String {
+        let Some(definition) = &self.definition else {
+            return String::new();
+        };
+        format!(
+            "{}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{}\u{0}{}",
+            serde_json::to_string(&definition.agent).unwrap_or_default(),
+            definition.prompt,
+            definition.tools,
+            definition.skills,
+            definition.workspace,
+            self.model,
+        )
     }
 
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.

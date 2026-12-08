@@ -241,6 +241,13 @@ impl Tools<'_> {
                 return Err("Invalid timeout: must be a finite number of seconds".into());
             }
         }
+        if !self.cwd.is_dir() {
+            return Err(format!(
+                "Working directory does not exist: {}\nCannot execute bash commands.",
+                self.cwd.display()
+            )
+            .into());
+        }
         let mut command = tokio::process::Command::new("/bin/bash");
         command
             .arg("-c")
