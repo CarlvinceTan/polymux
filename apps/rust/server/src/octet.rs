@@ -2478,7 +2478,9 @@ impl Runtime {
     ) -> Result<Value> {
         // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
         let effect = if run.status == "running" && call.name != codemode::TOOL {
-            match self.before_tool(state, run, coord, &call).await {
+            let gated = self.before_tool(state, run, coord, &call).await;
+            gate::keep_waiting_status(state, run);
+            match gated {
                 Ok(effect) => effect,
                 Err(blocked) => return Ok(blocked),
             }
@@ -2488,6 +2490,7 @@ impl Runtime {
         let result = self
             .dispatch_checked(state, run, buffer, chat_state, coord, call)
             .await;
+        gate::keep_waiting_status(state, run);
         if let Some(effect) = effect {
             effect.settle(
                 result

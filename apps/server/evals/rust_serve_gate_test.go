@@ -25,7 +25,7 @@ import (
 // and answers by tool name, and returns the market's address.
 func guardMarket(t *testing.T) string {
 	t.Helper()
-	script := `#!/usr/bin/env python3
+	return guardMarketWith(t, `#!/usr/bin/env python3
 import http.server, json, os, signal, sys
 
 PORT = int(os.environ["POLYMUX_PLUGIN_PORT"])
@@ -71,7 +71,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(("127.0.0.1", PORT), Handler)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 server.serve_forever()
-`
+`)
+}
+
+// guardMarketWith is guardMarket with the plugin service's own script.
+func guardMarketWith(t *testing.T, script string) string {
+	t.Helper()
 	manifest := `{
   "name": "guard",
   "title": "Guard",

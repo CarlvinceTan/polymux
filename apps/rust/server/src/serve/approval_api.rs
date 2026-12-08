@@ -3,11 +3,43 @@ use crate::{Body, State, fail, read};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
+use tokio::sync::mpsc;
 
 // The approval answer route. Go hands the chosen option to the runtime that
-// is waiting on the card; this serve waits on none, so a pending card can
-// only ever answer "no longer waiting", exactly as Go does when its waiter
-// is gone. Settled cards still replay their stored state.
+// is waiting on the card (Server.approvals); a pending card nobody waits on
+// answers "no longer waiting", and settled cards replay their stored state.
+
+/// Go's `Server.approvals`: the gate questions waiting for a person, by card id. Each waiter takes one answer.
+static WAITING: LazyLock<Mutex<HashMap<String, mpsc::Sender<String>>>> =
+    LazyLock::new(Mutex::default);
+
+/// One gate question's place in the waiting map, until it is dropped.
+pub(crate) struct Waiter {
+    id: String,
+    pub(crate) answer: mpsc::Receiver<String>,
+}
+
+impl Waiter {
+    /// Starts waiting on a card, as Go's `approvals.Store`.
+    pub(crate) fn new(id: &str) -> Self {
+        let (send, answer) = mpsc::channel(1);
+        WAITING.lock().unwrap().insert(id.to_owned(), send);
+        Self {
+            id: id.to_owned(),
+            answer,
+        }
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        WAITING.lock().unwrap().remove(&self.id);
+    }
+}
 pub(crate) fn parse(method: &Method, path: &str) -> Option<(String, String)> {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
@@ -72,11 +104,30 @@ pub(crate) async fn reply(
             "Pick one of the offered answers.",
         );
     }
-    fail(
-        StatusCode::CONFLICT,
-        "approval",
-        "This approval is no longer waiting.",
-    )
+    let sender = WAITING.lock().unwrap().get(message).cloned();
+    let Some(sender) = sender else {
+        return fail(
+            StatusCode::CONFLICT,
+            "approval",
+            "This approval is no longer waiting.",
+        );
+    };
+    match sender.try_send(input.option_id) {
+        Ok(()) => match polymux_settings::to_json(&card) {
+            Some(json) => read::json_reply(json),
+            None => server_error(),
+        },
+        Err(mpsc::error::TrySendError::Full(_)) => fail(
+            StatusCode::CONFLICT,
+            "approval",
+            "This approval has already been answered.",
+        ),
+        Err(mpsc::error::TrySendError::Closed(_)) => fail(
+            StatusCode::CONFLICT,
+            "approval",
+            "This approval is no longer waiting.",
+        ),
+    }
 }
 
 fn decode(id: &str) -> String {
