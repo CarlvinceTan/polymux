@@ -32,6 +32,7 @@ type deferredEnv struct {
 	db      *sql.DB
 	ids     map[string]string
 	runtime string
+	loose   bool
 }
 
 func (e *deferredEnv) call(method, path, body string, want int) []byte {
@@ -107,6 +108,8 @@ type deferredScenario struct {
 	calls   []deferredCall
 	// after reads server state the scenario changed, one line per fact.
 	after func(e *deferredEnv) []string
+	// quiet skips the snapshot taken once the turn ends, for a scenario whose after reads state that settles on its own clock.
+	quiet bool
 	// erases names the bot this scenario deletes: its turn leaves no run behind, so the scenario waits for the bot to go.
 	erases string
 }
@@ -120,6 +123,9 @@ var (
 	nextAtPattern   = regexp.MustCompile("next_at=[0-9]+")
 	indexingPattern = regexp.MustCompile("indexing_state=[a-z]+")
 	blocksPattern   = regexp.MustCompile(`"blocks":\[[^\]]*\]`)
+	indexedPattern  = regexp.MustCompile(`"indexingState":"[a-z]+"`)
+	numberedPattern = regexp.MustCompile(`("seq":|seq=|last_seq=)[0-9]+`)
+	loopbackPattern = regexp.MustCompile("127\\.0\\.0\\.1:[0-9]+")
 	unixPattern     = regexp.MustCompile("\"(createdAt|updatedAt|at|nextAt|lastRun|ts|time)\":[0-9]{9,}")
 )
 
@@ -137,13 +143,18 @@ func (e *deferredEnv) normalise(text string) string {
 		}
 	}
 	text = strings.ReplaceAll(text, e.home, "<home>")
+	text = loopbackPattern.ReplaceAllString(text, "<provider>")
 	text = blocksPattern.ReplaceAllString(text, `"blocks":[...]`)
 	text = strings.ReplaceAll(text, "\n", "\\n")
 	text = timePattern.ReplaceAllString(text, "<time>")
 	text = randomNames.ReplaceAllString(text, "<random-name>")
 	text = nextAtPattern.ReplaceAllString(text, "next_at=<unix>")
 	text = indexingPattern.ReplaceAllString(text, "indexing_state=<state>")
+	text = indexedPattern.ReplaceAllString(text, `"indexingState":"<state>"`)
 	text = unixPattern.ReplaceAllString(text, "\"$1\":<unix>")
+	if e.loose {
+		text = numberedPattern.ReplaceAllString(text, "$1<n>")
+	}
 	return idPattern.ReplaceAllString(text, "<id>")
 }
 
@@ -166,6 +177,11 @@ func (e *deferredEnv) snapshot(tables ...string) []string {
 			}
 			if err := rows.Scan(pointers...); err != nil {
 				e.t.Fatal(err)
+			}
+			if e.loose && table == "events" {
+				if data, _ := values[len(values)-1].(string); strings.Contains(data, `"type":"message.attachment"`) && regexp.MustCompile(`"indexingState":"(error|ready)"`).MatchString(data) {
+					continue
+				}
 			}
 			var cells []string
 			for i, value := range values {
@@ -208,8 +224,13 @@ var deferredTables = []string{"agents", "agent_definitions", "deleted_agents", "
 type deferredOptions struct {
 	// env adds to the server's environment, given the provider emulator's URL.
 	env func(provider string) []string
+	// before runs ahead of the server's start, to seed the data directory (providers, say).
+	before func(t *testing.T, e *deferredEnv)
 	// emulator lets a test serve more than the chat model (a media provider, say).
 	setup func(t *testing.T, e *deferredEnv)
+	// ignoreIndexer leaves out what the search indexer writes on its own clock (attachment extraction events) and the
+	// event numbers they shift.
+	ignoreIndexer bool
 	// tables overrides deferredTables.
 	tables []string
 	// extra lists more lines to compare after all scenarios.
@@ -233,7 +254,7 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				mu     sync.Mutex
 				seen   []string
 				intros []string
-				env    = &deferredEnv{t: t, ids: map[string]string{}, runtime: bin.runtime}
+				env    = &deferredEnv{t: t, ids: map[string]string{}, runtime: bin.runtime, loose: options.ignoreIndexer}
 			)
 			note := func(format string, args ...any) {
 				mu.Lock()
@@ -289,6 +310,12 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 			if options.env != nil {
 				bin.env = append(bin.env, options.env(provider.URL)...)
 			}
+			if options.before != nil {
+				if err := os.MkdirAll(env.data, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				options.before(t, env)
+			}
 			process := startServe(t, bin, env.home, env.data)
 			env.url = process.url
 			env.client = &http.Client{Timeout: 8 * time.Second}
@@ -342,9 +369,11 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				}
 				env.settle()
 				note("-- %s", scenario.label)
-				mu.Lock()
-				seen = append(seen, env.snapshot(tables...)...)
-				mu.Unlock()
+				if !scenario.quiet {
+					mu.Lock()
+					seen = append(seen, env.snapshot(tables...)...)
+					mu.Unlock()
+				}
 				if scenario.after != nil {
 					for _, line := range scenario.after(env) {
 						note("%s: %s", scenario.label, env.normalise(line))

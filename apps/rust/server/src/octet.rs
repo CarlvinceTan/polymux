@@ -38,7 +38,7 @@ mod core;
 pub(crate) mod external;
 pub(crate) mod manage;
 mod memory_ctx;
-mod output;
+pub(crate) mod output;
 pub(crate) mod private;
 #[cfg(unix)]
 pub(crate) mod prompt;
@@ -636,6 +636,9 @@ impl Runtime {
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
+            // Go defers the two generation tools behind tool_search.
+            names.push(manage::schema::GENERATE_IMAGE);
+            names.push(manage::schema::GENERATE_VIDEO);
             // Saved secrets and outbound API requests work in every chat, in
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
@@ -3245,7 +3248,35 @@ impl Runtime {
             }
         }
         let mut posted = 0usize;
-        let result = {
+        let media = match call.name.as_str() {
+            manage::schema::GENERATE_IMAGE => Some("image"),
+            manage::schema::GENERATE_VIDEO => Some("video"),
+            _ => None,
+        };
+        let result = if let Some(kind) = media {
+            // The provider call runs outside the store lock, which a slow provider would hold.
+            let env = crate::generate::Env {
+                data: self.data.clone(),
+                secrets: self.tools.secrets(),
+                state: state.clone(),
+            };
+            let mut sink = ReplySink {
+                state,
+                reply: &mut buffer.message,
+            };
+            let message = sink.reply.id.clone();
+            crate::generate::execute(
+                &env,
+                &mut sink,
+                kind,
+                &run.agent_id,
+                &run.conversation_id,
+                &message,
+                &tool.id,
+                call.args.get(),
+            )
+            .await
+        } else {
             let mut store = state.lock().unwrap();
             let data = self.data.clone();
             let cwd = self.data.join("agents").join(&run.agent_id);
@@ -3580,12 +3611,35 @@ fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> V
     })
 }
 
+/// Attaches generated media to a turn's live reply, taking the store lock only for each step.
+struct ReplySink<'a> {
+    state: &'a State,
+    reply: &'a mut Message,
+}
+
+impl output::Sink for ReplySink<'_> {
+    fn find(&mut self, id: &str) -> Option<(polymux_store::Attachment, String)> {
+        self.state.lock().unwrap().attachment(id).ok()
+    }
+
+    fn publish(&mut self, attachment: polymux_store::Attachment, path: &str) -> Result<()> {
+        output::publish(
+            &mut self.state.lock().unwrap(),
+            self.reply,
+            attachment,
+            path,
+        )
+    }
+}
+
 /// Go's `quietTools`: tools that report their own results, so the reply shows no chip.
 fn quiet_tool(name: &str) -> bool {
     matches!(
         name,
         manage::schema::SHOW_HTML
             | manage::schema::ATTACH_FILE
+            | manage::schema::GENERATE_IMAGE
+            | manage::schema::GENERATE_VIDEO
             | chat::SEND
             | chat::ASK
             | chat::STATUS

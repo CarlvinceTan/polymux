@@ -1009,6 +1009,19 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         workers.spawn(async move { watches::run(http, stop).await });
     }
     {
+        // Go finishes pending media jobs in the background, now and every ten seconds.
+        let env = crate::generate::Env {
+            data: data.clone(),
+            secrets: Some(http.secrets.clone()),
+            state: http.state.clone(),
+        };
+        let stop = stop.clone();
+        workers.spawn(async move {
+            crate::generate::run(env, stop).await;
+            Ok(())
+        });
+    }
+    {
         // Go feeds finished messages into the keyword corpus once a second.
         let http = http.clone();
         let stop = stop.clone();

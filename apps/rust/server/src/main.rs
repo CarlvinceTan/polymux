@@ -8,6 +8,7 @@ mod client;
 mod drain;
 #[cfg(unix)]
 mod embed;
+mod generate;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(unix)]

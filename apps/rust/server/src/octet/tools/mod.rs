@@ -108,6 +108,11 @@ impl Access {
         }
     }
 
+    /// The saved-secret store, for a tool that sends a credential to its own origin.
+    pub(crate) fn secrets(&self) -> Option<Arc<Mutex<CredentialStore>>> {
+        self.secrets.clone()
+    }
+
     /// Shares one set of jobs across every bot's turns.
     pub(crate) fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
         self.jobs = jobs;
