@@ -408,6 +408,8 @@ impl Runtime {
                     state: state.clone(),
                     run,
                     access: &self.tools,
+                    cwd: self.data.join("agents").join(&run.agent_id),
+                    posted: 0,
                 }
                 .execute(&call_id, &name, call.args)
                 .await

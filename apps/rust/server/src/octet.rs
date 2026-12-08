@@ -633,6 +633,10 @@ impl Runtime {
             }
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
+            // Go defers the vault tools behind tool_search. Octet cannot load a tool mid-turn,
+            // so, like projects and triggers, they are declared directly and the search lists them.
+            names.extend(tools::VAULT_TOOLS);
+            names.extend(tools::DEFERRED_SECRETS);
             // Without file access, skills load through read_skill rather than the prompt.
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
@@ -2780,8 +2784,12 @@ impl Runtime {
                 state: state.clone(),
                 run,
                 access: &self.tools,
+                cwd: self.data.join("agents").join(&run.agent_id),
+                posted: 0,
             };
-            caller.execute(&tool.id, &tool.name, call.args).await
+            let result = caller.execute(&tool.id, &tool.name, call.args).await;
+            chat_state.posts += caller.posted;
+            result
         };
         let failed = result.is_err();
         let mut done = tool.clone();

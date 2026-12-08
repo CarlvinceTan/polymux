@@ -6,7 +6,7 @@ use super::{revision_of, set_value};
 use chrono::NaiveDateTime;
 use keepass::{
     Database,
-    db::{Entry, EntryId, GroupId, GroupRef, History},
+    db::{Entry, EntryId, GroupId, GroupRef},
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -51,63 +51,41 @@ fn copy_content(into: &mut Entry, from: &Entry) {
     into.quality_check = from.quality_check;
 }
 
-/// The attachments of `from` in `src`, re-added to `id` in `dst`.
-fn copy_attachments(dst: &mut Database, id: EntryId, src: &Database, from: EntryId) {
-    let Some(source) = src.entry(from) else {
-        return;
-    };
-    let items: Vec<_> = source
-        .attachments_named()
-        .map(|(name, item)| (name.to_owned(), item.data.clone()))
-        .collect();
-    let names: Vec<String> = dst
-        .entry(id)
-        .map(|entry| {
-            entry
-                .attachments_named()
-                .map(|(name, _)| name.to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let Some(mut target) = dst.entry_mut(id) else {
-        return;
-    };
-    for name in names {
-        target.remove_attachment_by_name(&name);
-    }
-    for (name, data) in items {
-        target.add_attachment(name, data);
-    }
-}
+type Data = Vec<(String, keepass::db::Value<Vec<u8>>)>;
 
-/// Every distinct version of both sides, oldest first, within the history limit.
-/// The losing version becomes history.
-fn merge_history(limit: isize, loser: &Entry, winner: &Entry) -> History {
-    let mut versions: Vec<Entry> = Vec::new();
-    let mut add = |mut entry: Entry| {
+/// Every distinct version of both sides, oldest first, within the history limit, each with
+/// the attachment bytes it carries (read from the database its entry came from). The losing
+/// version becomes history.
+fn merge_history(
+    limit: isize,
+    dst: &Database,
+    loser: &Entry,
+    src: &Database,
+    winner: &Entry,
+) -> Vec<(Entry, Data)> {
+    let mut versions: Vec<(Entry, Data)> = Vec::new();
+    let mut add = |mut entry: Entry, data: Data| {
         entry.history = None;
-        if !versions.iter().any(|v| modified(v) == modified(&entry)) {
-            versions.push(entry);
+        if !versions
+            .iter()
+            .any(|(v, _)| modified(v) == modified(&entry))
+        {
+            versions.push((entry, data));
         }
     };
-    for source in [loser, winner] {
+    for (source, db) in [(loser, dst), (winner, src)] {
         if let Some(history) = &source.history {
             for entry in history.get_entries() {
-                add(entry.clone());
+                add(entry.clone(), db.attachment_data(entry));
             }
         }
     }
-    add(loser.clone());
-    versions.sort_by_key(modified);
+    add(loser.clone(), dst.attachment_data(loser));
+    versions.sort_by_key(|(entry, _)| modified(entry));
     if limit >= 0 && versions.len() > limit as usize {
         versions.drain(..versions.len() - limit as usize);
     }
-    let mut history = History::default();
-    // add_entry prepends, so the oldest goes in last.
-    for version in versions.into_iter().rev() {
-        history.add_entry(version);
-    }
-    history
+    versions
 }
 
 /// Folds `src` into `dst`, reporting whether `dst` changed.
@@ -170,7 +148,8 @@ pub(super) fn merge_into(dst: &mut Database, src: &Database) -> bool {
                 continue;
             }
             let mut merged: Entry = (*from).clone();
-            let history = merge_history(limit, &local, &merged);
+            let history = merge_history(limit, dst, &local, src, &merged);
+            let live = src.attachment_data(&merged);
             let revision = revision_of(&local);
             if revision_of(&merged) <= revision {
                 set_value(
@@ -182,9 +161,9 @@ pub(super) fn merge_into(dst: &mut Database, src: &Database) -> bool {
             }
             if let Some(mut entry) = dst.entry_mut(*id) {
                 copy_content(&mut entry, &merged);
-                entry.history = Some(history);
             }
-            copy_attachments(dst, *id, src, *id);
+            dst.replace_attachments(*id, live);
+            dst.replace_history(*id, history);
             changed = true;
         } else {
             // An entry edited after another device deleted it comes back, as in KeePass.
@@ -203,14 +182,21 @@ pub(super) fn merge_into(dst: &mut Database, src: &Database) -> bool {
                 continue;
             };
             copy_content(&mut entry, &from);
-            let mut history = History::default();
-            if let Some(source) = &from.history {
-                for version in source.get_entries().iter().rev() {
-                    history.add_entry(version.clone());
-                }
-            }
-            entry.history = Some(history);
-            copy_attachments(dst, *id, src, *id);
+            drop(entry);
+            let live = src.attachment_data(&from);
+            let history: Vec<(Entry, Data)> = from
+                .history
+                .as_ref()
+                .map(|source| {
+                    source
+                        .get_entries()
+                        .iter()
+                        .map(|version| (version.clone(), src.attachment_data(version)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            dst.replace_attachments(*id, live);
+            dst.replace_history(*id, history);
             changed = true;
         }
     }

@@ -916,6 +916,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         move_key: Mutex::new(None),
         secrets,
         vault,
+        vault_jobs: Arc::default(),
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
@@ -1407,6 +1408,8 @@ pub(crate) struct Http {
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
     secrets: Arc<Mutex<CredentialStore>>,
     vault: Arc<Mutex<polymux_vault::Store>>,
+    /// Passkey jobs and the deferred tools each bot has loaded, shared by every turn.
+    vault_jobs: Arc<crate::octet::tools::Jobs>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
@@ -1428,14 +1431,40 @@ pub(crate) struct Http {
     pub(crate) search: crate::embed::Backend,
 }
 
+/// One background job counted as active work, as Go's `admission.fork`.
+struct Fork(Arc<Http>);
+
+impl Drop for Fork {
+    fn drop(&mut self) {
+        if let Some(maintenance) = &self.0.maintenance {
+            maintenance.done();
+        }
+    }
+}
+
+impl crate::octet::tools::Host for Http {
+    fn fork(self: Arc<Self>) -> Box<dyn Send> {
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.fork();
+        }
+        Box::new(Fork(self))
+    }
+
+    fn stopped(&self) -> watch::Receiver<bool> {
+        self.admission.clone()
+    }
+}
+
 impl Http {
     /// The secret and vault stores a roster turn's tools reference.
-    fn tools_access(&self) -> crate::octet::tools::Access {
+    fn tools_access(self: &Arc<Self>) -> crate::octet::tools::Access {
         crate::octet::tools::Access::new(
             self.state.clone(),
             self.secrets.clone(),
             self.vault.clone(),
         )
+        .with_host(self.clone())
+        .with_jobs(self.vault_jobs.clone())
     }
 
     /// The proxy token and SSH socket a bot's commands run with.

@@ -143,7 +143,7 @@ pub fn validate(item: &Item) -> Result<(), Error> {
     Ok(())
 }
 
-fn passkey(item: &Item) -> Result<(), Error> {
+pub(crate) fn passkey(item: &Item) -> Result<(), Error> {
     let bound = origin(&item.url)?;
     let authority = bound.split_once("://").map_or("", |(_, rest)| rest);
     let host = match authority.strip_prefix('[') {

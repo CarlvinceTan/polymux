@@ -566,7 +566,7 @@ const COLUMNS: &[(&str, &[&str])] = &[
     ("security", &["security"]),
 ];
 
-fn csv_items(text: &str) -> Result<Vec<Item>, ImportError> {
+fn csv_items(text: &str, columns: &BTreeMap<String, String>) -> Result<Vec<Item>, ImportError> {
     let mut reader = Csv { rest: text };
     let header = reader
         .next()
@@ -580,15 +580,24 @@ fn csv_items(text: &str) -> Result<Vec<Item>, ImportError> {
             return Err(other("duplicate CSV columns"));
         }
     }
-    let mapping: Vec<(&str, usize)> = COLUMNS
-        .iter()
-        .filter_map(|(field, aliases)| {
-            aliases
-                .iter()
-                .find_map(|alias| indexes.get(*alias))
-                .map(|n| (*field, *n))
-        })
-        .collect();
+    let mut mapping: Vec<(&str, usize)> = Vec::new();
+    for (field, aliases) in COLUMNS {
+        if let Some(specified) = columns.get(*field) {
+            let name = specified.trim().to_lowercase().replace([' ', '-'], "_");
+            let n = indexes
+                .get(&name)
+                .ok_or_else(|| other("a mapped CSV column is missing"))?;
+            mapping.push((*field, *n));
+        } else if let Some(n) = aliases.iter().find_map(|alias| indexes.get(*alias)) {
+            mapping.push((*field, *n));
+        }
+    }
+    if columns
+        .keys()
+        .any(|field| !COLUMNS.iter().any(|(known, _)| known == field))
+    {
+        return Err(other("unsupported import field mapping"));
+    }
     if !mapping.iter().any(|(field, _)| *field == "title") {
         return Err(other(
             "CSV needs a title/name column or an explicit title mapping",
@@ -647,6 +656,14 @@ fn csv_items(text: &str) -> Result<Vec<Item>, ImportError> {
 
 /// A CSV file, a JSON array of items or an unencrypted Bitwarden export.
 pub fn parse_import(data: &[u8]) -> Result<Vec<Item>, ImportError> {
+    parse_import_columns(data, &BTreeMap::new())
+}
+
+/// Like [`parse_import`], with the CSV header names the caller mapped to fields.
+pub fn parse_import_columns(
+    data: &[u8],
+    columns: &BTreeMap<String, String>,
+) -> Result<Vec<Item>, ImportError> {
     let data = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
     let text = std::str::from_utf8(data).ok().map(str::trim);
     let Some(text) = text.filter(|text| !text.is_empty() && text.len() <= IMPORT_LIMIT) else {
@@ -660,7 +677,7 @@ pub fn parse_import(data: &[u8]) -> Result<Vec<Item>, ImportError> {
     let mut items = match text.as_bytes()[0] {
         b'[' => json_items(text.as_bytes())?,
         b'{' => vendor_items(text.as_bytes())?,
-        _ => csv_items(text)?,
+        _ => csv_items(text, columns)?,
     };
     if items.is_empty() || items.len() > 1000 {
         return Err(other("import between 1 and 1000 entries"));
