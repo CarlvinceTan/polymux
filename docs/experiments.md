@@ -333,10 +333,21 @@ imported. Identity and mapped extras are written to notes in a fixed order
 where Go's map order varies. Explicit CSV column mappings belong to the unported
 agent tool.
 
-Not ported: `PUT /vault/sync`
-(a vault that already syncs is reported unavailable), the vault agent tools,
-outbound requests and Chromium fill and passkeys. Unlike Go, a Rust save writes
-KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
+`PUT /vault/sync` and sync itself are ported
+([`store/sync.rs`](../apps/rust/vault/src/store/sync.rs) and
+[`store/merge.rs`](../apps/rust/vault/src/store/merge.rs)): the embedded copy merges the
+synced file and its iCloud, Syncthing, Dropbox and Drive conflict copies (newer edit wins,
+the loser joins history, deletes beat older edits), pushes back, reports `synced`,
+`pending`, `unavailable` or `locked`, and re-keys to the shared password. The crate's
+`tests/sync.rs` ports Go's `TestSyncFolder` and `TestSyncUnwritable`.
+`TestRustServeVaultSync` compares the routes' replies step by step and then has a Go
+server and a Rust server share one folder, each joining the other's file and seeing its
+entries, edits, stale-edit refusals and deletes. Merging a moved server's vault in a host
+merge uses the same code. Attachments inside history versions are not carried across a merge
+(Polymux items have none).
+
+Not ported: the vault agent tools, outbound requests and Chromium fill and passkeys. Unlike
+Go, a Rust save writes KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
 drop XML the `keepass` crate does not model.
 
 ### HTTP restart fixture
@@ -1067,8 +1078,9 @@ first, so it writes the SQLite journals back before packing and leaves the
 activation protocol is not ported: the source keeps its data folder instead of
 renaming it aside, and a destination does not exit after a plain commit (it
 would refuse to start again with a pending incoming copy) though it does exit
-after a merge. The vault itself is not merged; its password is still read up
-front so a missing key stops the merge the way it stops Go's.
+after a merge. The vault is merged with the same newer-edit-wins rule as a sync
+(`Store::merge_file`, Go's `MergeFile`); its password is read up front so a
+missing key stops the merge the way it stops Go's.
 
 `TestRustServeMover` runs both flows between two loopback servers per runtime
 and compares the received copy and the destination's tables, attachment files

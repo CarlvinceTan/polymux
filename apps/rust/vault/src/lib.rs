@@ -1,5 +1,5 @@
 //! Go's `packages/vault`: a KeePass file holding items other apps can also read.
-//! Sync, merge, outbound requests and browser use are not ported.
+//! Chromium fill and the vault agent tools are not ported.
 
 mod import;
 mod item;
@@ -12,7 +12,7 @@ pub use import::{
 };
 pub use item::{Code, Item, Summary, origin, strict_origin, summarize, validate};
 pub use keys::{FileKeys, Keys, MacKeys};
-pub use store::{Imported, Receipt, Request, Status, Store, ValuesError};
+pub use store::{Imported, Receipt, Request, Status, Store, SyncError, SyncStatus, ValuesError};
 pub use totp::otp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
