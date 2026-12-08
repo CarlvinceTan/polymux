@@ -434,7 +434,7 @@ func TestRustServeHTTPStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serveRequest(t, client, "POST", process.url+"/threads/grouped/stop", owner, "", http.StatusConflict).Body.Close()
+	serveRequest(t, client, "POST", process.url+"/threads/grouped/stop", owner, "", http.StatusOK).Body.Close()
 	send(nextJob, nextPrompt)
 	if next := awaitServeTurn(t, db, nextJob, "completed", "done"); next.text != nextAnswer {
 		t.Fatalf("first turn after the HTTP stop did not settle: %+v", next)

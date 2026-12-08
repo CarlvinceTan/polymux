@@ -185,6 +185,8 @@ struct TurnInput {
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
+    /// Go's `WithFresh` text: model-only, sent with every request and never stored.
+    fresh: Vec<String>,
 }
 
 struct Ended {
@@ -1446,6 +1448,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: Vec::new(),
             });
         }
         let invited = work.trigger == "handoff";
@@ -1473,20 +1476,17 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Go's `turnInput` rebuilds memory for group members too, unvoiced.
-        {
+        // Go rebuilds memory for group members too, unvoiced, for each request.
+        let fresh = {
             let mut memory = self.memory.lock().unwrap();
-            let blocks = memory_ctx::context(
+            memory_ctx::context(
                 store,
                 &mut memory,
                 run,
                 &polymux_store::Store::message_text(&work.message),
                 false,
-            )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+            )?
+        };
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1494,6 +1494,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1517,6 +1518,7 @@ impl Runtime {
             create: true,
             isolated: false,
             parts: Some(parts),
+            fresh,
         })
     }
 
@@ -1688,6 +1690,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: Vec::new(),
             });
         }
         let child = work.trigger == "child";
@@ -1757,20 +1760,19 @@ impl Runtime {
         // Memory joins every model request in Go; this slice reads it here, at
         // turn start. A store that can't be read fails the turn before the
         // model could answer as if nothing were remembered.
-        if !child {
+        let fresh = if child {
+            Vec::new()
+        } else {
             let mut memory = self.memory.lock().unwrap();
             let voiced = !isolated && work.trigger != "created";
-            let blocks = memory_ctx::context(
+            memory_ctx::context(
                 store,
                 &mut memory,
                 run,
                 &polymux_store::Store::message_text(&work.message),
                 voiced,
-            )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+            )?
+        };
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1778,6 +1780,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1813,6 +1816,7 @@ impl Runtime {
             create: true,
             isolated,
             parts: Some(parts),
+            fresh,
         })
     }
 
@@ -1992,6 +1996,17 @@ impl Runtime {
             let journal: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
             request["fresh_origin"] = json!({"agent":run.agent_id,"journal":journal});
         }
+        // A stopped run leaves its unresolved tool calls to the next turn, which records
+        // them as aborted as Go does; a crash keeps Octet's indeterminate-after-restart text.
+        if !create && {
+            let store = state.lock().unwrap();
+            store.previous_run_cancelled(&run.conversation_id, &run.agent_id, &run.id)?
+        } {
+            if hello.data["features"]["abort_pending_tools"] != true {
+                return Err("Octet worker does not record aborted tool calls".into());
+            }
+            request["abort_pending_tools"] = json!(true);
+        }
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);
             request["host_run_id"] = json!(run.id);
@@ -2038,6 +2053,12 @@ impl Runtime {
                 let clock = format!("Current UTC time: {utc} ({weekday})");
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
+                if !turn.fresh.is_empty() {
+                    if hello.data["features"]["fresh_context"] != true {
+                        return Err("Octet worker does not support per-request context".into());
+                    }
+                    request["fresh_parts"] = json!(turn.fresh);
+                }
             }
             self.ids += 1;
             store.save_submission(&run.id, self.ids)?;
@@ -2093,6 +2114,7 @@ impl Runtime {
             timeout_at(deadline, send(&mut input, json!({"type":"prompt_commit"}))).await??;
             seq += 1;
         }
+        let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
         let answer = loop {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
@@ -2100,9 +2122,12 @@ impl Runtime {
                 check_session_frame(&raw, session)?;
             }
             if raw["type"] == "tool_call" {
-                let result = self
-                    .dispatch_tool(state, run, buffer, chat_state, coord, serde_json::from_str(&line)?)
-                    .await?;
+                // Go cancels the running tool's context on Stop; the tool future is dropped
+                // here, which ends what it started, and the worker dies with the run.
+                let result = tokio::select! {
+                    result = self.dispatch_tool(state, run, buffer, chat_state, coord, serde_json::from_str(&line)?) => result?,
+                    () = cancel.wait() => return Err("stopped".into()),
+                };
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
                     drop(input);

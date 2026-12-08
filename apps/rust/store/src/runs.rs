@@ -175,6 +175,27 @@ impl Store {
         serde_json::from_str(&data).map_err(JournalError::Decode)
     }
 
+    /// Whether the newest run before `current` for this thread and agent was cancelled,
+    /// which is how a stopped turn's unresolved tool calls are told from a crash's.
+    pub fn previous_run_cancelled(
+        &self,
+        thread: &str,
+        agent: &str,
+        current: &str,
+    ) -> Result<bool, JournalError> {
+        use rusqlite::OptionalExtension;
+        let status: Option<String> = self
+            .0
+            .query_row(
+                "SELECT status FROM runs WHERE thread_id=?1 AND agent_id=?2 AND id<>?3
+                 ORDER BY json_extract(data,'$.createdAt') DESC, json_extract(data,'$.seq') DESC LIMIT 1",
+                rusqlite::params![thread, agent, current],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(status.as_deref() == Some("cancelled"))
+    }
+
     pub fn runs(&self, thread: &str) -> Result<Vec<Run>, JournalError> {
         Ok(self.thread_runs(thread)?.remove(thread).unwrap_or_default())
     }

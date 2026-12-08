@@ -16,9 +16,9 @@ public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
 Chat has no Stop button. The public `POST /threads/{id}/stop` endpoint is
-live for direct conversations on the experimental server; group and tool
-cancellation remain open cutover work. Rust must match
-Go's cancellation and queue behavior without losing conversation history.
+live on the experimental server for direct and group conversations and for
+running tools (`TestRustServeStopLive`). Rust matches Go's cancellation and queue
+behavior without losing conversation history.
 
 | Slice | Required comparison |
 | --- | --- |
@@ -1312,9 +1312,8 @@ and an errored reply, `?queued=1` withdraws a queued message without
 dispatching it, and the worker is killed while its writer lock is held. The
 route waits, settles the receipt through the same repair steps, and replies
 only after the journal is back at the stopped prompt with the lock free. A
-repeat stop answers 200, a missing thread 404, a non-direct thread 409 (Go
-would abort a running group; Rust serve does not run groups), and a non-POST
-method 405 with `Allow: POST`. The next turn then continues from the settled
+repeat stop answers 200, a missing thread 404, a group thread stops its running
+replies as Go does, and a non-POST method 405 with `Allow: POST`. The next turn then continues from the settled
 journal with the stopped prompt as its only new history.
 
 `TestRustServeSidebarSections` brings the sidebar route group to parity:
@@ -1606,9 +1605,17 @@ refusing an unknown name with Go's `no skill named` error. Turn memory
 project and shared pools, profile facts first and faded notes dropped, ranked
 against the message, bounded per block (16 KiB shared, 8 KiB a project, 32 KiB
 private, three projects then a note naming the rest), with the voicing reminder
-on direct chats. Go rebuilds this for every model request; Octet has no host
-callback at that boundary, so Rust reads it once at turn start and injects it in
-the turn's parts, ahead of the quote as Go orders them. A memory store that
+on direct chats. Go rebuilds this for every model request and never stores it.
+Octet has no host callback at that boundary, so Rust reads it once at turn start
+and sends it to the worker as `fresh_parts`. The pinned Octet patch adds
+`Agent::set_fresh_context`, which puts those texts before the latest prompt (the
+latest user message with no tool result) in every request and never writes them
+to the journal, so the stored turn holds only the real prompt and memory does not
+pile up in history, as in Go. The Octet differential evals (`octet_rust_server_test.go`)
+assert that the transcript never holds the reminder and that a request carries it
+once. Private consultations keep Go's stored memory and add no reminder. Go's
+"A server update is pending" notice, which joins the same per-request text, is
+not sent by Rust. A memory store that
 can't be read fails the turn before the model is dialled, as Go's `turnInput`
 does. `tool_search` is a host-side tool: Octet 0.10.7 rejects
 `deferred_tool_loading` and has no add-tools control, so Rust declares the
@@ -1973,6 +1980,32 @@ Divergences left by the first pass, and what closed them:
   exactly by a Rust test. Multi-character names built from those are not covered.
 
 `find` needs `fd` on the path, as Go does.
+
+### Live Stop
+
+`TestRustServeStopLive` runs one scripted conversation through Go and Rust for
+a direct chat and a group chat, each with the model still answering and with a
+`bash` command running, and compares what is left behind: the run settles as
+cancelled, the stopped reply ends as an error with no streamed text, the command's
+process group is gone, a message queued behind the stopped turn survives a plain
+Stop and runs after it, and the next provider request carries the same history
+(the stopped prompt kept, the aborted partial dropped, and an unfinished tool call
+answered with Go's `[error] Tool bash was aborted` result). Three gaps it found:
+
+- A stopped reply kept the text it had streamed; Go ends it empty. `end_run` now
+  clears the parts of a reply a Stop closes.
+- A tool call left unresolved by a stop was repaired on the next turn with Octet's
+  crash text ("indeterminate after restart"). The worker takes
+  `abort_pending_tools`, set when the previous run for that thread and agent was
+  cancelled, and records the call as aborted instead. A crash keeps Octet's text.
+- Only the shell was cancelled; any other host-side tool kept running to its end
+  while the worker was already dead. The turn now races each host tool call
+  against a per-run cancel that a thread Stop or a run cancel trips, so the tool
+  future is dropped as Go cancels its context. A unit test covers the registry;
+  no eval has a slow non-shell tool to hold open.
+
+Group Stop is no longer refused when the server runs without a roster, so an
+imported Go database's group thread answers 200 as Go does.
 
 ### Parity sweep
 
