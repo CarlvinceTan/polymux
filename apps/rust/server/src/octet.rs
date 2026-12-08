@@ -2270,7 +2270,7 @@ impl Runtime {
                     return Err("unsupported Octet fixture event final_result".into());
                 }
                 "prompt_checkpoint" | "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
-                    return Err(format!("unsupported Octet fixture event {} {}", event.kind, event.data["error"]).into());
+                    return Err("unsupported Octet fixture event final_result".into());
                 }
                 _ => {}
             }
@@ -2338,20 +2338,11 @@ impl Runtime {
             &chain.own.0,
             &chain.own.1,
             &chain.level,
+            false,
         ) {
             let _ = self.retarget(own);
         }
         self.chain = Some(chain);
-        if let Err(error) = &result {
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/carlvincetan/.cache/polymux-c11/err.log")
-            {
-                let _ = writeln!(file, "{error:?}");
-            }
-        }
         result
     }
 
@@ -2398,6 +2389,7 @@ impl Runtime {
                         &entry.provider,
                         &entry.model,
                         &entry.level,
+                        (entry.provider.as_str(), entry.model.as_str()) != own,
                     )
                 };
                 if build().is_err() {
@@ -3977,10 +3969,16 @@ fn rejection(report: &Value) -> Box<dyn Error + Send + Sync> {
     if let Some(verbatim) = report["verbatim"].as_str() {
         return ProviderRejection(verbatim.to_owned()).into();
     }
-    match report["detail"].as_str().filter(|detail| sound(detail)) {
-        Some(detail) => {
-            ProviderRejection(format!("the agent did not answer (model_error): {detail}")).into()
-        }
+    // The host's own wording of a refusal is PiG's text as it stands; a pi-messages gateway's is screened.
+    let worded = report["worded"] == true;
+    match report["detail"]
+        .as_str()
+        .filter(|detail| worded || sound(detail))
+    {
+        Some(detail) => ProviderRejection(redacted(&format!(
+            "the agent did not answer (model_error): {detail}"
+        )))
+        .into(),
         None => "unsupported Octet fixture event final_result".into(),
     }
 }

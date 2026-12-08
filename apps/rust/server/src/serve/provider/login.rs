@@ -1482,24 +1482,36 @@ async fn chatgpt_flow(
     super::oauth::chatgpt_credential(&value, &issued).map_err(|_| LoginErr::Failed)
 }
 
-/// A pasted redirect URL: it must be this sign-in's callback, with no error.
+/// A pasted redirect URL: it must be this sign-in's callback, with no error. A refusal ends the sign-in like any
+/// other failure, so the person sees one message; the reason is PiG's own text for a log.
 fn chatgpt_pasted(input: &str, redirect: &str, state: &str) -> Result<(String, String), LoginErr> {
-    let pasted = url::Url::parse(input.trim()).map_err(|_| LoginErr::Failed)?;
-    let expected = url::Url::parse(redirect).map_err(|_| LoginErr::Failed)?;
+    chatgpt_paste(input, redirect, state).map_err(|_| LoginErr::Failed)
+}
+
+/// JavaScript's String.prototype.trim: white space and line terminators, with the byte order mark.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// PiG's `chatgptResultFromManualInput`: the code and issued client of a pasted callback, or why it is refused.
+fn chatgpt_paste(input: &str, redirect: &str, state: &str) -> Result<(String, String), String> {
+    let pasted = url::Url::parse(js_trim(input))
+        .map_err(|_| "Paste the full callback URL from the browser".to_owned())?;
+    let expected = url::Url::parse(redirect).map_err(|error| error.to_string())?;
     if pasted.origin() != expected.origin() || pasted.path() != expected.path() {
-        return Err(LoginErr::Failed);
+        return Err(format!(
+            "The pasted callback URL must start with {redirect}"
+        ));
     }
     let query: Vec<(String, String)> = pasted
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
-    if query
-        .iter()
-        .any(|(key, value)| key == "error" && !value.is_empty())
-    {
-        return Err(LoginErr::Failed);
+    let failure = first(&query, "error");
+    if !failure.is_empty() {
+        return Err(format!("ChatGPT authorization failed: {failure}"));
     }
-    chatgpt_callback(&query, state).map_err(|_| LoginErr::Failed)
+    chatgpt_callback(&query, state).map_err(str::to_owned)
 }
 
 /// Exchanges an OpenAI authorization code for the credential a sign-in stores.
@@ -2544,6 +2556,33 @@ fn codex_interval(value: Option<&Value>) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    /// PiG's verdict on each pasted redirect, recorded from its `chatgptResultFromManualInput`.
+    #[test]
+    fn a_pasted_chatgpt_redirect_is_judged_as_pig_does() {
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../tests/chatgpt-pastes.json")).unwrap();
+        assert!(rows.len() > 40);
+        for row in rows {
+            let input = row["input"].as_str().unwrap();
+            let got = super::chatgpt_paste(input, "http://127.0.0.1:1455/auth/callback", "S");
+            match row["error"].as_str() {
+                Some(error) => assert_eq!(
+                    got.as_ref().err().map(String::as_str),
+                    Some(error),
+                    "{input:?}"
+                ),
+                None => assert_eq!(
+                    got,
+                    Ok((
+                        row["code"].as_str().unwrap().to_owned(),
+                        row["client_id"].as_str().unwrap().to_owned()
+                    )),
+                    "{input:?}"
+                ),
+            }
+        }
+    }
+
     use super::*;
     use tokio::net::TcpListener;
 

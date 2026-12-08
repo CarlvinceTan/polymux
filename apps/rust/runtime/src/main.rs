@@ -1,3 +1,4 @@
+mod errtext;
 mod pig;
 
 use std::fs;
@@ -467,10 +468,8 @@ impl Turn {
 
     /// What a model that reasons offers, when the agent asked for a level.
     fn reasoning_capability(&self) -> Option<octet_ai::ReasoningCapability> {
-        let shape = self.shape.as_ref()?;
-        self.thinking.as_deref().and_then(effort)?;
         // The host held the level to what the model offers already.
-        let _ = shape;
+        self.thinking.as_deref().and_then(effort)?;
         Some(octet_ai::ReasoningCapability {
             options: None,
             control: octet_ai::ReasoningControl::Effort,
@@ -1365,7 +1364,8 @@ async fn run_turn(
         EffectPolicy::UnsafeHost
     };
     let rejection = Arc::new(std::sync::Mutex::new(None));
-    let mut client = turn.http_client()?;
+    let refused_body = Arc::new(std::sync::Mutex::new(None));
+    let mut client = turn.http_client()?.capture_rejection_body(refused_body.clone());
     if turn.provider_diagnostics || turn.shape.is_some() {
         client = client.capture_polymux_rejection(rejection.clone());
     }
@@ -1569,6 +1569,11 @@ async fn run_turn(
                                 rejection.lock().unwrap_or_else(|e| e.into_inner()).take(),
                                 &seen,
                                 started,
+                                (
+                                    turn.shape.as_ref().map_or("openai-completions", |shape| shape.api.as_str()),
+                                    turn.shape.as_ref().map_or("custom", |shape| shape.provider.as_str()),
+                                ),
+                                refused_body.lock().unwrap_or_else(|e| e.into_inner()).take(),
                             ),
                         }),
                     );

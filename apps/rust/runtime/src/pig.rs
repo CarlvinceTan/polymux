@@ -80,6 +80,8 @@ pub fn provider_failure(
     captured: Option<String>,
     observed: &Observed,
     started: bool,
+    (api, provider): (&str, &str),
+    refused_body: Option<Vec<u8>>,
 ) -> Value {
     let mut error = error;
     while let AiError::StreamFailure { inner, .. } = error {
@@ -116,6 +118,13 @@ pub fn provider_failure(
         .any(|pattern| lowered.contains(pattern));
         if matches!(status, 400 | 413 | 422) && !quota {
             report["kind"] = json!("rejected");
+            if let Some(text) = refused_body
+                .and_then(|raw| crate::errtext::refusal(api, provider, status, &raw))
+            {
+                report["detail"] = json!(text);
+                report["worded"] = json!(true);
+                return report;
+            }
             if let Some(text) = captured {
                 report["detail"] = json!(text);
                 return report;

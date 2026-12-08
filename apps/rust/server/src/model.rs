@@ -177,6 +177,7 @@ impl Model {
             provider_id,
             model_id,
             definition.reasoning(),
+            false,
         )?;
         let (mode, steps) = definition.fallback_policy();
         model.chain = Some(Chain {
@@ -203,6 +204,7 @@ impl Model {
         provider_id: &str,
         model_id: &str,
         reasoning: &str,
+        fit: bool,
     ) -> Result<Self> {
         let mut matching = providers.iter().filter(|provider| {
             active(provider)
@@ -277,8 +279,12 @@ impl Model {
             headers,
             session_header: provider.session_header.clone(),
             context_window,
-            thinking: Some(reasoning.to_owned())
-                .filter(|level| !matches!(level.as_str(), "" | "off")),
+            thinking: Some(if fit {
+                fit_level(&model.reasoning.0, reasoning)
+            } else {
+                reasoning.to_owned()
+            })
+            .filter(|level| !matches!(level.as_str(), "" | "off")),
             registry_key: Some(RegistryKey {
                 directory: key_dir.into(),
                 id: provider_id.into(),
@@ -502,4 +508,32 @@ impl RegistryKey {
 
 fn nonempty_env(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Go's `ClampThinkingLevel` for a custom endpoint's model: it supports off, minimal, low, medium and high when it
+/// declares a level above off (high when it declares none), and the nearest supported level answers any other.
+fn fit_level(declared: &Option<Vec<String>>, level: &str) -> String {
+    const RANK: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if level.is_empty() {
+        return String::new();
+    }
+    let levels = declared.as_deref().filter(|levels| !levels.is_empty());
+    let reasons = levels.is_none_or(|levels| {
+        levels
+            .iter()
+            .any(|l| RANK.contains(&l.as_str()) && l != "off")
+    });
+    let supported: &[&str] = if reasons { &RANK[..5] } else { &RANK[..1] };
+    if supported.contains(&level) {
+        return level.to_owned();
+    }
+    let Some(requested) = RANK.iter().position(|l| *l == level) else {
+        return supported[0].to_owned();
+    };
+    RANK[requested..]
+        .iter()
+        .chain(RANK[..requested].iter().rev())
+        .find(|candidate| supported.contains(candidate))
+        .unwrap_or(&supported[0])
+        .to_string()
 }

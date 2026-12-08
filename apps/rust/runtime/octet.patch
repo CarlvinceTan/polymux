@@ -182,12 +182,19 @@ index 759d434..772f886 100644
 -        && (url.query().is_none() || has_only_api_version)
 +        && (url.query().is_none() || has_only_api_version || is_beta_flag)
 diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
-index 408122e..52c0581 100644
+index 408122e..1382d49 100644
 --- a/crates/octet-ai/src/client.rs
 +++ b/crates/octet-ai/src/client.rs
-@@ -308,0 +309 @@ pub struct AiClient {
+@@ -308,0 +309,2 @@ pub struct AiClient {
 +    polymux_rejection: Option<Arc<StdMutex<Option<String>>>>,
-@@ -318,0 +320,7 @@ impl AiClient {
++    rejection_body: Option<Arc<StdMutex<Option<Vec<u8>>>>>,
+@@ -318,0 +321,13 @@ impl AiClient {
++    /// Captures the raw body of a refused (non-2xx) response for the Polymux host, which words the refusal.
++    pub fn capture_rejection_body(mut self, body: Arc<StdMutex<Option<Vec<u8>>>>) -> Self {
++        self.rejection_body = Some(body);
++        self
++    }
++
 +    /// Captures an approved, redacted HTTP 400 detail for the Polymux host.
 +    /// This separate channel does not change SDK errors, logs, or retry policy.
 +    pub fn capture_polymux_rejection(mut self, detail: Arc<StdMutex<Option<String>>>) -> Self {
@@ -195,12 +202,15 @@ index 408122e..52c0581 100644
 +        self
 +    }
 +
-@@ -413,0 +422 @@ impl AiClient {
+@@ -413,0 +429,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -430,0 +440 @@ impl AiClient {
++            rejection_body: None,
+@@ -430,0 +448,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -1410,0 +1421 @@ impl AiClient {
++            rejection_body: None,
+@@ -1410,0 +1430,2 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
++            rejection_body: self.rejection_body.clone(),
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
 index cf240f9..4b21f61 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
@@ -368,16 +378,18 @@ index cf240f9..4b21f61 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..bfce774 100644
+index e4c8d2d..7b48cc3 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
-@@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
+@@ -45,0 +46,2 @@ pub(super) struct HttpStreamRequest {
 +    pub(super) polymux_rejection: Option<Arc<std::sync::Mutex<Option<String>>>>,
-@@ -278,0 +280 @@ pub(super) async fn stream_http(
++    pub(super) rejection_body: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
+@@ -278,0 +281,2 @@ pub(super) async fn stream_http(
 +        polymux_rejection,
-@@ -413,0 +416 @@ pub(super) async fn stream_http(
++        rejection_body,
+@@ -413,0 +418 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +436,22 @@ pub(super) async fn stream_http(
+@@ -433 +438,15 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
@@ -394,13 +406,17 @@ index e4c8d2d..bfce774 100644
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
-+            }
+@@ -434,0 +454,10 @@ pub(super) async fn stream_http(
 +        } else if matches!(status.as_u16(), 400 | 413 | 422) {
 +            // A signed-in provider's refusal, in the words the provider used.
 +            if let Some(detail) = polymux_rejection {
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::provider_reason(&body, status.as_u16(), &diagnostic_redactor))
 +                    .flatten();
++            }
++        }
++        if let Some(sink) = rejection_body {
++            *sink.lock().unwrap_or_else(|e| e.into_inner()) = complete.then(|| body.clone());
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644
 --- a/crates/octet-ai/src/protocol/openai_chat/request.rs
