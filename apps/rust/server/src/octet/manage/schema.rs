@@ -58,7 +58,7 @@ pub(crate) const ATTACH_FILE: &str = "attach_file";
 const ATTACH_FILE_JSON: &str = r#"{"name":"attach_file","description":"Deliver a generated workspace file to the user as a downloadable attachment. Relative paths use your current workspace. Copies one regular file up to 128 MB; the source remains available. Use an optional readable filename. The tool returns a receipt, so do not paste binary content into chat.","parameters":{"additionalProperties":false,"properties":{"name":{"maxLength":255,"type":"string"},"path":{"maxLength":4096,"minLength":1,"type":"string"}},"required":["path"],"type":"object"}}"#;
 
 /// Every management and output tool, in the order a roster turn offers them.
-pub(crate) const HANDLED: [&str; 10] = [
+pub(crate) const HANDLED: [&str; 11] = [
     "create_agent",
     "update_agent",
     "delete_agent",
@@ -66,6 +66,7 @@ pub(crate) const HANDLED: [&str; 10] = [
     "update_group_chat",
     "organize_chats",
     "manage_integrations",
+    "install_plugin",
     "select_model",
     "show_html",
     "attach_file",

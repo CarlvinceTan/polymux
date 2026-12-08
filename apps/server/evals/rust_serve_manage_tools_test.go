@@ -4,6 +4,7 @@ package evals
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,6 +26,24 @@ func TestRustServeManageTools(t *testing.T) {
 	if err := os.WriteFile(skill, []byte("# Plan trips\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	pluginDir := filepath.Join(t.TempDir(), "hello")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"hello","title":"Hello","description":"Says hello.","symbol":"star","version":"1.0.0","kind":"scoped"}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "notes.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unversioned := filepath.Join(t.TempDir(), "bare")
+	if err := os.MkdirAll(unversioned, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unversioned, "plugin.json"), []byte(`{"name":"bare","title":"Bare","description":"No version.","symbol":"star","kind":"scoped"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var sections []deferredCall
 	for i := 0; i < 32; i++ {
 		sections = append(sections, plain("organize_chats", map[string]any{"action": "create_section", "name": fmt.Sprintf("Rate %d", i)}))
@@ -33,6 +52,31 @@ func TestRustServeManageTools(t *testing.T) {
 		{label: "load", chat: "direct", calls: []deferredCall{
 			plain("tool_search", map[string]any{"query": "create_agent delete_agent create_group_chat update_group_chat organize_chats", "limit": 5}),
 			plain("tool_search", map[string]any{"query": "manage_integrations install_plugin", "limit": 5}),
+		}},
+		{label: "plugin", chat: "direct", calls: []deferredCall{
+			plain("install_plugin", map[string]any{"path": "relative/folder"}),
+			plain("install_plugin", map[string]any{"path": "/nowhere/plugin"}),
+			plain("install_plugin", map[string]any{"path": unversioned}),
+			plain("install_plugin", map[string]any{"path": pluginDir}),
+			plain("install_plugin", map[string]any{"path": pluginDir}),
+		}, after: func(e *deferredEnv) []string {
+			var id string
+			if err := e.db.QueryRow(`SELECT id FROM messages WHERE id LIKE 'install_plugin:%' ORDER BY rowid LIMIT 1`).Scan(&id); err != nil {
+				return []string{"no card: " + err.Error()}
+			}
+			thread := e.ids["orchard"]
+			answer := func(body string, want int) string {
+				return string(e.call("POST", "/threads/"+thread+"/messages/"+url.PathEscape(id)+"/answer", body, want))
+			}
+			lines := []string{"install: " + answer(`{"optionID":"_install"}`, 200)}
+			lines = append(lines, "again: "+answer(`{"optionID":"_skip"}`, 409))
+			lines = append(lines, "plugins: "+string(e.call("GET", "/plugins", "", 200)))
+			_, err := os.Stat(filepath.Join(e.data, "plugins", "hello", "package", "plugin.json"))
+			lines = append(lines, fmt.Sprintf("installed file: %v", err == nil))
+			_, err = os.Stat(filepath.Join(e.data, "plugins", ".pending", "hello"))
+			lines = append(lines, fmt.Sprintf("pending kept: %v", err == nil))
+			e.settle()
+			return lines
 		}},
 		{label: "integrations", chat: "direct", calls: []deferredCall{
 			plain("manage_integrations", map[string]any{"action": "list"}),

@@ -423,6 +423,7 @@ impl Runtime {
                 let mut reply = announcement(thread, run);
                 let mut removals = Vec::new();
                 let mut reload = false;
+                let mut posted = 0usize;
                 manage::Manage {
                     store: &mut store,
                     run,
@@ -432,6 +433,7 @@ impl Runtime {
                     removals: &mut removals,
                     group_allowed: false,
                     reload: &mut reload,
+                    posted: &mut posted,
                 }
                 .execute(&call_id, &name, call.args)
             }

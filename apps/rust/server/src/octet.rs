@@ -3244,6 +3244,7 @@ impl Runtime {
                 store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
             }
         }
+        let mut posted = 0usize;
         let result = {
             let mut store = state.lock().unwrap();
             let data = self.data.clone();
@@ -3259,10 +3260,15 @@ impl Runtime {
                     && coord.handoff.is_none()
                     && coord.checkpoint.is_none(),
                 reload: &mut self.reload,
+                posted: &mut posted,
             };
             manage.execute(&tool.id, &tool.name, call.args)
         };
         let failed = result.is_err();
+        if posted > 0 {
+            chat_state.posts += posted;
+            chat_state.spoke = true;
+        }
         if external {
             state
                 .lock()

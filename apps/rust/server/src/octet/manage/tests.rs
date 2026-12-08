@@ -96,6 +96,7 @@ fn call_from(
         removals,
         group_allowed: true,
         reload: &mut false,
+        posted: &mut 0,
     };
     manage.execute("call-0", name, &to_raw_value(&args).unwrap())
 }

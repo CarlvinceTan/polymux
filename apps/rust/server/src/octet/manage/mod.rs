@@ -4,6 +4,7 @@
 mod group;
 mod html;
 mod integrations;
+mod plugin;
 pub(super) mod schema;
 mod section;
 pub(super) mod team;
@@ -105,6 +106,8 @@ pub(super) struct Manage<'a> {
     pub(super) group_allowed: bool,
     /// Set when a setup change should continue the bot's turn once it ends.
     pub(super) reload: &'a mut bool,
+    /// The cards this call posted, which count as the bot having spoken.
+    pub(super) posted: &'a mut usize,
 }
 
 impl Manage<'_> {
@@ -119,6 +122,7 @@ impl Manage<'_> {
             schema::UPDATE_GROUP_CHAT => group::update(self, args),
             schema::ORGANIZE_CHATS => section::execute(self, args),
             schema::MANAGE_INTEGRATIONS => integrations::execute(self, args),
+            schema::INSTALL_PLUGIN => plugin::execute(self, call_id, args),
             schema::SELECT_MODEL => team::select(self, args),
             schema::SHOW_HTML => html::execute(self, call_id, args),
             schema::ATTACH_FILE => super::output::execute(self, call_id, args),

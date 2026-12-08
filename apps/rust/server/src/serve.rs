@@ -59,7 +59,7 @@ mod mux;
 mod network_api;
 mod notices;
 mod plugin_service;
-mod plugins_api;
+pub(crate) mod plugins_api;
 pub(crate) mod provider;
 mod reaction;
 mod roster;

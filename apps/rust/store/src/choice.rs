@@ -212,6 +212,9 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        if option_id != DISMISSED {
+            self.2.jobs.notify(thread);
+        }
         Ok(card)
     }
 
