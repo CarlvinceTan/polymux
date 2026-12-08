@@ -197,15 +197,52 @@ fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>
 /// The order Go registers a turn's own tools in: the tools it lists, then the file and shell
 /// tools. A tool left out of its list stays where it was added (the device tools).
 const GO_HEAD: &[&str] = &[
-    "set_status", "organize_chats", "message_agent", "handoff_agent", "create_group_chat",
-    "manage_routines", "manage_triggers", "create_agent", "update_agent", "delete_agent",
-    "update_group_chat", "send_to_user", "ask_user", "react_to_message", "task", "select_model",
-    "manage_integrations", "install_plugin", "create_task", "track_work", "manage_tasks",
-    "recall_history", "read_task", "update_task", "save_memory", "recall_memory", "forget_memory",
-    "manage_projects", "finish_review", "show_html", "attach_file", "generate_image",
-    "generate_video", "http_request", "request_secret", "list_secrets", "forget_secret",
-    "write_secret", "vault_list", "vault_manage", "vault_import", "vault_reveal", "vault_request",
-    "vault_write", "vault_fill", "vault_passkey",
+    "set_status",
+    "organize_chats",
+    "message_agent",
+    "handoff_agent",
+    "create_group_chat",
+    "manage_routines",
+    "manage_triggers",
+    "create_agent",
+    "update_agent",
+    "delete_agent",
+    "update_group_chat",
+    "send_to_user",
+    "ask_user",
+    "react_to_message",
+    "task",
+    "select_model",
+    "manage_integrations",
+    "install_plugin",
+    "create_task",
+    "track_work",
+    "manage_tasks",
+    "recall_history",
+    "read_task",
+    "update_task",
+    "save_memory",
+    "recall_memory",
+    "forget_memory",
+    "manage_projects",
+    "finish_review",
+    "show_html",
+    "attach_file",
+    "generate_image",
+    "generate_video",
+    "http_request",
+    "request_secret",
+    "list_secrets",
+    "forget_secret",
+    "write_secret",
+    "vault_list",
+    "vault_manage",
+    "vault_import",
+    "vault_reveal",
+    "vault_request",
+    "vault_write",
+    "vault_fill",
+    "vault_passkey",
 ];
 const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
@@ -609,7 +646,12 @@ impl Runtime {
                     names.push(name);
                 }
             }
-            names.sort_by_key(|name| GO_HEAD.iter().position(|head| head == name).unwrap_or(GO_HEAD.len()));
+            names.sort_by_key(|name| {
+                GO_HEAD
+                    .iter()
+                    .position(|head| head == name)
+                    .unwrap_or(GO_HEAD.len())
+            });
             names
         };
         let worker = child || trigger == "task";
@@ -649,7 +691,10 @@ impl Runtime {
         }
         // Go declares its tools in the order it registers them, which is the order of the names.
         schemas.sort_by_key(|schema| {
-            names.iter().position(|name| schema["name"] == *name).unwrap_or(usize::MAX)
+            names
+                .iter()
+                .position(|name| schema["name"] == *name)
+                .unwrap_or(usize::MAX)
         });
         if review {
             schemas = vec![review_tool_schema()];
@@ -2916,7 +2961,11 @@ impl Runtime {
         state: &State,
         agent: &str,
     ) -> (String, Vec<polymux_store::McpServer>) {
-        self.definition_fingerprint_for(state, agent, crate::serve::agents_api::effective_mcp(state, agent))
+        self.definition_fingerprint_for(
+            state,
+            agent,
+            crate::serve::agents_api::effective_mcp(state, agent),
+        )
     }
 
     fn definition_fingerprint_for(
@@ -3549,13 +3598,25 @@ type SteerBatch = (Vec<String>, Vec<Vec<String>>);
 /// The time line that opens every message Go sends the model.
 fn clock_text(store: &Store) -> Result<String> {
     let (utc, day) = store.utc_second()?;
-    let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
+    let weekday = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ][usize::from(day)];
     Ok(format!("Current UTC time: {utc} ({weekday})"))
 }
 
 fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
     let pending = state.lock().unwrap().pending_steers(run)?;
-    let clock = if clocked { Some(clock_text(&state.lock().unwrap())?) } else { None };
+    let clock = if clocked {
+        Some(clock_text(&state.lock().unwrap())?)
+    } else {
+        None
+    };
     if pending.len() > 8 {
         return Err("oversized fixture steer batch".into());
     }
