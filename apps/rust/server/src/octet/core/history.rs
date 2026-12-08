@@ -5,14 +5,37 @@ use polymux_store::HistoryMessage;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-pub(super) fn execute(core: &mut Core<'_>, args: &RawValue) -> Result<String> {
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Input {
-        query: String,
-        before: i64,
-        limit: i64,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Input {
+    query: String,
+    before: i64,
+    limit: i64,
+    semantic: bool,
+}
+
+/// Go's semantic budget: embedding the query plus ranking by it.
+const SEMANTIC: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The query vector a semantic `recall_history` call ranks by. Empty when the
+/// call is not semantic, no local embedder runs, or the endpoint is too slow or
+/// fails, in which case Go falls back to keyword matches.
+pub(in crate::octet) async fn embed(name: &str, args: &RawValue) -> Option<(Vec<f32>, String)> {
+    if name != "recall_history" {
+        return None;
     }
+    let input: Input = serde_json::from_str(args.get()).ok()?;
+    if !input.semantic || polymux_search::query(&input.query).is_empty() {
+        return None;
+    }
+    let local = crate::embed::local()?;
+    tokio::time::timeout(SEMANTIC, local.embed(&input.query, true))
+        .await
+        .ok()?
+        .ok()
+}
+
+pub(super) fn execute(core: &mut Core<'_>, args: &RawValue) -> Result<String> {
     let input: Input = serde_json::from_str(args.get())?;
     if input.query.len() > 2048 || input.before < 0 || input.limit < 0 || input.limit > 24 {
         return Err("invalid history query".into());
@@ -33,13 +56,29 @@ pub(super) fn execute(core: &mut Core<'_>, args: &RawValue) -> Result<String> {
     if !input.query.trim().is_empty() && query.is_empty() {
         return Err("history search requires words".into());
     }
-    let items = core.store.history(
-        &core.run.agent_id,
-        &core.run.conversation_id,
-        &query,
-        before,
-        input.limit,
-    )?;
+    let items = if !query.is_empty() && input.semantic && crate::embed::local().is_some() {
+        let scope = polymux_store::HistoryScope {
+            agent: &core.run.agent_id,
+            thread: &core.run.conversation_id,
+            before,
+            limit: input.limit,
+        };
+        let embedding = core
+            .embedding
+            .as_ref()
+            .map(|(vector, model)| (vector.as_slice(), model.as_str()));
+        core.store
+            .search_indexed_history(scope, &input.query, embedding)?
+            .unwrap_or_default()
+    } else {
+        core.store.history(
+            &core.run.agent_id,
+            &core.run.conversation_id,
+            &query,
+            before,
+            input.limit,
+        )?
+    };
     emit(&output(items, &query))
 }
 

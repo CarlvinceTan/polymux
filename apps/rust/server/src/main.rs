@@ -36,6 +36,7 @@ mod sweep;
 mod tls;
 #[cfg(unix)]
 mod tunnel;
+mod video;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{

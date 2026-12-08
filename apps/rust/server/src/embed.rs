@@ -3,8 +3,10 @@
 //! unless its environment variable is set, so search stays lexical on a server
 //! with no provider, exactly as Go's zero `Backend` does.
 
-use serde::Deserialize;
-use serde_json::json;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const MODEL: &str = "google/embeddinggemma-2";
@@ -20,7 +22,7 @@ const DOCUMENT_PREFIX: &str = "title: none | text: ";
 
 /// The configured search providers. Empty fields stay off, as in Go.
 pub(crate) struct Backend {
-    embedder: Option<Embedder>,
+    embedder: Option<Arc<Embedder>>,
     extractor: Option<Extractor>,
     // Owns the embedding server so shutdown stops it; never read afterwards.
     _llama: Option<Llama>,
@@ -28,7 +30,7 @@ pub(crate) struct Backend {
 
 impl Backend {
     pub(crate) fn embedder(&self) -> Option<&Embedder> {
-        self.embedder.as_ref()
+        self.embedder.as_deref()
     }
 
     pub(crate) fn extractor(&self) -> Option<&Extractor> {
@@ -37,9 +39,19 @@ impl Backend {
 }
 
 /// A media file the caller already authorized.
+#[derive(Serialize)]
 pub(crate) struct Asset {
     pub(crate) path: String,
+    #[serde(rename = "mimeType")]
     pub(crate) mime_type: String,
+}
+
+/// The embedder spawned on this server, Go's `Backend.LocalEmbedder`: never a
+/// configured remote URL, so a bot's recall queries stay on this machine.
+static LOCAL: OnceLock<Arc<Embedder>> = OnceLock::new();
+
+pub(crate) fn local() -> Option<Arc<Embedder>> {
+    LOCAL.get().cloned()
 }
 
 /// Targets an EmbeddingGemma-compatible endpoint and returns a vector with the
@@ -49,6 +61,10 @@ pub(crate) struct Embedder {
     model: String,
     dims: usize,
     client: reqwest::Client,
+    /// Sends attachments to the endpoint as media rather than text alone. Off
+    /// unless a multimodal projector was loaded and `check_media` proved the
+    /// endpoint honours media input.
+    media: bool,
 }
 
 impl Embedder {
@@ -58,16 +74,115 @@ impl Embedder {
         text: &str,
         query: bool,
     ) -> Result<(Vec<f32>, String), String> {
+        self.embed_media(text, &[], query).await
+    }
+
+    /// Embeds text with the attachments that travel with it.
+    pub(crate) async fn embed_media(
+        &self,
+        text: &str,
+        assets: &[Asset],
+        query: bool,
+    ) -> Result<(Vec<f32>, String), String> {
         // EmbeddingGemma keeps queries and documents apart with a task prefix.
         let text = if query {
             format!("{QUERY_PREFIX}{text}")
         } else {
             format!("{DOCUMENT_PREFIX}{text}")
         };
+        let (payload, media) = self.input(&text, assets).await;
+        match self.ask(&text, assets, query, payload).await {
+            // One attachment the server cannot decode must not cost the message
+            // its text embedding, so the text-only form is the fallback.
+            Err(_) if media => {
+                self.ask(&text, assets, query, Value::String(text.clone()))
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    /// What llama-server is asked to embed: a plain string for text, or typed
+    /// content parts when media has to travel with it. Also whether media is
+    /// carried, since that form is the one worth retrying without.
+    async fn input(&self, text: &str, assets: &[Asset]) -> (Value, bool) {
+        if !self.media {
+            return (Value::String(text.to_owned()), false);
+        }
+        let mut parts = vec![json!({"type": "text", "text": text})];
+        for asset in assets {
+            if asset.mime_type.starts_with("video/") {
+                for frame in crate::video::frames(&asset.path).await {
+                    parts.push(json!({"type": "image_url", "image_url": {
+                        "url": format!("data:image/jpeg;base64,{}", STANDARD.encode(frame)),
+                    }}));
+                }
+                if let Some(sound) = crate::video::audio(&asset.path).await {
+                    parts.push(json!({"type": "input_audio", "input_audio": {
+                        "data": STANDARD.encode(sound), "format": "wav",
+                    }}));
+                }
+            } else if let Some(part) = media_part(asset).await {
+                parts.push(part);
+            }
+        }
+        if parts.len() == 1 {
+            return (Value::String(text.to_owned()), false);
+        }
+        (json!([{"content": parts}]), true)
+    }
+
+    /// Proves the endpoint embeds images instead of accepting them and returning
+    /// a text-only vector: distinct images collapsing onto one vector is the
+    /// failure the server cannot report, since it answers HTTP 200 either way.
+    async fn check_media(&self) -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "polymux-media-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        std::fs::create_dir(&dir).map_err(|error| error.to_string())?;
+        let result = self.check_images(&dir).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    async fn check_images(&self, dir: &std::path::Path) -> Result<(), String> {
+        let mut vectors = Vec::new();
+        for (name, fill) in [
+            ("red.png", [220, 0, 0, 255]),
+            ("blue.png", [0, 0, 220, 255]),
+        ] {
+            let path = dir.join(name);
+            solid_png(&path, fill)?;
+            let asset = Asset {
+                path: path.to_string_lossy().into_owned(),
+                mime_type: "image/png".to_owned(),
+            };
+            vectors.push(self.embed_media("", &[asset], false).await?.0);
+        }
+        let got = cosine(&vectors[0], &vectors[1]);
+        if got > 0.99 {
+            return Err(format!(
+                "distinct images embed identically (cosine {got:.4}), so image input is being ignored"
+            ));
+        }
+        Ok(())
+    }
+
+    async fn ask(
+        &self,
+        text: &str,
+        assets: &[Asset],
+        query: bool,
+        payload: Value,
+    ) -> Result<(Vec<f32>, String), String> {
         let request = if self.url.ends_with("/embeddings") {
-            json!({"input": text, "model": self.model, "dimensions": self.dims})
+            json!({"input": payload, "model": self.model, "dimensions": self.dims})
         } else {
-            json!({"text": text, "attachments": [], "query": query})
+            json!({"text": text, "attachments": assets, "query": query})
         };
         let response = self
             .client
@@ -115,6 +230,49 @@ impl Embedder {
         let model = reply.model.unwrap_or_else(|| self.model.clone());
         Ok((vector, format!("{model}@{}", self.dims)))
     }
+}
+
+/// Encodes one attachment as a content part llama-server can embed. Anything it
+/// cannot carry is skipped, because a non-media attachment's text already
+/// reached the input through extraction.
+async fn media_part(asset: &Asset) -> Option<Value> {
+    if asset.mime_type.starts_with("video/") {
+        return None;
+    }
+    let data = tokio::fs::read(&asset.path).await.ok()?;
+    let encoded = STANDARD.encode(data);
+    if asset.mime_type.starts_with("image/") {
+        return Some(json!({"type": "image_url", "image_url": {
+            "url": format!("data:{};base64,{encoded}", asset.mime_type),
+        }}));
+    }
+    let format = asset.mime_type.strip_prefix("audio/")?;
+    Some(json!({"type": "input_audio", "input_audio": {"data": encoded, "format": format}}))
+}
+
+fn solid_png(path: &std::path::Path, fill: [u8; 4]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    let pixels: Vec<u8> = fill.iter().copied().cycle().take(16 * 16 * 4).collect();
+    writer
+        .write_image_data(&pixels)
+        .map_err(|error| error.to_string())
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in a.iter().zip(b) {
+        dot += f64::from(*x) * f64::from(*y);
+        na += f64::from(*x) * f64::from(*x);
+        nb += f64::from(*y) * f64::from(*y);
+    }
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    dot / (na.sqrt() * nb.sqrt())
 }
 
 #[derive(Deserialize)]
@@ -285,24 +443,35 @@ pub(crate) async fn start() -> Result<Backend, String> {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| error.to_string())?;
-        backend.embedder = Some(Embedder {
+        let mut embedder = Embedder {
             url: process.url.clone(),
             model: MODEL.to_owned(),
             dims: DIMS,
             client,
-        });
+            media: !projector.is_empty(),
+        };
+        if embedder.media {
+            if let Err(error) = embedder.check_media().await {
+                eprintln!("media embedding disabled: {error}");
+                embedder.media = false;
+            }
+        }
+        let embedder = Arc::new(embedder);
+        let _ = LOCAL.set(embedder.clone());
+        backend.embedder = Some(embedder);
         backend._llama = Some(process);
     } else if !url.is_empty() {
         let client = reqwest::Client::builder()
             .timeout(REQUEST)
             .build()
             .map_err(|error| error.to_string())?;
-        backend.embedder = Some(Embedder {
+        backend.embedder = Some(Arc::new(Embedder {
             url,
             model: MODEL.to_owned(),
             dims: DIMS,
             client,
-        });
+            media: false,
+        }));
     }
     let extractor = std::env::var("POLYMUX_EXTRACTOR").unwrap_or_default();
     if !extractor.is_empty() {
@@ -312,4 +481,67 @@ pub(crate) async fn start() -> Result<Backend, String> {
         });
     }
     Ok(backend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn media_parts_follow_the_mime_type() {
+        let dir = std::env::temp_dir().join(format!("embed-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        let asset = |mime: &str| Asset {
+            path: file.to_string_lossy().into_owned(),
+            mime_type: mime.to_owned(),
+        };
+        let image = media_part(&asset("image/png")).await.unwrap();
+        assert_eq!(image["image_url"]["url"], "data:image/png;base64,YWJj");
+        let sound = media_part(&asset("audio/mpeg")).await.unwrap();
+        assert_eq!(sound["input_audio"]["format"], "mpeg");
+        assert!(media_part(&asset("video/mp4")).await.is_none());
+        assert!(media_part(&asset("application/pdf")).await.is_none());
+        assert!(
+            media_part(&Asset {
+                path: "/nonexistent".into(),
+                mime_type: "image/png".into()
+            })
+            .await
+            .is_none()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn solid_images_differ_and_cosine_tells_them_apart() {
+        let dir = std::env::temp_dir().join(format!("embed-png-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        solid_png(&dir.join("r.png"), [220, 0, 0, 255]).unwrap();
+        let bytes = std::fs::read(dir.join("r.png")).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-9);
+        assert_eq!(cosine(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
+        assert_eq!(cosine(&[0.0], &[1.0]), 0.0);
+    }
+
+    #[tokio::test]
+    async fn text_without_media_stays_a_plain_string() {
+        let embedder = Embedder {
+            url: "http://127.0.0.1:1/v1/embeddings".into(),
+            model: MODEL.into(),
+            dims: DIMS,
+            client: reqwest::Client::new(),
+            media: false,
+        };
+        let asset = Asset {
+            path: "/x".into(),
+            mime_type: "image/png".into(),
+        };
+        let (value, media) = embedder.input("hi", &[asset]).await;
+        assert_eq!(value, "hi");
+        assert!(!media);
+    }
 }

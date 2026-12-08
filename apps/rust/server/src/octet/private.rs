@@ -386,6 +386,7 @@ impl Runtime {
                 skills::execute(call.args, &configured)
             }
             _ if core::handles(&name) => {
+                let embedding = core::history_embedding(&name, call.args).await;
                 let zone = self.user_zone();
                 let mut store = state.lock().unwrap();
                 let mut memory = self.memory.lock().unwrap();
@@ -398,6 +399,7 @@ impl Runtime {
                     message_seq: 0,
                     zone,
                     turns: &self.turns,
+                    embedding,
                 }
                 .execute(&call_id, &name, call.args)
             }
