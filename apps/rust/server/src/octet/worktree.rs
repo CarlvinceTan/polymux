@@ -258,6 +258,16 @@ pub(crate) fn remove(data: &Path, repo: &str, agent: &str, thread: &str) -> Resu
     git(repo, &["worktree", "remove", &checkout.to_string_lossy()])
 }
 
+/// Runs git work from async code without stalling the runtime's other tasks.
+pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}
+
 /// Go's deletion of a bot: its own chat's checkout, those of any group this
 /// deletion emptied, and every child or peer checkout it left. A dirty or
 /// unintegrated one stays in place.

@@ -106,9 +106,11 @@ pub(crate) fn erase_group(
     let result = state.lock().unwrap().delete_group(id);
     match result {
         Ok(()) => {
-            for (agent, workspace) in &workspaces {
-                let _ = crate::octet::worktree::remove(data, workspace, agent, id);
-            }
+            crate::octet::worktree::blocking(|| {
+                for (agent, workspace) in &workspaces {
+                    let _ = crate::octet::worktree::remove(data, workspace, agent, id);
+                }
+            });
             settle(state, data, wake);
             Ok(())
         }
@@ -157,7 +159,9 @@ pub(crate) fn erase_agent(
                     .filter(|group| group != id && !store.has_thread(group).unwrap_or(true))
                     .collect()
             };
-            crate::octet::worktree::retire_agent(data, &workspace, id, &emptied);
+            crate::octet::worktree::blocking(|| {
+                crate::octet::worktree::retire_agent(data, &workspace, id, &emptied);
+            });
             // The bot's durable memory goes with it, as Go's memory.Delete does.
             let mut memory = polymux_store::MemoryStore::open(data.join("memory"));
             let _ = memory.delete(id);

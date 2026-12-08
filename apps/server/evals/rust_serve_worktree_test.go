@@ -54,8 +54,25 @@ func TestRustServeWorktree(t *testing.T) {
 					seen = append(seen, "local bash: "+toolContent(req, "l1"))
 					return nil
 				}, TextReply("Local done.")),
+				// Dirty: an uncommitted file.
+				intro,
+				Fixed(func(req *ChatRequest) error { return nil },
+					ToolReply("d1", "bash", map[string]any{"command": "echo dirty > made.txt"})),
+				Fixed(func(req *ChatRequest) error {
+					seen = append(seen, "dirty bash: "+toolContent(req, "d1"))
+					return nil
+				}, TextReply("Dirty done.")),
 				// Broken: the workspace is not a repository, so no model request is made.
 				intro,
+				// Group: a member with a workspace works in a checkout named for the group.
+				intro,
+				intro,
+				Fixed(func(req *ChatRequest) error { return nil },
+					ToolReply("g1", "bash", map[string]any{"command": "pwd; git rev-parse --abbrev-ref HEAD"})),
+				Fixed(func(req *ChatRequest) error {
+					seen = append(seen, "group bash: "+toolContent(req, "g1"))
+					return nil
+				}, TextReply("Group done.")),
 			}}
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
@@ -130,6 +147,10 @@ func TestRustServeWorktree(t *testing.T) {
 			run("local", repo, "local-turn", "Commit something.", "completed", "done")
 			call("delete local", "DELETE", "/agents/"+agents["local"], "", 200)
 			seen = append(seen, fmt.Sprintf("after deleting local: %v", checkouts()))
+			agents["dirty"] = create("Dirty")
+			run("dirty", repo, "dirty-turn", "Leave a file.", "completed", "done")
+			call("delete dirty", "DELETE", "/agents/"+agents["dirty"], "", 200)
+			seen = append(seen, fmt.Sprintf("after deleting dirty: %v", checkouts()))
 			agents["broken"] = create("Broken")
 			run("broken", plain, "broken-turn", "Open the folder.", "failed", "done")
 			var code, message, summary, status string
@@ -138,6 +159,30 @@ func TestRustServeWorktree(t *testing.T) {
 				t.Fatal(err)
 			}
 			seen = append(seen, fmt.Sprintf("broken: %s | %s | %s | %s", code, message, summary, status))
+			// A group member's checkout is named for the group and goes with it.
+			agents["groupA"] = create("Gardener")
+			agents["groupB"] = create("Planter")
+			call("configure group member", "PATCH", "/agents/"+agents["groupA"]+"/configuration",
+				fmt.Sprintf(`{"workspace":%q,"tools":["read","write","edit","bash"]}`, repo), 200)
+			var group struct{ ID string }
+			if err := json.Unmarshal(call("create group", "POST", "/threads",
+				fmt.Sprintf(`{"title":"Garden","agentIDs":[%q,%q]}`, agents["groupA"], agents["groupB"]), 201), &group); err != nil || group.ID == "" {
+				t.Fatalf("group: %v", err)
+			}
+			agents["group"] = group.ID
+			call("group send", "POST", "/threads/"+group.ID+"/messages", `{"id":"group-turn","text":"@Gardener Look around."}`, 202)
+			for end := time.Now().Add(20 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+				var state string
+				if err := db.QueryRow(`SELECT state FROM jobs WHERE id='group-turn'`).Scan(&state); err == nil && state == "done" {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatal("the group turn did not finish")
+				}
+			}
+			seen = append(seen, fmt.Sprintf("group checkouts: %v", checkouts()))
+			call("delete group", "DELETE", "/threads/"+group.ID, "", 200)
+			seen = append(seen, fmt.Sprintf("after deleting group: %v", checkouts()))
 			if fails := emulator.Failures(); len(fails) > 0 {
 				t.Fatalf("emulator: %s", strings.Join(fails, " | "))
 			}

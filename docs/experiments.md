@@ -1831,8 +1831,8 @@ published as a `Changes.html` card on the thread, on a group's thread too.
 and the diff card all use `data/worktrees/<agent>--<scope>`, a detached
 checkout of `origin/dev` (else `origin/main`, else origin's default) made after
 `git fetch origin`. The scope is the agent for a direct chat, the group thread
-in a group, `child-<sha256 of the run ID>` for a child, `peer-<sha256 of the
-delivery ID>` for an assigned task, and the conversation for an automatic run.
+in a group, `child-<sha256 of the run ID>` for a child, and the conversation for a routine,
+review, event or task run.
 An existing checkout is reused only when it belongs to the same repository and
 is detached again if it was attached. A folder that is not a repository ends
 the turn as Go does: code `workspace`, summary `Repository unavailable`,

@@ -3,9 +3,13 @@
 package evals
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +29,7 @@ func TestRustServeReadImage(t *testing.T) {
 	if rustBin == "" || worker == "" {
 		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST")
 	}
-	picture := fixturePNG(t, 31)
+	picture := tinyPNG(t)
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture)
 	var carried bool
 	var note string
@@ -102,4 +106,17 @@ func TestRustServeReadImage(t *testing.T) {
 	if want := "Read image file [image/png]"; !strings.Contains(note, want) {
 		t.Fatalf("tool text %q lacks %q", note, want)
 	}
+}
+
+// tinyPNG is a two-pixel image, enough for the model to be sent as a picture.
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	pixels := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	pixels.SetNRGBA(0, 0, color.NRGBA{R: 31, G: 103, B: 197, A: 255})
+	pixels.SetNRGBA(1, 0, color.NRGBA{R: 244, G: 117, B: 11, A: 99})
+	var data bytes.Buffer
+	if err := png.Encode(&data, pixels); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
 }
