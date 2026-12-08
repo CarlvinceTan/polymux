@@ -35,7 +35,6 @@ pub(crate) struct Config {
     pub(crate) headers: BTreeMap<String, String>,
     pub(crate) cwd: PathBuf,
     pub(crate) native_only: bool,
-    pub(crate) read_only: bool,
 }
 
 impl Config {
@@ -49,7 +48,6 @@ impl Config {
 #[derive(Clone, Debug)]
 pub(crate) struct Tool {
     pub(crate) name: String,
-    pub(crate) title: String,
     pub(crate) description: String,
     pub(crate) input_schema: String,
 }
@@ -266,11 +264,6 @@ impl Client {
                     .ok_or("Invalid MCP tools/list result")?;
                 tools.push(Tool {
                     name: name.to_owned(),
-                    title: item
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
                     description: item
                         .get("description")
                         .and_then(Value::as_str)

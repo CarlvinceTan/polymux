@@ -43,6 +43,13 @@ pub(crate) async fn reply(
             erase_agent(&state, turns, data, wake, id)
         }
     };
+    if result.is_ok() {
+        // The deleted bot's or group's sessions end with their MCP connections.
+        match &target {
+            Target::Group(id) => crate::octet::close_deleted(None, Some(id)).await,
+            Target::Agent(id) => crate::octet::close_deleted(Some(id), None).await,
+        }
+    }
     match result {
         Ok(()) => response(
             StatusCode::OK,

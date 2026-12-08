@@ -1537,6 +1537,46 @@ fn not_found() -> Response<Body> {
 }
 
 // The stored record, in Go's document order.
+/// A plugin's tool as one agent sees it.
+#[derive(Clone)]
+pub(crate) struct AgentTool {
+    pub(crate) plugin: String,
+    pub(crate) title: String,
+    pub(crate) api: i64,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    /// The parameters as JSON text, in Go's map order.
+    pub(crate) parameters: String,
+}
+
+/// Go's Manager.Tools: the tools of ready plugins that apply to the chat.
+pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
+    let records = state.lock().unwrap().plugins().unwrap_or_default();
+    let mut out = Vec::new();
+    for saved in records {
+        let Ok(record) = serde_json::from_str::<Record>(&saved.data) else {
+            continue;
+        };
+        if record.state != STATE_READY {
+            continue;
+        }
+        if record.kind == KIND_SCOPED && !saved.chats.iter().any(|known| known == chat) {
+            continue;
+        }
+        for tool in &record.manifest.tools {
+            out.push(AgentTool {
+                plugin: saved.name.clone(),
+                title: record.title.clone(),
+                api: record.manifest.engines.plugins,
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                parameters: serde_json::to_string(&tool.parameters).unwrap_or_default(),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Record {

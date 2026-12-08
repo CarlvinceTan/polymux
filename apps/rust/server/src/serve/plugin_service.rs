@@ -105,14 +105,106 @@ impl ServiceHandle {
     }
 }
 
+static HOST: OnceLock<Arc<PluginHost>> = OnceLock::new();
+
+/// A plugin tool's answer, which goes back to the model.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct ToolResult {
+    pub(crate) text: String,
+    pub(crate) images: Vec<ToolImage>,
+    #[serde(rename = "isError")]
+    pub(crate) is_error: bool,
+    pub(crate) structured: Option<Box<serde_json::value::RawValue>>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct ToolImage {
+    pub(crate) data: String,
+    #[serde(rename = "mimeType")]
+    pub(crate) mime: String,
+}
+
+/// How many pictures one call can add to the context, and how large its structured output may be.
+const MAX_TOOL_IMAGES: usize = 4;
+const MAX_STRUCTURED: usize = 1 << 20;
+
 impl PluginHost {
+    /// The host the running server owns, for the turns that call plugin tools.
+    pub(crate) fn current() -> Option<Arc<PluginHost>> {
+        HOST.get().cloned()
+    }
+
+    /// Go's CallTool: POST /tools/{tool} on the plugin's service, with the bounds its API version gets.
+    pub(crate) async fn call_tool(
+        &self,
+        plugin: &str,
+        tool: &str,
+        api: i64,
+        chat: &str,
+        agent: &str,
+        args: &str,
+    ) -> Result<ToolResult, String> {
+        let unit = self
+            .services
+            .lock()
+            .unwrap()
+            .get(plugin)
+            .cloned()
+            .ok_or("this plugin isn't running")?;
+        let (address, token) = unit.current().ok_or("service isn't running")?;
+        let (wait, limit) = if api >= 7 {
+            (Duration::from_secs(600), 16usize << 20)
+        } else {
+            (QUICK_WAIT, QUICK_LIMIT)
+        };
+        let client = reqwest::Client::builder()
+            .timeout(wait)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| error.to_string())?;
+        let body = format!(
+            "{{\"chat\":{},\"agent\":{},\"args\":{}}}",
+            serde_json::to_string(chat).unwrap_or_default(),
+            serde_json::to_string(agent).unwrap_or_default(),
+            if args.trim().is_empty() { "null" } else { args }
+        );
+        let response = client
+            .post(format!("http://{address}/tools/{tool}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!("service answered {}", response.status().as_u16()));
+        }
+        let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+        let bytes = &bytes[..bytes.len().min(limit)];
+        let mut result: ToolResult =
+            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        result
+            .images
+            .retain(|image| !image.data.is_empty() && image.mime.starts_with("image/"));
+        result.images.truncate(MAX_TOOL_IMAGES);
+        if let Some(structured) = &result.structured
+            && (structured.get().len() > MAX_STRUCTURED || structured.get() == "null")
+        {
+            result.structured = None;
+        }
+        Ok(result)
+    }
+
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
-        Arc::new(Self {
+        let host = Arc::new(Self {
             state,
             dir: data.join("plugins"),
             publish,
             services: Mutex::new(HashMap::new()),
-        })
+        });
+        let _ = HOST.set(host.clone());
+        host
     }
 
     pub(crate) fn launch(self: &Arc<Self>, name: &str, service_rel: &str, provides: &[String]) {

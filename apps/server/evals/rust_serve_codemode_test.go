@@ -77,6 +77,58 @@ func codemodeCases() []codemodeCase {
 		{"browser", "return typeof tools.docs__browser_open;"},
 		{"names", "return Object.keys(tools);"},
 		{"structured", "return JSON.stringify(await tools.docs__structured({}));"},
+		{"v-ref", "try { return JSON.stringify(await tools.docs__refs({item: {label: 'b', id: 1}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-ref-ok", "try { return JSON.stringify(await tools.docs__refs({item: {label: 'a', id: 1}, pick: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-ref-type", "try { return JSON.stringify(await tools.docs__refs({item: {id: 'x'}, pick: 3})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-min", "try { return JSON.stringify(await tools.docs__sum({a: -1})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-max", "try { return JSON.stringify(await tools.docs__sum({a: 1, b: 101})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-enum", "try { return JSON.stringify(await tools.docs__sum({a: 1, mode: 'x'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-unique", "try { return JSON.stringify(await tools.docs__sum({a: 1, tags: ['a', 'a']})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-coerce", "try { return JSON.stringify(await tools.docs__sum({a: '2', b: '3'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-extra", "try { return JSON.stringify(await tools.docs__echo({text: 'x', more: 1})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-null", "try { return JSON.stringify(await tools.docs__weird_name_v2({x: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"weird", "return Object.keys(tools).filter(n => n.includes('weird'));"},
+		{"search-unicode", "const r = await searchTools('café über'); return r.map(x => x.name);"},
+		{"search-words", "const r = await searchTools('adds numbers total'); return r.map(x => x.name);"},
+		{"r-date", "try { return JSON.stringify(await tools.docs__rich({when: 'not a date'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-date-ok", "try { return JSON.stringify(await tools.docs__rich({when: '2020-12-12T20:20:40+00:00', day: '2020-02-30'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-mail", "try { return JSON.stringify(await tools.docs__rich({mail: 'nobody'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-ip", "try { return JSON.stringify(await tools.docs__rich({ip: '999.1.1.1'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-uuid", "try { return JSON.stringify(await tools.docs__rich({id: 'xyz'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-uri", "try { return JSON.stringify(await tools.docs__rich({site: 'no scheme'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-uri-ok", "try { return JSON.stringify(await tools.docs__rich({site: 'https://example.com/a?b=c#d'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-step", "try { return JSON.stringify(await tools.docs__rich({step: 0.25})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-step-ok", "try { return JSON.stringify(await tools.docs__rich({step: 1.5})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-step-zero", "try { return JSON.stringify(await tools.docs__rich({step: 0})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-code", "try { return JSON.stringify(await tools.docs__rich({code: 'abcd'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-code-short", "try { return JSON.stringify(await tools.docs__rich({code: 'a'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-pair", "try { return JSON.stringify(await tools.docs__rich({pair: ['a', 1, 2]})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-pair-bad", "try { return JSON.stringify(await tools.docs__rich({pair: [1, 'a']})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-contains", "try { return JSON.stringify(await tools.docs__rich({any: [1, 'a']})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-contains-many", "try { return JSON.stringify(await tools.docs__rich({any: [1, 2, 3, 4, 5]})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-shape", "try { return JSON.stringify(await tools.docs__rich({shape: {kind: 'circle', r: 'big'}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-shape-tag", "try { return JSON.stringify(await tools.docs__rich({shape: {kind: 'hexagon'}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-shape-nokind", "try { return JSON.stringify(await tools.docs__rich({shape: {side: 3}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-either", "try { return JSON.stringify(await tools.docs__rich({either: 5})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-either-ok", "try { return JSON.stringify(await tools.docs__rich({either: 'xy'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-not", "try { return JSON.stringify(await tools.docs__rich({plain: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-cond", "try { return JSON.stringify(await tools.docs__rich({cond: {a: 1}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-cond-else", "try { return JSON.stringify(await tools.docs__rich({cond: {a: 2}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-map", "try { return JSON.stringify(await tools.docs__rich({map: {n_1: 'x', other: 1, toolongname: 2}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-map-empty", "try { return JSON.stringify(await tools.docs__rich({map: {}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-dep", "try { return JSON.stringify(await tools.docs__rich({dep: {a: 1}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-multi", "try { return JSON.stringify(await tools.docs__rich({mail: 'x', ip: 'y', code: 'z', step: -1})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-drop-null", "try { return JSON.stringify(await tools.docs__sum({a: 1, b: null, mode: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-null-required", "try { return JSON.stringify(await tools.docs__sum({a: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-trunc", "try { return JSON.stringify(await tools.docs__sum({a: 1, b: 2.7})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-hex", "try { return JSON.stringify(await tools.docs__sum({a: '0x10'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-empty", "try { return JSON.stringify(await tools.docs__sum({a: ''})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-bool", "try { return JSON.stringify(await tools.docs__sum({a: true, b: 'false'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-str-num", "try { return JSON.stringify(await tools.docs__echo({text: 12.50})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-str-null", "try { return JSON.stringify(await tools.docs__echo({text: null})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-str-obj", "try { return JSON.stringify(await tools.docs__echo({text: {a: 1}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-big", "try { return JSON.stringify(await tools.docs__sum({a: '12n', b: '3.5'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"c-array", "try { return JSON.stringify(await tools.docs__sum({a: 1, tags: 'solo'})); } catch (e) { return 'caught ' + e.message; }"},
 		{"whoami", "return (await tools.docs__whoami({})).content[0].text;"},
 	})
 }
@@ -94,6 +146,13 @@ func codemodeSome(cases []codemodeCase) []codemodeCase {
 func codemodeLines(path string) string {
 	data, _ := os.ReadFile(path)
 	return string(data)
+}
+
+// sortedEffects orders the receipts, because the calls of one script that run together begin in no fixed order.
+func sortedEffects(list string) string {
+	parts := strings.Split(list, ", ")
+	sort.Strings(parts)
+	return strings.Join(parts, ", ")
 }
 
 // codemodeOrdered sorts each run of calls, because parallel calls over HTTP reach the server in no fixed order, in
@@ -122,7 +181,7 @@ func codemodeOrdered(log string) string {
 // compares everything the model sees (the declared tools, the codemode description, every result) and what reached the
 // server, between the Go server and the Rust one.
 func TestRustServeCodemode(t *testing.T) {
-	codemodeRun(t, codemodeConfig{cases: codemodeCases(), server: func(t *testing.T, python, fixture, logPath string) string {
+	codemodeRun(t, codemodeConfig{unordered: true, cases: codemodeCases(), server: func(t *testing.T, python, fixture, logPath string) string {
 		return fmt.Sprintf(`{"name":"docs","command":%q,"args":[%q,"stdio",%q]}`, python, fixture, logPath)
 	}})
 }
@@ -222,7 +281,7 @@ func codemodeRun(t *testing.T, cfg codemodeConfig) {
 			awaitJob(t, db, "go")
 			turn := awaitServeTurn(t, db, "go", "completed", "done")
 			record("turn: %s", replyParts(t, db, turn.replyID))
-			record("effects: %s", codemodeText(effects(t, db, turn.id)))
+			record("effects: %s", sortedEffects(codemodeText(effects(t, db, turn.id))))
 			process.stop(t)
 			record("log at end: %s", strings.ReplaceAll(cfg.log(logPath), logPath, "LOG"))
 			if err := emulator.Done(); err != nil {

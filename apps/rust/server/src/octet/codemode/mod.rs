@@ -4,6 +4,7 @@
 
 mod engine;
 mod exec;
+mod formats;
 mod js;
 pub(crate) mod mcp;
 mod render;
@@ -44,12 +45,26 @@ pub(crate) struct Connect {
     pub(crate) fill: Option<Fill>,
 }
 
-/// One MCP tool a script can call.
+/// A plugin's tool offered to scripts beside the MCP tools, with the chat and bot it is called for.
+#[derive(Clone)]
+pub(crate) struct Plugin {
+    pub(crate) tool: crate::serve::plugins_api::AgentTool,
+    pub(crate) chat: String,
+    pub(crate) agent: String,
+}
+
+#[derive(Clone)]
+enum Backend {
+    Mcp(Arc<mcp::Client>),
+    Plugin(Plugin),
+}
+
+/// One tool a script can call.
 #[derive(Clone)]
 struct Entry {
     fill: Option<Fill>,
     name: String,
-    client: Arc<mcp::Client>,
+    backend: Backend,
     schema: String,
     sample: String,
     decl: Decl,
@@ -73,7 +88,7 @@ impl Connections {
     }
 
     /// Go's connectMCP: every connection must answer its handshake and list its tools.
-    pub(crate) async fn open(configs: &[Connect]) -> Arc<Connections> {
+    pub(crate) async fn open(configs: &[Connect], plugins: &[Plugin]) -> Arc<Connections> {
         let mut clients: Vec<Arc<mcp::Client>> = Vec::new();
         let mut entries: Vec<Entry> = Vec::new();
         for connect in configs {
@@ -123,12 +138,37 @@ impl Connections {
                 entries.push(Entry {
                     fill: connect.fill.clone(),
                     name,
-                    client: client.clone(),
+                    backend: Backend::Mcp(client.clone()),
                     schema: decl.input.clone().unwrap_or_default(),
                     sample,
                     decl,
                 });
             }
+        }
+        // The plugins' tools follow the MCP ones, as Go appends its code tools.
+        for plugin in plugins {
+            let name = format!(
+                "{}__{}",
+                plugin.tool.plugin.replace('-', "_"),
+                plugin.tool.name
+            );
+            let schema =
+                serde_json::from_str::<Value>(&plugin.tool.parameters).unwrap_or(Value::Null);
+            let decl = Decl {
+                name: name.clone(),
+                description: plugin.tool.description.clone(),
+                input: Some(js::sorted_json(&schema)),
+                output: Some(render::OUTPUT_SCHEMA.to_owned()),
+            };
+            let sample = render::sample(&decl).unwrap_or_default();
+            entries.push(Entry {
+                fill: None,
+                name,
+                backend: Backend::Plugin(plugin.clone()),
+                schema: decl.input.clone().unwrap_or_default(),
+                sample,
+                decl,
+            });
         }
         Arc::new(Connections {
             clients,
@@ -285,14 +325,20 @@ impl Calls for Arc<Nested> {
             Some(fill) if args.contains("{{") => fill(&args),
             _ => (args.clone(), Vec::new()),
         };
-        let pending =
-            entry
-                .client
-                .call_tool(&entry.name_in_server(), Some(&sent), call.cancel.clone());
         let cancel = call.cancel;
+        let pending: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<mcp::Outcome, String>> + Send>,
+        > = match &entry.backend {
+            Backend::Mcp(client) => {
+                Box::pin(client.call_tool(&entry.name_in_server(), Some(&sent), cancel.clone()))
+            }
+            Backend::Plugin(plugin) => {
+                Box::pin(call_plugin(plugin.clone(), sent.clone(), cancel.clone()))
+            }
+        };
         Box::pin(async move {
             let result = pending.await;
-            let (content, structured, mut failed): (Vec<Value>, Option<String>, bool) = match &result {
+            let (content, structured, failed): (Vec<Value>, Option<String>, bool) = match &result {
                 Ok(outcome) => (
                     outcome
                         .content
@@ -319,7 +365,6 @@ impl Calls for Arc<Nested> {
             if result.is_ok() && !failed {
                 nested.set(row, "ok");
             } else {
-                failed = true;
                 nested.set(
                     row,
                     if cancel.is_cancelled() {
@@ -339,6 +384,46 @@ impl Calls for Arc<Nested> {
     }
 }
 
+/// Go's pluginTool.Execute: a plugin's answer as a script reads it, or the error it throws.
+async fn call_plugin(plugin: Plugin, args: String, cancel: Cancel) -> Result<mcp::Outcome, String> {
+    let title = plugin.tool.title.clone();
+    let host = crate::serve::plugin_service::PluginHost::current();
+    let call = async {
+        match host {
+            Some(host) => {
+                host.call_tool(
+                    &plugin.tool.plugin,
+                    &plugin.tool.name,
+                    plugin.tool.api,
+                    &plugin.chat,
+                    &plugin.agent,
+                    &args,
+                )
+                .await
+            }
+            None => Err("this plugin isn't running".to_owned()),
+        }
+    };
+    let answered = tokio::select! {
+        answered = call => answered,
+        _ = cancel.cancelled() => Err("canceled".to_owned()),
+    };
+    let result = answered.map_err(|_| format!("{title} couldn't answer."))?;
+    if result.is_error {
+        return Err(wrap(&title, &result.text));
+    }
+    let mut content = vec![mcp::Block::Text(result.text)];
+    content.extend(result.images.into_iter().map(|image| mcp::Block::Image {
+        data: image.data,
+        mime: image.mime,
+    }));
+    Ok(mcp::Outcome {
+        content,
+        structured: result.structured.map(|raw| raw.get().to_owned()),
+        is_error: false,
+    })
+}
+
 /// Replaces each filled secret value in text.
 fn hide(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_owned();
@@ -352,6 +437,9 @@ fn hide(text: &str, secrets: &[String]) -> String {
 
 impl Entry {
     fn name_in_server(&self) -> String {
+        if let Backend::Plugin(plugin) = &self.backend {
+            return plugin.tool.name.clone();
+        }
         self.name
             .split_once("__")
             .map(|(_, tool)| tool.to_owned())

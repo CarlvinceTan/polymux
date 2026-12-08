@@ -317,7 +317,7 @@ impl<'a, C: AsContextMut<Data = State>> Vm<'a, C> {
 
     fn take_exception(&mut self) -> R<JsException> {
         let exception = self.call("qjs_get_exception", &[])? as u32;
-        let mut prop = |vm: &mut Self, name: &str| -> R<Option<String>> {
+        let prop = |vm: &mut Self, name: &str| -> R<Option<String>> {
             let h = vm.get_prop(exception, name)?;
             let out = if vm.is_undefined(h)? {
                 None
@@ -410,7 +410,7 @@ fn send(cx: &impl AsContext<Data = State>, message: VmMsg) {
 
 /// The prelude's call of the bridge function as a message.
 fn bridge_message<C: AsContextMut<Data = State>>(vm: &mut Vm<C>, args: &[u32]) -> R<VmMsg> {
-    let mut arg = |vm: &mut Vm<C>, i: usize| -> R<Option<String>> {
+    let arg = |vm: &mut Vm<C>, i: usize| -> R<Option<String>> {
         if i >= args.len() || vm.is_undefined(args[i])? {
             return Ok(None);
         }

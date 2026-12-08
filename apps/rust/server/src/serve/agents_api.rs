@@ -1239,37 +1239,6 @@ pub(crate) fn filled_headers(
     headers
 }
 
-/// Go's `connectMCP` as a session open sees it: every connection must answer its
-/// handshake and tool listing, or the session is degraded and is not reused.
-pub(crate) async fn mcp_reachable(
-    state: &State,
-    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
-    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
-    id: &str,
-    servers: &[McpServer],
-    workdir: &std::path::Path,
-) -> bool {
-    for config in servers {
-        // A header that cannot be filled is left out, and the server decides whether it
-        // still answers, as in Go.
-        let mut headers = std::collections::BTreeMap::new();
-        for (name, value) in config.headers.iter().flatten() {
-            let one = Some(std::collections::BTreeMap::from([(
-                name.clone(),
-                value.clone(),
-            )]));
-            if let Some(filled) = resolve_headers(state, secrets, vault, id, &config.url, &one) {
-                headers.extend(filled);
-            }
-        }
-        if probe_server(config, &headers, workdir).await.is_none() {
-            return false;
-        }
-    }
-    true
-}
-
-// Go's agentruntime.ProbeMCP: session handshake + tool listing over stdio or Streamable HTTP.
 async fn probe_server(
     config: &McpServer,
     headers: &std::collections::BTreeMap<String, String>,
@@ -1516,7 +1485,6 @@ async fn probe_stdio(config: &McpServer, workdir: &std::path::Path) -> Option<Ve
     let mut child = Command::new(&config.command)
         .args(config.args.iter())
         .current_dir(workdir)
-        .env_clear()
         .envs(config.env.iter().flatten())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

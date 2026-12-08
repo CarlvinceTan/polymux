@@ -28,10 +28,18 @@ type codemodeHandle struct {
 	home    string
 	logPath string
 	record  func(format string, args ...any)
+	client  *http.Client
+	url     string
+	owner   string
 }
 
 // codemodeScenario runs one scripted conversation on the Go server and the Rust one and compares everything recorded.
 func codemodeScenario(t *testing.T, server func(python, fixture, logPath string) string, steps func(h *codemodeHandle) []Step, drive func(h *codemodeHandle)) {
+	codemodeScenarioWith(t, nil, server, steps, drive)
+}
+
+// codemodeScenarioWith is codemodeScenario with extra environment for the server and no MCP server when server is nil.
+func codemodeScenarioWith(t *testing.T, env []string, server func(python, fixture, logPath string) string, steps func(h *codemodeHandle) []Step, drive func(h *codemodeHandle)) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
 		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST")
@@ -56,10 +64,12 @@ func codemodeScenario(t *testing.T, server func(python, fixture, logPath string)
 			provider := httptest.NewServer(http.HandlerFunc(emulator.serve))
 			t.Cleanup(provider.Close)
 			bin.env = append(bin.env, "POLYMUX_MODEL_URL="+provider.URL+"/v1", "POLYMUX_MODEL="+evalModel, "POLYMUX_MODEL_KEY="+evalKey)
+			bin.env = append(bin.env, env...)
 			process := startServe(t, bin, h.home, data)
 			client := &http.Client{Timeout: 60 * time.Second}
 			defer client.CloseIdleConnections()
 			owner := serveOwner(t, data)
+			h.client, h.url, h.owner = client, process.url, owner
 			h.db, err = sql.Open("sqlite3", filepath.Join(data, "polymux.db")+"?_busy_timeout=5000")
 			if err != nil {
 				t.Fatal(err)
@@ -81,8 +91,10 @@ func codemodeScenario(t *testing.T, server func(python, fixture, logPath string)
 			}
 			h.bot = bot.ID
 			awaitServeTurn(t, h.db, "created:"+bot.ID, "completed", "done")
-			h.call("POST", "/mcp/servers", server(python, fixture, h.logPath), 200)
-			h.call("PATCH", "/agents/"+bot.ID+"/mcp/docs", `{"enabled":true}`, 200)
+			if server != nil {
+				h.call("POST", "/mcp/servers", server(python, fixture, h.logPath), 200)
+				h.call("PATCH", "/agents/"+bot.ID+"/mcp/docs", `{"enabled":true}`, 200)
+			}
 			drive(h)
 			process.stop(t)
 			h.record("log at end: %s", strings.ReplaceAll(codemodeLines(h.logPath), h.logPath, "LOG"))
@@ -113,6 +125,23 @@ func codemodeScenario(t *testing.T, server func(python, fixture, logPath string)
 			return
 		}
 	}
+}
+
+// status makes a request and returns its HTTP status.
+func (h *codemodeHandle) status(method, path, body string) int {
+	h.t.Helper()
+	req, err := http.NewRequestWithContext(h.t.Context(), method, h.url+path, strings.NewReader(body))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.owner)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
 }
 
 // send posts a user message and waits for its job to end.
@@ -161,7 +190,7 @@ func history(req *ChatRequest) string {
 		}
 		lines = append(lines, line)
 	}
-	return historyNoise.ReplaceAllString(strings.Join(lines, "\n  "), "$1N")
+	return historyNoise.ReplaceAllString(strings.Join(lines, "\n  "), "${1}${2}N")
 }
 
 // historyNoise hides what differs between two servers' conversations: clock times and generated IDs.
@@ -244,5 +273,31 @@ func TestRustServeCodemodeDegraded(t *testing.T) {
 		h.outcome("two")
 		h.send("three", "Third.")
 		h.outcome("three")
+	})
+}
+
+// TestRustServeCodemodeBurst sends two chat bubbles, runs a script that calls a tool, then sends a third: a tool call a
+// script makes ends the reply burst as any work tool does, so the third bubble is allowed.
+func TestRustServeCodemodeBurst(t *testing.T) {
+	codemodeScenario(t, func(python, fixture, logPath string) string {
+		return fmt.Sprintf(`{"name":"docs","command":%q,"args":[%q,"stdio",%q]}`, python, fixture, logPath)
+	}, func(h *codemodeHandle) []Step {
+		result := func(label, id string) func(req *ChatRequest) error {
+			return func(req *ChatRequest) error {
+				h.record("%s: %s", label, runHash.ReplaceAllString(codemodeText(toolText(toolContent(req, id))), "RUN"))
+				return nil
+			}
+		}
+		return []Step{
+			Fixed(nil, ToolReply("s1", "send_to_user", map[string]any{"text": "One."})),
+			Fixed(result("first", "s1"), ToolReply("s2", "send_to_user", map[string]any{"text": "Two."})),
+			Fixed(result("second", "s2"), ToolReply("s3", "send_to_user", map[string]any{"text": "Three."})),
+			Fixed(result("third", "s3"), ToolReply("c1", "codemode", map[string]any{"code": "return await tools.docs__echo({text: 'burst'});"})),
+			Fixed(result("script", "c1"), ToolReply("s4", "send_to_user", map[string]any{"text": "Four."})),
+			Fixed(result("fourth", "s4"), TextReply("NO_RESPONSE")),
+		}
+	}, func(h *codemodeHandle) {
+		h.send("one", "Go.")
+		h.outcome("one")
 	})
 }

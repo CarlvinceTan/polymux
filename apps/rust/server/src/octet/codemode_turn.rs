@@ -34,6 +34,35 @@ pub(crate) async fn close_all() {
     }
 }
 
+/// Ends the connections of every open session the test selects: a deleted bot's or a deleted group's.
+pub(crate) async fn close_where(selected: impl Fn(&str, &str) -> bool) {
+    let taken: Vec<Arc<Connections>> = {
+        let mut open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        let keys: Vec<(String, String)> = open
+            .keys()
+            .filter(|(agent, scope)| selected(agent, scope))
+            .cloned()
+            .collect();
+        keys.iter()
+            .filter_map(|key| open.remove(key))
+            .map(|(_, connections)| connections)
+            .collect()
+    };
+    for connections in taken {
+        connections.close().await;
+    }
+}
+
+/// Ends the open session unless it is on this definition, as Go closes a session its scope no longer matches.
+pub(super) async fn keep_or_close(agent: &str, scope: &str, definition: &str) {
+    if reuse(agent, scope, definition).is_none() {
+        close_session(agent, scope).await;
+    }
+}
+
 /// Ends the connections of a conversation's open session.
 pub(super) async fn close_session(agent: &str, scope: &str) {
     if let Some(connections) = take(agent, scope) {
@@ -47,10 +76,14 @@ struct TurnHooks {
     state: State,
     run: String,
     cancel: codemode::Cancel,
+    /// Set once a script called a tool: Go's beforeTool then ends the reply burst, as any work tool does.
+    called: std::sync::atomic::AtomicBool,
 }
 
 impl Hooks for TurnHooks {
     fn before(&self, id: &str, name: &str, args: &str) -> Decision {
+        self.called
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         if self.cancel.is_cancelled() {
             return Decision {
                 block: Some("Run stopped".to_owned()),
@@ -100,6 +133,7 @@ impl Runtime {
         run_id: &str,
         intro: bool,
         isolated: bool,
+        review: bool,
     ) -> Result<()> {
         self.connections = Connections::none();
         self.transient = None;
@@ -108,13 +142,38 @@ impl Runtime {
             return Ok(());
         }
         let (fingerprint, servers) = self.definition_fingerprint(state, agent);
+        // The plugins' tools join the scripts' tools, except in an introduction or a review, and a change to them
+        // reopens the session as Go's scope hash does.
+        let plugins: Vec<codemode::Plugin> = if review {
+            Vec::new()
+        } else {
+            crate::serve::plugins_api::agent_tools(state, scope)
+                .into_iter()
+                .map(|tool| codemode::Plugin {
+                    tool,
+                    chat: scope.to_owned(),
+                    agent: agent.to_owned(),
+                })
+                .collect()
+        };
+        let fingerprint = format!(
+            "{fingerprint}\0{}",
+            plugins
+                .iter()
+                .map(|plugin| format!(
+                    "{}\n{}\n{}",
+                    plugin.tool.plugin, plugin.tool.name, plugin.tool.parameters
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         let keep = !isolated;
         if keep && let Some(connections) = reuse(agent, scope, &fingerprint) {
             self.connections = connections;
             return Ok(());
         }
         close_session(agent, scope).await;
-        if servers.is_empty() {
+        if servers.is_empty() && plugins.is_empty() {
             if let Some((agent, scope, fingerprint, checkout)) = self.pending_open.take() {
                 worktree::opened(&agent, &scope, &fingerprint, &checkout);
             }
@@ -123,7 +182,7 @@ impl Runtime {
         let connects = self.connects(state, agent, &servers);
         let (cancel, _guard) = self.turns.track_run(stop, run_id);
         let connections = tokio::select! {
-            connections = Connections::open(&connects) => connections,
+            connections = Connections::open(&connects, &plugins) => connections,
             () = cancel.wait() => return Err("stopped".into()),
         };
         // Go's session health check: connections that did not answer leave a degraded session that the next turn
@@ -210,7 +269,6 @@ impl Runtime {
                         headers,
                         cwd: cwd.clone(),
                         native_only: server.native_only,
-                        read_only: server.read_only,
                     },
                     fill,
                 }
@@ -229,7 +287,7 @@ impl Runtime {
     ) -> Result<Value> {
         // Go reports no start for the codemode call (its nested calls carry the effects), so the reply shows no chip
         // and the step's text stays open; only its completion is reported.
-        let _ = (&buffer, &chat_state);
+        let _ = &buffer;
         let tool = ToolActivity {
             id: call.call_id.clone(),
             run_id: run.id.clone(),
@@ -245,17 +303,23 @@ impl Runtime {
             state: state.clone(),
             run: run.id.clone(),
             cancel: cancel.clone(),
+            called: Default::default(),
         });
         let task = tokio::spawn(codemode::run(
             self.connections.clone(),
             tool.id.clone(),
             call.args.get().to_owned(),
-            hooks,
+            hooks.clone(),
             cancel,
             self.image_input,
         ));
         let joined = task.await;
         drop(stop);
+        if hooks.called.load(std::sync::atomic::Ordering::Relaxed) {
+            chat_state.spoke = false;
+            chat_state.bubbles = 0;
+            chat_state.wall_bounced = false;
+        }
         let (result, images) = match joined {
             Ok(Ok(reply)) => (Ok(reply.text), reply.images),
             Ok(Err(text)) => (Err(text.into()), Vec::new()),

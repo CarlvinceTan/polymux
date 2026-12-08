@@ -47,6 +47,25 @@ TOOLS = [
     {"name": "refs", "description": "A schema with references.", "inputSchema": {
         "type": "object", "properties": {"item": {"$ref": "#/$defs/item"}, "pick": {"oneOf": [{"type": "string"}, {"type": "null"}]}},
         "required": ["item"], "$defs": {"item": {"type": "object", "properties": {"id": {"type": "integer"}, "label": {"type": "string", "pattern": "^a"}}}}}},
+    {"name": "rich", "description": "Many schema keywords.", "inputSchema": {
+        "type": "object",
+        "properties": {
+            "when": {"type": "string", "format": "date-time"}, "day": {"type": "string", "format": "date"},
+            "mail": {"type": "string", "format": "email"}, "ip": {"type": "string", "format": "ipv4"},
+            "id": {"type": "string", "format": "uuid"}, "site": {"type": "string", "format": "uri"},
+            "step": {"type": "number", "multipleOf": 0.5, "exclusiveMinimum": 0},
+            "code": {"type": "string", "minLength": 2, "maxLength": 3},
+            "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": False},
+            "any": {"type": "array", "contains": {"type": "integer"}, "minContains": 2, "maxItems": 4},
+            "shape": {"oneOf": [
+                {"type": "object", "properties": {"kind": {"const": "circle"}, "r": {"type": "number"}}, "required": ["kind", "r"]},
+                {"type": "object", "properties": {"kind": {"const": "square"}, "side": {"type": "number"}}, "required": ["kind", "side"]}]},
+            "either": {"anyOf": [{"type": "integer", "minimum": 10}, {"type": "string", "pattern": "^x"}]},
+            "plain": {"not": {"type": "null"}},
+            "cond": {"if": {"properties": {"a": {"const": 1}}, "required": ["a"]}, "then": {"required": ["b"]}, "else": {"required": ["c"]}},
+            "map": {"type": "object", "patternProperties": {"^n_": {"type": "integer"}}, "additionalProperties": False, "minProperties": 1, "propertyNames": {"maxLength": 5}},
+            "dep": {"type": "object", "dependentRequired": {"a": ["b"]}},
+        }}},
     {"name": "browser_open", "description": "A browser tool.", "inputSchema": schema()},
     {"name": "weird-name.v2", "description": "", "inputSchema": schema({"x": {"type": ["string", "null"]}})},
     {"name": "structured", "description": "Returns structured content only.", "inputSchema": schema(), "outputSchema": {"type": "object", "properties": {"n": {"type": "number"}}}},

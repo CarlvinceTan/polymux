@@ -40,6 +40,14 @@ pub(crate) async fn close_connections() {
     codemode_turn::close_all().await;
 }
 
+/// Closes the MCP connections of a deleted bot's sessions, or of a deleted group's.
+pub(crate) async fn close_deleted(agent: Option<&str>, scope: Option<&str>) {
+    codemode_turn::close_where(|a, s| {
+        agent.is_some_and(|id| id == a) || scope.is_some_and(|id| id == s)
+    })
+    .await;
+}
+
 mod coord;
 mod coordinate;
 mod core;
@@ -1120,6 +1128,7 @@ impl Runtime {
                     &run.id,
                     intro,
                     isolated,
+                    review,
                 )
                 .await
             }
@@ -1127,7 +1136,13 @@ impl Runtime {
         };
         if prepared.is_ok() {
             // The connections decide whether the turn offers the script tool.
-            let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
+            let profile = match self.turn_profile(scope, intro, automatic, review, &run.trigger) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
             self.turn_names = profile.names.clone();
             self.turn = Some(profile);
         }
@@ -1492,13 +1507,22 @@ impl Runtime {
             .await
         {
             Ok(()) => {
-                self.prepare_connections(&state, agent, thread, thread, &run.id, false, false)
-                    .await
+                self.prepare_connections(
+                    &state, agent, thread, thread, &run.id, false, false, false,
+                )
+                .await
             }
             Err(error) => Err(error),
         };
         if prepared.is_ok() {
-            let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
+            let profile = match self.turn_profile(Some(thread), false, false, false, &work.trigger)
+            {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
             self.turn_names = profile.names.clone();
             self.turn = Some(profile);
         }
@@ -2979,12 +3003,14 @@ impl Runtime {
             if intro || isolated {
                 if intro {
                     worktree::closed(agent, scope);
+                    codemode_turn::close_session(agent, scope).await;
                 }
             } else {
                 let (fingerprint, _) = self.definition_fingerprint_for(state, agent, Some(local));
                 if worktree::open_session(agent, scope, &fingerprint).is_none() {
                     worktree::closed(agent, scope);
                 }
+                codemode_turn::keep_or_close(agent, scope, &fingerprint).await;
             }
             return Err(MCP_UNKNOWN.into());
         }
@@ -3065,24 +3091,6 @@ impl Runtime {
             self.clients.allowed().join(","),
         );
         (fingerprint, servers.unwrap_or_default())
-    }
-
-    /// Whether every connection of the scope answers, as Go's `connectMCP` finds when a
-    /// session opens. Without a connection there is nothing to ask.
-    async fn mcp_reachable(
-        &self,
-        state: &State,
-        agent: &str,
-        servers: &[polymux_store::McpServer],
-    ) -> bool {
-        let Some((_, secrets, vault)) = self.tools.parts() else {
-            return true;
-        };
-        if servers.is_empty() {
-            return true;
-        }
-        let dir = self.workspace_dir().unwrap_or_default();
-        crate::serve::agents_api::mcp_reachable(state, secrets, vault, agent, servers, &dir).await
     }
 
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.
