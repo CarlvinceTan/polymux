@@ -2425,11 +2425,7 @@ impl Runtime {
         call: ToolCall<'_>,
     ) -> Result<Value> {
         // Go refuses a call whose arguments are not a JSON object, naming what the model sent.
-        if let Some(text) = call.arguments_text.as_deref().filter(|_| {
-            self.turn_schemas.contains_key(&call.name)
-                && run.status == "running"
-                && self.definition.is_some()
-        }) {
+        if let Some(text) = call.arguments_text.as_deref() {
             let reason = jsonerr::arguments_error(text).unwrap_or_else(|| {
                 format!("Unexpected token in JSON\n\nReceived arguments:\n{text}")
             });

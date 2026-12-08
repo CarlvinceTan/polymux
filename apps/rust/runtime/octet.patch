@@ -265,7 +265,7 @@ index 759d434..8d02756 100644
 +            None
 +        }
 diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
-index 408122e..52c0581 100644
+index 408122e..6ddeea4 100644
 --- a/crates/octet-ai/src/client.rs
 +++ b/crates/octet-ai/src/client.rs
 @@ -308,0 +309 @@ pub struct AiClient {
@@ -284,6 +284,20 @@ index 408122e..52c0581 100644
 +            polymux_rejection: None,
 @@ -1410,0 +1421 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
+@@ -1627,2 +1638,4 @@ impl AiClient {
+-        let body = serde_json::to_vec(&request)
+-            .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?;
++        let body = crate::json_repair::restore_lone_surrogates(
++            serde_json::to_vec(&request)
++                .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?,
++        );
+@@ -1712,2 +1725,4 @@ impl AiClient {
+-        let body = serde_json::to_vec(&request)
+-            .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?;
++        let body = crate::json_repair::restore_lone_surrogates(
++            serde_json::to_vec(&request)
++                .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?,
++        );
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
 index cf240f9..9b86000 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
@@ -430,10 +444,10 @@ index e4c8d2d..52e8e4b 100644
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
 diff --git a/crates/octet-ai/src/json_repair.rs b/crates/octet-ai/src/json_repair.rs
-index f3bc588..b562e01 100644
+index f3bc588..c918598 100644
 --- a/crates/octet-ai/src/json_repair.rs
 +++ b/crates/octet-ai/src/json_repair.rs
-@@ -45,0 +46,217 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
+@@ -45,0 +46,296 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
 +/// Polymux's tool-argument parse, the one Go's server applies to a finished call: empty text is an empty object,
 +/// text that parses as a JSON object is taken as sent, and otherwise the string repair (raw control characters
 +/// and backslashes before a non-escape) is tried once. Nothing else is repaired: a trailing comma, a single
@@ -466,10 +480,12 @@ index f3bc588..b562e01 100644
 +            return parsed;
 +        }
 +    }
-+    // JSON.parse keeps a lone surrogate escape; a Rust string cannot, so it becomes U+FFFD.
-+    let replaced = replace_lone_surrogates(&repaired);
-+    if replaced != repaired {
-+        if let Some(parsed) = object(&replaced) {
++    // JSON.parse keeps a lone surrogate escape and reads a number past the double range as Infinity, which
++    // JSON.stringify writes as null. A Rust string holds neither, so the first becomes a private character that
++    // [`js_json`] and the request body write back as the escape, and the second becomes null.
++    let lenient = lenient_text(&repaired);
++    if lenient != repaired {
++        if let Some(parsed) = object(&lenient) {
 +            return parsed;
 +        }
 +    }
@@ -513,13 +529,14 @@ index f3bc588..b562e01 100644
 +            }
 +            out.push(']');
 +        }
++        Value::String(text) => write_js_string(text, out),
 +        Value::Object(members) => {
 +            out.push('{');
 +            for (index, (name, item)) in members.iter().enumerate() {
 +                if index > 0 {
 +                    out.push(',');
 +                }
-+                out.push_str(&serde_json::to_string(name).unwrap_or_default());
++                write_js_string(name, out);
 +                out.push(':');
 +                write_js_json(item, out);
 +            }
@@ -529,8 +546,49 @@ index f3bc588..b562e01 100644
 +    }
 +}
 +
-+/// Replaces each surrogate escape that is not half of a pair with the escape of U+FFFD.
-+fn replace_lone_surrogates(text: &str) -> String {
++/// A string as JSON.stringify writes it, a lone surrogate's private character as its escape.
++fn write_js_string(text: &str, out: &mut String) {
++    for character in serde_json::to_string(text).unwrap_or_default().chars() {
++        match u32::from(character).checked_sub(LONE_SURROGATE_BASE) {
++            Some(offset) if offset < 0x800 => {
++                out.push_str(&format!("\\u{:04x}", 0xd800 + offset));
++            }
++            _ => out.push(character),
++        }
++    }
++}
++
++/// A request body with each private character that stands for a lone surrogate written as the escape.
++pub fn restore_lone_surrogates(body: Vec<u8>) -> Vec<u8> {
++    if !body.windows(2).any(|pair| pair == [0xf4, 0x8d]) {
++        return body;
++    }
++    let mut out = Vec::with_capacity(body.len());
++    let mut index = 0;
++    while index < body.len() {
++        if body[index] == 0xf4 && body.get(index + 1) == Some(&0x8d) && index + 3 < body.len() {
++            let scalar = (u32::from(body[index] & 0x07) << 18)
++                | (u32::from(body[index + 1] & 0x3f) << 12)
++                | (u32::from(body[index + 2] & 0x3f) << 6)
++                | u32::from(body[index + 3] & 0x3f);
++            if let Some(offset) = scalar.checked_sub(LONE_SURROGATE_BASE).filter(|o| *o < 0x800) {
++                out.extend_from_slice(format!("\\u{:04x}", 0xd800 + offset).as_bytes());
++                index += 4;
++                continue;
++            }
++        }
++        out.push(body[index]);
++        index += 1;
++    }
++    out
++}
++
++/// The first private character that stands for a lone surrogate: U+10D800 for U+D800 up to U+10DFFF for U+DFFF.
++pub const LONE_SURROGATE_BASE: u32 = 0x10_d800;
++
++/// Rewrites what a Rust string cannot hold: a surrogate escape that is not half of a pair becomes its private
++/// character, and a number that overflows a double becomes null.
++fn lenient_text(text: &str) -> String {
 +    let bytes = text.as_bytes();
 +    let unit = |at: usize| -> Option<u16> {
 +        if bytes.get(at) != Some(&b'\\') || bytes.get(at + 1) != Some(&b'u') {
@@ -545,8 +603,34 @@ index f3bc588..b562e01 100644
 +    };
 +    let mut out = String::with_capacity(text.len());
 +    let mut index = 0;
++    let mut in_string = false;
 +    while index < bytes.len() {
-+        if bytes[index] != b'\\' {
++        let byte = bytes[index];
++        if !in_string {
++            if byte == b'"' {
++                in_string = true;
++            } else if byte == b'-' || byte.is_ascii_digit() {
++                let end = (index..bytes.len())
++                    .find(|at| !matches!(bytes[*at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
++                    .unwrap_or(bytes.len());
++                let token = &text[index..end];
++                if token.parse::<f64>().is_ok_and(f64::is_infinite) {
++                    out.push_str("null");
++                } else {
++                    out.push_str(token);
++                }
++                index = end;
++                continue;
++            }
++            let end = next_boundary(index + 1);
++            out.push_str(&text[index..end]);
++            index = end;
++            continue;
++        }
++        if byte == b'"' {
++            in_string = false;
++        }
++        if byte != b'\\' {
 +            let end = next_boundary(index + 1);
 +            out.push_str(&text[index..end]);
 +            index = end;
@@ -565,7 +649,7 @@ index f3bc588..b562e01 100644
 +            out.push_str(&text[index..index + 12]);
 +            index += 12;
 +        } else if (0xd800..0xe000).contains(&code) {
-+            out.push_str("\\ufffd");
++            out.push(char::from_u32(LONE_SURROGATE_BASE + u32::from(code - 0xd800)).unwrap_or('\u{fffd}'));
 +            index += 6;
 +        } else {
 +            out.push_str(&text[index..index + 6]);
@@ -642,6 +726,15 @@ index f3bc588..b562e01 100644
 +        .insert(call_id.to_owned(), text.to_owned());
 +}
 +
++/// Whether the text of a malformed call is kept, for the host to be told what the model sent.
++pub fn has_malformed_arguments(call_id: &str) -> bool {
++    MALFORMED_ARGUMENTS
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .as_ref()
++        .is_some_and(|kept| kept.contains_key(call_id))
++}
++
 +/// The arguments text a malformed call carried, once.
 +pub fn take_malformed_arguments(call_id: &str) -> Option<String> {
 +    MALFORMED_ARGUMENTS
@@ -651,17 +744,18 @@ index f3bc588..b562e01 100644
 +        .remove(call_id)
 +}
 +
-@@ -63 +280 @@ pub(crate) fn normalize_completed_tool_arguments(
+@@ -63 +359 @@ pub(crate) fn normalize_completed_tool_arguments(
 -    match normalize_json_object(raw_arguments) {
 +    match go_tool_arguments(raw_arguments) {
 diff --git a/crates/octet-ai/src/lib.rs b/crates/octet-ai/src/lib.rs
-index da02384..9f59c1e 100644
+index da02384..2921964 100644
 --- a/crates/octet-ai/src/lib.rs
 +++ b/crates/octet-ai/src/lib.rs
-@@ -52 +52,3 @@ mod json_repair;
+@@ -52 +52,4 @@ mod json_repair;
 -pub use json_repair::{validate_json_schema_definition, validate_json_schema_value};
 +pub use json_repair::{
-+    take_malformed_arguments, validate_json_schema_definition, validate_json_schema_value,
++    has_malformed_arguments, restore_lone_surrogates, take_malformed_arguments,
++    validate_json_schema_definition, validate_json_schema_value,
 +};
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644

@@ -17,7 +17,7 @@ import (
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeMalformedArguments$' .
 func TestRustServeMalformedArguments(t *testing.T) {
 	fixed := []string{
-		`{"query":"vault",}`, `{'query':'vault'}`, "```json\n{\"query\":\"vault\"}\n```", `{"query":"vault"`, `{"query":`, `{"query"`, `{`, `}`, `[`, `[1]`, `[]`, `null`,
+		`{"query":"vault",}`, `{"query":"x","limit":1e999}`, `{"query":"\ud800"}`, `{"query":"a\ud83d"}`, `{"query":"\ude00z"}`, `{"query":"x","limit":-1e999}`, `{"query":😀}`, `{"query":"😀" 😀}`, `{'query':'vault'}`, "```json\n{\"query\":\"vault\"}\n```", `{"query":"vault"`, `{"query":`, `{"query"`, `{`, `}`, `[`, `[1]`, `[]`, `null`,
 		`"text"`, `42`, `true`, `vault`, `undefined`, `NaN`, `{"query":"vault"} extra`, `{"query":"vault"}{"query":"again"}`, `{"query":vault}`,
 		`{"query":"a",,"limit":1}`, `{,"query":"a"}`, `{"query":"a" "limit":1}`, `{"query" "a"}`, `{query:"a"}`, `{"query":01}`, `{"query":1.}`, `{"query":.5}`,
 		`{"query":-}`, `{"query":1e}`, `{"query":+1}`, `{"query":0x1}`, `{"query":"a\x"}`, `{"query":"a\u12"}`, `{"query":"a\u12zz"}`,
