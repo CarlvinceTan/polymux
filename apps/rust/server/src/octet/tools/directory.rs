@@ -129,6 +129,120 @@ fn sort_like_locale_compare(names: &mut [String]) {
     }
 }
 
+#[cfg(test)]
+mod collation {
+    use super::sort_like_locale_compare;
+
+    /// The code points of Go's golden order that Rust's ICU4X order puts out of
+    /// place: those outside a longest run both orders agree on.
+    fn residual() -> Vec<u32> {
+        let golden: Vec<u32> = include_str!("ls-order.golden")
+            .lines()
+            .map(|line| u32::from_str_radix(line, 16).unwrap())
+            .collect();
+        let rank: std::collections::HashMap<u32, usize> =
+            golden.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+        let mut names: Vec<String> = golden
+            .iter()
+            .rev()
+            .map(|c| char::from_u32(*c).unwrap().to_string())
+            .collect();
+        sort_like_locale_compare(&mut names);
+        let order: Vec<u32> = names
+            .iter()
+            .map(|name| name.chars().next().unwrap() as u32)
+            .collect();
+        // The longest increasing subsequence of Go ranks, in Rust's order.
+        let ranks: Vec<usize> = order.iter().map(|c| rank[c]).collect();
+        let mut tails: Vec<usize> = Vec::new();
+        let mut prev: Vec<Option<usize>> = vec![None; ranks.len()];
+        for (i, r) in ranks.iter().enumerate() {
+            let at = tails.partition_point(|t| ranks[*t] < *r);
+            if at > 0 {
+                prev[i] = Some(tails[at - 1]);
+            }
+            if at == tails.len() {
+                tails.push(i);
+            } else {
+                tails[at] = i;
+            }
+        }
+        let mut keep = vec![false; ranks.len()];
+        let mut cursor = tails.last().copied();
+        while let Some(i) = cursor {
+            keep[i] = true;
+            cursor = prev[i];
+        }
+        let mut out: Vec<u32> = order
+            .iter()
+            .zip(keep)
+            .filter(|(_, kept)| !kept)
+            .map(|(c, _)| *c)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The residual as `start-end` runs of consecutive code points.
+    fn runs(points: &[u32]) -> String {
+        let mut out = String::new();
+        let mut at = 0;
+        while at < points.len() {
+            let mut end = at;
+            while end + 1 < points.len() && points[end + 1] == points[end] + 1 {
+                end += 1;
+            }
+            if end == at {
+                out.push_str(&format!("{:X}\n", points[at]));
+            } else {
+                out.push_str(&format!("{:X}-{:X}\n", points[at], points[end]));
+            }
+            at = end + 1;
+        }
+        out
+    }
+
+    /// Names a person would give a file sort exactly as Go's x/text collation
+    /// sorts them: ASCII, accented Latin and the usual symbols.
+    #[test]
+    fn file_names_sort_as_go_sorts_them() {
+        let golden: Vec<String> = include_str!("ls-names.golden")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let mut names: Vec<String> = golden.iter().rev().cloned().collect();
+        sort_like_locale_compare(&mut names);
+        if let Some(at) = names.iter().zip(&golden).position(|(a, b)| a != b) {
+            let count = names.iter().zip(&golden).filter(|(a, b)| a != b).count();
+            panic!(
+                "{count} names differ; first at {at}: Rust {:?}, Go {:?}",
+                &names[at..(at + 4).min(names.len())],
+                &golden[at..(at + 4).min(golden.len())]
+            );
+        }
+    }
+
+    /// Single characters are where ICU4X's root collation and x/text part: a
+    /// few Latin letters (U+0111, U+0127, U+0142, U+02A3, U+02A6), and a long
+    /// tail of combining marks, non-Latin digits and symbols. The exact set is
+    /// pinned, so a change on either side shows up here.
+    #[test]
+    fn single_characters_differ_only_in_the_pinned_set() {
+        let found = runs(&residual());
+        if std::env::var_os("UPDATE_LS_RESIDUAL").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/octet/tools/ls-residual.golden"
+                ),
+                &found,
+            )
+            .unwrap();
+        }
+        assert_eq!(found, include_str!("ls-residual.golden"));
+    }
+}
+
 /// Go's `FindTool.Execute` over `fd`.
 pub(crate) fn find(cwd: &Path, args: &RawValue) -> Result<String> {
     let input: FindInput = serde_json::from_str(args.get())

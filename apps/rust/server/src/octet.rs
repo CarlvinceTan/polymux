@@ -915,7 +915,9 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(thread, &checkout_scope, thread, intro, isolated).await;
+        let prepared = self
+            .prepare_worktree(thread, &checkout_scope, thread, intro, isolated)
+            .await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if let Some(delegated) = &delegated {
@@ -1271,7 +1273,9 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self.prepare_worktree(agent, thread, thread, false, false).await;
+        let prepared = self
+            .prepare_worktree(agent, thread, thread, false, false)
+            .await;
         let result = if let Err(error) = prepared {
             Err(error)
         } else if self.foreground && input.parts.is_none() {

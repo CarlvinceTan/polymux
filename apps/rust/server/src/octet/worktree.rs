@@ -31,8 +31,9 @@ static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The conversations whose session is open, with the definition it opened on and
 /// the checkout it works in. Go prepares a checkout only when a session opens, so
 /// a turn on an open session keeps its folder without another look at it.
-static OPEN: std::sync::Mutex<Option<std::collections::HashMap<(String, String), (String, PathBuf)>>> =
-    std::sync::Mutex::new(None);
+static OPEN: std::sync::Mutex<
+    Option<std::collections::HashMap<(String, String), (String, PathBuf)>>,
+> = std::sync::Mutex::new(None);
 
 /// The checkout of an open session that was opened on this definition.
 pub(crate) fn open_session(agent: &str, scope: &str, definition: &str) -> Option<PathBuf> {
@@ -111,8 +112,14 @@ fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
     command.process_group(0);
     let mut child = command.spawn().map_err(Interrupted::Io)?;
     let readers: Vec<_> = [
-        child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
     ]
     .into_iter()
     .map(|pipe| {
@@ -140,7 +147,9 @@ fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
             Err(err) => return Err(Interrupted::Io(err)),
         }
     };
-    let mut outputs = readers.into_iter().map(|reader| reader.join().unwrap_or_default());
+    let mut outputs = readers
+        .into_iter()
+        .map(|reader| reader.join().unwrap_or_default());
     Ok(std::process::Output {
         status,
         stdout: outputs.next().unwrap_or_default(),

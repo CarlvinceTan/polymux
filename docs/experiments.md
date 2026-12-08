@@ -1871,11 +1871,52 @@ go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
   -run '^TestRustServe(Workspace|DiffCard)$'
 ```
 
-One divergence remains: `ls` orders names with ICU4X's root collation where Go
-uses `golang.org/x/text`, and they differ on a few symbols (Arabic-Indic digit
-two sorts before a circled digit two in Rust, after it in Go). `find` needs `fd`
-on the path, as Go does. Go's checkout step stops when the turn's context is
-cancelled; Rust's runs to completion.
+Divergences left by the first pass, and what closed them:
+
+- An assigned task's diff card: `TestRustServeTaskDiffCard` creates a task thread
+  from a bot with a workspace, runs the task's turn (an edit through `bash`, then
+  `update_task`) and compares the card on both servers. Both publish it on the task
+  thread from the checkout named for that thread, with the same attachment and
+  text. Rust already did; the test pins it. (Go's `task` trigger, a durable task
+  continuation, runs isolated and publishes none, as Rust.)
+- ACP sessions: Go opens one session per external run. External agents only run
+  as children, a child is isolated, and an isolated turn never loads or saves a
+  session path, so the `session/load` branch is not reachable from a Go server and
+  one session per run is Go's rule; Rust does the same. Go's `task` tool sends
+  the child its prompt as text only (`Store.Spawn` builds one text part), so no
+  child can carry an attachment and the attachment blocks are covered by the
+  unit test of `prompt` rather than end to end.
+- Checkout reuse: Go calls `Ensure` only when a session opens (a reused session
+  keeps its folder), so the reuse check runs once per open session. Rust now
+  keeps the same table: a conversation's turns reuse the open session's checkout
+  until the bot's stored definition or model changes, an introduction closes it,
+  and an isolated turn never keeps one. `TestRustServeCheckoutReuse` removes the
+  checkout between turns: both servers' second turn runs `bash` against the
+  missing folder (Go's text, `Working directory does not exist`, now also
+  Rust's) and do not recreate it, and after a configuration edit both fail the
+  next turn on git's registered-but-missing worktree. Not mirrored: Go also
+  reopens on a changed MCP scope or device set, and its session health check;
+  Rust's table keys on the definition and model only.
+- Cancel during the checkout: git runs in its own process group and is killed as
+  soon as the turn's Stop trips, and the step fails like Go's
+  `git fetch origin: context canceled`. `TestRustServeCheckoutCancel` points
+  origin at an ssh command that never answers, sends Stop and compares the run
+  (cancelled, `stopped`), the reply, and that the turn ends at once; before the
+  change Rust's fetch kept running and the server did not shut down. This uses the
+  thread's cancel (`track_turn`); on the stream 1 branch the same call can move
+  to `track_run`.
+- `ls` collation: matching x/text exactly would mean porting its tables, so the
+  residual is pinned. `TestRustLsCollationGolden` writes Go's order of 82,957
+  lowercase single-character names and of 6,000 fixed file-like names to goldens
+  beside the Rust code. The names (ASCII, accented Latin and common symbols, apart
+  from U+0130, where Go's `strings.ToLower` and JavaScript's differ) sort
+  identically in Rust. Single characters differ for 24,872 code points (a longest
+  agreeing run is kept, the rest are the residual): below U+0300 only U+0111,
+  U+0127, U+0142, U+02A3 and U+02A6; above it combining marks, non-Latin digits
+  and a tail of symbols, listed as ranges in `ls-residual.golden` and asserted
+  exactly by a Rust test. Multi-character names built from those are not covered.
+
+`find` needs `fd` on the path, as Go does.
 
 ### Parity sweep
 
