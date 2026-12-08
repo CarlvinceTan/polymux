@@ -3,6 +3,7 @@
 //! `apps/server/internal/settings` for each one. Regenerate the golden with
 //! `POLYMUX_SETTINGS_GOLDEN=1 go test -run TestGoGoldenForRust ./apps/server/internal/settings`.
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use polymux_settings::{to_json, Capability, Error, GoMap, Provider, SettingsPatch, Store};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -18,6 +19,8 @@ const SAME: &str = "=";
 struct Case {
     name: String,
     file: Option<String>,
+    /// The file's exact bytes, for documents that are not valid UTF-8.
+    file_b64: Option<String>,
     steps: Vec<Step>,
 }
 
@@ -38,15 +41,15 @@ struct Step {
 struct Record {
     err: String,
     snapshot: String,
-    bytes: Option<String>,
+    bytes: Option<Vec<u8>>,
     mode: u32,
     result: String,
 }
 
 impl Record {
-    fn field(&self, name: &str) -> Option<String> {
+    fn field(&self, name: &str) -> Option<Vec<u8>> {
         match name {
-            "snapshot" => Some(self.snapshot.clone()),
+            "snapshot" => Some(self.snapshot.clone().into_bytes()),
             _ => self.bytes.clone(),
         }
     }
@@ -82,7 +85,7 @@ impl Runner {
                         0
                     }
                 };
-                (fs::read_to_string(&path).ok(), mode)
+                (fs::read(&path).ok(), mode)
             }
             Err(_) => (None, 0),
         };
@@ -124,6 +127,10 @@ impl Runner {
         if let Some(text) = &case.file {
             fs::write(dir.join("settings.json"), text).expect("write corpus file");
         }
+        if let Some(encoded) = &case.file_b64 {
+            let bytes = STANDARD.decode(encoded).expect("corpus bytes");
+            fs::write(dir.join("settings.json"), bytes).expect("write corpus file");
+        }
         let mut runner = Runner {
             dir,
             store: None,
@@ -155,7 +162,10 @@ impl Runner {
                 let result = to_json(&store.providers()).unwrap_or_default();
                 runner.record(None, result);
             } else if step.get_capabilities.is_some() {
+                // Bytes that are not UTF-8 reach the golden as U+FFFD, which is all JSON can hold.
                 let result = to_json(&store.capabilities()).unwrap_or_default();
+                let result =
+                    String::from_utf8_lossy(&polymux_settings::spilled(&result)).into_owned();
                 runner.record(None, result);
             } else if step.reopen.is_some() {
                 let err = runner.open();
@@ -192,11 +202,22 @@ fn matches_go_store() {
         "corpus case names must be unique"
     );
     let mut checked = 0;
+    let mut failures: Vec<String> = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         assert_eq!(case.name, order[index], "corpus order changed");
         let want = golden["rows"][&case.name].as_array().unwrap().clone();
         let got = Runner::run(case, index);
-        assert_eq!(got.len(), want.len(), "records for {}", case.name);
+        if got.len() != want.len() {
+            failures.push(format!(
+                "{}: {} records, Go has {}; first got {:?} first want {}",
+                case.name,
+                got.len(),
+                want.len(),
+                got.first().map(|r| (&r.err, r.snapshot.len())),
+                want[0]["err"]
+            ));
+            continue;
+        }
         let mut previous: Option<Record> = None;
         for (step, (got, want)) in got.iter().zip(want.iter()).enumerate() {
             let field = |name: &str| match &want[name] {
@@ -204,20 +225,41 @@ fn matches_go_store() {
                 Value::String(text) if text == SAME => {
                     previous.as_ref().and_then(|r| r.field(name))
                 }
-                Value::String(text) => Some(text.clone()),
+                // A file that is not valid UTF-8 is spelled out in base64.
+                Value::String(text) if text.starts_with("b64:") => {
+                    Some(STANDARD.decode(&text[4..]).expect("golden bytes"))
+                }
+                Value::String(text) => Some(text.clone().into_bytes()),
                 other => panic!("{}: bad golden field {name}: {other}", case.name),
             };
             let expected = Record {
                 err: want["err"].as_str().unwrap().to_owned(),
-                snapshot: field("snapshot").unwrap_or_default(),
+                snapshot: String::from_utf8(field("snapshot").unwrap_or_default()).unwrap(),
                 bytes: field("bytes"),
                 mode: want["mode"].as_u64().unwrap() as u32,
                 result: want["result"].as_str().unwrap().to_owned(),
             };
-            assert_eq!(&expected, got, "{} step {step}", case.name);
+            if &expected != got {
+                let lossy = |bytes: &Option<Vec<u8>>| {
+                    bytes
+                        .as_ref()
+                        .map(|b| String::from_utf8_lossy(b).into_owned())
+                };
+                failures.push(format!(
+                    "{} step {step}: err {:?}/{:?} mode {}/{} result {}/{} snapshot same {}\n  want bytes {:?}\n  got  bytes {:?}",
+                    case.name, expected.err, got.err, expected.mode, got.mode, expected.result.len(), got.result.len(),
+                    expected.snapshot == got.snapshot, lossy(&expected.bytes), lossy(&got.bytes)));
+                break;
+            }
             checked += 1;
             previous = Some(expected);
         }
     }
+    assert!(
+        failures.is_empty(),
+        "{} cases differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
     assert!(checked > cases.len(), "only {checked} records compared");
 }

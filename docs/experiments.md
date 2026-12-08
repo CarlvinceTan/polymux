@@ -130,9 +130,21 @@ cd apps/rust/settings && cargo test
 ```
 
 Foreground `serve` uses the crate for settings reads and writes. Unrelated
-writes preserve capability choice escapes and duplicate members. Invalid UTF-8,
-unpaired surrogate escapes, and some duplicate or case variants in settings
-and provider records still differ from Go.
+writes preserve capability choice escapes and duplicate members.
+
+The settings file, provider records and capability choices now load the way Go's
+`json.Unmarshal` reads them ([`gojson.rs`](../apps/rust/settings/src/gojson.rs)): the file is
+read as bytes, so an invalid UTF-8 byte or an unpaired surrogate escape in a string becomes
+U+FFFD, a byte outside a string is a load error, and the scanner's own
+rules apply (nesting to 10000 levels, no raw control characters, no BOM). Member names match
+struct fields case-insensitively (including the two non-ASCII letters that fold to ASCII),
+and a repeated member merges into what it already filled: structs field by field, arrays
+element by element, maps key by key, and a `null` clears only a slice, map or pointer. A
+`json.RawMessage` (a capability choice) keeps its bytes, so invalid UTF-8 inside one survives
+a rewrite; in memory those bytes ride as private-use characters U+10FF00 to U+10FFFF, which
+only the file writer turns back into bytes. The golden corpus grew from 83 to 157 cases
+for this (`utf8-*`, `surrogate-*`, `dup-*`, `case-*`, `deep-*`, `number-*`, `string-*`), with
+`fileB64` for files that are not UTF-8 and `b64:` golden bytes.
 
 ### Providers
 
