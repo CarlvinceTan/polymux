@@ -808,10 +808,10 @@ resume_drain
 			t.Fatalf("resumed server did not continue the same transcript: %+v, calls=%d: %v", resumed, provider.Count(), provider.Done())
 		}
 		if handback {
-			recorded := releaseUserContent(t, provider.Requests()[beforeCalls], afterText)
+			recorded := withoutVoiceReminder(releaseUserContent(t, provider.Requests()[beforeCalls], afterText))
 			replayed := releaseUserContent(t, provider.Requests()[beforeCalls+1], afterText)
 			if !reflect.DeepEqual(recorded, replayed) {
-				t.Fatal("Go changed the ordered model-visible blocks from the Rust turn")
+				t.Fatalf("Go changed the ordered model-visible blocks from the Rust turn\nrust:   %q\nreplay: %q", recorded, replayed)
 			}
 			if image != nil {
 				image.check(t, provider.Requests()[beforeCalls+1], "PiG", beforeText, beforeReply, afterText, afterReply, resumeText)
@@ -844,6 +844,25 @@ resume_drain
 		t.Log("model override refused replay before any provider request and retained the Octet pointer")
 	}
 	removeServeJob(t, target)
+}
+
+// withoutVoiceReminder drops the per-request voicing reminder: Go adds it to the live
+// request only and never stores it, so a replayed history does not carry it.
+func withoutVoiceReminder(blocks any) any {
+	list, ok := blocks.([]any)
+	if !ok {
+		return blocks
+	}
+	kept := make([]any, 0, len(list))
+	for _, block := range list {
+		if item, ok := block.(map[string]any); ok {
+			if text, _ := item["text"].(string); strings.HasPrefix(text, "Reminder: the user sees only what you send with send_to_user") {
+				continue
+			}
+		}
+		kept = append(kept, block)
+	}
+	return kept
 }
 
 func releaseUserContent(t *testing.T, request *ChatRequest, text string) any {
