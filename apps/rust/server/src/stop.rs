@@ -45,7 +45,7 @@ impl Cancel {
     }
 }
 
-/// Removes a registered group-turn cancel signal when the turn exits.
+/// Removes a registered turn cancel signal when the turn exits.
 pub(crate) struct CancelGuard {
     turns: Arc<Turns>,
     cancel: Arc<Cancel>,
@@ -112,8 +112,34 @@ impl Turns {
         )
     }
 
+    /// Registers a run's cancel signal under its thread and its own ID, so a thread Stop
+    /// and a run cancel both reach the host tool the run is waiting on.
+    pub(crate) fn track_run(
+        self: &Arc<Self>,
+        thread: &str,
+        run: &str,
+    ) -> (Arc<Cancel>, CancelGuard) {
+        let cancel = Arc::new(Cancel::default());
+        let mut active = self.0.lock().unwrap();
+        active.cancels.push((thread.to_owned(), cancel.clone()));
+        active.cancels.push((run.to_owned(), cancel.clone()));
+        drop(active);
+        (
+            cancel.clone(),
+            CancelGuard {
+                turns: self.clone(),
+                cancel,
+            },
+        )
+    }
+
     pub(crate) fn halt_run(&self, run_id: &str) {
         let active = self.0.lock().unwrap();
+        for (id, cancel) in &active.cancels {
+            if id == run_id {
+                cancel.trip();
+            }
+        }
         for (_, _, run, pid) in &active.pids {
             if run.as_deref() == Some(run_id) {
                 unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
@@ -181,7 +207,6 @@ pub(crate) async fn post(
     state: State,
     turns: &Turns,
     settle: Option<&Path>,
-    dynamic: bool,
     req: Request<Incoming>,
 ) -> Response<Body> {
     let Some(target) = target(req.uri().path()) else {
@@ -205,19 +230,12 @@ pub(crate) async fn post(
                     }
                     true
                 }
-                Ok(false) if dynamic => {
+                Ok(false) => {
                     if let Err(error) = store.stop_group(&target, withdraw) {
                         eprintln!("group stop failed for {target}: {error}");
                         return server_error();
                     }
                     false
-                }
-                Ok(false) => {
-                    return fail(
-                        StatusCode::CONFLICT,
-                        "groups_unsupported",
-                        "Rust serve cannot stop a group conversation.",
-                    );
                 }
                 Err(_) => return server_error(),
             },
@@ -276,4 +294,37 @@ fn server_error() -> Response<Body> {
         "server",
         "The server could not complete this request.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_and_run_cancel_trip_a_registered_run_until_it_exits() {
+        let turns = Arc::new(Turns::default());
+        let (by_thread, thread_guard) = turns.track_run("thread", "run:1");
+        let (by_run, run_guard) = turns.track_run("other", "run:2");
+        turns.halt("thread");
+        assert!(by_thread.is_stopped());
+        assert!(!by_run.is_stopped());
+        turns.halt_run("run:2");
+        assert!(by_run.is_stopped());
+        drop((thread_guard, run_guard));
+        assert!(turns.0.lock().unwrap().cancels.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_signal_wakes_a_waiter_and_stays_set() {
+        let turns = Arc::new(Turns::default());
+        let (cancel, _guard) = turns.track_run("thread", "run:1");
+        let waiting = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { cancel.wait().await }
+        });
+        tokio::task::yield_now().await;
+        turns.halt("thread");
+        waiting.await.unwrap();
+        cancel.wait().await;
+    }
 }

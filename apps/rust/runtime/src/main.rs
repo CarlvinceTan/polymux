@@ -67,6 +67,9 @@ struct Turn {
     /// Model-only text placed before the latest prompt in every request; never stored.
     #[serde(default)]
     fresh_parts: Vec<String>,
+    /// The session's previous run was stopped by the user.
+    #[serde(default)]
+    abort_pending_tools: bool,
     display_text: String,
     system_prompt: String,
     #[serde(default)]
@@ -1067,6 +1070,7 @@ async fn run_turn(
     agent.set_max_network_wait(Some(Duration::ZERO));
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
     agent.set_fresh_context(turn.fresh_parts.clone());
+    agent.set_abort_pending_tools(turn.abort_pending_tools);
     let input = UserInput::from(
         turn.input_parts
             .iter()
@@ -1274,7 +1278,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true,
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
         }))?;

@@ -1386,6 +1386,10 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
         )?;
         if let Some(mut message) = messages.into_iter().next() {
             message.status = "error".to_owned();
+            // Go's Stop drops what the reply had streamed; only the error remains.
+            if run.summary == "Reply stopped" {
+                message.parts = Some(Vec::new());
+            }
             journal::append_waking(
                 tx,
                 MessageEvent {
@@ -2585,6 +2589,14 @@ mod tests {
         let run = first_run(&store);
         assert!(store.stop_direct("a", false).unwrap());
         assert_eq!(store.run(&run.id).unwrap().status, "cancelled");
+        // The next run sees that the one before it was stopped, and the stopped run alone does not.
+        assert!(store.previous_run_cancelled("a", "a", "run:next").unwrap());
+        assert!(!store.previous_run_cancelled("a", "a", &run.id).unwrap());
+        assert!(
+            !store
+                .previous_run_cancelled("other", "a", "run:next")
+                .unwrap()
+        );
         assert_eq!(job_state(&store, "first"), "done");
         store
             .admit_text("a", "third", "third", None, None, false, (None, None))
