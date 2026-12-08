@@ -226,12 +226,12 @@ func cliBinaries(t *testing.T) (string, string) {
 func cliEnv(t *testing.T, data string) []string {
 	t.Helper()
 	home := t.TempDir()
-	return []string{
+	return append([]string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
 		"POLYMUX_DATA_DIR=" + data,
 		"POLYMUX_LOG_DIR=" + filepath.Join(home, "logs"),
-	}
+	}, guardEnv()...)
 }
 
 func runCLI(t *testing.T, bin string, env []string, args ...string) cliResult {

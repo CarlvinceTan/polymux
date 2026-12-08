@@ -11,7 +11,7 @@ pub use import::{
     IMPORT_LIMIT, ImportError, KDBX_LIMIT, KEY_FILE_LIMIT, is_kdbx, parse_import, parse_kdbx,
 };
 pub use item::{Code, Item, Summary, origin, strict_origin, summarize, validate};
-pub use keys::{FileKeys, Keys, MacKeys};
+pub use keys::{FileKeys, Keys, MacKeys, file_backend};
 pub use store::{Imported, Receipt, Request, Status, Store, ValuesError};
 pub use totp::otp;
 

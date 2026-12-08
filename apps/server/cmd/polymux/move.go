@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"github.com/CarlvinceTan/polymux/apps/server/internal/host"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/link"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/network"
+	"github.com/CarlvinceTan/polymux/apps/server/internal/providers"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/server"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/settings"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
@@ -264,7 +264,7 @@ func keyAccount(dir, folder, suffix string) (string, error) {
 
 // collectKeys reads what lives outside the data folder. On Linux these are files in it already.
 func collectKeys(dir string) ([]network.MovedKey, error) {
-	if runtime.GOOS != "darwin" {
+	if !providers.UseSecurity() {
 		return nil, nil
 	}
 	wanted := []network.MovedKey{{Service: "com.polymux.vault", Folder: "vault", Suffix: "/password"}, {Service: "com.polymux.hub", Folder: filepath.Join("plugins", "hub", "data")}}
@@ -281,7 +281,7 @@ func collectKeys(dir string) ([]network.MovedKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		output, err := exec.Command("/usr/bin/security", "find-generic-password", "-s", key.Service, "-a", account, "-w").Output()
+		output, err := exec.Command(providers.SecurityBin(), "find-generic-password", "-s", key.Service, "-a", account, "-w").Output()
 		var exit *exec.ExitError
 		// 44 is "not found", which is fine; anything else, such as a locked Keychain, stops the move.
 		if errors.As(err, &exit) && exit.ExitCode() == 44 {
@@ -316,7 +316,7 @@ func restoreKeys(ctx context.Context, dir string) error {
 			return err
 		}
 		// The interactive protocol keeps the value out of argv and process listings.
-		command := exec.Command("/usr/bin/security", "-i")
+		command := exec.Command(providers.SecurityBin(), "-i")
 		command.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a \"%s\" -w \"%s\"\n", key.Service, account, key.Value))
 		if err := command.Run(); err != nil {
 			return fmt.Errorf("save %s to the Keychain: %w", key.Service, err)
@@ -465,7 +465,7 @@ func glob(path string) string {
 
 // forgetKeys removes the Keychain items of a server that lived at dir and left a copy at old.
 func forgetKeys(dir, old string) {
-	if runtime.GOOS != "darwin" {
+	if !providers.UseSecurity() {
 		return
 	}
 	wanted := []network.MovedKey{{Service: "com.polymux.vault", Folder: "vault", Suffix: "/password"}, {Service: "com.polymux.hub", Folder: filepath.Join("plugins", "hub", "data")}}
@@ -476,7 +476,7 @@ func forgetKeys(dir, old string) {
 	}
 	for _, key := range wanted {
 		if account, err := keyAccount(dir, key.Folder, key.Suffix); err == nil {
-			_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", key.Service, "-a", account).Run()
+			_ = exec.Command(providers.SecurityBin(), "delete-generic-password", "-s", key.Service, "-a", account).Run()
 		}
 	}
 }

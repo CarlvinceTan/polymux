@@ -75,8 +75,22 @@ impl MacKeys {
 
 const SERVICE: &str = "com.polymux.vault";
 
+/// Whether POLYMUX_KEYCHAIN_BACKEND=file keeps the password out of the Keychain
+/// (Go reads the same variable).
+pub fn file_backend() -> bool {
+    cfg!(test) || std::env::var_os("POLYMUX_KEYCHAIN_BACKEND").is_some_and(|value| value == "file")
+}
+
+/// The Keychain tool; POLYMUX_SECURITY_BIN replaces it only with the file backend.
+fn security_bin() -> PathBuf {
+    match std::env::var_os("POLYMUX_SECURITY_BIN") {
+        Some(bin) if !bin.is_empty() && file_backend() => bin.into(),
+        _ => PathBuf::from("/usr/bin/security"),
+    }
+}
+
 fn security(input: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let mut child = Command::new("/usr/bin/security")
+    let mut child = Command::new(security_bin())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

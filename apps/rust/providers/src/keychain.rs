@@ -30,9 +30,32 @@ pub struct Keychain {
     command: PathBuf,
 }
 
+/// Set to `file` to keep every secret in owner-only files and never call the macOS
+/// `security` tool, so tests and disposable servers cannot reach the login Keychain.
+/// Go reads the same variable.
+pub const BACKEND_ENV: &str = "POLYMUX_KEYCHAIN_BACKEND";
+
+/// A stand-in for `security`, honoured only with the file backend: a call to it
+/// means a Keychain call slipped past the switch.
+pub const SECURITY_ENV: &str = "POLYMUX_SECURITY_BIN";
+
+/// Whether secrets stay out of the Keychain: asked for by the environment, and
+/// always inside this crate's own unit tests.
+pub fn file_backend() -> bool {
+    cfg!(test) || std::env::var_os(BACKEND_ENV).is_some_and(|value| value == "file")
+}
+
+/// The tool that reads and writes Keychain items.
+pub fn security_bin() -> PathBuf {
+    match std::env::var_os(SECURITY_ENV) {
+        Some(bin) if !bin.is_empty() && file_backend() => bin.into(),
+        _ => PathBuf::from("/usr/bin/security"),
+    }
+}
+
 impl Keychain {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let backend = if cfg!(target_os = "macos") {
+        let backend = if cfg!(target_os = "macos") && !file_backend() {
             Backend::Security
         } else {
             Backend::File
@@ -45,7 +68,7 @@ impl Keychain {
         Keychain {
             dir: dir.into(),
             backend,
-            command: PathBuf::from("/usr/bin/security"),
+            command: security_bin(),
         }
     }
 
@@ -292,6 +315,13 @@ mod tests {
             a.file("p1").file_name().unwrap().to_string_lossy(),
             hex(&sha256(b"com.polymux.provider/p1"))
         );
+    }
+
+    #[test]
+    fn unit_tests_never_use_the_keychain() {
+        // `new` picks the file backend under test, so no test calls `security`.
+        assert!(file_backend());
+        assert_eq!(Keychain::new(temp("backend")).backend, Backend::File);
     }
 
     #[test]
