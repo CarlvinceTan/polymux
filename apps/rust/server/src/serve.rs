@@ -1828,3 +1828,53 @@ async fn proof(key: &hmac::Key, port: u16, request: Request<Incoming>) -> Respon
     );
     reply
 }
+
+/// Live Bonjour check: advertise on a non-loopback address through the real
+/// `dns-sd`, find the record with a second `dns-sd`, and require it to be gone
+/// after the advertisement is dropped.
+#[cfg(all(test, target_os = "macos"))]
+mod bonjour_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    fn browse() -> String {
+        let mut child = Command::new("/usr/bin/dns-sd")
+            .args(["-Z", "_polymux._tcp", "local."])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dns-sd -Z");
+        std::thread::sleep(Duration::from_secs(4));
+        child.kill().ok();
+        let output = child.wait_with_output().expect("dns-sd output");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[tokio::test]
+    async fn advertises_a_lan_listener_and_withdraws_on_drop() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let key = format!("bonjour-test-{}-{port}", std::process::id());
+        let device: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
+        let mut log = std::fs::File::create(std::env::temp_dir().join(format!("{key}.log"))).unwrap();
+        let advert = advertisement(true, Some(device), &key, &mut log)
+            .unwrap()
+            .expect("a non-loopback listener is advertised");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let found = browse();
+        assert!(found.contains(&format!("k={key}")), "not advertised:\n{found}");
+        assert!(found.contains(&format!(" {port} ")), "wrong port:\n{found}");
+        drop(advert);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let after = browse();
+        assert!(!after.contains(&key), "still advertised after drop:\n{after}");
+        // Loopback is never advertised.
+        let loopback: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        assert!(advertisement(true, Some(loopback), &key, &mut log).unwrap().is_none());
+        std::fs::remove_file(std::env::temp_dir().join(format!("{key}.log"))).ok();
+    }
+}
