@@ -468,6 +468,22 @@ func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
 	}
 }
 
+// voiceReminder is Go's memory.go voiceReminder. Go adds it to each model request through
+// WithFresh and never stores it; Octet has no per-request host callback, so Rust puts it in
+// the stored turn input (docs/experiments.md, turn memory). The Go fixture runtime ignores
+// WithFresh, so the comparison drops the part from Rust's request and transcript.
+const voiceReminder = "Reminder: the user sees only what you send with send_to_user, never plain text. Call it now for your reply, once per short message. End the turn with NO_RESPONSE only once the work is done."
+
+var voiceReminderPart = regexp.MustCompile(`,\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}`)
+
+func stripVoiceReminder(raw json.RawMessage) json.RawMessage {
+	return json.RawMessage(voiceReminderPart.ReplaceAllString(string(raw), ""))
+}
+
+func withoutVoiceReminder(parts []map[string]string) []map[string]string {
+	return slices.DeleteFunc(slices.Clone(parts), func(p map[string]string) bool { return p["Text"] == voiceReminder })
+}
+
 var octetClock = regexp.MustCompile(`Current UTC time: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \(([A-Za-z]+)\)`)
 
 func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, previousClock string, firstParts ...string) string {
@@ -506,6 +522,8 @@ func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, pre
 func normalizeUserClock(t *testing.T, req *ChatRequest, index int, text []string) string {
 	t.Helper()
 	m := &req.Messages[index]
+	m.Content = stripVoiceReminder(m.Content)
+	req.raw = stripVoiceReminder(req.raw)
 	var parts []struct{ Type, Text string }
 	if err := json.Unmarshal(m.Content, &parts); err != nil || len(parts) != 3+len(text) || parts[0].Type != "text" {
 		t.Fatalf("unexpected user input parts: %s (%v)", m.Content, err)
@@ -570,7 +588,7 @@ func checkOctetTranscript(t *testing.T, db *store.Store, dir string, turns int, 
 			assistant.Parent != user.ID || i > 0 && user.Parent != messages[2*i-1].ID {
 			t.Fatalf("transcript turn %d is not linked: %+v %+v", i+1, user, assistant)
 		}
-		parts, response := user.Value.User.Content, assistant.Value.Assistant.Content
+		parts, response := withoutVoiceReminder(user.Value.User.Content), assistant.Value.Assistant.Content
 		if len(parts) != 3+len(inputs[i]) || len(response) != 1 || response[0]["Text"] != replies[i] {
 			t.Fatalf("unexpected stored turn content: user=%v assistant=%v", parts, response)
 		}
