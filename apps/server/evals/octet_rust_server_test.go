@@ -380,6 +380,9 @@ func testRustServerOctetTurn(t *testing.T, mode string, history *octetHistory) {
 	}
 	left, _ := json.Marshal(requests[0].Messages)
 	right, _ := json.Marshal(requests[1].Messages)
+	// A resumed request carries Go's per-request reminder in Rust too (TestRustServeFreshContext
+	// compares it with the real Go runtime); this Go fixture runtime ignores WithFresh.
+	right = stripVoiceReminder(right)
 	if string(left) != string(right) {
 		t.Fatalf("provider transcript messages differ:\nGo %s\nRust %s", left, right)
 	}

@@ -5,6 +5,7 @@ package evals
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 	"os/exec"
@@ -149,8 +150,28 @@ func TestRustServeBonjour(t *testing.T) {
 			}
 			if len(reference) == 0 {
 				reference = []string{strings.Join(records[1:], " "), fmt.Sprint(len(records[0]))}
-			} else if got := []string{strings.Join(records[1:], " "), fmt.Sprint(len(records[0]))}; !reflect.DeepEqual(got, reference) {
+			} else if got := []string{strings.Join(records[1:], " "), fmt.Sprint(len(records[0]))}; !reflect.DeepEqual(got, reference[:2]) {
 				t.Errorf("Rust = %v\nGo = %v", got, reference)
+			}
+
+			// The device certificate names the address a paired device dials: for a listener on
+			// all interfaces, the LAN address both servers pick the same way.
+			conn, err := tls.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", device), &tls.Config{InsecureSkipVerify: true})
+			if err != nil {
+				t.Fatalf("device TLS: %v\n%s", err, logs.String())
+			}
+			var sans []string
+			for _, ip := range conn.ConnectionState().PeerCertificates[0].IPAddresses {
+				sans = append(sans, ip.String())
+			}
+			conn.Close()
+			if len(sans) == 0 {
+				t.Errorf("the device certificate names no address")
+			}
+			if len(reference) == 2 {
+				reference = append(reference, strings.Join(sans, ","))
+			} else if got := strings.Join(sans, ","); reference[2] != got {
+				t.Errorf("device certificate addresses: Rust = %q, Go = %q", got, reference[2])
 			}
 
 			// SIGTERM ends the server, and the advertisement goes with it.
