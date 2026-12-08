@@ -4,9 +4,13 @@
 
 use regex::Regex;
 
-/// Whether the text matches a schema pattern; a pattern that does not compile matches nothing in Go and so here.
+/// Whether the text matches a schema pattern. Lookahead and backreferences compile; a pattern that still does not is
+/// taken to match, so a schema this port cannot read never rejects a call Go would run.
 pub(super) fn matches(pattern: &str, text: &str) -> bool {
-    Regex::new(pattern).is_ok_and(|re| re.is_match(text))
+    match fancy_regex::Regex::new(pattern) {
+        Ok(re) => re.is_match(text).unwrap_or(true),
+        Err(_) => true,
+    }
 }
 
 fn re(pattern: &str, ignore_case: bool, text: &str) -> bool {
@@ -130,7 +134,7 @@ pub(super) fn valid(name: &str, text: &str) -> Option<bool> {
         "uuid" => re(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", true, text),
         "uri" => re(URI, true, text),
         "url" => url::Url::parse(text).is_ok(),
-        "regex" => Regex::new(text).is_ok(),
+        "regex" => fancy_regex::Regex::new(text).is_ok(),
         _ => return None,
     })
 }

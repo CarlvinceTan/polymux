@@ -129,6 +129,25 @@ func codemodeCases() []codemodeCase {
 		{"c-str-obj", "try { return JSON.stringify(await tools.docs__echo({text: {a: 1}})); } catch (e) { return 'caught ' + e.message; }"},
 		{"c-big", "try { return JSON.stringify(await tools.docs__sum({a: '12n', b: '3.5'})); } catch (e) { return 'caught ' + e.message; }"},
 		{"c-array", "try { return JSON.stringify(await tools.docs__sum({a: 1, tags: 'solo'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-ahead", "try { return JSON.stringify(await tools.docs__rich({ahead: 'xyz'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-ahead-ok", "try { return JSON.stringify(await tools.docs__rich({ahead: 'abc'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-host", "try { return JSON.stringify(await tools.docs__rich({host: 'bad_host!'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-host-ok", "try { return JSON.stringify(await tools.docs__rich({host: 'a-b.example.com'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-v6", "try { return JSON.stringify(await tools.docs__rich({v6: 'not::ip::v6'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-v6-ok", "try { return JSON.stringify(await tools.docs__rich({v6: '2001:db8::1'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-url", "try { return JSON.stringify(await tools.docs__rich({link: 'nope'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-url-ok", "try { return JSON.stringify(await tools.docs__rich({link: 'https://example.com/x'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-rx", "try { return JSON.stringify(await tools.docs__rich({rx: '('})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-rx-ok", "try { return JSON.stringify(await tools.docs__rich({rx: '^a+$'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-mail-ok", "try { return JSON.stringify(await tools.docs__rich({mail: 'a.b@example.com'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-ip-ok", "try { return JSON.stringify(await tools.docs__rich({ip: '10.0.0.1'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-uuid-ok", "try { return JSON.stringify(await tools.docs__rich({id: '123e4567-e89b-12d3-a456-426614174000'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-enum-conv", "try { return JSON.stringify(await tools.docs__rich({pick: '2', word: 'a'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-enum-bad", "try { return JSON.stringify(await tools.docs__rich({pick: 9, word: 'zz'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-const-conv", "try { return JSON.stringify(await tools.docs__rich({flag: 'true'})); } catch (e) { return 'caught ' + e.message; }"},
+		{"r-many", "try { return JSON.stringify(await tools.docs__rich({many: 99})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-typearr", "try { return JSON.stringify(await tools.docs__weird_name_v2({x: {a: 1}})); } catch (e) { return 'caught ' + e.message; }"},
+		{"v-bytes", "try { return JSON.stringify(await tools.docs__echo({text: '<a> & é', n: 1e-7, big: 1e21, f: 0.1})); } catch (e) { return 'caught ' + e.message; }"},
 		{"whoami", "return (await tools.docs__whoami({})).content[0].text;"},
 	})
 }
@@ -189,8 +208,8 @@ func TestRustServeCodemode(t *testing.T) {
 // codemodeConfig is one scenario: the scripts to run and the MCP server definition to run them against.
 type codemodeConfig struct {
 	unordered bool // parallel calls reach the server in no fixed order
-	cases  []codemodeCase
-	server func(t *testing.T, python, fixture, logPath string) string
+	cases     []codemodeCase
+	server    func(t *testing.T, python, fixture, logPath string) string
 }
 
 func (cfg codemodeConfig) log(path string) string {

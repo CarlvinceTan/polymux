@@ -108,7 +108,7 @@ impl Connections {
                     }
                     return Arc::new(Connections {
                         clients: Vec::new(),
-                        entries: Vec::new(),
+                        entries: plugin_entries(plugins),
                         degraded: true,
                     });
                 }
@@ -123,7 +123,7 @@ impl Connections {
                     }
                     return Arc::new(Connections {
                         clients: Vec::new(),
-                        entries: Vec::new(),
+                        entries: plugin_entries(plugins),
                         degraded: true,
                     });
                 };
@@ -146,30 +146,7 @@ impl Connections {
             }
         }
         // The plugins' tools follow the MCP ones, as Go appends its code tools.
-        for plugin in plugins {
-            let name = format!(
-                "{}__{}",
-                plugin.tool.plugin.replace('-', "_"),
-                plugin.tool.name
-            );
-            let schema =
-                serde_json::from_str::<Value>(&plugin.tool.parameters).unwrap_or(Value::Null);
-            let decl = Decl {
-                name: name.clone(),
-                description: plugin.tool.description.clone(),
-                input: Some(js::sorted_json(&schema)),
-                output: Some(render::OUTPUT_SCHEMA.to_owned()),
-            };
-            let sample = render::sample(&decl).unwrap_or_default();
-            entries.push(Entry {
-                fill: None,
-                name,
-                backend: Backend::Plugin(plugin.clone()),
-                schema: decl.input.clone().unwrap_or_default(),
-                sample,
-                decl,
-            });
-        }
+        entries.extend(plugin_entries(plugins));
         Arc::new(Connections {
             clients,
             entries,
@@ -382,6 +359,35 @@ impl Calls for Arc<Nested> {
             )))
         })
     }
+}
+
+/// The entries of the plugins' tools, which a session keeps even when its MCP connections failed.
+fn plugin_entries(plugins: &[Plugin]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for plugin in plugins {
+        let name = format!(
+            "{}__{}",
+            plugin.tool.plugin.replace('-', "_"),
+            plugin.tool.name
+        );
+        let schema = serde_json::from_str::<Value>(&plugin.tool.parameters).unwrap_or(Value::Null);
+        let decl = Decl {
+            name: name.clone(),
+            description: plugin.tool.description.clone(),
+            input: Some(js::sorted_json(&schema)),
+            output: Some(render::OUTPUT_SCHEMA.to_owned()),
+        };
+        let sample = render::sample(&decl).unwrap_or_default();
+        entries.push(Entry {
+            fill: None,
+            name,
+            backend: Backend::Plugin(plugin.clone()),
+            schema: decl.input.clone().unwrap_or_default(),
+            sample,
+            decl,
+        });
+    }
+    entries
 }
 
 /// Go's pluginTool.Execute: a plugin's answer as a script reads it, or the error it throws.

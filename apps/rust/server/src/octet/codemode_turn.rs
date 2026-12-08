@@ -129,6 +129,7 @@ impl Runtime {
         state: &State,
         agent: &str,
         scope: &str,
+        chat: &str,
         stop: &str,
         run_id: &str,
         intro: bool,
@@ -147,11 +148,11 @@ impl Runtime {
         let plugins: Vec<codemode::Plugin> = if review {
             Vec::new()
         } else {
-            crate::serve::plugins_api::agent_tools(state, scope)
+            crate::serve::plugins_api::agent_tools(state, chat)
                 .into_iter()
                 .map(|tool| codemode::Plugin {
                     tool,
-                    chat: scope.to_owned(),
+                    chat: chat.to_owned(),
                     agent: agent.to_owned(),
                 })
                 .collect()
@@ -161,8 +162,11 @@ impl Runtime {
             plugins
                 .iter()
                 .map(|plugin| format!(
-                    "{}\n{}\n{}",
-                    plugin.tool.plugin, plugin.tool.name, plugin.tool.parameters
+                    "{}\n{}\n{}\n{}",
+                    plugin.tool.plugin,
+                    plugin.tool.name,
+                    plugin.tool.description,
+                    plugin.tool.parameters
                 ))
                 .collect::<Vec<_>>()
                 .join("\n")

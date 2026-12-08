@@ -57,7 +57,9 @@ func codemodeScenarioWith(t *testing.T, env []string, server func(python, fixtur
 		if !t.Run(bin.runtime, func(t *testing.T) {
 			var seen []string
 			h := &codemodeHandle{t: t, home: absoluteOctetPath(t, t.TempDir())}
-			h.record = func(format string, args ...any) { seen = append(seen, strings.ReplaceAll(fmt.Sprintf(format, args...), h.home, "HOME")) }
+			h.record = func(format string, args ...any) {
+				seen = append(seen, strings.ReplaceAll(fmt.Sprintf(format, args...), h.home, "HOME"))
+			}
 			data := filepath.Join(h.home, "data")
 			h.logPath = filepath.Join(h.home, "mcp.log")
 			emulator := &Emulator{model: evalModel, key: evalKey, steps: append([]Step{Fixed(nil, TextReply("Orchard here."))}, steps(h)...)}
@@ -177,7 +179,7 @@ func history(req *ChatRequest) string {
 		}
 		line := m.Role + ": " + codemodeText(contentText(m.Content))
 		var calls []struct {
-			ID       string `json:"id"`
+			ID       string                           `json:"id"`
 			Function struct{ Name, Arguments string } `json:"function"`
 		}
 		if json.Unmarshal(m.ToolCalls, &calls) == nil {

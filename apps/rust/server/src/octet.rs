@@ -1125,6 +1125,7 @@ impl Runtime {
                     thread,
                     &checkout_scope,
                     thread,
+                    thread,
                     &run.id,
                     intro,
                     isolated,
@@ -1508,7 +1509,7 @@ impl Runtime {
         {
             Ok(()) => {
                 self.prepare_connections(
-                    &state, agent, thread, thread, &run.id, false, false, false,
+                    &state, agent, thread, thread, thread, &run.id, false, false, false,
                 )
                 .await
             }

@@ -145,6 +145,23 @@ fn try_number(value: &J) -> Option<f64> {
     }
 }
 
+/// TypeBox's convertLiteral: the literal, when the value converts to exactly it.
+fn convert_literal(literal: &J, value: &J) -> Option<J> {
+    match literal {
+        J::Str(want) => match value {
+            J::Null => Some("null".to_owned()),
+            J::Bool(b) => Some(b.to_string()),
+            J::Num(n) if n.is_finite() => Some(js::number(*n)),
+            _ => None,
+        }
+        .filter(|text| text == want)
+        .map(J::Str),
+        J::Bool(want) => try_boolean(value).filter(|b| b == want).map(J::Bool),
+        J::Num(want) => try_number(value).filter(|n| n == want).map(J::Num),
+        _ => None,
+    }
+}
+
 fn try_boolean(value: &J) -> Option<bool> {
     match value {
         J::Null => Some(false),
@@ -194,13 +211,25 @@ fn coerce(kind: &str, value: &J) -> Option<J> {
 }
 
 fn list_values(values: &[J]) -> String {
+    const LISTED: usize = 20;
+    let join = |values: &[J]| {
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(js::stringify)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    if values.len() <= LISTED {
+        return join(values);
+    }
+    let listed = join(&values[..LISTED]);
     format!(
-        "[{}]",
-        values
-            .iter()
-            .map(js::stringify)
-            .collect::<Vec<_>>()
-            .join(",")
+        "{}, ... and {} more]",
+        &listed[..listed.len() - 1],
+        values.len() - LISTED
     )
 }
 
@@ -278,11 +307,25 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
             None => {
                 out.push(Failure {
                     path: path.to_owned(),
-                    message: format!("expected {}, got {}", kinds.join(" | "), kind_of(&value)),
+                    message: format!("expected {}, got {}", kinds.join(" or "), kind_of(&value)),
                 });
                 return value;
             }
         }
+    }
+    // A value that converts to one literal of an enum or a const becomes it.
+    if let Some(J::Arr(options)) = node.get("enum")
+        && !options.contains(&value)
+        && let Some(converted) = options
+            .iter()
+            .find_map(|member| convert_literal(member, &value))
+    {
+        value = converted;
+    } else if let Some(constant) = node.get("const")
+        && *constant != value
+        && let Some(converted) = convert_literal(constant, &value)
+    {
+        value = converted;
     }
     if let Some(J::Arr(options)) = node.get("enum")
         && !options.contains(&value)
