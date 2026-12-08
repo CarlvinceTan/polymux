@@ -824,10 +824,22 @@ impl Runtime {
             store.run_event(&mut run, "run.update")?;
             // A child delegated to an external agent runs on that agent instead
             // of the model, like Go's `openACP`.
-            let delegated = work.external.as_ref().map(|external| external::Delegated {
-                external: external.clone(),
-                prompt: external::prompt(&work.message),
-            });
+            // Go sends the agent the turn's own input: the peer roster and the
+            // child's framing, then the task and its attachments.
+            let delegated = match &work.external {
+                Some(external) => {
+                    let mut prompt = vec![json!({
+                        "type": "text",
+                        "text": store.peer_context(&work)?,
+                    })];
+                    prompt.extend(external::prompt(&work.message));
+                    Some(external::Delegated {
+                        external: external.clone(),
+                        prompt,
+                    })
+                }
+                None => None,
+            };
             // Go's `WorkspaceThread`: the checkout a turn works in is named for
             // the conversation, or for the child or delivery an isolated turn is.
             let scope = if !isolated {
@@ -960,12 +972,12 @@ impl Runtime {
                         message: description.to_owned(),
                         ..Default::default()
                     });
-                    run.status = "failed".to_owned();
+                    run.status = failed_status(code).to_owned();
                     run.summary = failed_summary(code).to_owned();
                     run.error = Some(ChatError {
                         code: code.to_owned(),
                         message: description.to_owned(),
-                        detail: detail.to_owned(),
+                        detail: detail.into_owned(),
                     });
                 }
             }
@@ -1054,12 +1066,12 @@ impl Runtime {
                     message: description.to_owned(),
                     ..Default::default()
                 });
-                run.status = "failed".to_owned();
+                run.status = failed_status(code).to_owned();
                 run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
-                    detail: detail.to_owned(),
+                    detail: detail.into_owned(),
                 });
                 MessageEvent {
                     error: run.error.clone(),
@@ -1309,12 +1321,12 @@ impl Runtime {
                     message: description.to_owned(),
                     ..Default::default()
                 });
-                run.status = "failed".to_owned();
+                run.status = failed_status(code).to_owned();
                 run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
-                    detail: detail.to_owned(),
+                    detail: detail.into_owned(),
                 });
                 MessageEvent {
                     error: run.error.clone(),
@@ -3390,19 +3402,68 @@ fn failed_summary(code: &str) -> &'static str {
     match code {
         "empty" => "Empty reply",
         "workspace" => "Repository unavailable",
+        "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
 }
 
-fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'a str, &'a str) {
+/// Go's `errorSecrets` and `redactError`: an error's text as stored in a run, with
+/// credentials masked and the length bounded.
+fn redacted(detail: &str) -> String {
+    static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secrets = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?|bearer\s+|(?:api_key|apikey|key|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+|sk-[a-z0-9_-]+"#,
+        )
+        .unwrap()
+    });
+    let mut text = secrets.replace_all(detail, "[redacted]").into_owned();
+    if text.len() > 1024 {
+        let mut end = 1024;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// The status Go gives a run that ended on this error code.
+fn failed_status(code: &str) -> &'static str {
+    if code == "stopped" {
+        "cancelled"
+    } else {
+        "failed"
+    }
+}
+
+fn failure<'a>(
+    error: &'a (dyn Error + 'static),
+) -> (&'static str, &'a str, std::borrow::Cow<'a, str>) {
+    use std::borrow::Cow;
     if let Some(repo) = error.downcast_ref::<worktree::RepoError>() {
-        return ("workspace", &repo.0, &repo.0);
+        return ("workspace", &repo.0, Cow::Borrowed(&repo.0));
+    }
+    if let Some(failure) = error.downcast_ref::<crate::acp::Failure>() {
+        // An agent that ends its own turn as cancelled reads as Go's context.Canceled.
+        if matches!(failure, crate::acp::Failure::Cancelled) {
+            return (
+                "stopped",
+                "Reply stopped.",
+                Cow::Borrowed("context canceled"),
+            );
+        }
+        return (
+            "provider",
+            "The agent could not complete this reply.",
+            Cow::Owned(redacted(&failure.to_string())),
+        );
     }
     if error.is::<Elapsed>() {
         return (
             "timeout",
             "The model took too long to reply.",
-            "context deadline exceeded",
+            Cow::Borrowed("context deadline exceeded"),
         );
     }
     let detail = match error.to_string().as_str() {
@@ -3416,7 +3477,7 @@ fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'a str, &'a 
             return (
                 "empty",
                 "The agent returned an empty reply.",
-                "the agent returned an empty reply",
+                Cow::Borrowed("the agent returned an empty reply"),
             );
         }
         "reply output budget exhausted" => "reply output budget exhausted",
@@ -3427,7 +3488,7 @@ fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'a str, &'a 
     (
         "provider",
         "The agent could not complete this reply.",
-        detail,
+        Cow::Borrowed(detail),
     )
 }
 
