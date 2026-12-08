@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,7 +184,7 @@ func runPackagedApp(t *testing.T, send bool) {
 				}
 			}()
 			if send {
-				input := checkPackagedSend(t, ctx, client, traffic, exited, dir, emulator)
+				input := slices.DeleteFunc(checkPackagedSend(t, ctx, client, traffic, exited, dir, emulator), func(text string) bool { return text == voiceReminder })
 				if i == 0 {
 					referenceInput = input
 				} else if !reflect.DeepEqual(referenceInput, input) {

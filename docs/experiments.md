@@ -2093,6 +2093,21 @@ script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
 is not installed here, so a macOS host remains the only way to check them. The
 release and launchd activation gates need a macOS GUI login for the same reason.
 
+`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
+has a counterpart to run: the transfer happens in-process while the server is
+sealed, where Go hands it to a worker that waits for the server to exit, and
+`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
+code paths (`dns-sd`, `app download`, `permissions` on darwin) now compile and
+pass `cargo test` (118 tests) on an arm64 Mac; `permissions` output matches Go's,
+and `TestRustCLICommands` covers `app download`. The Bonjour advertisement still has
+no live check: the fixture requires `--no-mdns` and a loopback device listener, and
+it advertises only a non-loopback one. `bonjour_tests` in `serve.rs` therefore calls
+`advertisement` directly with a non-loopback address and an unused port: the real
+`dns-sd -Z` finds the record and its `k=` text, and it is gone after the advertisement
+is dropped; loopback is not advertised. Through the CLI the advertisement stays
+unreachable (`--no-mdns` is required and `--device-listen` must be 127.0.0.1), which
+is a design decision for the server stream, not a macOS gap.
+
 Provider gaps still open: body parity for the signed-in chat routes (see the
 OAuth chat paragraph under Provider scope: Anthropic's `?beta=true` query and
 fallback models, and API-key credentials on built-in providers), the real
@@ -2104,10 +2119,16 @@ The eval fixture was gated to `darwin` while the differential tests that use it
 are gated to `unix`, so the suite did not build off macOS at all. It only uses
 `syscall.Setpgid` and `syscall.Kill`, so the gate now matches its callers.
 
-Not qualified here, because they need macOS: the release and launchd activation
-gates (`TestRustServeLaunchd*`, `TestRustReleaseUpgradeGate`,
-`TestRustReleaseDrain`, `TestRustServeApp*`). They remain the gate before any
-default switch, together with the divergences each subsection records.
+Qualified on macOS (arm64, ad-hoc signed, disposable launchd labels and data
+directories, a Debug `Polymux.app` run through `testcopy`): `TestRustServeLaunchd*`,
+`TestRustReleaseUpgradeGate` (all 15 subtests, including rollback and Go-to-Rust
+handback), `TestRustReleaseDrain`, `TestRustServeAppHost`, `TestRustServeAppPairing`,
+`TestRustServeAppUpdate` and `TestRustServeApprovalAnswer` pass. Still unrun: the same
+gates signed with the Developer ID identity (needs the owner's approval to use it),
+and notarization. `TestRustServeAppTunnelPairing` passes with the pinned dumbpipe
+0.40.0 (archive checksum verified against the one in `tunnel.go`).
+`TestRustServerOctetPackagedSend` failed on macOS only because it did not drop the
+voicing reminder Rust stores; it now does, like the other Octet comparisons.
 
 
 ### Keychain guard
