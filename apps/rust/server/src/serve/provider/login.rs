@@ -1320,34 +1320,15 @@ fn chatgpt_callback(
     Ok((code.to_owned(), client.to_owned()))
 }
 
-/// PiG's `LoginOpenAIChatGPT`: Sign in with ChatGPT registers a client per
-/// sign-in, so the callback names the client ID the token exchange and every
-/// later refresh must use.
-async fn chatgpt_flow(
-    session: &LoginSession,
-    cancel: watch::Receiver<bool>,
-    device_id: &str,
-    token_url: &str,
-    port: u16,
-) -> Result<Credential, LoginErr> {
-    let host = chatgpt_host_id(device_id).ok_or(LoginErr::Failed)?;
-    let (verifier, challenge) = generate_pkce()?;
-    let mut bytes = [0u8; 64];
-    if !random::fill(&mut bytes) {
-        return Err(LoginErr::Failed);
-    }
-    let state = URL_SAFE_NO_PAD.encode(&bytes[..32]);
-    let nonce = URL_SAFE_NO_PAD.encode(&bytes[32..]);
-    // A port someone else holds fails the sign-in: the callback would reach them.
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .await
-        .map_err(|_| LoginErr::Failed)?;
-    let port = listener.local_addr().map_err(|_| LoginErr::Failed)?.port();
-    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
-    let (found_tx, found_rx) = oneshot::channel::<Result<(String, String), ()>>();
-    let (stop_tx, mut stop_rx) = watch::channel(false);
-    let expected = state.clone();
-    let redirect_base = redirect.clone();
+/// PiG's ChatGPT callback server: one loopback listener that answers every request until a valid callback or the
+/// provider's error settles the sign-in, and sends what it found down `found`.
+fn chatgpt_callback_server(
+    listener: TcpListener,
+    expected: String,
+    redirect_base: String,
+    mut stop_rx: watch::Receiver<bool>,
+    found_tx: oneshot::Sender<Result<(String, String), ()>>,
+) {
     tokio::spawn(async move {
         let mut found = Some(found_tx);
         loop {
@@ -1411,6 +1392,35 @@ async fn chatgpt_flow(
             }
         }
     });
+}
+
+/// PiG's `LoginOpenAIChatGPT`: Sign in with ChatGPT registers a client per
+/// sign-in, so the callback names the client ID the token exchange and every
+/// later refresh must use.
+async fn chatgpt_flow(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+    device_id: &str,
+    token_url: &str,
+    port: u16,
+) -> Result<Credential, LoginErr> {
+    let host = chatgpt_host_id(device_id).ok_or(LoginErr::Failed)?;
+    let (verifier, challenge) = generate_pkce()?;
+    let mut bytes = [0u8; 64];
+    if !random::fill(&mut bytes) {
+        return Err(LoginErr::Failed);
+    }
+    let state = URL_SAFE_NO_PAD.encode(&bytes[..32]);
+    let nonce = URL_SAFE_NO_PAD.encode(&bytes[32..]);
+    // A port someone else holds fails the sign-in: the callback would reach them.
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|_| LoginErr::Failed)?;
+    let port = listener.local_addr().map_err(|_| LoginErr::Failed)?.port();
+    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+    let (found_tx, found_rx) = oneshot::channel::<Result<(String, String), ()>>();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    chatgpt_callback_server(listener, state.clone(), redirect.clone(), stop_rx, found_tx);
     let authorize = form_urlencoded::Serializer::new(String::new())
         .append_pair("client_id", "dynamic_agent_client")
         .append_pair("agent_name_hint", "Polymux")
@@ -2565,7 +2575,7 @@ mod tests {
         let recorded: Vec<Value> =
             serde_json::from_str(include_str!("../../../tests/oauth-callbacks.json")).unwrap();
         assert!(recorded.len() >= 20);
-        for case in recorded {
+        for case in recorded.into_iter().filter(|case| case["provider"] != "ChatGPT") {
             let name = case["name"].as_str().unwrap();
             let provider: &'static str = match case["provider"].as_str().unwrap() {
                 "Anthropic" => "Anthropic",
@@ -2653,6 +2663,78 @@ mod tests {
                 case["outcome"].as_str().unwrap(),
                 "{name}: outcome"
             );
+            stop.send_replace(true);
+        }
+    }
+
+    /// What PiG's Sign in with ChatGPT callback server answers, replayed the same way: its own routes, pages and
+    /// outcomes (the code and the client OpenAI issued, or the provider's refusal).
+    #[tokio::test]
+    async fn the_chatgpt_callback_server_answers_a_browser_as_pigs_does() {
+        let recorded: Vec<Value> =
+            serde_json::from_str(include_str!("../../../tests/oauth-callbacks.json")).unwrap();
+        let cases: Vec<&Value> = recorded.iter().filter(|case| case["provider"] == "ChatGPT").collect();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (found_tx, found_rx) = oneshot::channel();
+            let (stop, stop_rx) = watch::channel(false);
+            chatgpt_callback_server(
+                listener,
+                case["state"].as_str().unwrap().to_owned(),
+                format!("http://127.0.0.1:{port}/auth/callback"),
+                stop_rx,
+                found_tx,
+            );
+            for (request, want) in case["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(case["replies"].as_array().unwrap())
+            {
+                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let target = request["target"].as_str().unwrap().replace("127.0.0.1:1455", &format!("127.0.0.1:{port}"));
+                socket
+                    .write_all(
+                        format!(
+                            "{} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                            request["method"].as_str().unwrap()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                let mut raw = Vec::new();
+                socket.read_to_end(&mut raw).await.unwrap();
+                let raw = String::from_utf8(raw).unwrap();
+                let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                let header = |wanted: &str| {
+                    head.lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(key, _)| key.eq_ignore_ascii_case(wanted))
+                        .map(|(_, value)| value.trim().to_owned())
+                        .unwrap_or_default()
+                };
+                assert_eq!(status, want["status"], "{name}: status");
+                assert_eq!(header("content-type"), want["contentType"].as_str().unwrap(), "{name}");
+                assert_eq!(header("cache-control"), want["cacheControl"].as_str().unwrap(), "{name}");
+                // A HEAD answer carries the length but no page.
+                if request["method"] != "HEAD" {
+                    assert_eq!(header("content-length"), body.len().to_string(), "{name}");
+                    assert_eq!(body, want["body"].as_str().unwrap(), "{name}: page");
+                }
+            }
+            let outcome = match tokio::time::timeout(std::time::Duration::from_millis(100), found_rx).await {
+                Ok(Ok(Ok((code, client)))) => format!("code:{code}|{client}"),
+                // The refusal's words stay in the log, not in the result.
+                Ok(Ok(Err(()))) => "error".to_owned(),
+                _ => "pending".to_owned(),
+            };
+            let want = case["outcome"].as_str().unwrap();
+            assert_eq!(outcome, if want.starts_with("error:") { "error" } else { want }, "{name}: outcome");
             stop.send_replace(true);
         }
     }
