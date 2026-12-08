@@ -190,6 +190,7 @@ async fn through_worker(worker: &Path, resolved: &Resolved, case: &Case<'_>) -> 
         "headers":resolved.headers,
         "shape":resolved.shape,
         "output_cap":resolved.max_output_tokens,
+        "thinking":resolved.thinking,
     });
     input
         .write_all(format!("{run}\n").as_bytes())
@@ -221,7 +222,9 @@ fn route(row: &Value) -> Route {
         row["provider"].as_str().unwrap(),
         row["model"].as_str().unwrap(),
     );
-    let mut route = Route::new(kind, model, "settings:work", Path::new("/nonexistent")).unwrap();
+    let mut route = Route::new(kind, model, "settings:work", Path::new("/nonexistent"))
+        .unwrap()
+        .with_reasoning(row["thinking"].as_str().unwrap_or(""));
     route.base_override = None;
     route
 }
@@ -536,13 +539,7 @@ async fn a_signed_in_turn_sends_the_request_pig_sends() {
     let only = std::env::var("POLYMUX_ROUTE_ONLY").ok();
     let mut checked = 0;
     let mut failures = Vec::new();
-    // An agent with a thinking level is one the Rust server does not run (`pinned_model`), so
-    // those rows stay out of the worker comparison; `registered_agent` refuses them in the
-    // "reasoning and fallback off" check, which stays a recorded gap until Go's thinking path is ported.
-    for row in recorded()
-        .iter()
-        .filter(|row| !row["refused"].is_string() && row["turn"] != "thinking")
-    {
+    for row in recorded().iter().filter(|row| !row["refused"].is_string()) {
         let name = format!(
             "{} {} {} {}",
             row["provider"].as_str().unwrap(),
@@ -562,7 +559,7 @@ async fn a_signed_in_turn_sends_the_request_pig_sends() {
         }
         checked += 1;
     }
-    assert!(checked >= 10);
+    assert!(checked >= if only.is_some() { 1 } else { 10 });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -572,6 +569,10 @@ fn json_diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
         (Value::Object(a), Value::Object(b)) => {
             for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
                 let at = format!("{path}/{key}");
+                // A gateway message carries the moment it was made; PiG's recorder stamps zero.
+                if key == "timestamp" && path.starts_with("/context/messages/") {
+                    continue;
+                }
                 match (a.get(key), b.get(key)) {
                     (Some(x), Some(y)) => json_diff(&at, x, y, out),
                     (Some(x), None) => out.push(format!("body {at}: pig {x} rust missing")),

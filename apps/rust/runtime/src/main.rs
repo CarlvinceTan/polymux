@@ -102,6 +102,23 @@ struct Turn {
     /// Ask the host for the current sign-in before every provider request.
     #[serde(default)]
     refresh_credentials: bool,
+    /// The reasoning level the agent asked for, already held to what the model offers; absent for none.
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+/// Octet's effort for one of PiG's thinking levels.
+fn effort(level: &str) -> Option<octet_ai::ReasoningEffort> {
+    use octet_ai::ReasoningEffort::{High, Low, Max, Medium, Minimal, Xhigh};
+    Some(match level {
+        "minimal" => Minimal,
+        "low" => Low,
+        "medium" => Medium,
+        "high" => High,
+        "xhigh" => Xhigh,
+        "max" => Max,
+        _ => return None,
+    })
 }
 
 /// How a signed-in provider is reached: the host resolves the credential and
@@ -355,7 +372,7 @@ impl Turn {
         }
         if let Some(shape) = &self.shape {
             ensure!(
-                ["openai-chat", "openai-responses", "anthropic-messages", "codex-responses"]
+                ["openai-chat", "openai-responses", "anthropic-messages", "codex-responses", "pi-messages"]
                     .contains(&shape.api.as_str())
                     && ["bearer", "x-api-key", "anthropic-oauth", "copilot"]
                         .contains(&shape.auth.as_str()),
@@ -432,6 +449,24 @@ impl Turn {
         preset
     }
 
+    /// What a model that reasons offers, when the agent asked for a level.
+    fn reasoning_capability(&self) -> Option<octet_ai::ReasoningCapability> {
+        let shape = self.shape.as_ref()?;
+        self.thinking.as_deref().and_then(effort)?;
+        // The host held the level to what the model offers already.
+        let _ = shape;
+        Some(octet_ai::ReasoningCapability {
+            options: None,
+            control: octet_ai::ReasoningControl::Effort,
+            exposes_text: true,
+            preserves_state: true,
+            effort_budgets: None,
+            openai_chat_mode: Default::default(),
+            min_effort: octet_ai::ReasoningEffort::Minimal,
+            max_effort: octet_ai::ReasoningEffort::Max,
+        })
+    }
+
     #[cfg(test)]
     fn model(&self) -> Result<Model> {
         self.model_with(&Token::new(if self.api_key.is_empty() {
@@ -481,6 +516,7 @@ impl Turn {
                     }
                     "openai-responses" => Protocol::OpenAiResponses,
                     "anthropic-messages" => Protocol::AnthropicMessages,
+                    "pi-messages" => Protocol::PiMessages,
                     _ => {
                         runtime.responses_profile = ResponsesRuntimeProfile::Codex;
                         runtime.body_encoding = RequestBodyEncoding::Zstd;
@@ -536,7 +572,7 @@ impl Turn {
                 output_modalities: ModalitySet::none(),
                 tools: !self.tools.is_empty(),
                 parallel_tool_calls: false,
-                reasoning: None,
+                reasoning: self.reasoning_capability(),
                 responses_lite: false,
                 agent_delegation: None,
                 structured_output: false,
@@ -544,10 +580,14 @@ impl Turn {
             },
             limits: ModelLimits {
                 context_window: self.context_window_tokens,
-                max_output_tokens: self
-                    .output_cap
-                    .unwrap_or(16384)
-                    .min(self.context_window_tokens),
+                // A signed-in route's cap is PiG's, set per request on the wire (pig.rs); Octet's own ceiling would
+                // take room out of the window that PiG leaves to the transcript.
+                max_output_tokens: if self.shape.is_some() {
+                    1024
+                } else {
+                    self.output_cap.unwrap_or(16384)
+                }
+                .min(self.context_window_tokens),
             },
             context_window_options: None,
             pricing: None,
@@ -1290,6 +1330,8 @@ async fn run_turn(
             facts: shape.facts.clone(),
             has_tools: !turn.tools.is_empty(),
             max_output_tokens: turn.output_cap.unwrap_or_default(),
+            window: turn.context_window_tokens,
+            thinking: turn.thinking.clone().unwrap_or_else(|| "off".into()),
         }));
     }
     for spec in &turn.tools {
@@ -1347,7 +1389,11 @@ async fn run_turn(
         effect_broker: EffectBroker::new(policy),
         extensions,
         max_turns: None,
-        reasoning: ReasoningConfig::Off,
+        reasoning: turn
+            .thinking
+            .as_deref()
+            .and_then(effort)
+            .map_or(ReasoningConfig::Off, ReasoningConfig::Effort),
         reasoning_mode: ReasoningMode::Standard,
         // PiG keys a provider's prompt cache on the session of a signed-in route.
         cache_retention: if turn.shape.is_some() {

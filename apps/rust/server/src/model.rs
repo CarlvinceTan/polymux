@@ -151,8 +151,9 @@ impl Model {
         providers: &[polymux_settings::Provider],
     ) -> Result<Self> {
         let (provider_id, model_id) = definition
-            .pinned_model()
-            .ok_or("serve registry model requires a pinned provider and model with reasoning and fallback off")?;
+            .chat_model()
+            .filter(|_| definition.fallback_off())
+            .ok_or("serve registry model requires a pinned provider and model with fallback off")?;
         let mut matching = providers
             .iter()
             .filter(|provider| provider.id == provider_id);
@@ -163,6 +164,10 @@ impl Model {
                 "serve registry model requires a configured custom OpenAI-compatible provider",
             )?;
         let signed_in = provider.kind != "custom";
+        // A custom endpoint takes no reasoning level here; PiG's own routes do.
+        if !signed_in && !matches!(definition.reasoning(), "" | "off") {
+            return Err("serve registry model requires reasoning off on a custom provider".into());
+        }
         let connections = active(provider).unwrap_or_default();
         // Go registers endpoints by connection ID, but the agent names the provider ID.
         if matching.next().is_some()
@@ -215,12 +220,10 @@ impl Model {
                 headers,
                 session_header: provider.session_header.clone(),
                 context_window,
-                route: Some(route::Route::new(
-                    &provider.kind,
-                    model_id,
-                    provider_id,
-                    key_dir,
-                )?),
+                route: Some(
+                    route::Route::new(&provider.kind, model_id, provider_id, key_dir)?
+                        .with_reasoning(definition.reasoning()),
+                ),
                 ..Self::default()
             });
         }

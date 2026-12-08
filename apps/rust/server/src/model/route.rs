@@ -18,12 +18,11 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// PiG's providers that sign in with OAuth and that chat can use. Radius is not
-/// here: PiG streams it over its own pi-messages wire to the Radius gateway, which
-/// Octet has no codec for (a Radius-pinned bot fails in the worker here, while Go
-/// reaches the gateway). Its sign-in ends at once in both servers, and a key saves
-/// the same; `TestRustServeRadius` pins those and logs the turn.
-pub(crate) const KINDS: [&str; 8] = [
+/// PiG's providers that sign in with OAuth and that chat can use. Radius streams over
+/// PiG's pi-messages wire to its gateway, which the worker speaks through Octet's
+/// native pi-messages codec; its sign-in ends at once in both servers and a key
+/// saves the same (`TestRustServeRadius`).
+pub(crate) const KINDS: [&str; 9] = [
     "anthropic",
     "openai-codex",
     "openai",
@@ -32,6 +31,7 @@ pub(crate) const KINDS: [&str; 8] = [
     "meta",
     "kimi-coding",
     "openrouter",
+    "radius",
 ];
 
 /// PiG's wire API, endpoint, headers and capabilities for every model of every
@@ -69,6 +69,8 @@ pub(crate) struct Resolved {
     /// The model's own output cap, as PiG's fallback layer asks for it.
     pub max_output_tokens: u64,
     pub window: u64,
+    /// The reasoning level the request carries: the agent's, held to what the model offers; none for off.
+    pub thinking: Option<String>,
 }
 
 /// A signed-in provider a bot is pinned to.
@@ -86,6 +88,8 @@ pub(crate) struct Route {
     hosts: Hosts,
     /// A loopback server standing in for the provider (debug builds only).
     base_override: Option<String>,
+    /// The thinking level the agent asked for.
+    reasoning: String,
 }
 
 impl Route {
@@ -122,7 +126,14 @@ impl Route {
             source: Source::keychain(key_dir.to_owned()),
             hosts: Hosts::live(),
             base_override: test_url(),
+            reasoning: String::new(),
         })
+    }
+
+    /// The agent's reasoning level, which every request carries once held to the model's.
+    pub(crate) fn with_reasoning(mut self, level: &str) -> Self {
+        self.reasoning = level.to_owned();
+        self
     }
 
     /// Reads the sign-in, refreshing it when it expires within five minutes,
@@ -222,6 +233,7 @@ impl Route {
                     },
                 )
             }
+            "pi-messages" => ("pi-messages", "bearer"),
             "openai-completions" => {
                 if kind == "openrouter" && !session.is_empty() {
                     headers.insert("x-session-id".to_owned(), session.clone());
@@ -240,6 +252,9 @@ impl Route {
         if kind == "openrouter" && api == "anthropic-messages" && !session.is_empty() {
             headers.insert("x-session-id".to_owned(), session);
         }
+        if api == "pi-messages" {
+            headers.insert("accept".to_owned(), "text/event-stream".to_owned());
+        }
         if !headers.contains_key("user-agent") {
             headers.insert("user-agent".to_owned(), pig_agent());
         }
@@ -250,7 +265,7 @@ impl Route {
         if let Some(url) = &self.base_override {
             base = url.clone();
             // A stand-in server has no path; the worker still adds the API's own.
-            if api == "anthropic-messages" {
+            if api == "anthropic-messages" || api == "pi-messages" {
                 base = format!("{base}/v1");
             } else if api == "codex-responses" {
                 base = format!("{base}/codex");
@@ -268,8 +283,41 @@ impl Route {
             },
             max_output_tokens: self.facts["max"].as_u64().unwrap_or_default(),
             window: self.facts["window"].as_u64().unwrap_or_default(),
+            thinking: clamp_thinking(&self.reasoning, &self.facts["levels"]),
         })
     }
+}
+
+/// PiG's thinking levels, lowest first.
+const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// PiG's `ClampThinkingLevel` as the fallback layer sends it: the nearest level the model offers (the next one up
+/// first, then down), where "off" sends no level at all.
+fn clamp_thinking(level: &str, offered: &Value) -> Option<String> {
+    let available: Vec<&str> = offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // The harness asks for no level when the bot's is off, and no provider turns that into one.
+    if level.is_empty() || level == "off" {
+        return None;
+    }
+    let chosen = if available.contains(&level) {
+        level
+    } else if let Some(at) = LEVELS.iter().position(|candidate| *candidate == level) {
+        LEVELS[at..]
+            .iter()
+            .chain(LEVELS[..at].iter().rev())
+            .find(|candidate| available.contains(candidate))
+            .copied()
+            .or_else(|| available.first().copied())
+            .unwrap_or("off")
+    } else {
+        available.first().copied().unwrap_or("off")
+    };
+    (chosen != "off").then(|| chosen.to_owned())
 }
 
 /// PiG's detailed User-Agent: its version, the kernel release and the CPU.

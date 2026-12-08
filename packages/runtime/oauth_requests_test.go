@@ -44,6 +44,13 @@ type oauthRequest struct {
 	Refused string `json:"refused,omitempty"`
 }
 
+func cmpOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
 // oauthPNG is a one-pixel PNG: the smallest image a request can carry.
 const oauthPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
@@ -54,19 +61,26 @@ var oauthScenarios = []string{"first", "tool", "tools", "image", "system", "thin
 // oauthClock opens every user message, as Polymux's own turns do.
 const oauthClock = "Current UTC time: 2026-01-01T00:00:00Z (Thursday)"
 
-func oauthMessages(scenario, api string, id string) []ai.Message {
+func oauthMessages(scenario, api string, id string, level ai.ThinkingLevel) []ai.Message {
 	user := func(text string) ai.Message {
 		return ai.UserMessage{Content: ai.UserContentBlocks{ai.TextContent{Text: oauthClock}, ai.TextContent{Text: text}}}
 	}
+	// PiG's own provider id is what a streamed assistant message carries (the model runtime swaps it in), and the agent loop
+	// stamps the thinking level it asked for.
+	provider := SettingsProvider("work")
+	var stamped ai.ModelThinkingLevel
+	if api == string(ai.APIPiMessages) {
+		provider, stamped = "radius", ai.ModelThinkingLevel(cmpOr(string(level), "off"))
+	}
 	reply := func(text string) ai.Message {
-		return &ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.TextContent{Text: text}}, API: ai.API(api), Provider: SettingsProvider("work"), Model: id, StopReason: ai.StopReasonStop}
+		return &ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.TextContent{Text: text}}, API: ai.API(api), Provider: provider, Model: id, StopReason: ai.StopReasonStop, ThinkingLevel: stamped}
 	}
 	switch scenario {
 	case "image":
 		return []ai.Message{ai.UserMessage{Content: ai.UserContentBlocks{ai.TextContent{Text: oauthClock}, ai.TextContent{Text: "what is this?"}, ai.ImageContent{Data: oauthPNG, MimeType: "image/png"}}}, reply("A pixel."), user("again")}
 	case "tool":
 		return []ai.Message{user("hi"),
-			&ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.ToolCall{ID: "call_1", Name: "lookup", Arguments: map[string]any{"q": "x"}}}, API: ai.API(api), Provider: SettingsProvider("work"), Model: id, StopReason: ai.StopReasonToolUse},
+			&ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.ToolCall{ID: "call_1", Name: "lookup", Arguments: map[string]any{"q": "x"}}}, API: ai.API(api), Provider: provider, Model: id, StopReason: ai.StopReasonToolUse, ThinkingLevel: stamped},
 			ai.ToolResultMessage{ToolCallID: "call_1", ToolName: "lookup", Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "done"}}},
 			reply("It is done."), user("next"),
 		}
@@ -143,6 +157,7 @@ func oauthCases() []struct {
 		{"meta", cred("meta-oauth-token")},
 		{"kimi-coding", cred("kimi-oauth-token")},
 		{"openrouter", cred("openrouter-oauth-token")},
+		{"radius", cred("radius-oauth-token")},
 	}
 }
 
@@ -158,7 +173,12 @@ func recordOAuthRequests(t *testing.T) []oauthRequest {
 		seen := map[string]bool{}
 		for _, candidate := range all {
 			api := candidate.ProviderMeta.API
-			route, _ := json.Marshal([]any{api, candidate.ProviderMeta.BaseURL, candidate.ProviderMeta.Headers})
+			// The compat record decides how a level is written, so models that differ in it are routes of their own.
+			var thinkingFormat, effort any
+			if compat := candidate.ProviderMeta.Compat; compat != nil {
+				thinkingFormat, effort = compat.ThinkingFormat, compat.SupportsReasoningEffort
+			}
+			route, _ := json.Marshal([]any{api, candidate.ProviderMeta.BaseURL, candidate.ProviderMeta.Headers, thinkingFormat, effort, candidate.Capabilities.SupportsImages})
 			if seen[string(route)] {
 				continue
 			}
@@ -205,9 +225,17 @@ func recordOAuthRequest(t *testing.T, kind string, builtin ai.ModelsProvider, ca
 		return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"fixture rejection"}}`))}, nil
 	})}
 	model := models.GetModel(SettingsProvider("work"), candidate.ID)
-	request := ai.Context{SystemPrompt: "sys", Messages: oauthMessages(turn, string(api), candidate.ID), Tools: oauthTools(turn)}
+	request := ai.Context{SystemPrompt: "sys", Messages: oauthMessages(turn, string(api), candidate.ID, level), Tools: oauthTools(turn)}
 	if turn == "system" {
 		request.SystemPrompt = "You are Polymux.\n\nAnswer in one line; use \"quotes\" & <tags> freely."
+	}
+	system, tools := request.SystemPrompt, request.Tools
+	if api == ai.APIPiMessages {
+		// The durable harness hands the model its instructions as the "instructions" section of a leading system message and
+		// its tools as that message's additions, so the gateway reads them from there.
+		instructions := request.SystemPrompt
+		request.Messages = append([]ai.Message{ai.SystemMessage{Content: ai.SystemText(""), Sections: ai.OrderedSections{{Name: "instructions", Value: &instructions}}, ToolsAdded: request.Tools}}, request.Messages...)
+		request.SystemPrompt, request.Tools = "", nil
 	}
 	// The fallback layer gives every request the model's own output cap, held to the room the window leaves.
 	options := ai.StreamOptions{Fetch: fetch, SessionID: "session-1", Thinking: level}
@@ -224,10 +252,10 @@ func recordOAuthRequest(t *testing.T, kind string, builtin ai.ModelsProvider, ca
 	stream := models.StreamSimple(t.Context(), model, request, options)
 	for range stream.Events(t.Context()) {
 	}
-	row := oauthRequest{Provider: kind, Model: candidate.ID, API: string(api), Cred: cred, Turn: turn, MaxTokens: options.MaxTokens, Thinking: string(level), System: request.SystemPrompt}
+	row := oauthRequest{Provider: kind, Model: candidate.ID, API: string(api), Cred: cred, Turn: turn, MaxTokens: options.MaxTokens, Thinking: string(level), System: system}
 	row.Clock = oauthClock
 	row.History, row.Prompt = oauthHistory(turn, candidate.ID)
-	for _, tool := range request.Tools {
+	for _, tool := range tools {
 		row.Tools = append(row.Tools, map[string]any{"name": tool.Name, "description": tool.Description, "parameters": tool.Parameters})
 	}
 	if got == nil {
@@ -267,6 +295,10 @@ func oauthModels(t *testing.T) map[string]map[string][]any {
 			facts := map[string]any{"window": m.Capabilities.ContextWindow, "max": m.Capabilities.MaxOutputTokens, "image": m.Capabilities.SupportsImages, "reasoning": m.ProviderMeta.Reasoning, "levels": levels}
 			if m.ProviderMeta.Compat != nil {
 				facts["compat"] = m.ProviderMeta.Compat
+			}
+			// The model's own words for its levels (null: none), which a request writes in place of the level.
+			if len(m.ThinkingLevelMap) > 0 {
+				facts["map"] = m.ThinkingLevelMap
 			}
 			// A row is the wire API, the base URL, the model's own headers (or null) and what it can do.
 			models[m.ID] = []any{string(m.ProviderMeta.API), m.ProviderMeta.BaseURL, headers, facts}

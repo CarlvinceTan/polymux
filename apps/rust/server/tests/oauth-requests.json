@@ -2993,6 +2993,674 @@
   "prompt": "hi"
  },
  {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 7152,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 7077,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "It is done.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_3",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "next",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "strict": false,
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "gpt-4"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "gpt-4",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 7104,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "strict": false,
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 7133,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer chatgpt-direct-token",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 7152,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openai",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 7077,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openai",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "It is done.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_3",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "next",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "strict": false,
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "gpt-4"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "gpt-4",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 7104,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openai",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "strict": false,
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openai",
+  "model": "gpt-4",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 7133,
+  "method": "POST",
+  "url": "https://api.openai.com/v1/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openai",
+   "content-type": "application/json",
+   "session_id": "session-1",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-client-request-id": "session-1"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "gpt-4",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
   "provider": "github-copilot",
   "model": "claude-fable-5",
   "api": "anthropic-messages",
@@ -6175,6 +6843,1044 @@
   "prompt": "hi"
  },
  {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "It is done.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_3",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "next",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "grok-4.5"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "grok-4.5",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "image",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "copilot-vision-request": "true",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "what is this?",
+       "type": "input_text"
+      },
+      {
+       "detail": "auto",
+       "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+       "type": "input_image"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "A pixel.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_1",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "again",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "grok-4.5",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "oauth",
+  "turn": "thinking",
+  "maxTokens": 128000,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer tid=1;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=x",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+   },
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "arguments": "{\"q\":\"x\"}",
+     "call_id": "call_1",
+     "name": "lookup",
+     "type": "function_call"
+    },
+    {
+     "call_id": "call_1",
+     "output": "done",
+     "type": "function_call_output"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "It is done.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_3",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "next",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "grok-4.5"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "grok-4.5",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true,
+   "tools": [
+    {
+     "description": "Look a thing up.",
+     "name": "lookup",
+     "parameters": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "image",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "copilot-vision-request": "true",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "what is this?",
+       "type": "input_text"
+      },
+      {
+       "detail": "auto",
+       "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+       "type": "input_image"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "annotations": [],
+       "text": "A pixel.",
+       "type": "output_text"
+      }
+     ],
+     "id": "msg_pi_1",
+     "role": "assistant",
+     "status": "completed",
+     "type": "message"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "again",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "grok-4.5",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 128000,
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "input": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "store": false,
+   "stream": true
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "github-copilot",
+  "model": "grok-4.5",
+  "api": "openai-responses",
+  "cred": "key",
+  "turn": "thinking",
+  "maxTokens": 128000,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://api.individual.githubcopilot.com/responses",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-github-copilot",
+   "content-type": "application/json",
+   "copilot-integration-id": "vscode-chat",
+   "editor-plugin-version": "copilot-chat/0.35.0",
+   "editor-version": "vscode/1.107.0",
+   "openai-intent": "conversation-edits",
+   "session_id": "session-1",
+   "user-agent": "GitHubCopilotChat/0.35.0",
+   "x-client-request-id": "session-1",
+   "x-initiator": "user"
+  },
+  "body": {
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "content": "sys",
+     "role": "developer"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "input_text"
+      },
+      {
+       "text": "hi",
+       "type": "input_text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "max_output_tokens": 128000,
+   "model": "grok-4.5",
+   "prompt_cache_key": "session-1",
+   "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+   },
+   "store": false,
+   "stream": true
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
   "provider": "xai",
   "model": "grok-4.3",
   "api": "openai-responses",
@@ -9135,6 +10841,952 @@
   "prompt": "hi"
  },
  {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    },
+    {
+     "content": "It is done.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "kimi-for-coding-highspeed"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "kimi-for-coding-highspeed",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "image",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "what is this?",
+       "type": "text"
+      },
+      {
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+       },
+       "type": "image_url"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": "A pixel.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "again",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "kimi-for-coding-highspeed",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "thinking",
+  "maxTokens": 32768,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer kimi-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "thinking": {
+    "type": "enabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    },
+    {
+     "content": "It is done.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "kimi-for-coding-highspeed"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "kimi-for-coding-highspeed",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "image",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "what is this?",
+       "type": "text"
+      },
+      {
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+       },
+       "type": "image_url"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": "A pixel.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "again",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "kimi-for-coding-highspeed",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 32768,
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "kimi-coding",
+  "model": "kimi-for-coding-highspeed",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "thinking",
+  "maxTokens": 32768,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://api.kimi.com/coding/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-kimi-coding",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "max_tokens": 32768,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "kimi-for-coding-highspeed",
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "thinking": {
+    "type": "enabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
   "provider": "openrouter",
   "model": "~anthropic/claude-fable-latest",
   "api": "anthropic-messages",
@@ -10224,6 +12876,1122 @@
  },
  {
   "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "id": "call_1",
+       "input": {
+        "q": "x"
+       },
+       "name": "lookup",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "content": "done",
+       "is_error": false,
+       "tool_use_id": "call_1",
+       "type": "tool_result"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "text": "It is done.",
+       "type": "text"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   },
+   "tools": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "description": "Look a thing up.",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "name": "lookup"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "anthropic/claude-haiku-4.5"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "anthropic/claude-haiku-4.5",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   },
+   "tools": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "description": "Look a thing up.",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "name": "lookup"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "image",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "what is this?",
+       "type": "text"
+      },
+      {
+       "source": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "media_type": "image/png",
+        "type": "base64"
+       },
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "text": "A pixel.",
+       "type": "text"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "again",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "anthropic/claude-haiku-4.5",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "oauth",
+  "turn": "thinking",
+  "maxTokens": 64000,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-beta": "interleaved-thinking-2025-05-14",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "openrouter-oauth-token",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "budget_tokens": 8192,
+    "display": "summarized",
+    "type": "enabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "id": "call_1",
+       "input": {
+        "q": "x"
+       },
+       "name": "lookup",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "content": "done",
+       "is_error": false,
+       "tool_use_id": "call_1",
+       "type": "tool_result"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "text": "It is done.",
+       "type": "text"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   },
+   "tools": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "description": "Look a thing up.",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "name": "lookup"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "anthropic/claude-haiku-4.5"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "anthropic/claude-haiku-4.5",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   },
+   "tools": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "description": "Look a thing up.",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "properties": {
+       "q": {
+        "description": "What to find.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ],
+      "type": "object"
+     },
+     "name": "lookup"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "image",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "what is this?",
+       "type": "text"
+      },
+      {
+       "source": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "media_type": "image/png",
+        "type": "base64"
+       },
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "text": "A pixel.",
+       "type": "text"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "again",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "what is this?",
+     {
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "anthropic/claude-haiku-4.5",
+     "parts": [
+      "A pixel."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "again"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 64000,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "type": "disabled"
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "anthropic/claude-haiku-4.5",
+  "api": "anthropic-messages",
+  "cred": "key",
+  "turn": "thinking",
+  "maxTokens": 64000,
+  "thinking": "medium",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/messages?beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-beta": "interleaved-thinking-2025-05-14",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-api-key": "key-openrouter",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_tokens": 64000,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "anthropic/claude-haiku-4.5",
+   "stream": true,
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "sys",
+     "type": "text"
+    }
+   ],
+   "thinking": {
+    "budget_tokens": 8192,
+    "display": "summarized",
+    "type": "enabled"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
   "model": "~deepseek/deepseek-flash-latest",
   "api": "openai-completions",
   "cred": "oauth",
@@ -11220,6 +14988,1744 @@
    "stream": true,
    "stream_options": {
     "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    },
+    {
+     "content": "It is done.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "~deepseek/deepseek-pro-latest"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "~deepseek/deepseek-pro-latest",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "oauth",
+  "turn": "thinking",
+  "maxTokens": 393216,
+  "thinking": "high",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer openrouter-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "high"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openrouter",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openrouter",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"q\":\"x\"}",
+        "name": "lookup"
+       },
+       "id": "call_1",
+       "type": "function"
+      }
+     ]
+    },
+    {
+     "content": "done",
+     "role": "tool",
+     "tool_call_id": "call_1"
+    },
+    {
+     "content": "It is done.",
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "next",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "~deepseek/deepseek-pro-latest"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "~deepseek/deepseek-pro-latest",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openrouter",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "tools": [
+    {
+     "function": {
+      "description": "Look a thing up.",
+      "name": "lookup",
+      "parameters": {
+       "properties": {
+        "q": {
+         "description": "What to find.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "q"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     "type": "function"
+    }
+   ]
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 393216,
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openrouter",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "none"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-pro-latest",
+  "api": "openai-completions",
+  "cred": "key",
+  "turn": "thinking",
+  "maxTokens": 393216,
+  "thinking": "high",
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "headers": {
+   "accept": "application/json",
+   "authorization": "Bearer key-openrouter",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)",
+   "x-session-id": "session-1"
+  },
+  "body": {
+   "max_completion_tokens": 393216,
+   "messages": [
+    {
+     "content": "sys",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+       "type": "text"
+      },
+      {
+       "text": "hi",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "model": "~deepseek/deepseek-pro-latest",
+   "reasoning": {
+    "effort": "high"
+   },
+   "store": false,
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "oauth",
+  "turn": "first",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer radius-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "oauth",
+  "turn": "tool",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer radius-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0,
+      "toolsAdded": [
+       {
+        "description": "Look a thing up.",
+        "name": "lookup",
+        "parameters": {
+         "properties": {
+          "q": {
+           "description": "What to find.",
+           "type": "string"
+          }
+         },
+         "required": [
+          "q"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     },
+     {
+      "api": "pi-messages",
+      "content": [
+       {
+        "arguments": {
+         "q": "x"
+        },
+        "id": "call_1",
+        "name": "lookup",
+        "type": "toolCall"
+       }
+      ],
+      "model": "balanced",
+      "provider": "radius",
+      "role": "assistant",
+      "stopReason": "toolUse",
+      "thinkingLevel": "off",
+      "timestamp": 0,
+      "usage": {
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0,
+        "total": 0
+       },
+       "input": 0,
+       "output": 0,
+       "totalTokens": 0
+      }
+     },
+     {
+      "content": [
+       {
+        "text": "done",
+        "type": "text"
+       }
+      ],
+      "isError": false,
+      "role": "toolResult",
+      "timestamp": 0,
+      "toolCallId": "call_1",
+      "toolName": "lookup"
+     },
+     {
+      "api": "pi-messages",
+      "content": [
+       {
+        "text": "It is done.",
+        "type": "text"
+       }
+      ],
+      "model": "balanced",
+      "provider": "radius",
+      "role": "assistant",
+      "stopReason": "stop",
+      "thinkingLevel": "off",
+      "timestamp": 0,
+      "usage": {
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0,
+        "total": 0
+       },
+       "input": 0,
+       "output": 0,
+       "totalTokens": 0
+      }
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "next",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "balanced"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "balanced",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "oauth",
+  "turn": "tools",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer radius-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0,
+      "toolsAdded": [
+       {
+        "description": "Look a thing up.",
+        "name": "lookup",
+        "parameters": {
+         "properties": {
+          "q": {
+           "description": "What to find.",
+           "type": "string"
+          }
+         },
+         "required": [
+          "q"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "oauth",
+  "turn": "system",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer radius-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely."
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "oauth",
+  "turn": "thinking",
+  "maxTokens": 131072,
+  "thinking": "high",
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer radius-oauth-token",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "reasoning": "high",
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "key",
+  "turn": "first",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer key-radius",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "key",
+  "turn": "tool",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer key-radius",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0,
+      "toolsAdded": [
+       {
+        "description": "Look a thing up.",
+        "name": "lookup",
+        "parameters": {
+         "properties": {
+          "q": {
+           "description": "What to find.",
+           "type": "string"
+          }
+         },
+         "required": [
+          "q"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     },
+     {
+      "api": "pi-messages",
+      "content": [
+       {
+        "arguments": {
+         "q": "x"
+        },
+        "id": "call_1",
+        "name": "lookup",
+        "type": "toolCall"
+       }
+      ],
+      "model": "balanced",
+      "provider": "radius",
+      "role": "assistant",
+      "stopReason": "toolUse",
+      "thinkingLevel": "off",
+      "timestamp": 0,
+      "usage": {
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0,
+        "total": 0
+       },
+       "input": 0,
+       "output": 0,
+       "totalTokens": 0
+      }
+     },
+     {
+      "content": [
+       {
+        "text": "done",
+        "type": "text"
+       }
+      ],
+      "isError": false,
+      "role": "toolResult",
+      "timestamp": 0,
+      "toolCallId": "call_1",
+      "toolName": "lookup"
+     },
+     {
+      "api": "pi-messages",
+      "content": [
+       {
+        "text": "It is done.",
+        "type": "text"
+       }
+      ],
+      "model": "balanced",
+      "provider": "radius",
+      "role": "assistant",
+      "stopReason": "stop",
+      "thinkingLevel": "off",
+      "timestamp": 0,
+      "usage": {
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0,
+        "total": 0
+       },
+       "input": 0,
+       "output": 0,
+       "totalTokens": 0
+      }
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "next",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "history": [
+   {
+    "User": [
+     "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+     "hi"
+    ]
+   },
+   {
+    "Calls": {
+     "calls": [
+      {
+       "arguments": "{\"q\":\"x\"}",
+       "id": "call_1",
+       "name": "lookup"
+      }
+     ],
+     "model": "balanced"
+    }
+   },
+   {
+    "Results": [
+     {
+      "id": "call_1",
+      "name": "lookup",
+      "text": "done"
+     }
+    ]
+   },
+   {
+    "Assistant": {
+     "model": "balanced",
+     "parts": [
+      "It is done."
+     ]
+    }
+   }
+  ],
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "next",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "key",
+  "turn": "tools",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer key-radius",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0,
+      "toolsAdded": [
+       {
+        "description": "Look a thing up.",
+        "name": "lookup",
+        "parameters": {
+         "properties": {
+          "q": {
+           "description": "What to find.",
+           "type": "string"
+          }
+         },
+         "required": [
+          "q"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "sys",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi",
+  "tools": [
+   {
+    "description": "Look a thing up.",
+    "name": "lookup",
+    "parameters": {
+     "properties": {
+      "q": {
+       "description": "What to find.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "q"
+     ],
+     "type": "object"
+    }
+   }
+  ]
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "key",
+  "turn": "system",
+  "maxTokens": 131072,
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer key-radius",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely."
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "sessionId": "session-1"
+   }
+  },
+  "system": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+  "clock": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+  "prompt": "hi"
+ },
+ {
+  "provider": "radius",
+  "model": "balanced",
+  "api": "pi-messages",
+  "cred": "key",
+  "turn": "thinking",
+  "maxTokens": 131072,
+  "thinking": "high",
+  "method": "POST",
+  "url": "https://radius.pi.dev/v1/messages",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "Bearer key-radius",
+   "content-type": "application/json",
+   "user-agent": "pig/0.7.0+1.5.0 (os)"
+  },
+  "body": {
+   "context": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system",
+      "sections": {
+       "instructions": "sys"
+      },
+      "timestamp": 0
+     },
+     {
+      "content": [
+       {
+        "text": "Current UTC time: 2026-01-01T00:00:00Z (Thursday)",
+        "type": "text"
+       },
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "timestamp": 0
+     }
+    ]
+   },
+   "model": "balanced",
+   "options": {
+    "maxTokens": 131072,
+    "reasoning": "high",
+    "sessionId": "session-1"
    }
   },
   "system": "sys",

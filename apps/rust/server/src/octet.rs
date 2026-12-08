@@ -107,6 +107,8 @@ pub(crate) struct Runtime {
 /// One request's resolved route to a signed-in provider.
 struct SignedIn {
     max_output_tokens: u64,
+    window: u64,
+    thinking: Option<String>,
     base_url: String,
     https: bool,
     api_key: zeroize::Zeroizing<String>,
@@ -388,9 +390,8 @@ impl Runtime {
             runtime.headers = config.headers;
             runtime.session_header = config.session_header;
             runtime.image_input = config.image_input;
-            if config.context_window > 0 {
-                runtime.context_window = config.context_window;
-            }
+            // No window in settings: the catalogue's, as in Go.
+            runtime.context_window = config.context_window;
             runtime.foreground = true;
             runtime.definition = Some(definition.clone());
             if let Some(data) = fs::canonicalize(db)?.parent() {
@@ -1630,6 +1631,10 @@ impl Runtime {
                 request["headers"] = json!(signed_in.headers);
                 request["shape"] = signed_in.shape.clone();
                 request["output_cap"] = json!(signed_in.max_output_tokens);
+            request["context_window_tokens"] = json!(signed_in.window);
+            if let Some(level) = &signed_in.thinking {
+                request["thinking"] = json!(level);
+            }
                 request["refresh_credentials"] = json!(true);
                 if signed_in.https {
                     request["provider_https"] = json!(true);
@@ -1875,6 +1880,12 @@ impl Runtime {
             headers,
             shape: json!(resolved.shape),
             max_output_tokens: resolved.max_output_tokens,
+            window: if self.context_window > 0 {
+                self.context_window
+            } else {
+                resolved.window
+            },
+            thinking: resolved.thinking,
         }))
     }
 
@@ -2032,6 +2043,10 @@ impl Runtime {
         if let Some(signed_in) = &signed_in {
             request["shape"] = signed_in.shape.clone();
             request["output_cap"] = json!(signed_in.max_output_tokens);
+            request["context_window_tokens"] = json!(signed_in.window);
+            if let Some(level) = &signed_in.thinking {
+                request["thinking"] = json!(level);
+            }
             request["refresh_credentials"] = json!(true);
             if signed_in.https {
                 if hello.data["features"]["provider_https"] != true {
