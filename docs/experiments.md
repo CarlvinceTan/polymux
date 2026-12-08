@@ -316,8 +316,12 @@ routes, and `{{vault:id:field}}` in MCP headers.
 
 `TestRustServeVault` compares those routes, then has each side read what the
 other wrote. Go runs in process, and `POLYMUX_VAULT_TEST_KEYS` points Rust at a
-password folder, so neither touches the Keychain; the Keychain adapter itself
-is therefore unverified.
+password folder, so neither touches the login Keychain. The Keychain adapter
+(`MacKeys`) has its own macOS test, `keychain_round_trips_the_password_per_vault_folder`,
+which makes a throwaway keychain file, saves, loads, replaces and isolates two
+folders through `/usr/bin/security`, and deletes it; `MacKeys.keychain` is the only
+hook and stays `None` in the server. The test found that the account name did not
+resolve `..` the way `filepath.Abs` does; both languages now pin the same digest.
 
 ```sh
 POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
@@ -614,7 +618,7 @@ Call IDs and names, raw argument strings, and exact result text match in order,
 with no additional tool starts recorded. The comparison excludes
 host-generated prompt text.
 
-`TestRustServeImportStoppedPiG` (`POLYMUX_PIG_STOP_IMPORT=1`) covers a
+`TestRustServeImportStoppedPiG` covers a
 settled Go Stop both at cutover and before a later completed turn. Rust
 keeps the stopped user prompt separate and omits the aborted assistant
 partial. This accepts only matched, tool-free text stops with a persisted

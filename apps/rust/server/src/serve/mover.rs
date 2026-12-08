@@ -803,6 +803,7 @@ fn vault_password(dir: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error + Sen
     let keys: Box<dyn Keys> = if cfg!(target_os = "macos") {
         Box::new(polymux_vault::MacKeys {
             dir: dir.to_path_buf(),
+            keychain: None,
         })
     } else {
         Box::new(polymux_vault::FileKeys {

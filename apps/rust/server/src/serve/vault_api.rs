@@ -32,7 +32,10 @@ pub(super) fn open(data: &Path, key_root: &Path) -> Mutex<Store> {
             dir: dir.into(),
             protection,
         }),
-        None if cfg!(target_os = "macos") => Box::new(MacKeys { dir }),
+        None if cfg!(target_os = "macos") => Box::new(MacKeys {
+            dir,
+            keychain: None,
+        }),
         None => Box::new(FileKeys { dir, protection }),
     };
     Mutex::new(Store::new(data.join("vault"), keys))

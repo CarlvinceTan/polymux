@@ -60,13 +60,25 @@ impl Keys for FileKeys {
 /// Go's login Keychain item, one per vault folder.
 pub struct MacKeys {
     pub dir: PathBuf,
+    /// A keychain file to use instead of the login keychain; tests point it at a
+    /// throwaway one so the real Keychain is never read or written.
+    pub keychain: Option<PathBuf>,
 }
 
 impl MacKeys {
     fn account(&self) -> String {
         let dir = std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone());
-        // filepath.Abs also cleans the path.
-        let clean: PathBuf = Path::components(&dir).collect();
+        // filepath.Abs also cleans the path: "." and ".." are resolved lexically.
+        let mut clean = PathBuf::new();
+        for part in dir.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    clean.pop();
+                }
+                part => clean.push(part),
+            }
+        }
         let sum = digest::digest(&digest::SHA256, clean.as_os_str().as_encoded_bytes());
         let hex: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
         format!("{hex}/password")
@@ -107,10 +119,12 @@ fn security(input: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
 impl Keys for MacKeys {
     fn load(&self) -> Result<Vec<u8>, Error> {
         let account = self.account();
-        let data = security(
-            "",
-            &["find-generic-password", "-s", SERVICE, "-a", &account, "-w"],
-        )?;
+        let mut args = vec!["find-generic-password", "-s", SERVICE, "-a", &account, "-w"];
+        let keychain = self.keychain.as_deref().map(|path| path.to_string_lossy());
+        if let Some(keychain) = &keychain {
+            args.push(keychain);
+        }
+        let data = security("", &args)?;
         let text = String::from_utf8(data).map_err(|_| Error::Unavailable)?;
         let text = text.trim().as_bytes();
         if text.len() % 2 != 0 {
@@ -132,8 +146,13 @@ impl Keys for MacKeys {
         }
         // The interactive protocol keeps the key out of argv and process listings.
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let keychain = self
+            .keychain
+            .as_deref()
+            .map(|path| format!(" {}", path.display()))
+            .unwrap_or_default();
         let input = format!(
-            "add-generic-password -U -s {SERVICE} -a {} -w {hex}\n",
+            "add-generic-password -U -s {SERVICE} -a {} -w {hex}{keychain}\n",
             self.account()
         );
         security(&input, &["-i"]).map(drop)
@@ -141,5 +160,83 @@ impl Keys for MacKeys {
 
     fn protection(&self) -> &'static str {
         "keychain"
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// A keychain file of its own, deleted afterwards; the login keychain is never named.
+    struct Throwaway(PathBuf);
+
+    impl Throwaway {
+        fn new() -> Self {
+            let file = std::env::temp_dir().join(format!(
+                "polymux-vault-{}.keychain-db",
+                uuid::Uuid::new_v4()
+            ));
+            let run = |args: &[&str]| {
+                let ok = Command::new("/usr/bin/security")
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success());
+                assert!(ok, "security {args:?}");
+            };
+            let path = file.to_string_lossy().into_owned();
+            run(&["create-keychain", "-p", "test", &path]);
+            // No auto-lock, so a slow test never meets an unlock prompt.
+            run(&["set-keychain-settings", &path]);
+            run(&["unlock-keychain", "-p", "test", &path]);
+            Self(file)
+        }
+    }
+
+    impl Drop for Throwaway {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain"])
+                .arg(&self.0)
+                .stderr(Stdio::null())
+                .status();
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn keychain_round_trips_the_password_per_vault_folder() {
+        let keychain = Throwaway::new();
+        let make = |dir: &str| MacKeys {
+            dir: PathBuf::from(dir),
+            keychain: Some(keychain.0.clone()),
+        };
+        let (one, two) = (
+            make("/tmp/polymux-vault-one"),
+            make("/tmp/polymux-vault-two"),
+        );
+        assert!(one.load().is_err(), "nothing is saved yet");
+        one.save(b"0123456789abcdef").expect("save");
+        assert_eq!(one.load().expect("load"), b"0123456789abcdef");
+        assert!(two.load().is_err(), "another folder has its own item");
+        // -U replaces the item instead of failing on the existing one.
+        one.save(b"fedcba9876543210").expect("replace");
+        assert_eq!(one.load().expect("reload"), b"fedcba9876543210");
+        assert_eq!(one.protection(), "keychain");
+        assert!(one.save(b"").is_err() && one.save(&[1; 1025]).is_err());
+    }
+
+    #[test]
+    fn account_is_the_digest_of_the_absolute_folder() {
+        let keys = MacKeys {
+            dir: PathBuf::from("/a/b/../c/"),
+            keychain: None,
+        };
+        // The same value Go's TestVaultKeychainAccountCleansTheFolder pins.
+        assert_eq!(
+            keys.account(),
+            "61f97427d95425dfafd2e5b80dbaf785eb07c5d1f8c31ad3d1ecb613ceec46f2/password"
+        );
     }
 }
