@@ -2912,6 +2912,7 @@ impl Runtime {
             let event = reply_event("message.tool_call", &buffer.message, None);
             buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
         }
+        let embedding = core::history_embedding(&tool.name, call.args).await;
         let result = {
             let zone = self.user_zone();
             let mut store = state.lock().unwrap();
@@ -2924,6 +2925,7 @@ impl Runtime {
                 message_seq: chat_state.trigger_seq,
                 zone,
                 turns: &self.turns,
+                embedding,
             };
             tool_core.execute(&tool.id, &tool.name, call.args)
         };

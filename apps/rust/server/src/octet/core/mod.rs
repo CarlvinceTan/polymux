@@ -12,6 +12,7 @@ mod work;
 use super::{Result, Run, Store};
 use serde_json::value::RawValue;
 
+pub(super) use history::embed as history_embedding;
 pub(super) use schemas::schemas as declared;
 
 /// Whether a core tool of this name exists.
@@ -32,6 +33,9 @@ pub(super) struct Core<'a> {
     /// The user device's IANA zone, Go's `userZone`.
     pub(super) zone: String,
     pub(super) turns: &'a std::sync::Arc<crate::stop::Turns>,
+    /// The query vector `recall_history` ranks against, fetched before the
+    /// journal is locked because the endpoint is async.
+    pub(super) embedding: Option<(Vec<f32>, String)>,
 }
 
 impl Core<'_> {

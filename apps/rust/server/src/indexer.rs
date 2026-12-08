@@ -154,9 +154,14 @@ impl Worker<'_> {
         self.prepare(&mut message).await?;
         // Go still resolves every attachment's stored file before writing, so a
         // phantom attachment fails the message even though nothing is read.
+        let mut assets = Vec::new();
         for part in message.parts.iter().flatten() {
             if let Some(attachment) = &part.attachment {
-                self.state().attachment(&attachment.id).map_err(failure)?;
+                let (record, path) = self.state().attachment(&attachment.id).map_err(failure)?;
+                assets.push(Asset {
+                    path,
+                    mime_type: record.mime_type,
+                });
             }
         }
         let text = corpus_text(&message);
@@ -172,7 +177,7 @@ impl Worker<'_> {
         self.state()
             .index_text(id, &message.thread_id, &text)
             .map_err(failure)?;
-        let (vector, model) = embedder.embed(&text, false).await?;
+        let (vector, model) = embedder.embed_media(&text, &assets, false).await?;
         self.state()
             .index_vector(id, &message.thread_id, &vector, &model)
             .map_err(failure)

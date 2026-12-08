@@ -94,10 +94,23 @@ prefix, model, dimension or document-text drift shows up. The stub ranks one
 message as reachable only by its vector, which fails outright if Rust answers
 lexical-only. `TestRustServeSearch` still covers the providerless path.
 
-Not ported: video sampling with `ffmpeg`/`ffprobe`, sending images or audio to
-a multimodal projector, the `CheckMedia` probe that guards it, and the
-embedding version of `recall_history`, which only a local llama-server enables
-and which needs the octet core's synchronous tool path to become async.
+Media embedding and semantic `recall_history` are now ported. With
+`POLYMUX_EMBED_MMPROJ` set beside `POLYMUX_LLAMA`, the embedder sends images
+(`image_url`), audio (`input_audio`) and video as typed content parts, falls
+back to the text-only form when the server rejects them, and first runs Go's
+`CheckMedia` probe (a red and a blue PNG that must not embed alike) before it
+enables any of that. `src/video.rs` samples a clip with `ffprobe`/`ffmpeg` the
+way `video.go` does: one frame per four seconds up to eight at 448 pixels
+wide, and the first minute of sound as 16 kHz mono WAV. A non-`/embeddings`
+URL now carries the real attachment list. `recall_history` offers `semantic`
+only while a local llama-server runs (never for a remote URL), embeds the query
+before the journal is locked so the async call stays off the store mutex, and
+ranks with the 250 ms budget Go gives it, falling back to keyword matches.
+`TestRustServeMediaEmbedding` spawns one fake llama-server (this test binary
+re-run) under both servers, in a media variant and a blind variant where the
+probe must switch media off, and compares the embedding requests (frame and
+audio bytes included, PNGs by pixel), the stored vectors and both
+`recall_history` results. It skips only if `ffmpeg` or `ffprobe` is absent.
 
 ### Chat style
 
