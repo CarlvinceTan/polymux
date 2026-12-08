@@ -274,6 +274,7 @@ func (b serveBinary) command(ctx context.Context, home, data string) *exec.Cmd {
 		}
 	}
 	cmd.Env = append(cmd.Env, "HOME="+home, "POLYMUX_DATA_DIR="+data, "POLYMUX_LOG_DIR="+filepath.Join(home, "logs"))
+	cmd.Env = append(cmd.Env, guardEnv()...)
 	cmd.Env = append(cmd.Env, b.env...)
 	return cmd
 }

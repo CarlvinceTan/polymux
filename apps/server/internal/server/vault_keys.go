@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlvinceTan/polymux/apps/server/internal/providers"
 	"github.com/CarlvinceTan/polymux/packages/vault"
 )
 
@@ -32,7 +33,7 @@ func (k hostKeys) store() (string, bool) {
 	if dir := os.Getenv(vaultTestKeysEnv); dir != "" {
 		return dir, true
 	}
-	return k.Dir, runtime.GOOS != "darwin"
+	return k.Dir, !providers.UseSecurity()
 }
 
 func (k hostKeys) Protection() string {
@@ -96,7 +97,7 @@ func (k hostKeys) Save(key []byte) error {
 func keychain(input string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "/usr/bin/security", args...)
+	command := exec.CommandContext(ctx, providers.SecurityBin(), args...)
 	command.Stdin = strings.NewReader(input)
 	data, err := command.Output()
 	if err != nil {

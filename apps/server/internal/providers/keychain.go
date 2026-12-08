@@ -41,7 +41,7 @@ func (k *Keychain) file(id string) string {
 func security(input string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/security", args...)
+	cmd := exec.CommandContext(ctx, SecurityBin(), args...)
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.Output()
 	if err != nil {
@@ -51,7 +51,7 @@ func security(input string, args ...string) (string, error) {
 }
 
 func (k *Keychain) Set(id, key string) error {
-	if runtime.GOOS == "darwin" {
+	if UseSecurity() {
 		// Hex keeps secrets and account IDs out of the command parser and argv.
 		if strings.ContainsAny(id, "\"\\\r\n") {
 			return fmt.Errorf("invalid keychain account")
@@ -67,7 +67,7 @@ func (k *Keychain) Set(id, key string) error {
 }
 
 func (k *Keychain) Get(id string) (string, error) {
-	if runtime.GOOS == "darwin" {
+	if UseSecurity() {
 		value, err := security("", "find-generic-password", "-s", Service, "-a", k.account(id), "-w")
 		if err != nil {
 			return k.migrate(id)
@@ -80,7 +80,7 @@ func (k *Keychain) Get(id string) (string, error) {
 }
 
 func (k *Keychain) Delete(id string) error {
-	if runtime.GOOS == "darwin" {
+	if UseSecurity() {
 		_, err := security("", "delete-generic-password", "-s", Service, "-a", k.account(id))
 		// Also remove a legacy unscoped item so a deleted key can't come back through migrate.
 		security("", "delete-generic-password", "-s", Service, "-a", id)

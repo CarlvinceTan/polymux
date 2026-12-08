@@ -296,7 +296,7 @@ func TestOctetSessionCommitEOF(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, worker)
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "OCTET_CACHE_WARMING=off"}
+	cmd.Env = append([]string{"HOME=" + dir, "PATH=" + guardPath("/usr/bin:/bin"), "OCTET_CACHE_WARMING=off"}, guardEnv()...)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

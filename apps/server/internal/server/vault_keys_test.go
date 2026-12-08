@@ -3,7 +3,6 @@ package server
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -13,8 +12,8 @@ func TestHostKeysTestFolder(t *testing.T) {
 	keys := hostKeys{Dir: own}
 
 	t.Setenv(vaultTestKeysEnv, "")
-	if dir, file := keys.store(); dir != own || file != (runtime.GOOS != "darwin") {
-		t.Fatalf("unset: got %q file=%v, want the default store", dir, file)
+	if dir, file := keys.store(); dir != own || !file {
+		t.Fatalf("unset: got %q file=%v, want the default folder as a file (tests never use the Keychain)", dir, file)
 	}
 
 	t.Setenv(vaultTestKeysEnv, test)

@@ -104,6 +104,10 @@ func startServeJob(t *testing.T, domain, label string, bin serveBinary, home, da
 		"POLYMUX_LISTEN": "127.0.0.1:0", "POLYMUX_NO_MDNS": "1", "POLYMUX_TUNNEL": "0",
 		"POLYMUX_MODEL_URL": provider, "POLYMUX_MODEL": evalModel, "POLYMUX_MODEL_KEY": evalKey,
 	}
+	for _, entry := range guardEnv() {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
 	if bin.runtime == "PiG" {
 		env["POLYMUX_AGENTS"] = filepath.Join(data, "agents.json")
 	}
