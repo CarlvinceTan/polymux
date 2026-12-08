@@ -3,6 +3,9 @@
 //! resolve against that folder, exactly as Go's node execution environment
 //! does; `bash` runs in its own process group with the bot's proxy and SSH
 //! environment, so a stop can end it.
+use super::directory::{self, FIND, LS};
+use super::image;
+use super::output::{self, Diagnostic, Rendered};
 use super::{Result, State};
 use crate::stop::Turns;
 use serde::Deserialize;
@@ -17,20 +20,36 @@ pub(crate) const WRITE: &str = "write";
 pub(crate) const EDIT: &str = "edit";
 pub(crate) const BASH: &str = "bash";
 
-/// The file and shell tools, in Go's declaration order.
-pub(crate) const HANDLED: [&str; 4] = [READ, WRITE, EDIT, BASH];
+/// The file, directory and shell tools.
+pub(crate) const HANDLED: [&str; 6] = [READ, WRITE, EDIT, BASH, FIND, LS];
 
 /// Whether a tool of this name exists.
 pub(crate) fn handles(name: &str) -> bool {
     HANDLED.contains(&name)
 }
 
-/// Go's `DEFAULT_MAX_LINES` and `DEFAULT_MAX_BYTES`: how much of a file or a
-/// command's output the model is shown.
-const MAX_LINES: usize = 2000;
-const MAX_BYTES: usize = 50 * 1024;
+/// What a tool answers: the text the model reads, and any images that ride with it.
+pub(crate) struct Reply {
+    pub(crate) text: String,
+    pub(crate) images: Vec<Image>,
+}
 
-/// The tool declarations, copied from PiG's `durable/tools`.
+/// One image a `read` returns, as the base64 of the file.
+pub(crate) struct Image {
+    pub(crate) mime: String,
+    pub(crate) data: String,
+}
+
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+/// The tool declarations, copied from PiG's `durable/tools` and coding agent.
 pub(crate) fn schemas(tools: &[&str]) -> Vec<Value> {
     let mut out = Vec::new();
     for name in tools {
@@ -39,6 +58,8 @@ pub(crate) fn schemas(tools: &[&str]) -> Vec<Value> {
             WRITE => WRITE_JSON,
             EDIT => EDIT_JSON,
             BASH => BASH_JSON,
+            FIND => directory::FIND_JSON,
+            LS => directory::LS_JSON,
             _ => continue,
         };
         if let Ok(value) = serde_json::from_str(source) {
@@ -107,18 +128,34 @@ pub(crate) struct Tools<'a> {
     /// The bot whose proxy token and SSH keys a command runs with.
     pub(crate) agent: &'a str,
     pub(crate) env: Vec<(String, String)>,
+    /// Whether the turn's model takes images.
+    pub(crate) vision: bool,
 }
 
 impl Tools<'_> {
     /// Runs one file or shell tool, answering Go's tool result text.
-    pub(crate) async fn execute(&self, name: &str, args: &RawValue) -> Result<String> {
-        match name {
+    pub(crate) async fn execute(&self, name: &str, args: &RawValue) -> Result<Reply> {
+        let outcome = match name {
             READ => self.read(args),
-            WRITE => self.write(args),
-            EDIT => self.edit(args),
-            BASH => self.bash(args).await,
+            WRITE => self.write(args).map(Reply::from),
+            EDIT => self.edit(args).map(Reply::from),
+            BASH => self.bash(args).await.map(Reply::from),
+            LS => directory::ls(&self.cwd, args).map(Reply::from),
+            FIND => directory::find(&self.cwd, args).map(Reply::from),
             _ => Err("unsupported file or shell tool".into()),
-        }
+        };
+        // A thrown error reaches the model as an error diagnostic; a result that
+        // already carries its own text (a failed command, a directory tool) does not.
+        outcome.map_err(|error| {
+            if error.is::<Rendered>() {
+                error
+            } else {
+                Box::new(Rendered(output::render(
+                    "",
+                    &[Diagnostic::new("error", error.to_string())],
+                ))) as Box<dyn std::error::Error + Send + Sync>
+            }
+        })
     }
 
     /// Go's `executeWrite`: the file and its parent directories, then a receipt.
@@ -126,9 +163,11 @@ impl Tools<'_> {
         let input: WriteInput = serde_json::from_str(args.get())?;
         let path = resolve(&self.cwd, &input.path);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| node_error(&error, "mkdir", &parent.display().to_string()))?;
         }
-        std::fs::write(&path, input.content.as_bytes())?;
+        std::fs::write(&path, input.content.as_bytes())
+            .map_err(|error| node_error(&error, "open", &path.display().to_string()))?;
         self.saved(&input.path)?;
         Ok(format!("Successfully wrote to {}", input.path))
     }
@@ -169,14 +208,22 @@ impl Tools<'_> {
         Ok(())
     }
 
-    /// Go's `readText`: the selected lines, truncated at the head limits.
-    fn read(&self, args: &RawValue) -> Result<String> {
+    /// Go's `readFile`: a text file's selected lines, or an image.
+    fn read(&self, args: &RawValue) -> Result<Reply> {
         let input: ReadInput = serde_json::from_str(args.get())?;
-        let path = resolve(&self.cwd, &input.path);
-        let bytes = std::fs::read(&path)?;
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-        read_text(text, &input)
+        let path = read_path(&self.cwd, &input.path);
+        let shown = path.display().to_string();
+        let bytes = std::fs::read(&path).map_err(|error| {
+            if error.raw_os_error() == Some(21) {
+                "EISDIR: illegal operation on a directory, read".to_owned()
+            } else {
+                node_error(&error, "open", &shown)
+            }
+        })?;
+        match image::detect(&bytes) {
+            None => read_text(&bytes, &input).map(Reply::from),
+            Some(mime) => read_image(&bytes, mime, &input.path, self.vision),
+        }
     }
 
     /// Go's `bash`: one command in the agent's folder, in its own process group.
@@ -239,10 +286,6 @@ impl Tools<'_> {
         };
         let bytes = reader.await.unwrap_or_default();
         drop(guard);
-        let output = truncate_tail(&String::from_utf8_lossy(&bytes));
-        if timed_out {
-            return Err(harness(&output, "error", &timeout_text(input.timeout)).into());
-        }
         let code = status.code().or_else(|| {
             // Go reports a signalled command as 128 plus the signal number.
             #[cfg(unix)]
@@ -255,14 +298,40 @@ impl Tools<'_> {
                 None
             }
         });
-        match code {
-            Some(0) => Ok(if output.is_empty() {
-                "(no tool output)".to_owned()
-            } else {
-                output
-            }),
-            code => Err(harness(&output, "error", &exit_text(code)).into()),
+        // Output past the limits is kept whole in a file; the model sees its tail.
+        let spill = spill_output(&bytes);
+        let decoded = String::from_utf8_lossy(&bytes);
+        let decoded = decoded.strip_prefix('\u{FEFF}').unwrap_or(&decoded);
+        let tail = output::bound_tail(decoded);
+        let mut diagnostics = Vec::new();
+        if let Some(path) = &spill {
+            diagnostics.push(Diagnostic::new("info", format!("Full output: {path}")));
         }
+        let failed = timed_out || code != Some(0);
+        if timed_out {
+            diagnostics.push(Diagnostic::new("error", timeout_text(input.timeout)));
+        } else if failed {
+            diagnostics.push(Diagnostic::new("error", exit_text(code)));
+        }
+        if tail.dropped_bytes > 0 {
+            diagnostics.push(Diagnostic::new(
+                "warn",
+                format!(
+                    "Output truncated to its end: {} lines, {} bytes dropped",
+                    tail.dropped_lines, tail.dropped_bytes
+                ),
+            ));
+        }
+        let text = output::sanitize(&tail.text);
+        let rendered = output::render(&text, &diagnostics);
+        if failed {
+            return Err(Box::new(Rendered(rendered)));
+        }
+        Ok(if rendered.is_empty() {
+            "(no tool output)".to_owned()
+        } else {
+            rendered
+        })
     }
 }
 
@@ -302,16 +371,6 @@ struct Edit {
     new: String,
 }
 
-/// Go's `renderDiagnostics`: the block a tool result's messages follow.
-fn harness(text: &str, severity: &str, message: &str) -> String {
-    let block = format!("<harness>\n[{severity}] {message}\n</harness>");
-    if text.is_empty() {
-        block
-    } else {
-        format!("{text}\n{block}")
-    }
-}
-
 fn timeout_text(timeout: Option<f64>) -> String {
     match timeout {
         Some(seconds) => format!("Command timed out after {} seconds", number(seconds)),
@@ -326,98 +385,252 @@ fn exit_text(code: Option<i32>) -> String {
     }
 }
 
-/// Go's `runCommand` with `RetainTail`: the last of the output the model is shown.
-fn truncate_tail(text: &str) -> String {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut kept = if lines.len() > MAX_LINES {
-        lines[lines.len() - MAX_LINES..].concat()
-    } else {
-        text.to_owned()
-    };
-    if kept.len() > MAX_BYTES {
-        let mut start = kept.len() - MAX_BYTES;
-        while start < kept.len() && !kept.is_char_boundary(start) {
-            start += 1;
-        }
-        kept = kept[start..].to_owned();
-    }
-    kept
-}
-
-/// Go's `readText`: the requested lines, then the head limits and their notes.
-fn read_text(text: &str, input: &ReadInput) -> Result<String> {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total = text.matches('\n').count() + 1;
-    let start = match input.offset {
-        Some(offset) if offset != 0.0 && !offset.is_nan() => (offset - 1.0).max(0.0).trunc(),
+/// Go's `readText`: the requested lines of a text file, bounded at the head
+/// limits with the notes that tell the model how to continue.
+fn read_text(bytes: &[u8], input: &ReadInput) -> Result<String> {
+    let decoded = String::from_utf8_lossy(bytes);
+    let text = decoded.strip_prefix('\u{FEFF}').unwrap_or(&decoded);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let total = lines.len() as f64;
+    let start_line = match input.offset {
+        Some(offset) if offset != 0.0 && !offset.is_nan() => (offset - 1.0).max(0.0),
         _ => 0.0,
     };
-    if start >= total as f64 {
+    let display = start_line + 1.0;
+    let slice_start = start_line.trunc();
+    if start_line >= total {
         return Err(format!(
-            "Offset {} is beyond end of file ({total} lines total)",
-            number(input.offset.unwrap_or(0.0))
+            "Offset {} is beyond end of file ({} lines total)",
+            number(input.offset.unwrap_or(0.0)),
+            lines.len()
         )
         .into());
     }
-    let first = start as usize;
-    let last = match input.limit {
-        Some(limit) if limit > 0.0 => (start + limit).min(total as f64) as usize,
-        Some(_) => first,
-        None => total,
-    };
-    let shown = lines
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index >= first && *index < last && *index < lines.len())
-        .map(|(_, line)| *line)
-        .collect::<String>();
-    let mut output = shown;
-    let mut notes = Vec::new();
-    let mut shown_lines = last.saturating_sub(first);
-    if shown_lines > MAX_LINES {
-        shown_lines = MAX_LINES;
-        output = output
-            .split_inclusive('\n')
-            .take(MAX_LINES)
-            .collect::<String>();
+    let mut selected = total - slice_start;
+    let mut user_limited = f64::NAN;
+    if let Some(limit) = input.limit {
+        let end_line = (start_line + limit).min(total);
+        user_limited = end_line - start_line;
+        let relative_end = end_line.trunc();
+        let slice_end = if relative_end < 0.0 {
+            (total + relative_end).max(0.0)
+        } else {
+            relative_end
+        };
+        selected = (slice_end - slice_start).max(0.0);
     }
-    let mut limited_by_bytes = false;
-    if output.len() > MAX_BYTES {
-        let mut end = MAX_BYTES;
-        while end > 0 && !output.is_char_boundary(end) {
+    let empty = selected == 0.0;
+    let first = slice_start as usize;
+    let chosen = if empty {
+        Vec::new()
+    } else {
+        lines[first..first + selected as usize].to_vec()
+    };
+    let head = chosen.join("\n");
+    let mut diagnostics = Vec::new();
+    let mut shown = head.clone();
+    let cut = output::truncate_head(&head, output::MAX_BYTES, output::MAX_LINES);
+    if cut.first_line_exceeds {
+        // The start of the line, cut at the byte limit on a character boundary.
+        let line = chosen.first().copied().unwrap_or("");
+        let size = if start_line == start_line.trunc() {
+            line.len()
+        } else {
+            0
+        };
+        let mut end = output::MAX_BYTES.min(line.len());
+        while end > 0 && !line.is_char_boundary(end) {
             end -= 1;
         }
-        shown_lines = output[..end].matches('\n').count();
-        output.truncate(end);
-        limited_by_bytes = true;
-    }
-    if shown_lines < last.saturating_sub(first) || limited_by_bytes {
-        let limit = if limited_by_bytes {
-            " (50KB limit)"
+        shown = line[..end].to_owned();
+        diagnostics.push(Diagnostic::new(
+            "warn",
+            format!(
+                "Line {} is {}, exceeds the {} limit; showing its first {}. Use bash: sed -n '{}p' {} | tail -c +{}",
+                number(display),
+                output::format_size(size),
+                output::format_size(output::MAX_BYTES),
+                output::format_size(end),
+                number(display),
+                input.path,
+                end + 1
+            ),
+        ));
+    } else if cut.truncated {
+        shown = cut.content.clone();
+        let end_display = display + cut.output_lines as f64 - 1.0;
+        let limit = if cut.by_lines {
+            String::new()
         } else {
-            ""
+            format!(" ({} limit)", output::format_size(output::MAX_BYTES))
         };
-        notes.push(format!(
-            "Showing lines {}-{} of {total}{limit}. Use offset={} to continue.",
-            first + 1,
-            first + shown_lines,
-            first + shown_lines + 1
+        diagnostics.push(Diagnostic::new(
+            "info",
+            format!(
+                "Showing lines {}-{} of {}{limit}. Use offset={} to continue.",
+                number(display),
+                number(end_display),
+                lines.len(),
+                number(end_display + 1.0)
+            ),
         ));
-    } else if let Some(limit) = input.limit
-        && limit > 0.0
-        && (start + limit) < total as f64
-    {
-        notes.push(format!(
-            "{} more lines in file. Use offset={} to continue.",
-            number(total as f64 - (start + limit).min(total as f64)),
-            number(start + limit + 1.0)
+    } else if !user_limited.is_nan() && start_line + user_limited < total {
+        diagnostics.push(Diagnostic::new(
+            "info",
+            format!(
+                "{} more lines in file. Use offset={} to continue.",
+                number(total - (start_line + user_limited)),
+                number(start_line + user_limited + 1.0)
+            ),
         ));
     }
-    let mut result = output;
-    for note in notes {
-        result = harness(&result, "info", &note);
+    let rendered = output::render(&shown, &diagnostics);
+    Ok(if rendered.is_empty() {
+        "(no tool output)".to_owned()
+    } else {
+        rendered
+    })
+}
+
+/// Go's `readImage` without an image processor: an inline format within the
+/// model's limits goes through as it is, anything else says why it cannot.
+fn read_image(bytes: &[u8], mime: &str, path: &str, vision: bool) -> Result<Reply> {
+    use base64::Engine as _;
+    let size = bytes.len() as u64;
+    let refuse = |message: String| -> Result<Reply> { Err(message.into()) };
+    if !image::inline(mime) {
+        return refuse(format!(
+            "{path} is an image ({mime}) that needs converting, and no image processor is configured"
+        ));
     }
-    Ok(result)
+    let unshrinkable = "and no image processor is configured to shrink it";
+    if image::base64_length(size) > image::MAX_BASE64 {
+        return refuse(format!(
+            "{path} is an image ({mime}) of {}, too large to send, {unshrinkable}",
+            output::format_size(bytes.len())
+        ));
+    }
+    let Some((width, height)) = image::dimensions(bytes, mime) else {
+        return refuse(format!(
+            "{path} is an image ({mime}) whose size cannot be read"
+        ));
+    };
+    if width > image::MAX_WIDTH as u64 || height > image::MAX_HEIGHT as u64 {
+        return refuse(format!(
+            "{path} is an image ({mime}) of {width}x{height}, larger than {}x{}, {unshrinkable}",
+            image::MAX_WIDTH,
+            image::MAX_HEIGHT
+        ));
+    }
+    let mut message = format!("Read image file [{mime}].");
+    if !vision {
+        message
+            .push_str(" The current model does not support images; it sees a placeholder instead.");
+        // PiG's provider layer swaps the image for this placeholder; the model
+        // would not see it anyway, so none is sent.
+        return Ok(Reply {
+            text: format!(
+                "(tool image omitted: model does not support images)\n{}",
+                output::render("", &[Diagnostic::new("info", message)])
+            ),
+            images: Vec::new(),
+        });
+    }
+    Ok(Reply {
+        text: output::render("", &[Diagnostic::new("info", message)]),
+        images: vec![Image {
+            mime: mime.to_owned(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }],
+    })
+}
+
+/// Go's `resolveReadToolPath`: the path, else the variants macOS gives names it
+/// creates (a narrow no-break space before AM/PM, decomposed characters, a
+/// curly apostrophe); the first that exists wins.
+fn read_path(cwd: &Path, path: &str) -> PathBuf {
+    use unicode_normalization::UnicodeNormalization as _;
+    let resolved = resolve(cwd, path).display().to_string();
+    let decomposed: String = resolved.nfd().collect();
+    let meridiem = regex::Regex::new(r"(?i) (AM|PM)\.").unwrap();
+    let variants = [
+        resolved.clone(),
+        meridiem
+            .replace_all(&resolved, "\u{202F}${1}.")
+            .into_owned(),
+        decomposed.clone(),
+        resolved.replace('\'', "\u{2019}"),
+        decomposed.replace('\'', "\u{2019}"),
+    ];
+    for variant in &variants {
+        if Path::new(variant).exists() {
+            return PathBuf::from(variant);
+        }
+    }
+    PathBuf::from(resolved)
+}
+
+/// Go's `spill_output`: output past the limits is kept whole in a log file,
+/// and its path is reported to the model.
+fn spill_output(bytes: &[u8]) -> Option<String> {
+    let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
+    let lines = newlines + usize::from(bytes.last().is_some_and(|byte| *byte != b'\n'));
+    if bytes.len() <= output::MAX_BYTES && lines <= output::MAX_LINES {
+        return None;
+    }
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    let random = random_hex(22);
+    let dir = std::env::temp_dir().join(format!("tmp-{}", &random[..6]));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    let id = format!(
+        "{}-{}-4{}-a{}-{}",
+        &random[6..14],
+        &random[14..18],
+        &random[18..21],
+        &random[21..22].repeat(3),
+        random_hex(12)
+    );
+    let file = dir.join(format!("pi-output-{id}.log"));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .ok()?;
+    out.write_all(bytes).ok()?;
+    Some(file.display().to_string())
+}
+
+fn random_hex(length: usize) -> String {
+    use ring::rand::{SecureRandom as _, SystemRandom};
+    let mut bytes = vec![0u8; length.div_ceil(2)];
+    let _ = SystemRandom::new().fill(&mut bytes);
+    let mut text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    text.truncate(length);
+    text
+}
+
+/// Node's error text for a failed file call: `ENOENT: no such file or
+/// directory, open '/path'`.
+pub(crate) fn node_error(error: &std::io::Error, call: &str, path: &str) -> String {
+    let (code, text) = match error.raw_os_error() {
+        Some(1) => ("EPERM", "operation not permitted"),
+        Some(2) => ("ENOENT", "no such file or directory"),
+        Some(13) => ("EACCES", "permission denied"),
+        Some(17) => ("EEXIST", "file already exists"),
+        Some(20) => ("ENOTDIR", "not a directory"),
+        Some(21) => ("EISDIR", "illegal operation on a directory"),
+        Some(28) => ("ENOSPC", "no space left on device"),
+        Some(30) => ("EROFS", "read-only file system"),
+        Some(66) => ("ENOTEMPTY", "directory not empty"),
+        _ => return error.to_string(),
+    };
+    if path.is_empty() {
+        format!("{code}: {text}, {call}")
+    } else {
+        format!("{code}: {text}, {call} '{path}'")
+    }
 }
 
 /// Go's `prepareEditArguments` and `validateEditInput`: the shapes models send.
@@ -590,7 +803,7 @@ fn file_activity(path: &str) -> Option<(&'static str, String)> {
 }
 
 /// Go's `resolveToolPath`: `~`, `~\\`, `file://` and relative paths, then clean.
-fn resolve(cwd: &Path, path: &str) -> PathBuf {
+pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
     // Go's `normalizeToolPath`: unicode spaces become spaces and a leading @ goes.
     let normalized: String = path
         .chars()
@@ -653,7 +866,7 @@ fn kill_group(pid: u32) {
 }
 
 /// Renders a float like JavaScript's Number#toString for Go's messages.
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e21 {
         format!("{}", value as i64)
     } else {
