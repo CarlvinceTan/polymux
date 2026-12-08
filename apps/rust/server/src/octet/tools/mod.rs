@@ -65,7 +65,7 @@ impl Access {
         }
     }
 
-    pub(super) fn parts(
+    pub(crate) fn parts(
         &self,
     ) -> Option<(
         &State,

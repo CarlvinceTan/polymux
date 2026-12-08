@@ -42,7 +42,7 @@ use tokio::{
     task::JoinSet,
 };
 
-mod agents_api;
+pub(crate) mod agents_api;
 mod approval_api;
 pub(crate) mod attachment;
 mod body;

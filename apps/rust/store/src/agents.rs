@@ -65,6 +65,8 @@ pub struct StoredDefinition {
     pub skills: Vec<String>,
     /// Go's `Definition.Workspace`: an absolute git repository a turn works in.
     pub workspace: String,
+    /// Go's `Definition.DelegationDisabled`.
+    pub delegation_disabled: bool,
 }
 
 impl StoredDefinition {
@@ -76,7 +78,28 @@ impl StoredDefinition {
             tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
             skills: Vec::new(),
             workspace: String::new(),
+            delegation_disabled: false,
         }
+    }
+
+    /// What Go's actor revision tracks: a session opened on one key stays open until
+    /// the key changes. A new name, role, prompt, delegation, workspace, model,
+    /// reasoning, fallback, tool list or skill list reopens it; an avatar does not.
+    pub fn session_key(&self) -> String {
+        serde_json::json!([
+            self.agent.name,
+            self.agent.role,
+            self.agent.model,
+            self.agent.provider,
+            self.agent.reasoning,
+            self.agent.fallback,
+            self.prompt,
+            self.delegation_disabled,
+            self.workspace,
+            self.tools,
+            self.skills,
+        ])
+        .to_string()
     }
 }
 
@@ -567,6 +590,7 @@ impl Store {
                 tools: definition.tools.unwrap_or_default(),
                 skills: definition.skills,
                 workspace: definition.workspace,
+                delegation_disabled: definition.delegation_disabled,
             })
         })
         .transpose()
