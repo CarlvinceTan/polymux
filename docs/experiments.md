@@ -1752,17 +1752,20 @@ text in the reply), an agent that exits mid-turn (child `failed`), the
 transcript, and a Stop that sends `session/cancel` and ends the child
 `cancelled` with its partial reply.
 
+The agent's prompt is Go's: the peer roster and the child framing, the task, and
+each attachment as `Attachment <name>:` and its extracted text (the bare name
+when none was extracted). Its session opens in the child's worktree when the bot
+has a workspace, else under `data/acp/`. A failed run stores the agent's own error text
+(redacted and cut to 1 KiB, as Go's `redactError`), and an agent that ends its
+own turn as cancelled is a cancelled child, both pinned by `TestRustServeACP`
+with a fixture that echoes its working directory and prompt. Registry archives
+unpack from `.zip`, `.tar.gz`/`.tgz` and `.tar.bz2` or as a bare executable.
+
 Divergences from Go: the Rust serve opens one agent session per turn instead of
 reusing the actor's session, so it never reopens a saved `acp:` session, and
-child tasks are the only external runs it starts. The session working directory
-is always under `data/acp/` because the workspace worktree is not ported;
-attachments ride as their name because extraction is not ported. Registry
-archives are only unpacked from `.tar.gz`/`.tgz` or as a bare executable — the
-`zip` and `tar.bz2` forms Go accepts report that this server cannot open them.
-A failed external run's stored `error.detail` is `Octet worker failed` rather
-than the agent's own text, and an agent that cancels its own turn (rather than
-the user stopping it) is recorded as a failed run where Go records it cancelled.
-The `agents` action needs the live registry, so the differential test leaves it
+child tasks are the only external runs it starts (the only way an attachment
+could reach an agent is a child task's text, so extraction is unit-tested
+rather than driven end to end). The `agents` action needs the live registry, so the differential test leaves it
 to the unit tests.
 
 Before switching any defaults, the replacement must also preserve existing
@@ -1862,7 +1865,7 @@ declarations. A turn offers the tools its bot configured, and paths resolve
 against its folder exactly as Go's node execution environment resolves them:
 `~`, `~/`, `file://` and relative paths, cleaned lexically, with no other
 confinement. Without a named workspace the folder is `data/agents/<agent>`,
-created `0700`; a named workspace is used as it stands. `bash` runs `/bin/bash
+created `0700`; a named workspace is checked out per conversation (below). `bash` runs `/bin/bash
 -c` in its own process group with the bot's proxy and SSH environment, so
 `{{secret:name}}` is filled and redacted for its bound origin and a stop
 reaches the command and everything it started. Tool results carry Go's own
@@ -1877,17 +1880,46 @@ A successful `write` or `edit` of `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or
 [`serve/diffcard.rs`](../apps/rust/server/src/serve/diffcard.rs) ports
 `diffcard.go`: after a non-isolated, non-created turn finishes in a named
 workspace, the checkout is diffed against `origin/dev` (else `origin/main`) and
-published as a `Changes.html` card on the thread. Go diffs a prepared worktree
-under `data/worktrees`; with no worktree manager, Rust diffs the named
-workspace itself, so a bot's edits land in that checkout rather than in a
-detached copy of it.
+published as a `Changes.html` card on the thread, on a group's thread too.
+
+[`octet/worktree.rs`](../apps/rust/server/src/octet/worktree.rs) ports
+`packages/runtime/workspace.go`. A bot's tools, an external agent's session
+and the diff card all use `data/worktrees/<agent>--<scope>`, a detached
+checkout of `origin/dev` (else `origin/main`, else origin's default) made after
+`git fetch origin`. The scope is the agent for a direct chat, the group thread
+in a group, `child-<sha256 of the run ID>` for a child, and the conversation for a routine,
+review, event or task run.
+An existing checkout is reused only when it belongs to the same repository and
+is detached again if it was attached. A folder that is not a repository ends
+the turn as Go does: code `workspace`, summary `Repository unavailable`,
+message `Can't open repo: git fetch origin: ...`. Deleting a bot or a group
+removes its clean checkouts, `<id>--child-*` and `<id>--peer-*` included; one
+with uncommitted files or commits that never reached dev or main stays.
+
+`find` and `ls` are declared before the other tools, as Go registers them.
+`read` returns images (still PNG, JPEG, GIF, WebP and BMP whose header
+fits 2000x2000 and 4.5 MiB of base64, otherwise a text note) and Go's
+truncation markers, `edit` matches fuzzily (NFKC, smart quotes, dashes and
+spaces, trailing whitespace) with Go's error text, and `bash` keeps the full
+output of a long command in `pi-output-<uuid>.log` under a temporary folder and
+reports it in the `<harness>` block with the dropped line and byte counts. The
+worker's text cap is 64 KiB so Octet does not clip what these tools already
+bounded to 50 KiB, and a tool result can carry images, which the worker hands
+to a vision model (`imageInput` in `model.json`); a model without vision sees
+Go's `(tool image omitted: ...)` line.
 
 `TestRustServeWorkspace` compares both servers on the four tools: declared
 names, schemas, `write`/`edit`/`read`/`bash` results, the failing-command
 block, a `curl` through the secret proxy (filled on the way out, `[redacted]`
 coming back) and a `sleep 30` ended by `POST /threads/{id}/stop`, whose process
 group dies before its next command can run. `TestRustServeDiffCard` compares
-the published card's attachment, extracted text and message. Both skip unless
+the published card's attachment, extracted text and message. `TestRustServeAgentTools`
+runs about fifty scripted calls of `find`, `ls`, `read`, `edit`, `write` and `bash` on both servers and
+compares the declared order and schemas, every result the model sees, and the
+spill file's size and hash; `TestRustServeWorktree` compares the checkout
+path, an unusable repository and what deletion keeps; `TestRustServeReadImage`
+checks, on Rust alone because Go ignores `imageInput`, that a vision model is
+sent the image. All skip unless
 `POLYMUX_GO_SERVER`, `POLYMUX_RUST_SERVER` and `POLYMUX_OCTET_HOST` are set:
 
 ```sh
@@ -1895,9 +1927,52 @@ go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
   -run '^TestRustServe(Workspace|DiffCard)$'
 ```
 
-Not ported: `find` and `ls`, images from `read`, Go's full-output spill file
-and its byte-exact read truncation markers, fuzzy edit matching, and the
-worktree manager behind a named workspace.
+Divergences left by the first pass, and what closed them:
+
+- An assigned task's diff card: `TestRustServeTaskDiffCard` creates a task thread
+  from a bot with a workspace, runs the task's turn (an edit through `bash`, then
+  `update_task`) and compares the card on both servers. Both publish it on the task
+  thread from the checkout named for that thread, with the same attachment and
+  text. Rust already did; the test pins it. (Go's `task` trigger, a durable task
+  continuation, runs isolated and publishes none, as Rust.)
+- ACP sessions: Go opens one session per external run. External agents only run
+  as children, a child is isolated, and an isolated turn never loads or saves a
+  session path, so the `session/load` branch is not reachable from a Go server and
+  one session per run is Go's rule; Rust does the same. Go's `task` tool sends
+  the child its prompt as text only (`Store.Spawn` builds one text part), so no
+  child can carry an attachment and the attachment blocks are covered by the
+  unit test of `prompt` rather than end to end.
+- Checkout reuse: Go calls `Ensure` only when a session opens (a reused session
+  keeps its folder), so the reuse check runs once per open session. Rust now
+  keeps the same table: a conversation's turns reuse the open session's checkout
+  until the bot's stored definition or model changes, an introduction closes it,
+  and an isolated turn never keeps one. `TestRustServeCheckoutReuse` removes the
+  checkout between turns: both servers' second turn runs `bash` against the
+  missing folder (Go's text, `Working directory does not exist`, now also
+  Rust's) and do not recreate it, and after a configuration edit both fail the
+  next turn on git's registered-but-missing worktree. Not mirrored: Go also
+  reopens on a changed MCP scope or device set, and its session health check;
+  Rust's table keys on the definition and model only.
+- Cancel during the checkout: git runs in its own process group and is killed as
+  soon as the turn's Stop trips, and the step fails like Go's
+  `git fetch origin: context canceled`. `TestRustServeCheckoutCancel` points
+  origin at an ssh command that never answers, sends Stop and compares the run
+  (cancelled, `stopped`), the reply, and that the turn ends at once; before the
+  change Rust's fetch kept running and the server did not shut down. This uses the
+  thread's cancel (`track_turn`); on the stream 1 branch the same call can move
+  to `track_run`.
+- `ls` collation: matching x/text exactly would mean porting its tables, so the
+  residual is pinned. `TestRustLsCollationGolden` writes Go's order of 82,957
+  lowercase single-character names and of 6,000 fixed file-like names to goldens
+  beside the Rust code. The names (ASCII, accented Latin and common symbols, apart
+  from U+0130, where Go's `strings.ToLower` and JavaScript's differ) sort
+  identically in Rust. Single characters differ for 24,872 code points (a longest
+  agreeing run is kept, the rest are the residual): below U+0300 only U+0111,
+  U+0127, U+0142, U+02A3 and U+02A6; above it combining marks, non-Latin digits
+  and a tail of symbols, listed as ranges in `ls-residual.golden` and asserted
+  exactly by a Rust test. Multi-character names built from those are not covered.
+
+`find` needs `fd` on the path, as Go does.
 
 ### Parity sweep
 

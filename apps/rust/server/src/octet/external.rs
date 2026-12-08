@@ -104,11 +104,17 @@ impl Runtime {
         // Go's `openACP`: a child scopes its own checkout, so agents that persist
         // sessions can find them again.
         let scope = format!("child-{}", super::core::sha256_hex(&run.id));
-        let cwd = self.data.join("acp").join(&run.agent_id).join(scope);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&cwd)?;
+        let cwd = match &self.worktree {
+            Some(checkout) => checkout.clone(),
+            None => {
+                let cwd = self.data.join("acp").join(&run.agent_id).join(scope);
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&cwd)?;
+                cwd
+            }
+        };
         let (mut session, mut received) = acp::Session::open(&acp::Config {
             command: launch.command,
             args: launch.args,
@@ -225,7 +231,8 @@ const QUIET: [&str; 8] = [
     "set_status",
 ];
 
-/// Go's `promptBlocks`: the message's text, and its attachments as their name.
+/// Go's `promptBlocks`: the message's text, and each attachment as its extracted
+/// text under its name, or as the name alone when none was extracted.
 pub(super) fn prompt(message: &polymux_store::Message) -> Vec<Value> {
     let mut blocks = Vec::new();
     for part in message.parts.iter().flatten() {
@@ -233,11 +240,56 @@ pub(super) fn prompt(message: &polymux_store::Message) -> Vec<Value> {
             blocks.push(json!({"type": "text", "text": text}));
         }
         if let Some(attachment) = &part.attachment {
-            blocks.push(json!({
-                "type": "text",
-                "text": format!("Attachment: {}", attachment.name),
-            }));
+            let text = match attachment.extracted_text.as_deref() {
+                Some(extracted) if !extracted.is_empty() => {
+                    format!("Attachment {}:\n{extracted}", attachment.name)
+                }
+                _ => format!("Attachment: {}", attachment.name),
+            };
+            blocks.push(json!({"type": "text", "text": text}));
         }
     }
     blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polymux_store::{Attachment, Message, Part};
+
+    fn attachment(name: &str, text: Option<&str>) -> Part {
+        Part {
+            kind: "attachment".into(),
+            attachment: Some(Attachment {
+                name: name.into(),
+                extracted_text: text.map(str::to_owned),
+                ..Attachment::default()
+            }),
+            ..Part::default()
+        }
+    }
+
+    #[test]
+    fn an_attachment_goes_to_the_agent_as_its_extracted_text() {
+        let message = Message {
+            parts: Some(vec![
+                attachment("a.txt", Some("hello")),
+                attachment("b.png", None),
+                attachment("c.txt", Some("")),
+            ]),
+            ..Message::default()
+        };
+        let texts: Vec<String> = prompt(&message)
+            .iter()
+            .map(|block| block["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Attachment a.txt:\nhello",
+                "Attachment: b.png",
+                "Attachment: c.txt"
+            ]
+        );
+    }
 }

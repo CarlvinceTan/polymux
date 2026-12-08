@@ -13,6 +13,9 @@ bytes = "1"
 form_urlencoded = "1"
 http-body-util = "0.1"
 html5ever = "0.27"
+icu_collator = "2"
+regex = "1"
+unicode-normalization = "0.1"
 markup5ever_rcdom = "0.3"
 httpdate = "1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
@@ -35,6 +38,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 flate2 = "1"
 tar = "0.4"
+bzip2-rs = "0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
