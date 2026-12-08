@@ -417,16 +417,24 @@ index cf240f9..9b86000 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..52e8e4b 100644
+index e4c8d2d..94b8061 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
 @@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
 +    pub(super) polymux_rejection: Option<Arc<std::sync::Mutex<Option<String>>>>,
 @@ -278,0 +280 @@ pub(super) async fn stream_http(
 +        polymux_rejection,
-@@ -413,0 +416 @@ pub(super) async fn stream_http(
+@@ -302 +304,6 @@ pub(super) async fn stream_http(
+-        prepare_request_body(model.endpoint.runtime, &mut headers, parts.body.clone()).await;
++        prepare_request_body(
++            model.endpoint.runtime,
++            &mut headers,
++            bytes::Bytes::from(crate::json_repair::restore_lone_surrogates(parts.body.to_vec())),
++        )
++        .await;
+@@ -413,0 +421 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +436,15 @@ pub(super) async fn stream_http(
+@@ -433 +441,15 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
