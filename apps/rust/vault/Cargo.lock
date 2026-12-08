@@ -712,7 +712,6 @@ dependencies = [
  "hmac",
  "hybrid-array",
  "indexmap",
- "js-sys",
  "quick-xml",
  "rust-argon2",
  "salsa20",

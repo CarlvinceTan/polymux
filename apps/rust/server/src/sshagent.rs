@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn skips_locked_and_malformed_keys() {
         // Go's parser refuses DSA keys too (TestRustKeyFixtures), so the agent never offers them.
-        for name in ["ed-locked", "rsa-locked", "dsa-pem", "dsa-openssh"] {
+        for name in ["ed-locked", "rsa-locked", "dsa-pem", "dsa-pkcs8", "dsa-openssh"] {
             assert!(parse_private_key(&fixture(name).0).is_none(), "{name}");
         }
         for text in [

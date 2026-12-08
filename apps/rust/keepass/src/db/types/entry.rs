@@ -84,8 +84,9 @@ pub struct Entry {
     /// URL override for this entry
     pub override_url: Option<String>,
 
-    /// whether to enable password quality check for this entry
-    pub quality_check: bool,
+    /// whether to enable password quality check for this entry; None when the file has no
+    /// QualityCheck element (Polymux: so a file written without one stays 4.0)
+    pub quality_check: Option<bool>,
 
     /// attachments associated with this entry, mapped by attachment name to attachment ID
     pub(crate) attachments: indexmap::IndexMap<String, AttachmentId>,
@@ -115,7 +116,7 @@ impl Entry {
             foreground_color: None,
             background_color: None,
             override_url: None,
-            quality_check: true,
+            quality_check: None,
             attachments: indexmap::IndexMap::new(),
             history: Some(History::default()),
             previous_parent_group: None,

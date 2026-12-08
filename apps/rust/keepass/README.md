@@ -6,8 +6,8 @@ writes KeePass files the way Go's gokeepasslib does:
 - `Entry::fields` and the entry's attachment list are `IndexMap`s, so fields and attachments keep
   the order a file lists them in (upstream's `HashMap` wrote them in arbitrary order).
 - A saved file keeps its declared KDBX 4 minor version (upstream refused anything but 4.1) and
-  rises to 4.1 only when its content needs it, as KeePass does. A `QualityCheck` element is
-  written only for an entry that opted out.
+  rises to 4.1 only when its content needs it, as KeePass and gokeepasslib do. `Entry::quality_check`
+  is an `Option`, so a `QualityCheck` element is written only for an entry that had one.
 - The attachment pool is renumbered 0..n when saving; upstream wrote every reference after a
   gap in the pool to the wrong binary.
 - `Database::attachment_data`, `replace_attachments` and `replace_history` carry attachments
@@ -58,3 +58,5 @@ Please see the recommended settings in the [.cargo/config.toml](https://github.c
 
 ## License
 MIT
+- Binaries, hardware-key support, optional features and the crate's own unit tests are left out,
+  so the crate resolves offline with its own `Cargo.lock`.

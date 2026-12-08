@@ -403,7 +403,7 @@ impl Database {
         };
         let newer = |entry: &Entry| {
             entry.previous_parent_group.is_some()
-                || !entry.quality_check
+                || entry.quality_check.is_some()
                 || stamped(&entry.custom_data)
         };
         stamped(&self.meta.custom_data)

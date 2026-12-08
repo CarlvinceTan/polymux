@@ -76,9 +76,6 @@ func formatFile(t *testing.T, path string, minor41 bool, build func(db *gokeepas
 	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if keep := os.Getenv("POLYMUX_FORMAT_KEEP"); keep != "" {
-		_ = os.WriteFile(filepath.Join(keep, filepath.Base(filepath.Dir(path))+".kdbx"), out.Bytes(), 0o600)
-	}
 }
 
 type formatVersion struct {
@@ -152,8 +149,9 @@ func formatRead(t *testing.T, path string, known map[string]string) formatView {
 			}
 			values = append(values, v.Key+"="+v.Value.Content)
 		}
-		if strings.HasPrefix(stamp, "LOCAL") {
-			// A new item's fields are set in Go's map order, which varies between runs.
+		if strings.HasPrefix(stamp, "LOCAL") && !slices.Contains(values, "zeta=last") {
+			// An item the server created has its fields set in Go's map order, which varies
+			// between runs. One that came from a file keeps the file's order, compared as is.
 			slices.Sort(values)
 		}
 		return formatVersion{Time: stamp, Values: values, Binaries: pool(e)}
@@ -338,13 +336,31 @@ func TestRustServeVaultFormat(t *testing.T) {
 		s.must(200, "PUT", "/vault/sync", join)
 		return []string{formatJSON(t, formatRead(t, file, known))}
 	}
-	goLog := append(append(run(t, false), newer(t, false)...), older(t, false)...)
-	rustLog := append(append(run(t, true), newer(t, true)...), older(t, true)...)
+	// An explicit QualityCheck of True is still a 4.1 element, so it raises the header too.
+	explicit := func(t *testing.T, rust bool) []string {
+		s, stop := startVaultSyncServer(t, rust)
+		defer stop()
+		folder := t.TempDir()
+		file := filepath.Join(folder, "vault.kdbx")
+		known := map[string]string{at(2035).Format(time.RFC3339): "2035"}
+		formatFile(t, file, true, func(db *gokeepasslib.Database) []gokeepasslib.Entry {
+			checked := login(kept, 2035, "1", "checked")
+			quality := w.NewBoolWrapper(true)
+			checked.QualityCheck = &quality
+			return []gokeepasslib.Entry{checked}
+		})
+		s.must(200, "PUT", "/vault/items/"+stale, `{"id":"`+stale+`","kind":"login","title":"Local","url":"https://example.com","fields":{"password":"local"},"codes":[],"revision":0}`)
+		join := `{"location":"` + folder + `","password":"` + formatPassword + `"}`
+		s.must(200, "PUT", "/vault/sync", join)
+		return []string{formatJSON(t, formatRead(t, file, known))}
+	}
+	goLog := append(append(append(run(t, false), newer(t, false)...), explicit(t, false)...), older(t, false)...)
+	rustLog := append(append(append(run(t, true), newer(t, true)...), explicit(t, true)...), older(t, true)...)
 	if len(goLog) != len(rustLog) {
 		t.Fatalf("Go has %d steps, Rust %d", len(goLog), len(rustLog))
 	}
 	// Go raises the header to 4.1 for 4.1-only content and keeps 4.0 otherwise.
-	for i, want := range map[int]string{len(goLog) - 2: `"version": "4.1"`, len(goLog) - 1: `"version": "4.0"`} {
+	for i, want := range map[int]string{len(goLog) - 3: `"version": "4.1"`, len(goLog) - 2: `"version": "4.1"`, len(goLog) - 1: `"version": "4.0"`} {
 		if !strings.Contains(goLog[i], want) || !strings.Contains(rustLog[i], want) {
 			t.Errorf("step %d should hold %s\nGo:\n%s\nRust:\n%s", i, want, goLog[i], rustLog[i])
 		}

@@ -165,7 +165,7 @@ impl Entry {
             target.custom_data = cd.into();
         }
 
-        target.quality_check = self.quality_check.unwrap_or(true);
+        target.quality_check = self.quality_check;
 
         target.previous_parent_group = self.previous_parent_group.map(|g| GroupId::from_uuid(g.0));
 
@@ -246,9 +246,9 @@ impl Entry {
             auto_type: db.autotype.as_ref().map(|at| at.clone().into()),
             history,
             custom_data,
-            // Polymux: only an entry that opted out says so, as KeePass writes it. An element
-            // on every entry would also make a KDBX 4.0 file need version 4.1.
-            quality_check: if db.quality_check { None } else { Some(false) },
+            // Polymux: written only when the entry has one, as gokeepasslib does; an element on
+            // every entry would also make a KDBX 4.0 file need version 4.1.
+            quality_check: db.quality_check,
             previous_parent_group: db.previous_parent_group.map(|g| UUID(g.uuid())),
         })
     }
