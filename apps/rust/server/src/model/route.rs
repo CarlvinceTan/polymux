@@ -167,7 +167,10 @@ impl Route {
                 }
                 headers.insert("accept".to_owned(), "text/event-stream".to_owned());
                 headers.insert("chatgpt-account-id".to_owned(), account);
-                headers.insert("openai-beta".to_owned(), "responses=experimental".to_owned());
+                headers.insert(
+                    "openai-beta".to_owned(),
+                    "responses=experimental".to_owned(),
+                );
                 headers.insert("originator".to_owned(), "pig".to_owned());
                 if !session.is_empty() {
                     headers.insert("session-id".to_owned(), session.clone());
@@ -181,13 +184,27 @@ impl Route {
                     headers.insert("session_id".to_owned(), session.clone());
                     headers.insert("x-client-request-id".to_owned(), session.clone());
                 }
-                ("openai-responses", if kind == "github-copilot" { "copilot" } else { "bearer" })
+                (
+                    "openai-responses",
+                    if kind == "github-copilot" {
+                        "copilot"
+                    } else {
+                        "bearer"
+                    },
+                )
             }
             "openai-completions" => {
                 if kind == "openrouter" && !session.is_empty() {
                     headers.insert("x-session-id".to_owned(), session.clone());
                 }
-                ("openai-chat", if kind == "github-copilot" { "copilot" } else { "bearer" })
+                (
+                    "openai-chat",
+                    if kind == "github-copilot" {
+                        "copilot"
+                    } else {
+                        "bearer"
+                    },
+                )
             }
             _ => return Err("serve model does not support this provider's API".into()),
         };
@@ -224,7 +241,11 @@ fn pig_agent() -> String {
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
     let (os, release, arch) = if unsafe { libc::uname(&mut name) } == 0 {
         let text = |field: &[libc::c_char]| {
-            let bytes: Vec<u8> = field.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            let bytes: Vec<u8> = field
+                .iter()
+                .take_while(|c| **c != 0)
+                .map(|c| *c as u8)
+                .collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
         (

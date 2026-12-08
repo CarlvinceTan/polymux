@@ -962,7 +962,9 @@ impl Source {
     }
 
     #[cfg(test)]
-    pub(crate) fn custom(open: impl Fn() -> Box<dyn SecretStore + Send> + Send + Sync + 'static) -> Self {
+    pub(crate) fn custom(
+        open: impl Fn() -> Box<dyn SecretStore + Send> + Send + Sync + 'static,
+    ) -> Self {
         Source(Arc::new(move || Credentials::new(open())))
     }
 

@@ -1860,21 +1860,32 @@ mod bonjour_tests {
             .port();
         let key = format!("bonjour-test-{}-{port}", std::process::id());
         let device: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
-        let mut log = std::fs::File::create(std::env::temp_dir().join(format!("{key}.log"))).unwrap();
+        let mut log =
+            std::fs::File::create(std::env::temp_dir().join(format!("{key}.log"))).unwrap();
         let advert = advertisement(true, Some(device), &key, &mut log)
             .unwrap()
             .expect("a non-loopback listener is advertised");
         tokio::time::sleep(Duration::from_secs(2)).await;
         let found = browse();
-        assert!(found.contains(&format!("k={key}")), "not advertised:\n{found}");
+        assert!(
+            found.contains(&format!("k={key}")),
+            "not advertised:\n{found}"
+        );
         assert!(found.contains(&format!(" {port} ")), "wrong port:\n{found}");
         drop(advert);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let after = browse();
-        assert!(!after.contains(&key), "still advertised after drop:\n{after}");
+        assert!(
+            !after.contains(&key),
+            "still advertised after drop:\n{after}"
+        );
         // Loopback is never advertised.
         let loopback: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        assert!(advertisement(true, Some(loopback), &key, &mut log).unwrap().is_none());
+        assert!(
+            advertisement(true, Some(loopback), &key, &mut log)
+                .unwrap()
+                .is_none()
+        );
         std::fs::remove_file(std::env::temp_dir().join(format!("{key}.log"))).ok();
     }
 }

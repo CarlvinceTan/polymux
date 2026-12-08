@@ -215,7 +215,12 @@ impl Model {
                 headers,
                 session_header: provider.session_header.clone(),
                 context_window,
-                route: Some(route::Route::new(&provider.kind, model_id, provider_id, key_dir)?),
+                route: Some(route::Route::new(
+                    &provider.kind,
+                    model_id,
+                    provider_id,
+                    key_dir,
+                )?),
                 ..Self::default()
             });
         }
