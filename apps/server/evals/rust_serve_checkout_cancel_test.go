@@ -53,8 +53,10 @@ func TestRustServeCheckoutCancel(t *testing.T) {
 			data := filepath.Join(home, "data")
 			repo := workspaceRepo(t, home)
 			// A remote that hangs: git runs this in place of ssh.
+			// The script execs sleep, so the process is told apart by its own duration.
 			slow := filepath.Join(home, "slow-ssh")
-			if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 20\n"), 0o755); err != nil {
+			hang := fmt.Sprintf("20.%06d", time.Now().UnixNano()%1_000_000)
+			if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep "+hang+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if out, err := exec.Command("git", "-C", repo, "remote", "set-url", "origin", "ssh://slow.invalid/repo.git").CombinedOutput(); err != nil {
@@ -88,7 +90,7 @@ func TestRustServeCheckoutCancel(t *testing.T) {
 			call("send", "POST", "/threads/"+bot.ID+"/messages", `{"id":"hang","text":"Look around."}`, 202)
 			// Wait for the fetch to be running before stopping.
 			for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-				if out, _ := exec.Command("pgrep", "-f", slow).Output(); len(out) > 0 {
+				if out, _ := exec.Command("pgrep", "-f", "sleep "+hang).Output(); len(out) > 0 {
 					break
 				}
 				if time.Now().After(end) {
