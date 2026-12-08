@@ -34,6 +34,12 @@ mod chat;
 mod chat_prompt;
 pub(crate) mod codemode;
 mod codemode_turn;
+
+/// Closes the MCP connections the open sessions keep, at server shutdown.
+pub(crate) async fn close_connections() {
+    codemode_turn::close_all().await;
+}
+
 mod coord;
 mod coordinate;
 mod core;

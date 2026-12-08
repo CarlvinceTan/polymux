@@ -22,6 +22,18 @@ fn take(agent: &str, scope: &str) -> Option<Arc<Connections>> {
         .map(|(_, connections)| connections)
 }
 
+/// Ends every open session's connections, as Go does when the server stops.
+pub(crate) async fn close_all() {
+    let open = OPEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .unwrap_or_default();
+    for (_, (_, connections)) in open {
+        connections.close().await;
+    }
+}
+
 /// Ends the connections of a conversation's open session.
 pub(super) async fn close_session(agent: &str, scope: &str) {
     if let Some(connections) = take(agent, scope) {

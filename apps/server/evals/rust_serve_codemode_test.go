@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -95,10 +96,52 @@ func codemodeLines(path string) string {
 	return string(data)
 }
 
+// codemodeOrdered sorts each run of calls, because parallel calls over HTTP reach the server in no fixed order, in
+// either runtime.
+func codemodeOrdered(log string) string {
+	lines := strings.Split(log, "\n")
+	var out, run []string
+	flush := func() {
+		sort.Strings(run)
+		out = append(out, run...)
+		run = nil
+	}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "call ") || strings.HasPrefix(line, "http tools/call") {
+			run = append(run, line)
+			continue
+		}
+		flush()
+		out = append(out, line)
+	}
+	flush()
+	return strings.Join(out, "\n")
+}
+
 // TestRustServeCodemode runs a script per case through the model's codemode tool against a fake stdio MCP server and
 // compares everything the model sees (the declared tools, the codemode description, every result) and what reached the
 // server, between the Go server and the Rust one.
 func TestRustServeCodemode(t *testing.T) {
+	codemodeRun(t, codemodeConfig{cases: codemodeCases(), server: func(t *testing.T, python, fixture, logPath string) string {
+		return fmt.Sprintf(`{"name":"docs","command":%q,"args":[%q,"stdio",%q]}`, python, fixture, logPath)
+	}})
+}
+
+// codemodeConfig is one scenario: the scripts to run and the MCP server definition to run them against.
+type codemodeConfig struct {
+	unordered bool // parallel calls reach the server in no fixed order
+	cases  []codemodeCase
+	server func(t *testing.T, python, fixture, logPath string) string
+}
+
+func (cfg codemodeConfig) log(path string) string {
+	if cfg.unordered {
+		return codemodeOrdered(codemodeLines(path))
+	}
+	return codemodeLines(path)
+}
+
+func codemodeRun(t *testing.T, cfg codemodeConfig) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	goOnly := os.Getenv("POLYMUX_CODEMODE_GO_ONLY") != ""
 	if goBin == "" || (!goOnly && (rustBin == "" || worker == "")) {
@@ -118,7 +161,7 @@ func TestRustServeCodemode(t *testing.T) {
 		if !t.Run(bin.runtime, func(t *testing.T) {
 			var seen []string
 			record := func(format string, args ...any) { seen = append(seen, fmt.Sprintf(format, args...)) }
-			cases := codemodeCases()
+			cases := cfg.cases
 			home := absoluteOctetPath(t, t.TempDir())
 			data := filepath.Join(home, "data")
 			logPath := filepath.Join(home, "mcp.log")
@@ -134,7 +177,7 @@ func TestRustServeCodemode(t *testing.T) {
 						record("system: %s", promptParity(systemPrompt(req)))
 					} else {
 						record("%s: %s", cases[i-1].name, strings.ReplaceAll(codemodeText(toolText(toolContent(req, previous))), home, "HOME"))
-						record("%s log: %s", cases[i-1].name, strings.ReplaceAll(codemodeLines(logPath), logPath, "LOG"))
+						record("%s log: %s", cases[i-1].name, strings.ReplaceAll(cfg.log(logPath), logPath, "LOG"))
 					}
 					return nil
 				}, ToolReply(id, "codemode", map[string]any{"code": c.code})))
@@ -172,7 +215,7 @@ func TestRustServeCodemode(t *testing.T) {
 				t.Fatalf("create: %v", err)
 			}
 			awaitServeTurn(t, db, "created:"+bot.ID, "completed", "done")
-			server := fmt.Sprintf(`{"name":"docs","command":%q,"args":[%q,"stdio",%q]}`, python, fixture, logPath)
+			server := cfg.server(t, python, fixture, logPath)
 			call("POST", "/mcp/servers", server, 200)
 			call("PATCH", "/agents/"+bot.ID+"/mcp/docs", `{"enabled":true}`, 200)
 			call("POST", "/threads/"+bot.ID+"/messages", `{"id":"go","text":"Run the scripts."}`, 202)
@@ -181,6 +224,7 @@ func TestRustServeCodemode(t *testing.T) {
 			record("turn: %s", replyParts(t, db, turn.replyID))
 			record("effects: %s", codemodeText(effects(t, db, turn.id)))
 			process.stop(t)
+			record("log at end: %s", strings.ReplaceAll(cfg.log(logPath), logPath, "LOG"))
 			if err := emulator.Done(); err != nil {
 				t.Fatalf("%v\nseen:\n%s", err, strings.Join(seen, "\n"))
 			}

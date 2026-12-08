@@ -1104,6 +1104,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             )?;
         }
     }
+    crate::octet::close_connections().await;
     drop(public);
     result?;
     Ok(())
