@@ -75,6 +75,10 @@ func TestRustServeManageTools(t *testing.T) {
 				return string(e.call("POST", "/threads/"+thread+"/messages/"+url.PathEscape(id)+"/answer", body, want))
 			}
 			lines := []string{"install: " + answer(`{"optionID":"_install"}`, 200)}
+			// The answer queues the turn that follows it, which streams run and tool events on its own clock; the cards
+			// are dismissed only once it is over, or the dismissal's message.done and the run's updates interleave in
+			// whatever order the two threads reach the database (on both servers).
+			e.settle()
 			lines = append(lines, "again: "+answer(`{"optionID":"_skip"}`, 409))
 			lines = append(lines, "plugins: "+string(e.call("GET", "/plugins", "", 200)))
 			_, err := os.Stat(filepath.Join(e.data, "plugins", "hello", "package", "plugin.json"))
