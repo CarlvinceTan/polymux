@@ -162,6 +162,7 @@ impl Tools<'_> {
     fn write(&self, args: &RawValue) -> Result<String> {
         let input: WriteInput = serde_json::from_str(args.get())?;
         let path = resolve(&self.cwd, &input.path);
+        mutation_guard(&path)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| node_error(&error, "mkdir", &parent.display().to_string()))?;
@@ -176,20 +177,26 @@ impl Tools<'_> {
     fn edit(&self, args: &RawValue) -> Result<String> {
         let input = edit_input(args)?;
         let path = resolve(&self.cwd, &input.path);
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(_) => {
-                return Err(
-                    format!("Could not edit file: {}. Path is not a file.", input.path).into(),
-                );
-            }
+        mutation_guard(&path)?;
+        let access = |error: &std::io::Error| -> String {
+            format!(
+                "Could not edit file: {}. Error code: {}.",
+                input.path,
+                file_error_code(error)
+            )
         };
+        let info = std::fs::metadata(&path).map_err(|error| access(&error))?;
+        if !info.is_file() {
+            return Err(format!("Could not edit file: {}. Path is not a file.", input.path).into());
+        }
+        let bytes = std::fs::read(&path).map_err(|error| access(&error))?;
+        let raw = String::from_utf8_lossy(&bytes).into_owned();
         let (bom, content) = strip_bom(&raw);
         let ending = line_ending(content);
         let normalized = normalize_to_lf(content);
         let applied = apply_edits(&normalized, &input.edits, &input.path)?;
         let final_content = format!("{bom}{}", restore_endings(&applied, &ending));
-        std::fs::write(&path, final_content.as_bytes())?;
+        std::fs::write(&path, final_content.as_bytes()).map_err(|error| access(&error))?;
         self.saved(&input.path)?;
         Ok(format!(
             "Successfully replaced {} block(s) in {}.",
@@ -611,6 +618,35 @@ fn random_hex(length: usize) -> String {
     text
 }
 
+/// Go's `toFileError` classes: how an edit reports a file it could not read or write.
+fn file_error_code(error: &std::io::Error) -> &'static str {
+    match error.raw_os_error() {
+        Some(2) => "not_found",
+        Some(1) | Some(13) => "permission_denied",
+        Some(20) => "not_directory",
+        Some(21) => "is_directory",
+        Some(22) => "invalid",
+        _ => "unknown",
+    }
+}
+
+/// Go's file mutation queue resolves the real path first: a file under
+/// something that is not a directory fails there, naming the whole path.
+fn mutation_guard(path: &Path) -> Result<()> {
+    for ancestor in path.ancestors().skip(1) {
+        match std::fs::metadata(ancestor) {
+            Ok(info) if !info.is_dir() => {
+                return Err(
+                    format!("ENOTDIR: not a directory, realpath '{}'", path.display()).into(),
+                );
+            }
+            Ok(_) => break,
+            Err(_) => continue,
+        }
+    }
+    Ok(())
+}
+
 /// Node's error text for a failed file call: `ENOENT: no such file or
 /// directory, open '/path'`.
 pub(crate) fn node_error(error: &std::io::Error, call: &str, path: &str) -> String {
@@ -681,13 +717,17 @@ fn single_object(value: &Value) -> bool {
     })
 }
 
-/// Go's `applyEditsToNormalizedContent` over exact matches: every old text is
-/// found once and no two edits overlap.
+/// Go's `applyEditsToNormalizedContent`: each old text is found exactly or, when any
+/// edit needs it, in a form with smart quotes, Unicode dashes and spaces and
+/// trailing blanks normalised; matches must be unique and disjoint, and lines
+/// no edit touches keep their original bytes.
 fn apply_edits(content: &str, edits: &[Edit], path: &str) -> Result<String> {
     let total = edits.len();
-    let mut matched = Vec::with_capacity(total);
-    for (index, edit) in edits.iter().enumerate() {
-        let old = normalize_to_lf(&edit.old);
+    let normalised: Vec<(String, String)> = edits
+        .iter()
+        .map(|edit| (normalize_to_lf(&edit.old), normalize_to_lf(&edit.new)))
+        .collect();
+    for (index, (old, _)) in normalised.iter().enumerate() {
         if old.is_empty() {
             return Err(if total == 1 {
                 format!("oldText must not be empty in {path}.")
@@ -696,19 +736,42 @@ fn apply_edits(content: &str, edits: &[Edit], path: &str) -> Result<String> {
             }
             .into());
         }
-        let Some(at) = content.find(&old) else {
-            return Err(if total == 1 {
-                format!(
-                    "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
-                )
-            } else {
-                format!(
-                    "Could not find edits[{index}] in {path}. The oldText must match exactly including all whitespace and newlines."
-                )
+    }
+    let fuzzy_content = fuzzy_form(content);
+    let needs_fuzzy = normalised.iter().any(|(old, _)| {
+        !content.contains(old.as_str()) && fuzzy_content.contains(&fuzzy_form(old))
+    });
+    let base: &str = if needs_fuzzy { &fuzzy_content } else { content };
+    let mut matched: Vec<Matched> = Vec::with_capacity(total);
+    for (index, (old, new)) in normalised.iter().enumerate() {
+        // Exact text first; the normalised form only when the base is normalised.
+        let (at, length) = match base.find(old.as_str()) {
+            Some(at) => (at, old.len()),
+            None => {
+                let fuzzy_old = fuzzy_form(old);
+                match fuzzy_content_find(base, &fuzzy_old) {
+                    Some(at) => (at, fuzzy_old.len()),
+                    None => {
+                        return Err(if total == 1 {
+                            format!(
+                                "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
+                            )
+                        } else {
+                            format!(
+                                "Could not find edits[{index}] in {path}. The oldText must match exactly including all whitespace and newlines."
+                            )
+                        }
+                        .into());
+                    }
+                }
             }
-            .into());
         };
-        let occurrences = content.matches(&old).count();
+        let fuzzy_old = fuzzy_form(old);
+        let occurrences = if fuzzy_old.is_empty() {
+            fuzzy_form(base).encode_utf16().count().saturating_sub(1)
+        } else {
+            fuzzy_form(base).matches(&fuzzy_old).count()
+        };
         if occurrences > 1 {
             return Err(if total == 1 {
                 format!(
@@ -721,27 +784,28 @@ fn apply_edits(content: &str, edits: &[Edit], path: &str) -> Result<String> {
             }
             .into());
         }
-        matched.push((at, index, old.len(), normalize_to_lf(&edit.new)));
+        matched.push(Matched {
+            edit: index,
+            at,
+            length,
+            new: new.clone(),
+        });
     }
-    matched.sort_by_key(|(at, _, _, _)| *at);
+    matched.sort_by_key(|entry| entry.at);
     for pair in matched.windows(2) {
-        let (start, index, length, _) = &pair[0];
-        if start + length > pair[1].0 {
+        if pair[0].at + pair[0].length > pair[1].at {
             return Err(format!(
-                "edits[{index}] and edits[{}] overlap in {path}. Merge them into one edit or target disjoint regions.",
-                pair[1].1
+                "edits[{}] and edits[{}] overlap in {path}. Merge them into one edit or target disjoint regions.",
+                pair[0].edit, pair[1].edit
             )
             .into());
         }
     }
-    let mut next = String::with_capacity(content.len());
-    let mut cursor = 0;
-    for (start, _, length, new) in &matched {
-        next.push_str(&content[cursor..*start]);
-        next.push_str(new);
-        cursor = start + length;
-    }
-    next.push_str(&content[cursor..]);
+    let next = if needs_fuzzy {
+        replace_preserving_lines(content, base, &matched)?
+    } else {
+        replace_all(base, &matched, 0)
+    };
     if next == content {
         return Err(if total == 1 {
             format!(
@@ -753,6 +817,146 @@ fn apply_edits(content: &str, edits: &[Edit], path: &str) -> Result<String> {
         .into());
     }
     Ok(next)
+}
+
+/// One edit located in the base text.
+struct Matched {
+    edit: usize,
+    at: usize,
+    length: usize,
+    new: String,
+}
+
+/// Where a normalised old text sits in a base that is already normalised.
+fn fuzzy_content_find(base: &str, fuzzy_old: &str) -> Option<usize> {
+    fuzzy_form(base).find(fuzzy_old)
+}
+
+/// Go's `isJSWhitespace`: what JavaScript's `trimEnd` removes.
+fn js_space(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// Go's `normalizeForFuzzyMatch`: NFKC, trailing blanks off each line, smart
+/// quotes, Unicode dashes and spaces to their ASCII forms.
+fn fuzzy_form(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let composed: String = text.nfkc().collect();
+    let lines: Vec<&str> = composed
+        .split('\n')
+        .map(|line| line.trim_end_matches(js_space))
+        .collect();
+    lines
+        .join("\n")
+        .chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+/// Go's `applyReplacements`: replacements in position order over a slice that
+/// starts `offset` into the base.
+fn replace_all(content: &str, replacements: &[Matched], offset: usize) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut position = 0;
+    for entry in replacements {
+        let at = entry.at - offset;
+        out.push_str(&content[position..at]);
+        out.push_str(&entry.new);
+        position = at + entry.length;
+    }
+    out.push_str(&content[position..]);
+    out
+}
+
+/// Each line keeps its newline.
+fn lines_with_endings(content: &str) -> Vec<&str> {
+    content.split_inclusive('\n').collect()
+}
+
+/// Go's `applyReplacementsPreservingUnchangedLines`: the lines a replacement
+/// touches are rewritten from the normalised base; every other line is copied
+/// from the original.
+fn replace_preserving_lines(
+    original: &str,
+    base: &str,
+    replacements: &[Matched],
+) -> Result<String> {
+    let original_lines = lines_with_endings(original);
+    let base_lines = lines_with_endings(base);
+    if original_lines.len() != base_lines.len() {
+        return Err(
+            "Cannot preserve unchanged lines because the base content has a different line count."
+                .into(),
+        );
+    }
+    let mut spans = Vec::with_capacity(base_lines.len());
+    let mut offset = 0;
+    for line in &base_lines {
+        spans.push((offset, offset + line.len()));
+        offset += line.len();
+    }
+    // (start line, end line, replacements touching them)
+    let mut groups: Vec<(usize, usize, Vec<&Matched>)> = Vec::new();
+    for entry in replacements {
+        let outside = || -> Box<dyn std::error::Error + Send + Sync> {
+            "Replacement range is outside the base content.".into()
+        };
+        let start = spans
+            .iter()
+            .position(|(_, end)| *end > entry.at)
+            .filter(|line| entry.at >= spans[*line].0)
+            .ok_or_else(outside)?;
+        let last = start
+            + spans[start..]
+                .iter()
+                .position(|(_, end)| *end >= entry.at + entry.length)
+                .ok_or_else(outside)?;
+        if last + 1 > spans.len() || last >= spans.len() {
+            return Err(outside());
+        }
+        let end = last + 1;
+        if let Some(current) = groups.last_mut().filter(|group| start < group.1) {
+            current.1 = current.1.max(end);
+            current.2.push(entry);
+            continue;
+        }
+        groups.push((start, end, vec![entry]));
+    }
+    let mut out = String::new();
+    let mut next_line = 0;
+    for (start, end, members) in groups {
+        out.push_str(&original_lines[next_line..start].concat());
+        let (from, to) = (spans[start].0, spans[end - 1].1);
+        let owned: Vec<Matched> = members
+            .iter()
+            .map(|entry| Matched {
+                edit: entry.edit,
+                at: entry.at,
+                length: entry.length,
+                new: entry.new.clone(),
+            })
+            .collect();
+        out.push_str(&replace_all(&base[from..to], &owned, from));
+        next_line = end;
+    }
+    out.push_str(&original_lines[next_line..].concat());
+    Ok(out)
 }
 
 /// Go's `stripBom`: a leading byte order mark is kept for the rewrite.

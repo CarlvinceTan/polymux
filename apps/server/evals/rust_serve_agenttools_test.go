@@ -80,6 +80,16 @@ func TestRustServeAgentTools(t *testing.T) {
 		{id: "read-bom", name: "read", args: map[string]any{"path": "text/bom.txt"}},
 		{id: "read-dir", name: "read", args: map[string]any{"path": "text"}},
 		{id: "read-missing", name: "read", args: map[string]any{"path": "text/missing.txt"}},
+		{id: "edit-fuzzy", name: "edit", args: map[string]any{"path": "text/smart.txt", "edits": []map[string]any{{"oldText": "He said \"hi\" - ok", "newText": "He said bye"}}}},
+		{id: "read-fuzzy", name: "read", args: map[string]any{"path": "text/smart.txt"}},
+		{id: "edit-fuzzy-two", name: "edit", args: map[string]any{"path": "text/smart2.txt", "edits": []map[string]any{{"oldText": "it's", "newText": "it is"}, {"oldText": "a - b", "newText": "a to b"}}}},
+		{id: "read-fuzzy-two", name: "read", args: map[string]any{"path": "text/smart2.txt"}},
+		{id: "edit-dup", name: "edit", args: map[string]any{"path": "text/plain.txt", "edits": []map[string]any{{"oldText": "i", "newText": "I"}}}},
+		{id: "edit-missing", name: "edit", args: map[string]any{"path": "text/plain.txt", "edits": []map[string]any{{"oldText": "zzz", "newText": "y"}}}},
+		{id: "edit-overlap", name: "edit", args: map[string]any{"path": "text/plain.txt", "edits": []map[string]any{{"oldText": "first\nsec", "newText": "a"}, {"oldText": "second\nthi", "newText": "b"}}}},
+		{id: "edit-nochange", name: "edit", args: map[string]any{"path": "text/plain.txt", "edits": []map[string]any{{"oldText": "first", "newText": "first"}}}},
+		{id: "edit-nofile", name: "edit", args: map[string]any{"path": "text/none.txt", "edits": []map[string]any{{"oldText": "a", "newText": "b"}}}},
+		{id: "write-denied", name: "write", args: map[string]any{"path": "lsdir/alpha.txt/inside", "content": "x"}},
 		{id: "bash-small", name: "bash", args: map[string]any{"command": "echo hi"}},
 		{id: "bash-spill", name: "bash", args: map[string]any{"command": "seq 1 5000"}},
 		{id: "bash-spill-fail", name: "bash", args: map[string]any{"command": "seq 1 5000; exit 2"}},
@@ -326,6 +336,8 @@ func agentToolFixtures(t *testing.T, folder string) {
 	bmp[14] = 40
 	bmp[18], bmp[22], bmp[26], bmp[28] = 1, 1, 1, 24
 	write("img/pixel.bmp", bmp)
+	write("text/smart.txt", []byte("He said \u201chi\u201d \u2014 ok  \nkeep trailing   \nlast\n"))
+	write("text/smart2.txt", []byte("it\u2019s here\nmid line\na \u2013 b\n"))
 	write("text/plain.txt", []byte("first\nsecond\nthird\n"))
 	write("text/empty.txt", nil)
 	var many strings.Builder
