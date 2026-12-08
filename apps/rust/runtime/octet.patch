@@ -378,7 +378,7 @@ index cf240f9..4b21f61 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..7b48cc3 100644
+index e4c8d2d..bb5f5ca 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
 @@ -45,0 +46,2 @@ pub(super) struct HttpStreamRequest {
@@ -389,7 +389,15 @@ index e4c8d2d..7b48cc3 100644
 +        rejection_body,
 @@ -413,0 +418 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +438,15 @@ pub(super) async fn stream_http(
+@@ -415 +420,3 @@ pub(super) async fn stream_http(
+-        while body.len() < 4096 {
++        // A host that keeps the refusal reads the whole of it, up to a megabyte.
++        let body_cap = if rejection_body.is_some() { 1 << 20 } else { 4096 };
++        while body.len() < body_cap {
+@@ -428 +435 @@ pub(super) async fn stream_http(
+-                    let remaining = 4096 - body.len();
++                    let remaining = body_cap - body.len();
+@@ -433 +440,15 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
@@ -406,7 +414,7 @@ index e4c8d2d..7b48cc3 100644
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
-@@ -434,0 +454,10 @@ pub(super) async fn stream_http(
+@@ -434,0 +456,10 @@ pub(super) async fn stream_http(
 +        } else if matches!(status.as_u16(), 400 | 413 | 422) {
 +            // A signed-in provider's refusal, in the words the provider used.
 +            if let Some(detail) = polymux_rejection {
@@ -417,6 +425,8 @@ index e4c8d2d..7b48cc3 100644
 +        }
 +        if let Some(sink) = rejection_body {
 +            *sink.lock().unwrap_or_else(|e| e.into_inner()) = complete.then(|| body.clone());
+@@ -435,0 +467 @@ pub(super) async fn stream_http(
++        body.truncate(4096);
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644
 --- a/crates/octet-ai/src/protocol/openai_chat/request.rs

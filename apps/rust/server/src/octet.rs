@@ -66,6 +66,8 @@ pub(crate) struct Runtime {
     chain: Option<crate::model::Chain>,
     provider_diagnostics: bool,
     provider_https: bool,
+    /// The request about to go out resumes the turn's submission after a failure.
+    resuming: bool,
     provider_ca: Option<String>,
     image_input: bool,
     request: RequestProfile,
@@ -338,6 +340,7 @@ impl Runtime {
             chain: None,
             provider_diagnostics: false,
             provider_https: false,
+            resuming: false,
             provider_ca: None,
             image_input: false,
             request,
@@ -2113,7 +2116,7 @@ impl Runtime {
                 request["fresh_parts"] = json!(turn.fresh);
             }
             // A request the host resumes after a failure is the same submission as the one it continues.
-            if turn.parts.is_some() || self.chain.is_none() {
+            if !std::mem::take(&mut self.resuming) {
                 self.ids += 1;
                 store.save_submission(&run.id, self.ids)?;
             }
@@ -2266,15 +2269,7 @@ impl Runtime {
                     return Err(IMAGE_INPUT_REQUIRED.into());
                 }
                 "final_result" if event.data["status"] == "error" && event.data["provider_failure"].is_object() => {
-                    let mut report = event.data["provider_failure"].clone();
-                    // A private HTTPS endpoint's own words about a refusal are not shown.
-                    if signed_in.is_none() && self.provider_https {
-                        if let Some(fields) = report.as_object_mut() {
-                            fields.remove("detail");
-                            fields.remove("worded");
-                        }
-                    }
-                    return Err(ProviderFailed(report).into());
+                    return Err(ProviderFailed(event.data["provider_failure"].clone()).into());
                 }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
@@ -2397,6 +2392,8 @@ impl Runtime {
         let mut woken = health.subscribe();
         let profile = self.turn.clone();
         let mut next = turn.clone();
+        // The first request of the turn is the turn's own submission; those after a failure resume it.
+        let mut resumed = false;
         let mut rejected: Option<Box<dyn Error + Send + Sync>> = None;
         let mut waits = 0u32;
         loop {
@@ -2449,6 +2446,7 @@ impl Runtime {
                     self.chain = Some(chain.clone());
                     // The worker takes the turn's profile; every attempt sends the same one.
                     self.turn = profile.clone();
+                    self.resuming = resumed;
                     let attempt = self.worker_turn(
                         state,
                         &next,
@@ -2479,6 +2477,7 @@ impl Runtime {
                         }
                     };
                     // A resumed request continues the saved conversation without another prompt.
+                    resumed = true;
                     next = TurnInput {
                         create: false,
                         parts: None,
@@ -2608,9 +2607,25 @@ impl Runtime {
                 })
                 .unwrap_or_else(|| connection.to_owned())
         };
+        let named = |connection: &str, model: &str| {
+            let kind = providers
+                .iter()
+                .find(|p| {
+                    polymux_providers::active(p)
+                        .is_some_and(|cs| cs.iter().any(|c| c.id == connection))
+                })
+                .map_or("", |p| p.kind.as_str());
+            fallback::model_label(
+                model,
+                polymux_providers::catalogue::model_name(
+                    polymux_providers::catalogue::builtin_id(kind),
+                    model,
+                ),
+            )
+        };
         let (from, to) = (
-            fallback::model_label(&chain.own.1, ""),
-            fallback::model_label(&entry.model, ""),
+            named(&chain.own.0, &chain.own.1),
+            named(&entry.provider, &entry.model),
         );
         let providers_named =
             (entry.provider != chain.own.0).then(|| (label(&chain.own.0), label(&entry.provider)));

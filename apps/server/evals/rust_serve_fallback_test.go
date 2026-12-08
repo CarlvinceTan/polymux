@@ -43,8 +43,12 @@ type completionEndpoint struct {
 func (e *completionEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body struct {
-		Model  string `json:"model"`
-		Effort string `json:"reasoning_effort"`
+		Model    string `json:"model"`
+		Effort   string `json:"reasoning_effort"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
 	}
 	_ = json.Unmarshal(raw, &body)
 	if dump := os.Getenv("POLYMUX_EVAL_DUMP"); dump != "" {
@@ -54,7 +58,17 @@ func (e *completionEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	e.mu.Lock()
-	*e.trace = append(*e.trace, e.name+" "+body.Model+" "+body.Effort)
+	history := ""
+	for _, message := range body.Messages {
+		if message.Role == "system" || message.Role == "developer" {
+			continue
+		}
+		history += " " + message.Role
+		if message.Role == "assistant" {
+			history += ":" + string(message.Content)
+		}
+	}
+	*e.trace = append(*e.trace, e.name+" "+body.Model+" "+body.Effort+history)
 	steps := e.steps[body.Model]
 	step := completionStep{status: 500, body: "{\"error\":{\"message\":\"no step left\"}}"}
 	if len(steps) > 0 {
@@ -312,6 +326,7 @@ func TestRustServeRejectionText(t *testing.T) {
 		{"newline", 400, "line one\nline two\ttabbed"},
 		{"bidi", 400, "{\"error\":{\"message\":\"hidden\u202eprose\"}}"},
 		{"integer-keys", 400, "{\"error\":{\"b\":1,\"2\":2,\"message\":\"ordered\",\"1\":3.50,\"big\":1e21}}"},
+		{"huge", 400, "{\"error\":{\"message\":\"" + strings.Repeat("huge ", 1500) + "\"}}"},
 		{"long", 400, "{\"error\":{\"message\":\"" + strings.Repeat("long ", 400) + "\"}}"},
 	}
 	for _, refusal := range refusals {
