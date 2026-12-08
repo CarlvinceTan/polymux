@@ -96,6 +96,8 @@ TOOLS = [
             "dot": {"type": "string", "pattern": "^a.b$"}, "notdigit": {"type": "string", "pattern": "^\\D+$"},
             "notword": {"type": "string", "pattern": "^\\W+$"}, "notspace": {"type": "string", "pattern": "^\\S+$"},
             "klass": {"type": "string", "pattern": "^[\\d\\s]+$"}, "fold": {"type": "string", "pattern": "^(?i:k)$"}}}},
+    {"name": "cjk", "description": "東京タワーの高さを調べる 北京大学の学生 한국어 문장", "inputSchema": schema()},
+    {"name": "thai", "description": "สวัสดีครับ ประเทศไทย ภาษาไทย ກາດາ ភាសាខ្មែរ မြန်မာဘာသာ", "inputSchema": schema()},
     {"name": "browser_open", "description": "A browser tool.", "inputSchema": schema()},
     {"name": "weird-name.v2", "description": "", "inputSchema": schema({"x": {"type": ["string", "null"]}})},
     {"name": "structured", "description": "Returns structured content only.", "inputSchema": schema(), "outputSchema": {"type": "object", "properties": {"n": {"type": "number"}}}},

@@ -1,7 +1,6 @@
 //! BM25 ranking of a script's tools for searchTools, ported from PiG's toolsearch package.
 //!
-//! Text is split at ASCII word boundaries as the tokenizer does for plain ASCII; text with other letters splits at
-//! every non-alphanumeric character instead of at ICU word breaks.
+//! Text is tokenized as PiG's searchtext does, with ICU word breaks for text that is not plain ASCII.
 
 use std::collections::{HashMap, HashSet};
 
@@ -58,19 +57,62 @@ fn split_identifiers(text: &str) -> String {
     out
 }
 
+/// Go's `searchtext.Tokenize`: NFC text split at identifier boundaries, lowercased, reduced to letters, marks and
+/// numbers, without stop words and plural endings. Plain ASCII splits at spaces; other text splits at the word-like
+/// segments of ICU's word breaks, with the dictionaries for Han, kana, Thai, Lao, Khmer and Burmese.
 pub(crate) fn tokenize(text: &str) -> Vec<String> {
-    let lowered = split_identifiers(text).to_lowercase();
-    lowered
-        .split(|c: char| !(c.is_alphanumeric() || c.is_alphabetic()))
+    use unicode_normalization::UnicodeNormalization as _;
+    let nfc: String = text.nfc().collect();
+    let lowered = split_identifiers(&nfc).to_lowercase();
+    let mut words = String::with_capacity(lowered.len());
+    let mut separated = false;
+    for c in lowered.chars() {
+        if word_char(c) {
+            words.push(c);
+            separated = false;
+        } else if !separated {
+            words.push(' ');
+            separated = true;
+        }
+    }
+    let ascii = words
+        .bytes()
+        .all(|b| b == b' ' || b.is_ascii_lowercase() || b.is_ascii_digit());
+    let pieces: Vec<&str> = if ascii {
+        words.split(' ').collect()
+    } else {
+        crate::octet::words::segments(&words)
+            .into_iter()
+            .filter(|(_, like)| *like)
+            .map(|(segment, _)| segment)
+            .collect()
+    };
+    pieces
+        .into_iter()
         .filter(|word| !word.is_empty() && !STOP.contains(word))
         .map(|word| {
-            if word.is_ascii() {
+            if word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            {
                 stem(word)
             } else {
                 word.to_owned()
             }
         })
         .collect()
+}
+
+/// Go's `unicode.IsLetter`, `IsMark` or `IsNumber`: the general categories L, M and N.
+fn word_char(c: char) -> bool {
+    use icu_properties::{
+        CodePointMapData,
+        props::{GeneralCategory, GeneralCategoryGroup},
+    };
+    GeneralCategoryGroup::Letter
+        .union(GeneralCategoryGroup::Mark)
+        .union(GeneralCategoryGroup::Number)
+        .contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
 fn schema_text(schema: &Value, parts: &mut Vec<String>) {

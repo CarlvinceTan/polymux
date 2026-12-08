@@ -67,6 +67,7 @@ pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+mod words;
 pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
