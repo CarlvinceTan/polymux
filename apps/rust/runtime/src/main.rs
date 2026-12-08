@@ -105,6 +105,15 @@ struct ToolResult {
     is_error: bool,
     #[serde(default)]
     terminate: bool,
+    /// Images a tool returns beside its text, as base64 of the file's bytes.
+    #[serde(default)]
+    images: Vec<ResultImage>,
+}
+
+#[derive(Deserialize)]
+struct ResultImage {
+    mime_type: String,
+    data: String,
 }
 
 #[derive(Deserialize)]
@@ -171,7 +180,20 @@ impl Tool for HostTool {
         if result.is_error {
             return Err(ToolError::new(result.content));
         }
-        let output = ToolOutput::new(result.content);
+        let mut output = ToolOutput::new(result.content);
+        for image in result.images {
+            let octet_ai::ImageSource::Inline(bytes) =
+                serde_json::from_value(json!({"Inline": image.data}))
+                    .map_err(|error| ToolError::new(error.to_string()))?
+            else {
+                return Err(ToolError::new("expected inline image bytes"));
+            };
+            let mime = image
+                .mime_type
+                .parse()
+                .map_err(|_| ToolError::new("unsupported image type"))?;
+            output = output.with_media(octet_ai::Media::image_bytes(bytes, mime));
+        }
         Ok(if result.terminate {
             output.requesting_termination()
         } else {
@@ -1042,12 +1064,17 @@ async fn run_turn(
             json!({"status":"error","code":"image_input_required"}),
         );
     }
+    // Go's file and shell tools bound their own text to 50 KB plus the notes
+    // that follow it, so the worker's default 50 KiB cap would cut a full tail
+    // in the middle.
+    let mut sandbox = SandboxConfig::new(dir);
+    sandbox.max_output_bytes = 64 * 1024;
     let mut agent = Agent::new(AgentConfig {
         client,
         model: turn.model()?,
         session,
         system: turn.system_prompt.clone(),
-        sandbox: SandboxConfig::new(dir),
+        sandbox,
         effect_broker: EffectBroker::new(policy),
         extensions,
         max_turns: None,

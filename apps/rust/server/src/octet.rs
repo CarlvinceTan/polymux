@@ -482,6 +482,12 @@ impl Runtime {
             // Device tools appear only once a device allows them, so they cost
             // nothing otherwise.
             names.extend(tools::device::allowed(&self.clients));
+            // Directory tools sit with the other host tools in Go, ahead of the file and shell tools.
+            for tool in definition.tools.iter() {
+                if matches!(tool.as_str(), "find" | "ls") && !names.contains(&tool.as_str()) {
+                    names.push(if tool == "find" { "find" } else { "ls" });
+                }
+            }
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
             // Without file access, skills load through read_skill rather than the prompt.
@@ -492,7 +498,7 @@ impl Runtime {
             for tool in definition.tools.iter() {
                 if let Some(name) = tools::workspace::HANDLED
                     .into_iter()
-                    .find(|name| *name == tool)
+                    .find(|name| *name == tool && !matches!(*name, "find" | "ls"))
                 {
                     names.push(name);
                 }
@@ -2629,7 +2635,7 @@ impl Runtime {
                 Ok(cwd) => cwd,
                 Err(error) => {
                     let failed = Err(error.to_string().into());
-                    return self.close_tool(state, run, tool, failed);
+                    return self.close_tool(state, run, tool, failed, Vec::new());
                 }
             };
             let agent = self
@@ -2644,10 +2650,15 @@ impl Runtime {
                 thread: &run.conversation_id,
                 agent: &agent,
                 env: self.shell.values(&agent),
+                vision: self.image_input,
             };
             caller.execute(&tool.name, call.args).await
         };
-        self.close_tool(state, run, tool, result)
+        let (result, images) = match result {
+            Ok(reply) => (Ok(reply.text), reply.images),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        self.close_tool(state, run, tool, result, images)
     }
 
     /// Records a file or shell tool's outcome on its row, as Go's stream does.
@@ -2657,6 +2668,7 @@ impl Runtime {
         run: &mut Run,
         tool: ToolActivity,
         result: Result<String>,
+        images: Vec<tools::workspace::Image>,
     ) -> Result<Value> {
         let failed = result.is_err();
         let mut done = tool.clone();
@@ -2674,7 +2686,14 @@ impl Runtime {
         run.tools[last] = done.clone();
         let mut store = state.lock().unwrap();
         store.run_tool_event(run, "tool.done", &done)?;
-        Ok(tool_result(&tool.id, result))
+        let mut frame = tool_result(&tool.id, result);
+        if !images.is_empty() {
+            frame["images"] = images
+                .iter()
+                .map(|image| json!({"mime_type": image.mime, "data": image.data}))
+                .collect();
+        }
+        Ok(frame)
     }
 
     /// Runs one management or output tool, mirroring Go's stream bookkeeping.
