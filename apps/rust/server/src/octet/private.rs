@@ -335,6 +335,7 @@ impl Runtime {
             installed: &self.installed,
             configured: &definition.skills,
             can_read,
+            mcp_down: false,
         })?;
         let mut schemas = vec![publish_schema()];
         // A private consultation offers no external agents to delegate to.

@@ -38,7 +38,7 @@ type codemodeCase struct {
 
 // codemodeCases are the scripts the model runs, one codemode call each.
 func codemodeCases() []codemodeCase {
-	return []codemodeCase{
+	return codemodeSome([]codemodeCase{
 		{"plain", "return 1 + 1;"},
 		{"output", "console.log('a', {b: 1}); text('x'); console.error('e'); text({k: [1, 2]}); return 'done';"},
 		{"echo", "return await tools.docs__echo({text: 'hi'});"},
@@ -77,7 +77,16 @@ func codemodeCases() []codemodeCase {
 		{"names", "return Object.keys(tools);"},
 		{"structured", "return JSON.stringify(await tools.docs__structured({}));"},
 		{"whoami", "return (await tools.docs__whoami({})).content[0].text;"},
+	})
+}
+
+// codemodeSome narrows the cases to the first POLYMUX_CODEMODE_CASES of them, for exploring one runtime.
+func codemodeSome(cases []codemodeCase) []codemodeCase {
+	var n int
+	if _, err := fmt.Sscanf(os.Getenv("POLYMUX_CODEMODE_CASES"), "%d", &n); err == nil && n > 0 && n < len(cases) {
+		return cases[:n]
 	}
+	return cases
 }
 
 // codemodeLines reads what the fake server logged, which is how the two runtimes' requests compare.
@@ -122,13 +131,9 @@ func TestRustServeCodemode(t *testing.T) {
 					if first {
 						record("declared: %s", strings.Join(declaredTools(t, req), ","))
 						record("schema: %s", chatSchemaJSON(t, req, map[string]bool{"codemode": true}))
-						for _, m := range req.Messages {
-							if m.Role == "system" {
-								record("system: %s", contentText(m.Content))
-							}
-						}
+						record("system: %s", promptParity(systemPrompt(req)))
 					} else {
-						record("%s: %s", cases[i-1].name, codemodeText(toolText(toolContent(req, previous))))
+						record("%s: %s", cases[i-1].name, strings.ReplaceAll(codemodeText(toolText(toolContent(req, previous))), home, "HOME"))
 						record("%s log: %s", cases[i-1].name, strings.ReplaceAll(codemodeLines(logPath), logPath, "LOG"))
 					}
 					return nil
@@ -136,7 +141,7 @@ func TestRustServeCodemode(t *testing.T) {
 			}
 			last := fmt.Sprintf("call-%d", len(cases)-1)
 			steps = append(steps, Fixed(func(req *ChatRequest) error {
-				record("%s: %s", cases[len(cases)-1].name, codemodeText(toolText(toolContent(req, last))))
+				record("%s: %s", cases[len(cases)-1].name, strings.ReplaceAll(codemodeText(toolText(toolContent(req, last))), home, "HOME"))
 				return nil
 			}, TextReply("All run.")))
 			emulator := &Emulator{model: evalModel, key: evalKey, steps: steps}

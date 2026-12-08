@@ -316,17 +316,25 @@ fn number_of(value: Option<&J>) -> Option<f64> {
 }
 
 fn is_lower(keyword: &str) -> bool {
-    matches!(keyword, "minimum" | "exclusiveMinimum" | "minLength" | "minItems")
+    matches!(
+        keyword,
+        "minimum" | "exclusiveMinimum" | "minLength" | "minItems"
+    )
 }
 
 fn is_upper(keyword: &str) -> bool {
-    matches!(keyword, "maximum" | "exclusiveMaximum" | "maxLength" | "maxItems")
+    matches!(
+        keyword,
+        "maximum" | "exclusiveMaximum" | "maxLength" | "maxItems"
+    )
 }
 
 fn is_integer_type(typ: Option<&J>) -> bool {
     match typ {
         Some(J::Str(t)) => t == "integer",
-        Some(J::Arr(list)) => list.iter().any(|t| matches!(t, J::Str(s) if s == "integer")),
+        Some(J::Arr(list)) => list
+            .iter()
+            .any(|t| matches!(t, J::Str(s) if s == "integer")),
         _ => false,
     }
 }
@@ -359,7 +367,10 @@ fn constraint_tags(property: Option<&J>) -> String {
         .iter()
         .map(|source| {
             let mut schema = (*source).clone();
-            for (flag, bound) in [("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")] {
+            for (flag, bound) in [
+                ("exclusiveMinimum", "minimum"),
+                ("exclusiveMaximum", "maximum"),
+            ] {
                 if source.get(flag) == Some(&J::Bool(true)) {
                     schema.vals.remove(bound);
                     match source.get(bound) {
@@ -374,7 +385,10 @@ fn constraint_tags(property: Option<&J>) -> String {
         })
         .collect();
     let mut tags: Vec<String> = Vec::new();
-    if schemas.iter().any(|schema| is_integer_type(schema.get("type"))) {
+    if schemas
+        .iter()
+        .any(|schema| is_integer_type(schema.get("type")))
+    {
         tags.push("@integer".into());
     }
     for keyword in TAG_KEYWORDS {
@@ -460,7 +474,11 @@ fn object_type(schema: &Obj, ctx: &mut Ctx) -> String {
     names.sort_by(|a, b| js::compare_utf16(a, b));
     let mut members: Vec<String> = Vec::new();
     for name in &names {
-        let optional = if required.contains(&name.as_str()) { "" } else { "?" };
+        let optional = if required.contains(&name.as_str()) {
+            ""
+        } else {
+            "?"
+        };
         let typ = match properties.get(name) {
             Some(value) => to_type(value, ctx),
             None => "unknown".into(),

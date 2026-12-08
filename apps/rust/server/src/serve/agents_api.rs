@@ -1217,6 +1217,28 @@ fn scope(state: &State, id: &str) -> Option<Result<Vec<McpServer>, Vec<McpServer
     Some(Ok(selected.into_values().collect()))
 }
 
+/// The headers a connection sends, filled one by one: a header that cannot be filled is left out, and the server
+/// decides whether it still answers, as in Go.
+pub(crate) fn filled_headers(
+    state: &State,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
+    id: &str,
+    config: &McpServer,
+) -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    for (name, value) in config.headers.iter().flatten() {
+        let one = Some(std::collections::BTreeMap::from([(
+            name.clone(),
+            value.clone(),
+        )]));
+        if let Some(filled) = resolve_headers(state, secrets, vault, id, &config.url, &one) {
+            headers.extend(filled);
+        }
+    }
+    headers
+}
+
 /// Go's `connectMCP` as a session open sees it: every connection must answer its
 /// handshake and tool listing, or the session is degraded and is not reused.
 pub(crate) async fn mcp_reachable(

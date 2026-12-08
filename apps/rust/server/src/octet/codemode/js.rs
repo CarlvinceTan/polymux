@@ -262,10 +262,7 @@ pub(crate) fn identifier(name: &str) -> String {
 pub(crate) fn is_identifier(name: &str) -> bool {
     !name.is_empty()
         && name.chars().enumerate().all(|(i, c)| {
-            c == '_'
-                || c == '$'
-                || c.is_ascii_alphabetic()
-                || (i > 0 && c.is_ascii_digit())
+            c == '_' || c == '$' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
         })
 }
 

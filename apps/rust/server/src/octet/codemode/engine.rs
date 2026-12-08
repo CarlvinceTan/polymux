@@ -362,12 +362,7 @@ impl<'a, C: AsContextMut<Data = State>> Vm<'a, C> {
         self.checked(handle)
     }
 
-    fn call_function(
-        &mut self,
-        func: u32,
-        this: u32,
-        args: &[u32],
-    ) -> R<Result<u32, JsException>> {
+    fn call_function(&mut self, func: u32, this: u32, args: &[u32]) -> R<Result<u32, JsException>> {
         let mut argv = 0u32;
         if !args.is_empty() {
             argv = self.malloc(4 * args.len())?;
@@ -506,9 +501,13 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<State>> {
             Ok(dup as u32)
         },
     )?;
-    linker.func_wrap("env", "host_interrupt", |caller: Caller<'_, State>| -> u32 {
-        u32::from(caller.data().interrupt.load(Ordering::SeqCst))
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_interrupt",
+        |caller: Caller<'_, State>| -> u32 {
+            u32::from(caller.data().interrupt.load(Ordering::SeqCst))
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_promise_rejection",
@@ -518,7 +517,9 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<State>> {
             let _ = vm.free(reason);
         },
     )?;
-    linker.func_wrap("env", "host_module_normalize", |_: u32, _: u32| -> u32 { 0 })?;
+    linker.func_wrap("env", "host_module_normalize", |_: u32, _: u32| -> u32 {
+        0
+    })?;
     linker.func_wrap("env", "host_module_load", |_: u32, _: u32| -> u32 { 0 })?;
     linker.func_wrap(
         "env",
@@ -716,7 +717,11 @@ fn start<C: AsContextMut<Data = State>>(
     let tools_arg = vm.new_string(&serde_json::to_string(&tools).unwrap_or_default())?;
     let globals_arg = vm.new_string(&serde_json::to_string(&globals).unwrap_or_default())?;
     let store_arg = vm.new_string(&serde_json::to_string(&data.store).unwrap_or_default())?;
-    let api = vm.call_function(prelude, undefined, &[bridge, tools_arg, globals_arg, store_arg]);
+    let api = vm.call_function(
+        prelude,
+        undefined,
+        &[bridge, tools_arg, globals_arg, store_arg],
+    );
     for handle in [prelude, tools_arg, globals_arg, store_arg] {
         vm.free(handle)?;
     }
@@ -795,7 +800,14 @@ fn deliver<C: AsContextMut<Data = State>>(
     let tx = vm.cx.as_context().data().tx.clone();
     let interrupt = vm.cx.as_context().data().interrupt.clone();
     let id = vm.new_number(result.id as f64)?;
-    let ok = vm.call(if result.ok { "qjs_get_true" } else { "qjs_get_false" }, &[])? as u32;
+    let ok = vm.call(
+        if result.ok {
+            "qjs_get_true"
+        } else {
+            "qjs_get_false"
+        },
+        &[],
+    )? as u32;
     let undefined = vm.call("qjs_get_undefined", &[])? as u32;
     let payload = match &result.payload {
         Some(text) => vm.new_string(text)?,
@@ -979,7 +991,9 @@ mod tests {
         let control = launch(data, tx, Box::new(|| {})).unwrap();
         let mut seen = Vec::new();
         loop {
-            let Some(message) = rx.blocking_recv() else { break };
+            let Some(message) = rx.blocking_recv() else {
+                break;
+            };
             let done = matches!(message, VmMsg::Done { .. } | VmMsg::Crash(_));
             seen.push(format!("{message:?}"));
             if done {
@@ -995,15 +1009,31 @@ mod tests {
         let started = std::time::Instant::now();
         let seen = run_script("console.log('hi', 1); text('t'); return {a: [1, 2]};");
         eprintln!("{seen:?} in {:?}", started.elapsed());
-        assert!(seen.iter().any(|m| m.contains("console: true") && m.contains("hi 1")), "{seen:?}");
-        assert!(seen.iter().any(|m| m.contains("Done { ok: true, value: Some(\"{\\\"a\\\":[1,2]}\")")), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|m| m.contains("console: true") && m.contains("hi 1")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|m| m.contains("Done { ok: true, value: Some(\"{\\\"a\\\":[1,2]}\")")),
+            "{seen:?}"
+        );
     }
 
     #[test]
     fn a_thrown_error_and_a_syntax_error_come_back_as_script_errors() {
         let seen = run_script("throw new TypeError('boom');");
-        assert!(seen.iter().any(|m| m.contains("ok: false") && m.contains("boom")), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|m| m.contains("ok: false") && m.contains("boom")),
+            "{seen:?}"
+        );
         let seen = run_script("let = = ;");
-        assert!(seen.iter().any(|m| m.contains("ok: false") && m.contains("SyntaxError")), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|m| m.contains("ok: false") && m.contains("SyntaxError")),
+            "{seen:?}"
+        );
     }
 }

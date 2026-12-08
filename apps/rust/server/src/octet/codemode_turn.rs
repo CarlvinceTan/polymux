@@ -1,0 +1,254 @@
+//! Codemode inside a turn: the connections a session keeps between turns and the tool call that runs a script.
+
+use super::codemode::{self, Connect, Connections, Decision, Hooks, mcp};
+use super::*;
+use std::sync::Mutex;
+
+/// The connections of each open session, by bot and conversation, with the definition they were opened on.
+static OPEN: Mutex<Option<HashMap<(String, String), (String, Arc<Connections>)>>> =
+    Mutex::new(None);
+
+fn reuse(agent: &str, scope: &str, definition: &str) -> Option<Arc<Connections>> {
+    let open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (opened, connections) = open.as_ref()?.get(&(agent.to_owned(), scope.to_owned()))?;
+    (opened == definition && !connections.degraded()).then(|| connections.clone())
+}
+
+fn take(agent: &str, scope: &str) -> Option<Arc<Connections>> {
+    OPEN.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()?
+        .remove(&(agent.to_owned(), scope.to_owned()))
+        .map(|(_, connections)| connections)
+}
+
+/// Ends the connections of a conversation's open session.
+pub(super) async fn close_session(agent: &str, scope: &str) {
+    if let Some(connections) = take(agent, scope) {
+        connections.close().await;
+    }
+}
+
+/// Go's beforeTool and afterInner for a call a script makes: an external tool records its intent before it runs and
+/// settles the receipt after.
+struct TurnHooks {
+    state: State,
+    run: String,
+    cancel: codemode::Cancel,
+}
+
+impl Hooks for TurnHooks {
+    fn before(&self, id: &str, name: &str, args: &str) -> Decision {
+        if self.cancel.is_cancelled() {
+            return Decision {
+                block: Some("Run stopped".to_owned()),
+                terminate: true,
+            };
+        }
+        let recorded =
+            self.state
+                .lock()
+                .unwrap()
+                .begin_effect(&self.run, id, name, args.as_bytes());
+        match recorded {
+            Ok(()) => Decision {
+                block: None,
+                terminate: false,
+            },
+            Err(_) => Decision {
+                block: Some("Could not record tool intent".to_owned()),
+                terminate: true,
+            },
+        }
+    }
+
+    fn after(&self, id: &str, _name: &str, failed: bool) {
+        let _ = self.state.lock().unwrap().end_effect(&self.run, id, failed);
+    }
+}
+
+/// Cancels the script when the call is dropped, as Go cancels the tool's context on Stop. The script winds down on
+/// its own task, so the server is told and the receipts are settled.
+struct StopOnDrop(codemode::Canceller);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel(codemode::PLAIN_ABORT);
+    }
+}
+
+impl Runtime {
+    /// The connections for this turn: the open session's, or a fresh set. An isolated turn's close with it.
+    pub(super) async fn prepare_connections(
+        &mut self,
+        state: &State,
+        agent: &str,
+        scope: &str,
+        stop: &str,
+        run_id: &str,
+        intro: bool,
+        isolated: bool,
+    ) -> Result<()> {
+        self.connections = Connections::none();
+        self.transient = None;
+        if intro {
+            close_session(agent, scope).await;
+            return Ok(());
+        }
+        let (fingerprint, servers) = self.definition_fingerprint(state, agent);
+        let keep = !isolated;
+        if keep && let Some(connections) = reuse(agent, scope, &fingerprint) {
+            self.connections = connections;
+            return Ok(());
+        }
+        close_session(agent, scope).await;
+        if servers.is_empty() {
+            if let Some((agent, scope, fingerprint, checkout)) = self.pending_open.take() {
+                worktree::opened(&agent, &scope, &fingerprint, &checkout);
+            }
+            return Ok(());
+        }
+        let connects = self.connects(state, agent, &servers);
+        let (cancel, _guard) = self.turns.track_run(stop, run_id);
+        let connections = tokio::select! {
+            connections = Connections::open(&connects) => connections,
+            () = cancel.wait() => return Err("stopped".into()),
+        };
+        // Go's session health check: connections that did not answer leave a degraded session that the next turn
+        // reopens, so it is not kept.
+        if let Some((agent, scope, fingerprint, checkout)) = self.pending_open.take()
+            && !connections.degraded()
+        {
+            worktree::opened(&agent, &scope, &fingerprint, &checkout);
+        }
+        if keep {
+            let mut open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            open.get_or_insert_default().insert(
+                (agent.to_owned(), scope.to_owned()),
+                (fingerprint, connections.clone()),
+            );
+        } else {
+            self.transient = Some(connections.clone());
+        }
+        self.connections = connections;
+        Ok(())
+    }
+
+    /// Ends the connections an isolated turn opened.
+    pub(super) async fn release_transient(&mut self) {
+        if let Some(connections) = self.transient.take() {
+            connections.close().await;
+        }
+    }
+
+    /// What each connection of the scope needs: its filled headers, the shell environment under its own, and for a
+    /// remote one the filler of secret references in tool arguments.
+    fn connects(
+        &self,
+        state: &State,
+        agent: &str,
+        servers: &[polymux_store::McpServer],
+    ) -> Vec<Connect> {
+        let parts = self.tools.parts();
+        let cwd = self.workspace_dir().unwrap_or_default();
+        let shell = self.shell.values(agent);
+        servers
+            .iter()
+            .map(|server| {
+                let headers = match parts {
+                    Some((_, secrets, vault)) => crate::serve::agents_api::filled_headers(
+                        state, secrets, vault, agent, server,
+                    ),
+                    None => Default::default(),
+                };
+                let mut env = shell.clone();
+                env.extend(
+                    server
+                        .env
+                        .iter()
+                        .flatten()
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                let fill: Option<codemode::Fill> = match parts {
+                    Some((state, secrets, vault)) if !server.url.is_empty() => {
+                        let (state, secrets, vault) =
+                            (state.clone(), secrets.clone(), vault.clone());
+                        let (owner, target) = (agent.to_owned(), server.url.clone());
+                        Some(Arc::new(move |args: &str| {
+                            let mut filler = tools::Filler::new(
+                                owner.clone(),
+                                &target,
+                                &state,
+                                &secrets,
+                                &vault,
+                            );
+                            let filled = filler.fill_lenient(args, tools::Escape::Json);
+                            (filled, filler.values())
+                        }))
+                    }
+                    _ => None,
+                };
+                Connect {
+                    config: mcp::Config {
+                        name: server.name.clone(),
+                        url: server.url.clone(),
+                        command: server.command.clone(),
+                        args: server.args.clone(),
+                        env,
+                        headers,
+                        cwd: cwd.clone(),
+                        native_only: server.native_only,
+                        read_only: server.read_only,
+                    },
+                    fill,
+                }
+            })
+            .collect()
+    }
+
+    /// Runs one codemode call, with the bookkeeping Go gives a tool row.
+    pub(super) async fn codemode_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        // Go reports no start for the codemode call (its nested calls carry the effects), so the reply shows no chip
+        // and the step's text stays open; only its completion is reported.
+        let _ = (&buffer, &chat_state);
+        let tool = ToolActivity {
+            id: call.call_id.clone(),
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "running".to_owned(),
+            summary: None,
+            output: None,
+        };
+        run.tools.push(tool.clone());
+        let (canceller, cancel) = codemode::cancel_pair();
+        let stop = StopOnDrop(canceller);
+        let hooks = Arc::new(TurnHooks {
+            state: state.clone(),
+            run: run.id.clone(),
+            cancel: cancel.clone(),
+        });
+        let task = tokio::spawn(codemode::run(
+            self.connections.clone(),
+            tool.id.clone(),
+            call.args.get().to_owned(),
+            hooks,
+            cancel,
+            self.image_input,
+        ));
+        let joined = task.await;
+        drop(stop);
+        let (result, images) = match joined {
+            Ok(Ok(reply)) => (Ok(reply.text), reply.images),
+            Ok(Err(text)) => (Err(text.into()), Vec::new()),
+            Err(error) => (Err(error.to_string().into()), Vec::new()),
+        };
+        self.close_tool(state, run, tool, result, images)
+    }
+}
