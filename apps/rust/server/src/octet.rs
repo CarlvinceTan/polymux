@@ -2112,7 +2112,8 @@ impl Runtime {
                 }
                 request["fresh_parts"] = json!(turn.fresh);
             }
-            if turn.parts.is_some() {
+            // A request the host resumes after a failure is the same submission as the one it continues.
+            if turn.parts.is_some() || self.chain.is_none() {
                 self.ids += 1;
                 store.save_submission(&run.id, self.ids)?;
             }
@@ -2265,7 +2266,15 @@ impl Runtime {
                     return Err(IMAGE_INPUT_REQUIRED.into());
                 }
                 "final_result" if event.data["status"] == "error" && event.data["provider_failure"].is_object() => {
-                    return Err(ProviderFailed(event.data["provider_failure"].clone()).into());
+                    let mut report = event.data["provider_failure"].clone();
+                    // A private HTTPS endpoint's own words about a refusal are not shown.
+                    if signed_in.is_none() && self.provider_https {
+                        if let Some(fields) = report.as_object_mut() {
+                            fields.remove("detail");
+                            fields.remove("worded");
+                        }
+                    }
+                    return Err(ProviderFailed(report).into());
                 }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
@@ -2305,7 +2314,8 @@ impl Runtime {
         #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let Some(mut chain) = self.chain.clone() else {
-            return self
+            // A model the host does not chain ends the turn on its first failure.
+            return match self
                 .worker_turn(
                     state,
                     turn,
@@ -2316,7 +2326,25 @@ impl Runtime {
                     #[cfg(unix)]
                     receipt,
                 )
-                .await;
+                .await
+            {
+                Err(error) => Err(match error.downcast_ref::<ProviderFailed>() {
+                    // A private HTTPS endpoint's failures stay as private as its words.
+                    Some(ProviderFailed(_)) if self.provider_https => {
+                        "unsupported Octet fixture event final_result".into()
+                    }
+                    Some(ProviderFailed(report)) => {
+                        let failure = fallback::Failure::read(report, std::time::SystemTime::now());
+                        if !failure.started && failure.rejected {
+                            rejection(report)
+                        } else {
+                            ModelUnavailable.into()
+                        }
+                    }
+                    None => error,
+                }),
+                ok => ok,
+            };
         };
         chain.current = None;
         let result = self
@@ -4104,7 +4132,8 @@ fn redacted(detail: &str) -> String {
     static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let secrets = SECRETS.get_or_init(|| {
         regex::Regex::new(
-            r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?|bearer\s+|(?:api_key|apikey|key|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+|sk-[a-z0-9_-]+"#,
+            // Go's `\s` is ASCII white space only.
+            r#"(?i)(authorization["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?(?:bearer[\t\n\x0c\r ]+|basic[\t\n\x0c\r ]+)?|bearer[\t\n\x0c\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?)[^\t\n\x0c\r "',;&}]+|sk-[a-z0-9_-]+"#,
         )
         .unwrap()
     });
