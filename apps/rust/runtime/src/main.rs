@@ -1348,7 +1348,7 @@ async fn run_turn(
     };
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let mut client = turn.http_client()?;
-    if turn.provider_diagnostics {
+    if turn.provider_diagnostics || turn.shape.is_some() {
         client = client.capture_polymux_rejection(rejection.clone());
     }
     let mut session = open_session(&path, turn)?;
@@ -1516,7 +1516,7 @@ async fn run_turn(
                 if let FinishReason::Failed(AgentError::Ai(octet_ai::AiError::Http(error))) =
                     &reason
                 {
-                    if error.status.as_u16() == 400 {
+                    if error.status.as_u16() == 400 && turn.shape.is_none() {
                         if let Some(detail) =
                             rejection.lock().unwrap_or_else(|e| e.into_inner()).take()
                         {
@@ -1527,6 +1527,27 @@ async fn run_turn(
                                 }),
                             );
                         }
+                    }
+                }
+                if turn.shape.is_some() {
+                    // The transcript fills the window: PiG's fallback layer sends no request and leaves the model unavailable.
+                    if let FinishReason::Failed(AgentError::ContextExceeded { .. }) = &reason {
+                        return events.emit(
+                            "final_result",
+                            json!({"status": "error", "provider_failure": {"kind": "unavailable"}}),
+                        );
+                    }
+                    if let FinishReason::Failed(AgentError::Ai(error)) = &reason {
+                        return events.emit(
+                            "final_result",
+                            json!({
+                                "status": "error",
+                                "provider_failure": pig::provider_failure(
+                                    error,
+                                    rejection.lock().unwrap_or_else(|e| e.into_inner()).take()
+                                ),
+                            }),
+                        );
                     }
                 }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
@@ -1615,7 +1636,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "provider_shapes": true, "credential_refresh": true,
+                "provider_shapes": true, "credential_refresh": true, "provider_failures": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}

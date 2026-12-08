@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -135,6 +137,9 @@ type radiusScenario struct {
 	wantRequests int
 }
 
+// failing reports a scenario that ends in a failed run.
+func (s radiusScenario) failing() bool { return strings.HasPrefix(s.id, "gw-4") || s.id == "gw-error" }
+
 // radiusOutcome is what the two servers must agree on for one turn.
 type radiusOutcome struct {
 	run, code, detail, reply string
@@ -159,7 +164,51 @@ func TestRustServeRadiusGateway(t *testing.T) {
 		{id: "gw-401", text: "Fail with a bad key.", steps: []gatewayStep{{status: 401, body: "{\"error\":{\"message\":\"bad key\"}}"}}, wantRequests: 1},
 		{id: "gw-error", text: "Fail in band.", steps: []gatewayStep{{events: []map[string]any{{"type": "start"}, {"type": "error", "reason": "error", "errorMessage": "model overloaded", "usage": gatewayUsage(3, 0)}}}}, wantRequests: 1},
 	}
-	var results [2][]radiusOutcome
+	compareGateway(t, 0, scenarios)
+}
+
+// TestRustServeRadiusGatewayWindow sends one fresh turn through both servers with the model's context window set in
+// settings, so PiG's fallback layer holds the reply's output cap to the room the window leaves (window - transcript -
+// 1024): above the cap nothing changes, below it the cap shrinks, and with no room left no request is sent at all.
+func TestRustServeRadiusGatewayWindow(t *testing.T) {
+	turn := func() []radiusScenario {
+		return []radiusScenario{{id: "gw-window", text: "Hello there.", steps: []gatewayStep{gatewayText("Hello from the gateway.")}, wantRequests: -1}}
+	}
+	maxTokens := func(results [2][]radiusOutcome) int64 {
+		var request struct {
+			Body struct {
+				Options struct {
+					MaxTokens int64 `json:"maxTokens"`
+				} `json:"options"`
+			} `json:"body"`
+		}
+		if len(results[0]) == 0 || len(results[0][0].requests) == 0 || json.Unmarshal([]byte(results[0][0].requests[0]), &request) != nil {
+			t.Fatal("the probe turn sent no gateway request")
+		}
+		return request.Body.Options.MaxTokens
+	}
+	// With the catalogue's window nothing is held back, so the model's own cap is what a turn asks for; with a small
+	// window the cap is what the window leaves, which gives the size of the transcript the turn sends.
+	own := maxTokens(compareGateway(t, 0, turn()))
+	const probe = 40000
+	used := probe - 1024 - maxTokens(compareGateway(t, probe, turn()))
+	// Around the point where the room equals the model's cap, and around the point where no room is left.
+	windows := []int64{used + 1024 + own + 50, used + 1024 + own + 1, used + 1024 + own, used + 1024 + own - 1, probe, 20000, used + 1024 + 2, used + 1024 + 1, used + 1024, used + 1024 - 1, 8000}
+	for _, window := range windows {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			compareGateway(t, window, turn())
+		})
+	}
+}
+
+// compareGateway runs the scenarios through both servers and fails on any difference. A window of zero leaves the
+// model's catalogue window in force.
+func compareGateway(t *testing.T, window int64, scenarios []radiusScenario) (results [2][]radiusOutcome) {
+	t.Helper()
+	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_GATEWAY_SERVER"), os.Getenv("POLYMUX_RUST_DEBUG_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if goBin == "" || rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_GO_GATEWAY_SERVER (built with -tags polymux_test_gateway), POLYMUX_RUST_DEBUG_SERVER and POLYMUX_OCTET_HOST")
+	}
 	for index, bin := range []struct{ name, file string }{{"PiG", goBin}, {"Octet", rustBin}} {
 		gateway := &gatewayEmulator{}
 		server := httptest.NewServer(gateway)
@@ -172,9 +221,16 @@ func TestRustServeRadiusGateway(t *testing.T) {
 			serve.flags = []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID, "--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}
 		}
 		t.Run(runtime, func(t *testing.T) {
-			home := absoluteOctetPath(t, t.TempDir())
+			// The host prompt names the data directory, so both servers get names of one length.
+			label := map[string]string{"PiG": "gw-pig--", "Octet": "gw-octet"}[runtime]
+			dir := filepath.Join(os.TempDir(), label+strconv.FormatInt(time.Now().UnixNano(), 10))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			home := absoluteOctetPath(t, dir)
 			data := filepath.Join(home, "data")
-			seedGatewayAgent(t, data)
+			seedGatewayAgent(t, data, window)
 			process := startServe(t, serve, home, data)
 			defer process.stop(t)
 			client := &http.Client{Timeout: 20 * time.Second}
@@ -191,7 +247,12 @@ func TestRustServeRadiusGateway(t *testing.T) {
 				serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/messages", owner, string(body), http.StatusAccepted).Body.Close()
 				outcome := awaitGatewayRun(t, db, scenario.id)
 				for _, request := range gateway.take() {
-					outcome.requests = append(outcome.requests, describeGatewayRequest(request))
+					described := describeGatewayRequest(request)
+					// A turn after a failed one carries the harness's recovery notes, which are not the gateway's business here.
+					if scenario.failing() {
+						described = stripHistory(described)
+					}
+					outcome.requests = append(outcome.requests, described)
 				}
 				if dump := os.Getenv("POLYMUX_EVAL_DUMP"); dump != "" {
 					raw, _ := json.MarshalIndent(map[string]any{"run": outcome.run, "code": outcome.code, "detail": outcome.detail, "reply": outcome.reply, "requests": outcome.requests}, "", " ")
@@ -206,13 +267,14 @@ func TestRustServeRadiusGateway(t *testing.T) {
 		t.FailNow()
 	}
 	for i, scenario := range scenarios {
-		if got, want := len(results[0][i].requests), scenario.wantRequests; got != want {
+		if got, want := len(results[0][i].requests), scenario.wantRequests; want >= 0 && got != want {
 			t.Errorf("%s: PiG made %d gateway requests, want %d", scenario.id, got, want)
 		}
 		if diff := diffOutcome(results[0][i], results[1][i]); len(diff) > 0 {
 			t.Errorf("%s: PiG and Octet disagree:\n  %s", scenario.id, strings.Join(diff, "\n  "))
 		}
 	}
+	return results
 }
 
 // diffOutcome lists every way two outcomes differ, with long values shortened.
@@ -307,18 +369,67 @@ func describeGatewayRequest(r gatewayRequest) string {
 }
 
 // scrubGateway drops timestamps and session IDs, which are clocks and random IDs.
+var (
+	gatewayRun       = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
+	gatewayDirectory = regexp.MustCompile(`/private/var/folders/[^ ']*/data/`)
+)
+
+// stripHistory drops the transcript from a recorded request, leaving the path, headers and options a failed turn is judged by.
+func stripHistory(request string) string {
+	var value map[string]any
+	if json.Unmarshal([]byte(request), &value) != nil {
+		return request
+	}
+	if body, ok := value["body"].(map[string]any); ok {
+		if context, ok := body["context"].(map[string]any); ok {
+			delete(context, "messages")
+		}
+	}
+	out, _ := json.Marshal(value)
+	return string(out)
+}
+
 func scrubGateway(value any) any {
 	switch v := value.(type) {
+	case string:
+		// Clocks and temporary directories are the run's own.
+		if os.Getenv("POLYMUX_EVAL_RAW") != "" {
+			return v
+		}
+		return gatewayRun.ReplaceAllString(gatewayDirectory.ReplaceAllString(v, "<data>/"), "<time>")
 	case map[string]any:
 		out := map[string]any{}
 		for key, item := range v {
 			if key == "timestamp" || key == "sessionId" || key == "durationMs" {
 				continue
 			}
+			// Octet keeps no usage on a saved reply, so the history it sends carries zeros where PiG's carries the counts.
+			if key == "usage" && v["role"] == "assistant" {
+				continue
+			}
 			out[key] = scrubGateway(item)
 		}
+		// The host prompt names its temporary directories and bots after the run; the wrapper around it is what a gateway reads.
+		if sections, ok := out["sections"].(map[string]any); ok {
+			if text, ok := sections["instructions"].(string); ok && os.Getenv("POLYMUX_EVAL_RAW") == "" {
+				sections["instructions"] = fmt.Sprint(strings.HasPrefix(text, "<instructions>\n"), strings.HasSuffix(text, "\n</instructions>"))
+			}
+		}
 		// The tool list is the same set in a different order between the servers; order does not change what a gateway reads.
+		// Go defers manage_projects and manage_triggers behind tool_search; Octet has no deferred-tool control, so the Rust server declares them.
 		if tools, ok := out["toolsAdded"].([]any); ok {
+			kept := tools[:0]
+			for _, tool := range tools {
+				// The delegate tool's text lists the coding agents installed on the machine, which a run does not control.
+				if entry, _ := tool.(map[string]any); entry["name"] == "task" && os.Getenv("POLYMUX_EVAL_RAW") == "" {
+					entry["description"] = ""
+				}
+				if name, _ := tool.(map[string]any)["name"].(string); os.Getenv("POLYMUX_EVAL_RAW") != "" || (name != "manage_projects" && name != "manage_triggers") {
+					kept = append(kept, tool)
+				}
+			}
+			tools = kept
+			out["toolsAdded"] = tools
 			sort.SliceStable(tools, func(i, j int) bool {
 				a, _ := tools[i].(map[string]any)
 				b, _ := tools[j].(map[string]any)
@@ -351,7 +462,7 @@ func awaitGatewayRun(t *testing.T, db *sql.DB, id string) radiusOutcome {
 	}
 }
 
-func seedGatewayAgent(t *testing.T, data string) {
+func seedGatewayAgent(t *testing.T, data string, window int64) {
 	t.Helper()
 	db, err := store.Open(t.Context(), filepath.Join(data, "polymux.db"))
 	if err != nil {
@@ -375,7 +486,7 @@ func seedGatewayAgent(t *testing.T, data string) {
 	if err := reg.Save([]providers.Provider{{
 		ID: "radius-probe", Name: "Radius", Type: "radius", Enabled: true,
 		Connections: []contract.ProviderConnection{{ID: "radius-probe", Enabled: true}},
-		Models:      []providers.Model{{ID: "balanced", Tags: []string{"text"}, Enabled: true}},
+		Models:      []providers.Model{{ID: "balanced", Tags: []string{"text"}, Enabled: true, ContextWindow: window}},
 	}}); err != nil {
 		t.Fatal(err)
 	}

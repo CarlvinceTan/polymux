@@ -1863,6 +1863,7 @@ impl Runtime {
         };
         if hello.data["features"]["provider_shapes"] != true
             || hello.data["features"]["credential_refresh"] != true
+            || hello.data["features"]["provider_failures"] != true
         {
             return Err("Octet worker does not support signed-in providers".into());
         }
@@ -2213,6 +2214,16 @@ impl Runtime {
                 }
                 "final_result" if image_input_failure(&event) => {
                     return Err(IMAGE_INPUT_REQUIRED.into());
+                }
+                "final_result" if event.data["status"] == "error" && event.data["provider_failure"].is_object() => {
+                    let failure = &event.data["provider_failure"];
+                    if failure["kind"] == "unavailable" {
+                        return Err(ModelUnavailable.into());
+                    }
+                    if let Some(detail) = failure["detail"].as_str().filter(|detail| failure["kind"] == "rejected" && sound(detail)) {
+                        return Err(ProviderRejection(format!("the agent did not answer (model_error): {detail}")).into());
+                    }
+                    return Err("unsupported Octet fixture event final_result".into());
                 }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
@@ -3572,15 +3583,31 @@ fn set_text(parts: &mut Vec<Part>, text: String) {
 const PROVIDER_400: &str = "the agent did not answer (model_error): 400: ";
 
 fn provider_detail(data: &Value) -> Option<&str> {
-    data["provider_http_400"].as_str().filter(|detail| {
-        detail.len() <= 1024
-            && detail.starts_with(PROVIDER_400)
-            && !detail.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-    })
+    data["provider_http_400"]
+        .as_str()
+        .filter(|detail| detail.starts_with(PROVIDER_400) && sound(detail))
 }
+
+/// A provider's words are shown only when they are short and carry no control or direction-changing characters.
+fn sound(detail: &str) -> bool {
+    detail.len() <= 1024
+        && !detail.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+/// A signed-in provider's request failed and PiG's fallback layer left the bot's model unavailable.
+#[derive(Debug)]
+struct ModelUnavailable;
+
+impl std::fmt::Display for ModelUnavailable {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("this bot's model is unavailable right now")
+    }
+}
+
+impl Error for ModelUnavailable {}
 
 struct ProviderRejection(String);
 
@@ -3603,6 +3630,7 @@ fn failed_summary(code: &str) -> &'static str {
     match code {
         "empty" => "Empty reply",
         "workspace" => "Repository unavailable",
+        "model_unavailable" => "Model unavailable",
         "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
@@ -3658,6 +3686,13 @@ fn failure<'a>(
             "provider",
             "The agent could not complete this reply.",
             Cow::Owned(redacted(&failure.to_string())),
+        );
+    }
+    if error.is::<ModelUnavailable>() {
+        return (
+            "model_unavailable",
+            "This bot\u{2019}s model is unavailable right now.",
+            Cow::Borrowed("the agent did not answer (model_error): this bot's model is unavailable right now"),
         );
     }
     if error.is::<Elapsed>() {

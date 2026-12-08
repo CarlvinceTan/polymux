@@ -12,6 +12,53 @@ use serde_json::{json, Value};
 const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const INTERLEAVED_BETA: &str = "interleaved-thinking-2025-05-14";
 const INLINE_TOOLS_BETA: &str = "inline-tools-2026-09-15";
+/// How a failed provider request ends the turn, as PiG's fallback layer settles it: a refusal (400, 413, 422 that is not
+/// a usage limit) shows the provider's own reason, and anything else leaves the bot's model unavailable.
+pub fn provider_failure(error: &AiError, captured: Option<String>) -> Value {
+    let mut error = error;
+    while let AiError::StreamFailure { inner, .. } = error {
+        error = inner;
+    }
+    if let AiError::Http(http) = error {
+        let status = http.status.as_u16();
+        let body = http.body_snippet.clone().unwrap_or_default();
+        let lowered = body.to_lowercase();
+        let quota = [
+            "insufficient_quota",
+            "usage_limit_reached",
+            "usage limit",
+            "quota exceeded",
+            "quota_exceeded",
+            "out of budget",
+            "available balance",
+            "subscription_sharing_usage_limit_exceeded",
+        ]
+        .iter()
+        .any(|pattern| lowered.contains(pattern));
+        if matches!(status, 400 | 413 | 422) && !quota {
+            if let Some(text) = captured {
+                return json!({"kind": "rejected", "detail": text});
+            }
+            let reason = match status {
+                400 => "Bad Request",
+                413 => "Request Entity Too Large",
+                _ => "Unprocessable Entity",
+            };
+            let parsed: Option<Value> = serde_json::from_str(&body).ok();
+            let fields = parsed.as_ref().and_then(|value| value.get("error")).filter(|field| field.is_object());
+            let message = fields
+                .and_then(|field| field["message"].as_str())
+                .map_or_else(|| body.clone(), str::to_owned);
+            let mut text = format!("{status} {reason}: {message}");
+            if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
+                text.push_str(&format!(" ({code})"));
+            }
+            return json!({"kind": "rejected", "detail": text});
+        }
+    }
+    json!({"kind": "unavailable"})
+}
+
 /// What the worker reports when PiG would send no request: the transcript fills the window.
 pub const CONTEXT_FULL: &str = "context window full";
 const PLACEHOLDER: &str = "__pi_deferred_placeholder__";
@@ -38,6 +85,11 @@ pub struct PigWire {
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
+
+/// Go keeps the durable conversation's id in the system message ("\npolymux-conversation-id:" and its digits, joined to
+/// the instructions with a blank line) and PiG counts it. The id is Go's own row number, which a run here does not have,
+/// so a one-digit id stands in: the estimate is exact for the first nine conversations and a token or so low after.
+const MARKER: usize = 1 + "polymux-conversation-id:".len() + 1 + 2;
 
 fn tokens(chars: usize) -> u64 {
     (chars as f64 / 3.5).ceil() as u64
@@ -91,7 +143,7 @@ fn declaration(tool: &Value) -> Value {
 fn estimate(api: &str, body: &Value) -> u64 {
     let mut total = 0u64;
     let mut system = String::new();
-    let tools: Vec<Value>;
+    let mut tools: Vec<Value>;
     let messages: Vec<Value>;
     match api {
         "pi-messages" => {
@@ -129,8 +181,13 @@ fn estimate(api: &str, body: &Value) -> u64 {
         }
     }
     if !system.is_empty() {
-        total += tokens(units(&system));
+        total += tokens(units(&system) + MARKER);
     }
+    // Go's harness defers these behind tool_search, so PiG's estimate never counts them; Octet declares them directly.
+    tools.retain(|tool| {
+        let name = tool.get("function").unwrap_or(tool)["name"].as_str().unwrap_or_default();
+        !matches!(name, "manage_projects" | "manage_triggers")
+    });
     if !tools.is_empty() {
         total += tokens(json_units(&Value::Array(tools.iter().map(declaration).collect())));
     }
@@ -228,6 +285,52 @@ impl Refresh {
 }
 
 impl PigWire {
+    /// The harness hands every provider its instructions wrapped, as a section of the system message.
+    fn wrap_system(&self, body: &mut Value) {
+        fn wrap(text: &mut Value) {
+            if let Value::String(text) = text {
+                if !text.is_empty() {
+                    *text = format!("<instructions>\n{text}\n</instructions>");
+                }
+            }
+        }
+        fn first(content: &mut Value) {
+            match content {
+                Value::Array(parts) => {
+                    if let Some(part) = parts.first_mut() {
+                        wrap(&mut part["text"]);
+                    }
+                }
+                text => wrap(text),
+            }
+        }
+        match self.api.as_str() {
+            "pi-messages" => {
+                if let Some(text) = body["context"].get_mut("systemPrompt") {
+                    wrap(text);
+                }
+            }
+            "anthropic-messages" => {
+                if let Some(system) = body.get_mut("system") {
+                    first(system);
+                }
+            }
+            _ => {
+                let key = if body.get("messages").is_some() { "messages" } else { "input" };
+                if let Some(Value::Array(list)) = body.get_mut(key) {
+                    if let Some(lead) = list.first_mut() {
+                        if matches!(lead["role"].as_str(), Some("system" | "developer")) {
+                            first(&mut lead["content"]);
+                        }
+                    }
+                }
+                if let Some(text) = body.get_mut("instructions") {
+                    wrap(text);
+                }
+            }
+        }
+    }
+
     /// The wire value for a level: the model's own word for it, else the level (null in its map: none).
     fn mapped(&self, level: &str) -> Option<String> {
         match self.facts["map"].get(level) {
@@ -708,6 +811,7 @@ impl ProviderRequestHook for PigWire {
         if let Some(refresh) = &self.refresh {
             refresh.renew().await?;
         }
+        self.wrap_system(&mut payload);
         // PiG's fallback layer sizes the reply by what the transcript leaves of the window, per request.
         let used = estimate(&self.api, &payload);
         let room = self.window as i64 - used as i64 - 1024;

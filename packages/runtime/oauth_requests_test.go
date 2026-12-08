@@ -233,9 +233,12 @@ func recordOAuthRequest(t *testing.T, kind string, builtin ai.ModelsProvider, ca
 	if api == ai.APIPiMessages {
 		// The durable harness hands the model its instructions as the "instructions" section of a leading system message and
 		// its tools as that message's additions, so the gateway reads them from there.
-		instructions := request.SystemPrompt
+		instructions := "<instructions>\n" + request.SystemPrompt + "\n</instructions>"
 		request.Messages = append([]ai.Message{ai.SystemMessage{Content: ai.SystemText(""), Sections: ai.OrderedSections{{Name: "instructions", Value: &instructions}}, ToolsAdded: request.Tools}}, request.Messages...)
 		request.SystemPrompt, request.Tools = "", nil
+	} else {
+		// The harness hands every provider its instructions wrapped, as a section of the system message.
+		request.SystemPrompt = "<instructions>\n" + request.SystemPrompt + "\n</instructions>"
 	}
 	// The fallback layer gives every request the model's own output cap, held to the room the window leaves.
 	options := ai.StreamOptions{Fetch: fetch, SessionID: "session-1", Thinking: level}

@@ -60,7 +60,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -176,7 +176,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -333,7 +333,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -483,7 +483,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -572,7 +572,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -646,7 +646,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -712,7 +712,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -820,7 +820,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -969,7 +969,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -1111,7 +1111,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -1192,7 +1192,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -1258,7 +1258,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -1311,7 +1311,7 @@
      "role": "user"
     }
    ],
-   "instructions": "sys",
+   "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -1430,7 +1430,7 @@
      "role": "user"
     }
    ],
-   "instructions": "sys",
+   "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -1567,7 +1567,7 @@
      "role": "user"
     }
    ],
-   "instructions": "sys",
+   "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -1674,7 +1674,7 @@
      "role": "user"
     }
    ],
-   "instructions": "sys",
+   "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -1751,7 +1751,7 @@
      "role": "user"
     }
    ],
-   "instructions": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+   "instructions": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -1810,7 +1810,7 @@
      "role": "user"
     }
    ],
-   "instructions": "sys",
+   "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
    "model": "gpt-5.6-luna",
    "parallel_tool_calls": true,
    "prompt_cache_key": "session-1",
@@ -2014,7 +2014,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2063,7 +2063,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2224,7 +2224,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2311,7 +2311,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2410,7 +2410,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2463,7 +2463,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2513,7 +2513,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2562,7 +2562,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2723,7 +2723,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2810,7 +2810,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2909,7 +2909,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2962,7 +2962,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -2998,7 +2998,7 @@
   "api": "openai-responses",
   "cred": "oauth",
   "turn": "first",
-  "maxTokens": 7152,
+  "maxTokens": 7143,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3012,7 +3012,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3044,7 +3044,7 @@
   "api": "openai-responses",
   "cred": "oauth",
   "turn": "tool",
-  "maxTokens": 7077,
+  "maxTokens": 7068,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3058,7 +3058,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3202,7 +3202,7 @@
   "api": "openai-responses",
   "cred": "oauth",
   "turn": "tools",
-  "maxTokens": 7104,
+  "maxTokens": 7095,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3216,7 +3216,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3286,7 +3286,7 @@
   "api": "openai-responses",
   "cred": "oauth",
   "turn": "system",
-  "maxTokens": 7133,
+  "maxTokens": 7125,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3300,7 +3300,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3332,7 +3332,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 7152,
+  "maxTokens": 7143,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3346,7 +3346,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3378,7 +3378,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 7077,
+  "maxTokens": 7068,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3392,7 +3392,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3536,7 +3536,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 7104,
+  "maxTokens": 7095,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3550,7 +3550,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3620,7 +3620,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 7133,
+  "maxTokens": 7125,
   "method": "POST",
   "url": "https://api.openai.com/v1/responses",
   "headers": {
@@ -3634,7 +3634,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -3709,7 +3709,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -3813,7 +3813,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -3948,7 +3948,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -4077,7 +4077,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -4154,7 +4154,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -4216,7 +4216,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -4278,7 +4278,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -4382,7 +4382,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -4517,7 +4517,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -4646,7 +4646,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -4723,7 +4723,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -4785,7 +4785,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -4822,7 +4822,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -4873,7 +4873,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5037,7 +5037,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5129,7 +5129,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5222,7 +5222,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5274,7 +5274,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5325,7 +5325,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5376,7 +5376,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5540,7 +5540,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5632,7 +5632,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5725,7 +5725,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5777,7 +5777,7 @@
    "max_completion_tokens": 64000,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -5829,7 +5829,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -5881,7 +5881,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6044,7 +6044,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6134,7 +6134,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6236,7 +6236,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6292,7 +6292,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6348,7 +6348,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6400,7 +6400,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6563,7 +6563,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6653,7 +6653,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6755,7 +6755,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6811,7 +6811,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6867,7 +6867,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -6919,7 +6919,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7082,7 +7082,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7172,7 +7172,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7274,7 +7274,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7330,7 +7330,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7386,7 +7386,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7438,7 +7438,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7601,7 +7601,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7691,7 +7691,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7793,7 +7793,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7849,7 +7849,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7903,7 +7903,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -7956,7 +7956,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8120,7 +8120,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8210,7 +8210,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8313,7 +8313,7 @@
    ],
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8367,7 +8367,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8421,7 +8421,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8474,7 +8474,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8638,7 +8638,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8728,7 +8728,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8831,7 +8831,7 @@
    ],
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8885,7 +8885,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8936,7 +8936,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -8983,7 +8983,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9141,7 +9141,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9225,7 +9225,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9322,7 +9322,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9373,7 +9373,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9424,7 +9424,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9471,7 +9471,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9629,7 +9629,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9713,7 +9713,7 @@
   "body": {
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9810,7 +9810,7 @@
   "body": {
    "input": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9861,7 +9861,7 @@
    ],
    "input": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "developer"
     },
     {
@@ -9911,7 +9911,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -9957,7 +9957,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10117,7 +10117,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10202,7 +10202,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10291,7 +10291,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10338,7 +10338,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10385,7 +10385,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10431,7 +10431,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10591,7 +10591,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10676,7 +10676,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10765,7 +10765,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10812,7 +10812,7 @@
    "max_tokens": 131072,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10859,7 +10859,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -10905,7 +10905,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11063,7 +11063,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11148,7 +11148,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11236,7 +11236,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11283,7 +11283,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11332,7 +11332,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11378,7 +11378,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11536,7 +11536,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11621,7 +11621,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11709,7 +11709,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11756,7 +11756,7 @@
    "max_tokens": 32768,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -11831,7 +11831,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -11931,7 +11931,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12062,7 +12062,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12186,7 +12186,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -12259,7 +12259,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -12317,7 +12317,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12375,7 +12375,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -12475,7 +12475,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12606,7 +12606,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12730,7 +12730,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -12803,7 +12803,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ]
@@ -12861,7 +12861,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -12919,7 +12919,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13022,7 +13022,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13156,7 +13156,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13283,7 +13283,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13359,7 +13359,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13418,7 +13418,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13477,7 +13477,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13580,7 +13580,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13714,7 +13714,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13841,7 +13841,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13917,7 +13917,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "text": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -13976,7 +13976,7 @@
      "cache_control": {
       "type": "ephemeral"
      },
-     "text": "sys",
+     "text": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "type": "text"
     }
    ],
@@ -14010,7 +14010,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14061,7 +14061,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14225,7 +14225,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14316,7 +14316,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14409,7 +14409,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14461,7 +14461,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14512,7 +14512,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14563,7 +14563,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14727,7 +14727,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14818,7 +14818,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14911,7 +14911,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -14963,7 +14963,7 @@
    "max_completion_tokens": 943718,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15014,7 +15014,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15065,7 +15065,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15229,7 +15229,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15320,7 +15320,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15372,7 +15372,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15423,7 +15423,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15474,7 +15474,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15638,7 +15638,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15729,7 +15729,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.",
+     "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15781,7 +15781,7 @@
    "max_completion_tokens": 393216,
    "messages": [
     {
-     "content": "sys",
+     "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
      "role": "system"
     },
     {
@@ -15834,7 +15834,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
@@ -15886,7 +15886,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0,
       "toolsAdded": [
@@ -16100,7 +16100,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0,
       "toolsAdded": [
@@ -16188,7 +16188,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely."
+       "instructions": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
@@ -16241,7 +16241,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
@@ -16294,7 +16294,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
@@ -16346,7 +16346,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0,
       "toolsAdded": [
@@ -16560,7 +16560,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0,
       "toolsAdded": [
@@ -16648,7 +16648,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "You are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely."
+       "instructions": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
@@ -16701,7 +16701,7 @@
       "content": "",
       "role": "system",
       "sections": {
-       "instructions": "sys"
+       "instructions": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e"
       },
       "timestamp": 0
      },
