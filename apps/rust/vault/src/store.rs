@@ -6,7 +6,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use keepass::{
     Database, DatabaseKey,
-    config::{CompressionConfig, InnerCipherConfig, KdfConfig, OuterCipherConfig},
+    config::{CompressionConfig, DatabaseVersion, InnerCipherConfig, KdfConfig, OuterCipherConfig},
     db::{CustomDataItem, CustomDataValue, Entry, EntryId, GroupRef, History, Value},
 };
 use ring::{
@@ -96,6 +96,8 @@ fn encode(db: &Database, password: &str) -> Result<Vec<u8>, Error> {
 
 fn new_database() -> Database {
     let mut db = Database::new();
+    // Go starts a vault as KDBX 4.0 and keeps whatever version a file declares.
+    db.config.version = DatabaseVersion::KDB4(0);
     db.config.outer_cipher_config = OuterCipherConfig::ChaCha20;
     db.config.compression_config = CompressionConfig::GZip;
     db.config.inner_cipher_config = InnerCipherConfig::ChaCha20;
@@ -183,7 +185,7 @@ fn value<'a>(entry: &'a Entry, names: &[&str]) -> &'a str {
 fn set_value(entry: &mut Entry, key: &str, content: &str, protected: bool) {
     let standard = ["Title", "URL", "UserName", "Password", "Notes"].contains(&key);
     if content.is_empty() && !standard {
-        entry.fields.remove(key);
+        entry.fields.shift_remove(key);
     } else if !content.is_empty() || entry.fields.contains_key(key) {
         let value = if protected {
             Value::protected(content.to_owned())
