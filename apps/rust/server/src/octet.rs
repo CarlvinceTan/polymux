@@ -2006,7 +2006,7 @@ impl Runtime {
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
-            || self.request.fixture_steering && hello.data["features"]["fixture_steer_batch"] != true
+            || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
         }
@@ -2073,7 +2073,10 @@ impl Runtime {
             }
             request["headers"] = json!(headers);
         }
-        if self.request.fixture_steering {
+        // A message sent while a roster turn works reaches the run before its next request,
+        // as Go gives it; the prompt-receipt mode keeps queueing.
+        let steering = self.request.fixture_steering || self.definition.is_some() && prompt_data.is_none();
+        if steering {
             request["steer_before_request"] = json!(true);
         }
         if session_commit {
@@ -2139,9 +2142,7 @@ impl Runtime {
         {
             let store = state.lock().unwrap();
             if let Some(parts) = &turn.parts {
-                let (utc, day) = store.utc_second()?;
-                let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
-                let clock = format!("Current UTC time: {utc} ({weekday})");
+                let clock = clock_text(&store)?;
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
                 if !turn.fresh.is_empty() {
@@ -2230,9 +2231,9 @@ impl Runtime {
                 timeout_at(deadline, send(&mut input, result)).await??;
                 continue;
             }
-            if raw["type"] == "steer_ready" && self.request.fixture_steering {
+            if raw["type"] == "steer_ready" && steering {
                 let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
-                let (jobs, parts) = steer_parts(state, &run.id)?;
+                let (jobs, parts) = steer_parts(state, &run.id, self.definition.is_some())?;
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
                 if !jobs.is_empty() {
@@ -3545,22 +3546,32 @@ fn react(state: &State, run: &Run, args: &RawValue) -> Result<String> {
 
 type SteerBatch = (Vec<String>, Vec<Vec<String>>);
 
-fn steer_parts(state: &State, run: &str) -> Result<SteerBatch> {
+/// The time line that opens every message Go sends the model.
+fn clock_text(store: &Store) -> Result<String> {
+    let (utc, day) = store.utc_second()?;
+    let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
+    Ok(format!("Current UTC time: {utc} ({weekday})"))
+}
+
+fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
     let pending = state.lock().unwrap().pending_steers(run)?;
+    let clock = if clocked { Some(clock_text(&state.lock().unwrap())?) } else { None };
     if pending.len() > 8 {
         return Err("oversized fixture steer batch".into());
     }
     let mut jobs = Vec::new();
     let mut messages = Vec::new();
     for work in pending {
-        let mut parts = vec![STEER_NOTE.to_owned()];
+        let mut parts: Vec<String> = clock.iter().cloned().collect();
+        let own = parts.len();
+        parts.push(STEER_NOTE.to_owned());
         for part in work.message.parts.into_iter().flatten() {
             match part.text {
                 Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
                 _ => return Err("fixture supports text-only steering".into()),
             }
         }
-        if parts.len() == 1 {
+        if parts.len() == own + 1 {
             return Err("fixture steer has no user text".into());
         }
         jobs.push(work.message.id);

@@ -1287,7 +1287,6 @@ async fn run_turn(
     }
     let mut output = String::new();
     let mut pending = None;
-    let mut boundary_seen = false;
     while let Some(event) = active.next().await {
         match event {
             AgentEvent::OutputDelta { channel, text } => {
@@ -1313,15 +1312,8 @@ async fn run_turn(
             }
             AgentEvent::ToolFinished { id, result, .. }
                 if turn.steer_before_request
-                    && result
-                        .as_ref()
-                        .is_ok_and(|result| !result.is_error() && !result.terminates_run()) =>
+                    && !result.as_ref().is_ok_and(|result| result.terminates_run()) =>
             {
-                ensure!(
-                    !boundary_seen,
-                    "fixture supports one successful tool boundary"
-                );
-                boundary_seen = true;
                 write(&json!({"type": "steer_ready", "call_id": id.0}))?;
                 let Some(HostFrame::SteerBatch { call_id, messages }) = steers.recv().await else {
                     anyhow::bail!("missing fixture steer batch");
