@@ -3692,7 +3692,9 @@ fn failure<'a>(
         return (
             "model_unavailable",
             "This bot\u{2019}s model is unavailable right now.",
-            Cow::Borrowed("the agent did not answer (model_error): this bot's model is unavailable right now"),
+            Cow::Borrowed(
+                "the agent did not answer (model_error): this bot's model is unavailable right now",
+            ),
         );
     }
     if error.is::<Elapsed>() {

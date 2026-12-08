@@ -22,9 +22,9 @@ import (
 
 // TestRustServeRadius runs what a Radius provider can do through both servers: its entry among
 // the provider options, creating it, saving a key, the listing afterwards, and a chat turn for a
-// bot pinned to it. Radius advertises OAuth in PiG but carries no login and no chat route, so the
-// two servers must agree on every answer, including the failed turn. Every outbound request is
-// pointed at a dead proxy, so nothing reaches the real gateway.
+// bot pinned to it. Radius advertises OAuth in PiG but carries no login, so the two servers must
+// agree on every answer. Every outbound request is pointed at a dead proxy, so nothing reaches the
+// real gateway; TestRustServeRadiusGateway runs the turn against a loopback gateway instead.
 func TestRustServeRadius(t *testing.T) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
@@ -111,9 +111,9 @@ func TestRustServeRadius(t *testing.T) {
 					break
 				}
 			}
-			// PiG streams a Radius turn over its pi-messages wire to the gateway, which it does not let a
-			// test move, so the dead proxy keeps the turn retrying. Octet has no such wire. The turn is
-			// logged, not compared: it is the one known difference (see the docs).
+			// PiG holds a turn through a provider outage and retries until it clears; the Rust server ends it as
+			// "model unavailable". That is the known difference, so the turn is logged here, and what both servers
+			// send and how they settle a refusal is compared in TestRustServeRadiusGateway.
 			t.Logf("turn after 10s: run=%q code=%q detail=%q", run, code, detail)
 			text := strings.Join(got, "\n")
 			// A user-visible detail may name the proxy or a path; keep what is stable.

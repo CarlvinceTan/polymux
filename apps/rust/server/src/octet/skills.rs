@@ -186,7 +186,12 @@ pub(super) fn prompt(installed: &[Skill], paths: &[String], can_read: bool, prom
     let mut listed_skills = Vec::new();
     let how = if can_read {
         // The card reference comes with show_html (card_prompt), not with the skills.
-        listed_skills.extend(installed.iter().filter(|skill| skill.name != CARDS_NAME).cloned());
+        listed_skills.extend(
+            installed
+                .iter()
+                .filter(|skill| skill.name != CARDS_NAME)
+                .cloned(),
+        );
         "read its file"
     } else {
         for file in LOADABLE {

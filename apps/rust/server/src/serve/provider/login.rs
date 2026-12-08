@@ -2575,7 +2575,10 @@ mod tests {
         let recorded: Vec<Value> =
             serde_json::from_str(include_str!("../../../tests/oauth-callbacks.json")).unwrap();
         assert!(recorded.len() >= 20);
-        for case in recorded.into_iter().filter(|case| case["provider"] != "ChatGPT") {
+        for case in recorded
+            .into_iter()
+            .filter(|case| case["provider"] != "ChatGPT")
+        {
             let name = case["name"].as_str().unwrap();
             let provider: &'static str = match case["provider"].as_str().unwrap() {
                 "Anthropic" => "Anthropic",
@@ -2673,7 +2676,10 @@ mod tests {
     async fn the_chatgpt_callback_server_answers_a_browser_as_pigs_does() {
         let recorded: Vec<Value> =
             serde_json::from_str(include_str!("../../../tests/oauth-callbacks.json")).unwrap();
-        let cases: Vec<&Value> = recorded.iter().filter(|case| case["provider"] == "ChatGPT").collect();
+        let cases: Vec<&Value> = recorded
+            .iter()
+            .filter(|case| case["provider"] == "ChatGPT")
+            .collect();
         assert!(cases.len() >= 20);
         for case in cases {
             let name = case["name"].as_str().unwrap();
@@ -2694,8 +2700,13 @@ mod tests {
                 .iter()
                 .zip(case["replies"].as_array().unwrap())
             {
-                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-                let target = request["target"].as_str().unwrap().replace("127.0.0.1:1455", &format!("127.0.0.1:{port}"));
+                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let target = request["target"]
+                    .as_str()
+                    .unwrap()
+                    .replace("127.0.0.1:1455", &format!("127.0.0.1:{port}"));
                 socket
                     .write_all(
                         format!(
@@ -2719,22 +2730,39 @@ mod tests {
                         .unwrap_or_default()
                 };
                 assert_eq!(status, want["status"], "{name}: status");
-                assert_eq!(header("content-type"), want["contentType"].as_str().unwrap(), "{name}");
-                assert_eq!(header("cache-control"), want["cacheControl"].as_str().unwrap(), "{name}");
+                assert_eq!(
+                    header("content-type"),
+                    want["contentType"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    header("cache-control"),
+                    want["cacheControl"].as_str().unwrap(),
+                    "{name}"
+                );
                 // A HEAD answer carries the length but no page.
                 if request["method"] != "HEAD" {
                     assert_eq!(header("content-length"), body.len().to_string(), "{name}");
                     assert_eq!(body, want["body"].as_str().unwrap(), "{name}: page");
                 }
             }
-            let outcome = match tokio::time::timeout(std::time::Duration::from_millis(100), found_rx).await {
-                Ok(Ok(Ok((code, client)))) => format!("code:{code}|{client}"),
-                // The refusal's words stay in the log, not in the result.
-                Ok(Ok(Err(()))) => "error".to_owned(),
-                _ => "pending".to_owned(),
-            };
+            let outcome =
+                match tokio::time::timeout(std::time::Duration::from_millis(100), found_rx).await {
+                    Ok(Ok(Ok((code, client)))) => format!("code:{code}|{client}"),
+                    // The refusal's words stay in the log, not in the result.
+                    Ok(Ok(Err(()))) => "error".to_owned(),
+                    _ => "pending".to_owned(),
+                };
             let want = case["outcome"].as_str().unwrap();
-            assert_eq!(outcome, if want.starts_with("error:") { "error" } else { want }, "{name}: outcome");
+            assert_eq!(
+                outcome,
+                if want.starts_with("error:") {
+                    "error"
+                } else {
+                    want
+                },
+                "{name}: outcome"
+            );
             stop.send_replace(true);
         }
     }
