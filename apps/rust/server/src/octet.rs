@@ -77,6 +77,8 @@ pub(crate) struct Runtime {
     pub(crate) turns: Arc<Turns>,
     /// Go's `Server.memory`: the durable memory store shared by every actor.
     pub(crate) memory: Arc<std::sync::Mutex<polymux_store::MemoryStore>>,
+    /// Go's `admission.snapshot().State`: anything but running adds the update notice.
+    pub(crate) admission: Option<tokio::sync::watch::Receiver<crate::maintenance::Phase>>,
     /// Go's `userZone` for this turn: the sending device's zone, else the last used.
     zone: String,
     /// The paired devices a turn's device tools reach, and the pairing store
@@ -185,8 +187,15 @@ struct TurnInput {
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
-    /// Go's `WithFresh` text: model-only, sent with every request and never stored.
-    fresh: Vec<String>,
+    /// Go's `WithFresh`: the model-only text the worker asks for before every request,
+    /// rebuilt then and never stored.
+    fresh: Option<Fresh>,
+}
+
+/// What the host needs to rebuild a turn's model-only text for each request.
+struct Fresh {
+    query: String,
+    voiced: bool,
 }
 
 struct Ended {
@@ -346,6 +355,7 @@ impl Runtime {
                     .ok_or("expected fixture database directory")?
                     .join("memory"),
             ))),
+            admission: None,
             zone: String::new(),
             clients: Clients::default(),
             auth: None,
@@ -1448,7 +1458,10 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
-                fresh: Vec::new(),
+                fresh: Some(Fresh {
+                    query: polymux_store::Store::message_text(&work.message),
+                    voiced: false,
+                }),
             });
         }
         let invited = work.trigger == "handoff";
@@ -1476,17 +1489,22 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Go rebuilds memory for group members too, unvoiced, for each request.
-        let fresh = {
-            let mut memory = self.memory.lock().unwrap();
-            memory_ctx::context(
-                store,
-                &mut memory,
-                run,
-                &polymux_store::Store::message_text(&work.message),
-                false,
-            )?
-        };
+        // Go rebuilds memory for group members too, unvoiced, for each request. A store
+        // that can't be read fails the turn here, before the model could answer as if
+        // nothing were remembered.
+        let query = polymux_store::Store::message_text(&work.message);
+        memory_ctx::context(
+            store,
+            &mut self.memory.lock().unwrap(),
+            run,
+            &query,
+            false,
+            false,
+        )?;
+        let fresh = Some(Fresh {
+            query,
+            voiced: false,
+        });
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1690,7 +1708,10 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
-                fresh: Vec::new(),
+                fresh: (work.trigger != "child").then(|| Fresh {
+                    query: polymux_store::Store::message_text(&work.message),
+                    voiced: !isolated && work.trigger != "created",
+                }),
             });
         }
         let child = work.trigger == "child";
@@ -1757,21 +1778,25 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Memory joins every model request in Go; this slice reads it here, at
-        // turn start. A store that can't be read fails the turn before the
-        // model could answer as if nothing were remembered.
+        // Memory joins every model request in Go, read when the worker asks. A store
+        // that can't be read fails the turn here, before the model could answer as if
+        // nothing were remembered.
         let fresh = if child {
-            Vec::new()
+            None
         } else {
-            let mut memory = self.memory.lock().unwrap();
-            let voiced = !isolated && work.trigger != "created";
+            let query = polymux_store::Store::message_text(&work.message);
             memory_ctx::context(
                 store,
-                &mut memory,
+                &mut self.memory.lock().unwrap(),
                 run,
-                &polymux_store::Store::message_text(&work.message),
-                voiced,
-            )?
+                &query,
+                false,
+                false,
+            )?;
+            Some(Fresh {
+                query,
+                voiced: !isolated && work.trigger != "created",
+            })
         };
         match saved {
             Ok(path) => {
@@ -1818,6 +1843,31 @@ impl Runtime {
             parts: Some(parts),
             fresh,
         })
+    }
+
+    /// Go's `freshMemory`: the text for one model request. A failed read is stated, so
+    /// the model doesn't take it for empty memory.
+    fn fresh_parts(&self, state: &State, run: &Run, fresh: &Fresh) -> Vec<String> {
+        let pending = self
+            .admission
+            .as_ref()
+            .is_some_and(|phase| *phase.borrow() != crate::maintenance::Phase::Running);
+        let store = state.lock().unwrap();
+        let mut memory = self.memory.lock().unwrap();
+        match memory_ctx::context(
+            &store,
+            &mut memory,
+            run,
+            &fresh.query,
+            fresh.voiced,
+            pending,
+        ) {
+            Ok(parts) => parts,
+            Err(error) => {
+                eprintln!("level=WARN msg=\"read memory\" error={error:?}");
+                vec![memory_ctx::MEMORY_UNAVAILABLE.to_owned()]
+            }
+        }
     }
 
     fn saved_path(&self, saved: &str) -> Result<PathBuf> {
@@ -2053,12 +2103,12 @@ impl Runtime {
                 let clock = format!("Current UTC time: {utc} ({weekday})");
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
-                if !turn.fresh.is_empty() {
-                    if hello.data["features"]["fresh_context"] != true {
-                        return Err("Octet worker does not support per-request context".into());
-                    }
-                    request["fresh_parts"] = json!(turn.fresh);
+            }
+            if turn.fresh.is_some() {
+                if hello.data["features"]["fresh_callback"] != true {
+                    return Err("Octet worker does not support per-request context".into());
                 }
+                request["fresh_callback"] = json!(true);
             }
             self.ids += 1;
             store.save_submission(&run.id, self.ids)?;
@@ -2118,6 +2168,15 @@ impl Runtime {
         let answer = loop {
             let line = wire(timeout_at(deadline, output.next_line()).await??)?;
             let raw: Value = serde_json::from_str(&line)?;
+            if raw["type"] == "fresh_request" {
+                // Go builds this for each model request, so the worker asks before each one.
+                let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing fresh request ID")?;
+                let fresh = turn.fresh.as_ref().ok_or("unexpected fresh request")?;
+                let parts = self.fresh_parts(state, run, fresh);
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
+                continue;
+            }
             if prompt_data.is_some() {
                 check_session_frame(&raw, session)?;
             }

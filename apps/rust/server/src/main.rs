@@ -13,6 +13,8 @@ mod host;
 #[cfg(unix)]
 mod indexer;
 #[cfg(unix)]
+mod lan;
+#[cfg(unix)]
 mod maintenance;
 mod media;
 #[cfg(unix)]

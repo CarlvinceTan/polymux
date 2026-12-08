@@ -1,8 +1,7 @@
 //! Go's turn memory context (`apps/server/internal/server/memory.go`): the
 //! profile and chat facts one turn sees, ranked against the message and bounded
-//! per block. Go rebuilds this for every model request; Octet has no host
-//! callback at that boundary, so this slice reads it once at turn start. See
-//! `docs/experiments.md` for that difference.
+//! per block. Go rebuilds this for every model request; the worker asks the
+//! host for it before each request (`fresh_request`), and the host reads it then.
 use crate::octet::Result;
 use polymux_store::{Document, MemoryStore, NOTE_FADE_SECONDS, Store, tier_rank};
 
@@ -11,6 +10,13 @@ const SHARED_SCOPE: &str = "_shared";
 
 /// Go's `voiceReminder`: a direct chat speaks only through send_to_user.
 const VOICE_REMINDER: &str = "Reminder: the user sees only what you send with send_to_user, never plain text. Call it now for your reply, once per short message. End the turn with NO_RESPONSE only once the work is done.";
+
+/// Go's `memoryUnavailable`: stands in for memory that couldn't be read, so the model
+/// doesn't take it as empty.
+pub(super) const MEMORY_UNAVAILABLE: &str = "Your durable memory couldn't be read for this step. Don't claim to remember, save or forget anything until it can; say so if the answer depends on it.";
+
+/// Go's server-update notice: sent while the server is draining or sealed for an update.
+const UPDATE_PENDING: &str = "A server update is pending. Finish the current work normally; do not wait for the update or start the installer synchronously. New independent jobs are queued until after the update.";
 
 /// Go's `projectLimit`: further joined projects are only named.
 const PROJECT_LIMIT: usize = 3;
@@ -133,6 +139,7 @@ pub(super) fn context(
     run: &polymux_store::Run,
     query: &str,
     voiced: bool,
+    update_pending: bool,
 ) -> Result<Vec<String>> {
     let mut blocks: Vec<(Vec<Document>, String, usize)> = Vec::new();
     let mut note = None;
@@ -178,6 +185,9 @@ pub(super) fn context(
         }
     }
     let mut texts = ops.into_iter().rev().collect::<Vec<_>>();
+    if update_pending {
+        texts.insert(0, UPDATE_PENDING.to_owned());
+    }
     if voiced {
         texts.push(VOICE_REMINDER.to_owned());
     }

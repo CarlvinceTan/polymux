@@ -126,7 +126,7 @@ impl Runtime {
         };
         parts.insert(0, store.peer_context(&work)?);
         let mut memory = self.memory.lock().unwrap();
-        let blocks = memory_ctx::context(store, &mut memory, run, text, false)?;
+        let blocks = memory_ctx::context(store, &mut memory, run, text, false, false)?;
         for block in blocks.into_iter().rev() {
             parts.insert(0, block);
         }

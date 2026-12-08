@@ -169,34 +169,13 @@ pub(crate) async fn reply(
             },
             Err(()) => market_unreachable(),
         },
-        Route::Transports => {
-            let rows = state.lock().unwrap().plugins();
-            match rows {
-                Ok(rows) => {
-                    let ready: Vec<(String, String)> = rows
-                        .into_iter()
-                        .filter_map(|saved| {
-                            let value = serde_json::from_str::<Record>(&saved.data).ok()?;
-                            if value.state == STATE_READY
-                                && value
-                                    .manifest
-                                    .provides
-                                    .iter()
-                                    .any(|cap| cap == CAPABILITY_TRANSPORT)
-                            {
-                                Some((saved.name, value.manifest.title))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let list = host.transports(ready).await;
-                    let json = polymux_settings::to_json(&list).unwrap_or_else(|| "[]".into());
-                    no_store(read::json_reply(json))
-                }
-                Err(_) => no_store(read::json_reply("null".into())),
+        Route::Transports => match ready_transports(state, host).await {
+            Some(list) => {
+                let json = polymux_settings::to_json(&list).unwrap_or_else(|| "[]".into());
+                no_store(read::json_reply(json))
             }
-        }
+            None => no_store(read::json_reply("null".into())),
+        },
         Route::Install => {
             if let Some(denied) = native_denial(&request) {
                 return denied;
@@ -1534,6 +1513,33 @@ fn not_found() -> Response<Body> {
         "text/plain; charset=utf-8",
         full("404 page not found\n"),
     )
+}
+
+/// Go's `Manager.Transports`: each ready transport plugin's report, or nothing when the
+/// plugin list can't be read.
+pub(crate) async fn ready_transports(
+    state: &State,
+    host: &PluginHost,
+) -> Option<Vec<super::plugin_service::Transport>> {
+    let rows = state.lock().unwrap().plugins().ok()?;
+    let ready: Vec<(String, String)> = rows
+        .into_iter()
+        .filter_map(|saved| {
+            let value = serde_json::from_str::<Record>(&saved.data).ok()?;
+            if value.state == STATE_READY
+                && value
+                    .manifest
+                    .provides
+                    .iter()
+                    .any(|cap| cap == CAPABILITY_TRANSPORT)
+            {
+                Some((saved.name, value.manifest.title))
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some(host.transports(ready).await)
 }
 
 // The stored record, in Go's document order.

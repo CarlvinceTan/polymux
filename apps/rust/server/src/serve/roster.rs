@@ -15,6 +15,7 @@ pub(super) struct Roster {
     db: PathBuf,
     worker: PathBuf,
     tools: std::sync::Mutex<crate::octet::tools::Access>,
+    admission: std::sync::Mutex<Option<watch::Receiver<crate::maintenance::Phase>>>,
 }
 
 impl Roster {
@@ -50,6 +51,7 @@ impl Roster {
             db: db.into(),
             worker,
             tools: std::sync::Mutex::new(crate::octet::tools::Access::default()),
+            admission: std::sync::Mutex::new(None),
         })
     }
 
@@ -317,6 +319,10 @@ impl Roster {
         *self.tools.lock().unwrap() = tools;
     }
 
+    pub(super) fn set_admission(&self, phase: watch::Receiver<crate::maintenance::Phase>) {
+        *self.admission.lock().unwrap() = Some(phase);
+    }
+
     pub(super) fn runtime(
         &self,
         settings: &Settings,
@@ -340,6 +346,7 @@ impl Roster {
         )?;
         runtime.tools = self.tools.lock().unwrap().clone();
         runtime.shell = shell.clone();
+        runtime.admission = self.admission.lock().unwrap().clone();
         Ok(runtime)
     }
 }
