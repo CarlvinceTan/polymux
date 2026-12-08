@@ -20,6 +20,9 @@ pub(super) const VAULT_WRITE: &str = "vault_write";
 pub(super) const VAULT_FILL: &str = "vault_fill";
 pub(super) const VAULT_PASSKEY: &str = "vault_passkey";
 
+/// The saved-secret tools Go defers behind `tool_search`.
+pub(super) const DEFERRED_SECRETS: [&str; 3] = [LIST_SECRETS, FORGET_SECRET, WRITE_SECRET];
+
 /// The vault tools, in the order Go builds them.
 pub(super) const VAULT_TOOLS: [&str; 8] = [
     VAULT_LIST,

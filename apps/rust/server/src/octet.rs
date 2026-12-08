@@ -541,11 +541,7 @@ impl Runtime {
             // Go defers the vault tools behind tool_search. Octet cannot load a tool mid-turn,
             // so, like projects and triggers, they are declared directly and the search lists them.
             names.extend(tools::VAULT_TOOLS);
-            names.extend([
-                tools::LIST_SECRETS,
-                tools::FORGET_SECRET,
-                tools::WRITE_SECRET,
-            ]);
+            names.extend(tools::DEFERRED_SECRETS);
             // Without file access, skills load through read_skill rather than the prompt.
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
@@ -569,7 +565,14 @@ impl Runtime {
                 role: definition.agent.role(),
                 prompt: &definition.prompt,
             },
-            tools: &names,
+            // Go defers the vault and saved-secret tools, so its prompt never sees them.
+            tools: &names
+                .iter()
+                .copied()
+                .filter(|name| {
+                    !tools::VAULT_TOOLS.contains(name) && !tools::DEFERRED_SECRETS.contains(name)
+                })
+                .collect::<Vec<_>>(),
             scope,
             intro,
             automatic,
