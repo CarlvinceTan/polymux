@@ -26,13 +26,26 @@ index 144d3e9..b0befb5 100644
 @@ -3,0 +4 @@ members = [
 +    "crates/polymux-runtime",
 diff --git a/crates/octet-agent/src/agent.rs b/crates/octet-agent/src/agent.rs
-index fe7130b..e4d0e2f 100644
+index fe7130b..8c05bf5 100644
 --- a/crates/octet-agent/src/agent.rs
 +++ b/crates/octet-agent/src/agent.rs
-@@ -1439 +1439 @@ impl Agent {
+@@ -361,0 +362,3 @@ pub struct Agent {
++    /// Model-only text placed before the latest prompt in every request and
++    /// never persisted.
++    fresh_context: Vec<String>,
+@@ -678,0 +682 @@ impl Agent {
++            fresh_context: Vec::new(),
+@@ -988,0 +993,6 @@ impl Agent {
++    /// Text a host rebuilds for every model request. It precedes the latest
++    /// prompt in the request only; the session never stores it.
++    pub fn set_fresh_context(&mut self, texts: Vec<String>) {
++        self.fresh_context = texts;
++    }
++
+@@ -1439 +1449 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, false, None)
 +        self.prompt_with_tools(input.into(), true, false, None, true)
-@@ -1442,0 +1443,7 @@ impl Agent {
+@@ -1442,0 +1453,7 @@ impl Agent {
 +    /// Continues the persisted conversation head without appending another
 +    /// user message. A host uses this after it has durably recorded a tool
 +    /// result and needs the model turn that follows it.
@@ -40,11 +53,11 @@ index fe7130b..e4d0e2f 100644
 +        self.prompt_with_tools(UserInput::from(Vec::<crate::InputPart>::new()), true, false, None, false)
 +            .await
 +    }
-@@ -1456 +1463,2 @@ impl Agent {
+@@ -1456 +1473,2 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, true, None).await
 +        self.prompt_with_tools(input.into(), true, true, None, true)
 +            .await
-@@ -1466 +1474 @@ impl Agent {
+@@ -1466 +1484 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), false, false, None)
 +        self.prompt_with_tools(input.into(), false, false, None, true)
 diff --git a/crates/octet-agent/src/agent/prepared_prompt.rs b/crates/octet-agent/src/agent/prepared_prompt.rs
@@ -54,7 +67,7 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..33d5740 100644
+index 7c9a01f..557178c 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
 @@ -156,0 +157 @@ impl Agent {
@@ -73,11 +86,13 @@ index 7c9a01f..33d5740 100644
 +        } else {
 +            input
 +        };
-@@ -214 +222,2 @@ impl Agent {
+@@ -206,0 +215 @@ impl Agent {
++        let fresh_context = self.fresh_context.clone();
+@@ -214 +223,2 @@ impl Agent {
 -        let observer_input = (!self.extensions.observers.is_empty()).then(|| input.clone());
 +        let observer_input =
 +            (append_input && !self.extensions.observers.is_empty()).then(|| input.clone());
-@@ -219 +228,7 @@ impl Agent {
+@@ -219 +229,7 @@ impl Agent {
 -        let first_entry = input.append_to(&mut self.session, Some(prompt_metadata.clone()))?;
 +        let first_entry = if append_input {
 +            input.append_to(&mut self.session, Some(prompt_metadata.clone()))?
@@ -86,6 +101,22 @@ index 7c9a01f..33d5740 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
+@@ -946 +962 @@ impl Agent {
+-                let messages = match session.context() {
++                let mut messages = match session.context() {
+@@ -949,0 +966,12 @@ impl Agent {
++                if !fresh_context.is_empty() {
++                    // The latest prompt is the last user message that carries no tool result.
++                    if let Some(Message::User(user)) = messages.iter_mut().rev().find(|message| {
++                        matches!(message, Message::User(user)
++                            if !user.content.iter().any(|part| matches!(part, UserPart::ToolResult(_))))
++                    }) {
++                        let mut content: Vec<UserPart> =
++                            fresh_context.iter().cloned().map(UserPart::Text).collect();
++                        content.append(&mut user.content);
++                        user.content = content;
++                    }
++                }
 diff --git a/crates/octet-ai/src/auth.rs b/crates/octet-ai/src/auth.rs
 index 6f9a401..7cb26e8 100644
 --- a/crates/octet-ai/src/auth.rs

@@ -64,6 +64,9 @@ struct Turn {
     context_window_tokens: u64,
     #[serde(default)]
     input_parts: Vec<String>,
+    /// Model-only text placed before the latest prompt in every request; never stored.
+    #[serde(default)]
+    fresh_parts: Vec<String>,
     display_text: String,
     system_prompt: String,
     #[serde(default)]
@@ -256,6 +259,10 @@ impl Turn {
         ensure!(
             self.input_parts.iter().all(|part| !part.is_empty()),
             "empty text part"
+        );
+        ensure!(
+            self.fresh_parts.iter().all(|part| !part.is_empty()),
+            "empty fresh text part"
         );
         ensure!(
             !self
@@ -1059,6 +1066,7 @@ async fn run_turn(
     agent.set_cache_warming_mode(CacheWarmMode::Off)?;
     agent.set_max_network_wait(Some(Duration::ZERO));
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
+    agent.set_fresh_context(turn.fresh_parts.clone());
     let input = UserInput::from(
         turn.input_parts
             .iter()
@@ -1266,7 +1274,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true,
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
         }))?;

@@ -171,6 +171,8 @@ struct TurnInput {
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
+    /// Go's `WithFresh` text: model-only, sent with every request and never stored.
+    fresh: Vec<String>,
 }
 
 struct Ended {
@@ -1343,6 +1345,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: Vec::new(),
             });
         }
         let invited = work.trigger == "handoff";
@@ -1370,20 +1373,17 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Go's `turnInput` rebuilds memory for group members too, unvoiced.
-        {
+        // Go rebuilds memory for group members too, unvoiced, for each request.
+        let fresh = {
             let mut memory = self.memory.lock().unwrap();
-            let blocks = memory_ctx::context(
+            memory_ctx::context(
                 store,
                 &mut memory,
                 run,
                 &polymux_store::Store::message_text(&work.message),
                 false,
-            )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+            )?
+        };
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1391,6 +1391,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1414,6 +1415,7 @@ impl Runtime {
             create: true,
             isolated: false,
             parts: Some(parts),
+            fresh,
         })
     }
 
@@ -1576,6 +1578,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: Vec::new(),
             });
         }
         let child = work.trigger == "child";
@@ -1645,20 +1648,19 @@ impl Runtime {
         // Memory joins every model request in Go; this slice reads it here, at
         // turn start. A store that can't be read fails the turn before the
         // model could answer as if nothing were remembered.
-        if !child {
+        let fresh = if child {
+            Vec::new()
+        } else {
             let mut memory = self.memory.lock().unwrap();
             let voiced = !isolated && work.trigger != "created";
-            let blocks = memory_ctx::context(
+            memory_ctx::context(
                 store,
                 &mut memory,
                 run,
                 &polymux_store::Store::message_text(&work.message),
                 voiced,
-            )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+            )?
+        };
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1666,6 +1668,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1701,6 +1704,7 @@ impl Runtime {
             create: true,
             isolated,
             parts: Some(parts),
+            fresh,
         })
     }
 
@@ -1889,6 +1893,12 @@ impl Runtime {
                 let clock = format!("Current UTC time: {utc} ({weekday})");
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
+                if !turn.fresh.is_empty() {
+                    if hello.data["features"]["fresh_context"] != true {
+                        return Err("Octet worker does not support per-request context".into());
+                    }
+                    request["fresh_parts"] = json!(turn.fresh);
+                }
             }
             self.ids += 1;
             store.save_submission(&run.id, self.ids)?;

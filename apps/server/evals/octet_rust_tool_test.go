@@ -249,7 +249,10 @@ func testRustServerOctetTool(t *testing.T, ledger, steer bool) {
 				t.Fatalf("unexpected follow-up provider history: %s", followup.raw)
 			}
 			if steer {
+				// The reminder rides on the latest user message, which is now the steer.
+				followup.raw = stripVoiceReminder(followup.raw)
 				m := followup.Messages[4]
+				m.Content = stripVoiceReminder(m.Content)
 				var parts []struct{ Type, Text string }
 				if err := json.Unmarshal(m.Content, &parts); err != nil || m.Role != "user" || len(parts) != 2 ||
 					parts[0].Type != "text" || parts[0].Text != agentruntime.SteerNote ||
