@@ -18,6 +18,7 @@ use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
 pub(super) mod discovery;
 pub(crate) mod login;
+pub(crate) mod migrate;
 pub(super) mod oauth;
 pub(super) mod scope;
 
