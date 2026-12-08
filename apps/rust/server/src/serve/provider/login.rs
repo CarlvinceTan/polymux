@@ -1148,16 +1148,160 @@ async fn oauth_copilot(
     session: &LoginSession,
     cancel: watch::Receiver<bool>,
 ) -> Result<Credential, LoginErr> {
-    let _domain = session
+    let domain = session
         .ask(
-            cancel,
+            cancel.clone(),
             "text",
-            "GitHub Enterprise domain (leave blank for github.com)",
-            "github.example.com",
+            "GitHub Enterprise URL/domain",
+            "company.ghe.com",
             Vec::new(),
         )
         .await?;
-    Err(LoginErr::Failed)
+    let hosts = super::oauth::Hosts::live();
+    copilot_flow(session, cancel, &hosts.copilot, domain.trim()).await
+}
+
+/// GitHub's OAuth client for Copilot, as PiG decodes it.
+const COPILOT_CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
+
+/// PiG's `LoginGitHubCopilot`: the device flow against github.com or an enterprise
+/// domain, the Copilot token exchange, and the account's model list, enabling
+/// the models whose policy is still unconfigured.
+async fn copilot_flow(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+    hosts: &super::oauth::CopilotHosts,
+    entered: &str,
+) -> Result<Credential, LoginErr> {
+    use super::oauth;
+    let mut domain = "github.com".to_owned();
+    let mut enterprise = String::new();
+    if !entered.is_empty() {
+        let normalized = oauth::normalize_domain(entered);
+        if normalized.is_empty() {
+            return Err(LoginErr::Failed);
+        }
+        domain = normalized.clone();
+        enterprise = normalized;
+    }
+    let base = hosts
+        .login
+        .clone()
+        .unwrap_or_else(|| format!("https://{domain}"));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("GitHubCopilotChat/0.35.0")
+        .build()
+        .unwrap_or_default();
+    let (status, value) = post_device(
+        &client,
+        &DeviceRequest {
+            url: &format!("{base}/login/device/code"),
+            body: form_fields(&[("client_id", COPILOT_CLIENT_ID), ("scope", "read:user")]),
+            json: false,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(LoginErr::Failed);
+    }
+    let (Some(device), Some(code), Some(uri), Some(expires)) = (
+        member(&value, "device_code"),
+        member(&value, "user_code"),
+        member(&value, "verification_uri"),
+        number(&value, "expires_in"),
+    ) else {
+        return Err(LoginErr::Failed);
+    };
+    // An interval that is present has to be a number.
+    let interval = match value.get("interval") {
+        None => None,
+        Some(_) => Some(number(&value, "interval").ok_or(LoginErr::Failed)?),
+    };
+    let verification = trusted_url(uri, false);
+    if verification.is_empty() {
+        return Err(LoginErr::Failed);
+    }
+    session.notify(LoginEvent {
+        kind: "device_code".into(),
+        user_code: code.into(),
+        verification_uri: verification,
+        ..Default::default()
+    });
+    let request = DeviceRequest {
+        url: &format!("{base}/login/oauth/access_token"),
+        body: form_fields(&[
+            ("client_id", COPILOT_CLIENT_ID),
+            ("device_code", device),
+            ("grant_type", DEVICE_GRANT),
+        ]),
+        json: false,
+    };
+    let github_token = poll_device(
+        &cancel,
+        &client,
+        interval.unwrap_or(DEVICE_WAIT),
+        Some(expires),
+        true,
+        &request,
+        copilot_step,
+    )
+    .await?;
+    let mut credential = oauth::copilot_access(&client, hosts, &github_token, &enterprise)
+        .await
+        .map_err(|_| LoginErr::Failed)?;
+    let access = String::from_utf8_lossy(&credential.access).into_owned();
+    // The catalogue is not best effort: a failure fails the sign-in.
+    let catalogue = oauth::copilot_models(
+        &client,
+        hosts,
+        &access,
+        &enterprise,
+        oauth::Retry {
+            max_retries: 2,
+            max_elapsed: Duration::from_secs(5),
+        },
+        &super::scope::copilot_model_known,
+    )
+    .await
+    .map_err(|_| LoginErr::Failed)?;
+    let mut available: Vec<String> = Vec::new();
+    for id in catalogue.available {
+        if !available.contains(&id) {
+            available.push(id);
+        }
+    }
+    if !catalogue.policy.is_empty() {
+        session.notify(LoginEvent {
+            kind: "progress".into(),
+            message: "Enabling models...".into(),
+            ..Default::default()
+        });
+        for id in
+            oauth::copilot_enable(&client, hosts, &access, &enterprise, &catalogue.policy).await
+        {
+            if !available.contains(&id) {
+                available.push(id);
+            }
+        }
+    }
+    credential.available_model_ids = Some(serde_json::json!(available).to_string());
+    Ok(credential)
+}
+
+/// One poll of GitHub's access-token endpoint.
+fn copilot_step(status: u16, value: &Value) -> DeviceStep<String> {
+    if !(200..300).contains(&status) {
+        return DeviceStep::Failed;
+    }
+    if let Some(token) = member(value, "access_token") {
+        return DeviceStep::Complete(token.to_owned());
+    }
+    match member(value, "error") {
+        Some("authorization_pending") => DeviceStep::Pending,
+        Some("slow_down") => DeviceStep::SlowDown(number(value, "interval")),
+        _ => DeviceStep::Failed,
+    }
 }
 
 async fn race_callback_or_manual(
@@ -2124,5 +2268,81 @@ mod tests {
         ));
         assert_eq!(codex_interval(Some(&serde_json::json!(" 2 "))), Some(2.0));
         assert_eq!(codex_interval(Some(&Value::Null)), None);
+    }
+
+    #[test]
+    fn a_copilot_poll_names_its_own_outcome() {
+        let pending = serde_json::json!({"error": "authorization_pending"});
+        assert!(matches!(copilot_step(200, &pending), DeviceStep::Pending));
+        let slow = serde_json::json!({"error": "slow_down", "interval": 9});
+        assert!(
+            matches!(copilot_step(200, &slow), DeviceStep::SlowDown(Some(wait)) if wait == 9.0)
+        );
+        let denied = serde_json::json!({"error": "access_denied"});
+        assert!(matches!(copilot_step(200, &denied), DeviceStep::Failed));
+        let granted = serde_json::json!({"access_token": "gho_x"});
+        assert!(
+            matches!(copilot_step(200, &granted), DeviceStep::Complete(token) if token == "gho_x")
+        );
+        // PiG fails the poll on any status that is not a success.
+        assert!(matches!(copilot_step(500, &granted), DeviceStep::Failed));
+        assert!(matches!(
+            copilot_step(200, &Value::Null),
+            DeviceStep::Failed
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_copilot_sign_in_polls_exchanges_and_enables_what_needs_it() {
+        let catalogue = r#"{"data":[
+            {"id":"gpt-4o","model_picker_enabled":true,"policy":{"state":"enabled"}},
+            {"id":"claude-sonnet-4.6","model_picker_enabled":true,"policy":{"state":"unconfigured"}}]}"#;
+        let device = r#"{"device_code":"dev","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":60,"interval":1}"#;
+        let base = serve(vec![
+            (200, device.to_owned()),
+            (200, r#"{"error":"authorization_pending"}"#.to_owned()),
+            (200, r#"{"access_token":"gho_abc"}"#.to_owned()),
+            (
+                200,
+                r#"{"token":"tid=1","expires_at":2000000000}"#.to_owned(),
+            ),
+            (200, catalogue.to_owned()),
+            (200, "{}".to_owned()),
+        ])
+        .await;
+        let hosts = super::super::oauth::CopilotHosts {
+            token_api: Some(base.clone()),
+            login: Some(base.clone()),
+            api: Some(base),
+        };
+        let (session, cancel) = LoginSession::new("l".into(), "t".into(), "p".into(), false);
+        let credential = copilot_flow(&session, cancel, &hosts, "").await.unwrap();
+        assert_eq!(credential.access, b"tid=1");
+        assert_eq!(credential.refresh, b"gho_abc");
+        assert_eq!(
+            credential.available_model_ids.as_deref(),
+            Some(r#"["gpt-4o","claude-sonnet-4.6"]"#),
+            "the unconfigured model PiG lists is enabled, then listed"
+        );
+        let events = session.state.lock().unwrap().login.events.clone();
+        assert_eq!(events[0].kind, "device_code");
+        assert_eq!(events[0].user_code, "WDJB-MJHT");
+        assert_eq!(
+            events[0].verification_uri,
+            "https://github.com/login/device"
+        );
+        assert_eq!(events[1].kind, "progress");
+        assert_eq!(events[1].message, "Enabling models...");
+    }
+
+    #[tokio::test]
+    async fn a_copilot_sign_in_refuses_a_domain_that_names_no_host() {
+        let (session, cancel) = LoginSession::new("l".into(), "t".into(), "p".into(), false);
+        let hosts = super::super::oauth::CopilotHosts::default();
+        assert!(
+            copilot_flow(&session, cancel, &hosts, "http://")
+                .await
+                .is_err()
+        );
     }
 }
