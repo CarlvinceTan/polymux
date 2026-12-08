@@ -17,6 +17,7 @@ mod child;
 mod group;
 mod peer;
 mod schedule;
+mod shell;
 mod task;
 pub use group::{Invite, Member, wrap};
 pub use peer::PeerDelivery;

@@ -16,7 +16,7 @@ struct Active {
     pids: Vec<(String, String, Option<String>, u32)>,
     cancels: Vec<(String, Arc<Cancel>)>,
     /// Shell process groups a turn started, by thread and agent.
-    shells: Vec<(String, String, u32)>,
+    shells: Vec<(String, String, u32, Arc<AtomicBool>)>,
 }
 
 /// Abort signal for a multi-step group turn.
@@ -64,12 +64,20 @@ impl Drop for CancelGuard {
 pub(crate) struct ShellGuard {
     turns: Arc<Turns>,
     pid: u32,
+    /// Set by a Stop, so a command it ends leaves no note (Go's `shellJob.quiet`).
+    pub(crate) quiet: Arc<AtomicBool>,
+}
+
+impl ShellGuard {
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for ShellGuard {
     fn drop(&mut self) {
         let mut active = self.turns.0.lock().unwrap();
-        active.shells.retain(|(_, _, pid)| *pid != self.pid);
+        active.shells.retain(|(_, _, pid, _)| *pid != self.pid);
     }
 }
 
@@ -150,14 +158,17 @@ impl Turns {
     /// Go's `Detach`: a command that outlives its turn stays stoppable by the
     /// thread or agent that started it.
     pub(crate) fn began_shell(self: &Arc<Self>, thread: &str, agent: &str, pid: u32) -> ShellGuard {
-        self.0
-            .lock()
-            .unwrap()
-            .shells
-            .push((thread.to_owned(), agent.to_owned(), pid));
+        let quiet = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap().shells.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            pid,
+            quiet.clone(),
+        ));
         ShellGuard {
             turns: self.clone(),
             pid,
+            quiet,
         }
     }
 
@@ -180,8 +191,8 @@ impl Turns {
             shells: active
                 .shells
                 .iter()
-                .filter(|(id, agent, _)| id == thread || agent == thread)
-                .map(|(_, _, pid)| *pid)
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, pid, quiet)| (*pid, quiet.clone()))
                 .collect(),
             workers: active
                 .pids
@@ -196,7 +207,7 @@ impl Turns {
 /// The signals, shells and workers a Stop was aimed at when it arrived.
 pub(crate) struct Stopping {
     cancels: Vec<Arc<Cancel>>,
-    shells: Vec<u32>,
+    shells: Vec<(u32, Arc<AtomicBool>)>,
     workers: Vec<u32>,
 }
 
@@ -207,7 +218,8 @@ impl Stopping {
         }
         // A shell leads its own process group, so the signal reaches the whole
         // command, including anything it started.
-        for pid in &self.shells {
+        for (pid, quiet) in &self.shells {
+            quiet.store(true, Ordering::Release);
             unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
         }
         for pid in &self.workers {

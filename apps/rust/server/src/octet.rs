@@ -1922,15 +1922,12 @@ impl Runtime {
                 store.peer_context(work)?,
             ]
         } else if matches!(work.trigger.as_str(), "peer" | "follow_up") {
-            let mut parts = vec![store.peer_context(work)?];
-            if work.trigger == "peer" {
-                // The source bot's chat context travels with the peer message.
-                parts.insert(
-                    0,
-                    store.work_context(&work.message.thread_id, &work.message.thread_id)?,
-                );
-            }
-            parts
+            // The source bot's chat context travels with the peer message, and a
+            // command that left its run reports into the same chat with it.
+            vec![
+                store.work_context(&work.message.thread_id, &work.message.thread_id)?,
+                store.peer_context(work)?,
+            ]
         } else if work.trigger == "task" {
             vec![store.work_context(&work.message.thread_id, &work.message.thread_id)?]
         } else if work.trigger == "assigned" {
@@ -1969,12 +1966,18 @@ impl Runtime {
         }
         if matches!(
             work.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up" | "task"
+            "routine" | "review" | "event" | "task"
         ) {
             parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
         }
         // PiG puts the quote ahead of every other block, after the memory Go
         // rebuilds for each request.
+        if work.trigger == "message"
+            && let Some(results) =
+                store.result_context(&work.message.thread_id, work.message.seq)?
+        {
+            parts.insert(0, results);
+        }
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
@@ -3214,6 +3217,8 @@ impl Runtime {
                 agent: &agent,
                 env: self.shell.values(&agent),
                 vision: self.image_input,
+                run: Some(&run.id),
+                call: &tool.id,
             };
             caller.execute(&tool.name, call.args).await
         };

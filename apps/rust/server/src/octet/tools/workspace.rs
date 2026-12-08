@@ -130,6 +130,9 @@ pub(crate) struct Tools<'a> {
     pub(crate) env: Vec<(String, String)>,
     /// Whether the turn's model takes images.
     pub(crate) vision: bool,
+    /// The run and call a command can leave for the background when a message waits.
+    pub(crate) run: Option<&'a str>,
+    pub(crate) call: &'a str,
 }
 
 impl Tools<'_> {
@@ -285,42 +288,115 @@ impl Tools<'_> {
         let mut child = command.spawn()?;
         let pid = child.id().unwrap_or_default();
         let guard = self.turns.began_shell(self.thread, self.agent, pid);
+        // The command belongs to a task of its own, so it can outlive this call when a
+        // waiting message moves it to the background.
+        let mut kill = KillGroup { pid, armed: true };
         let mut stdout = child.stdout.take().ok_or("missing shell output")?;
-        let reader = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt as _;
-            let mut buffer = Vec::new();
-            let _ = stdout.read_to_end(&mut buffer).await;
-            buffer
-        });
-        let deadline = input
-            .timeout
-            .map(|seconds| tokio::time::Instant::now() + Duration::from_secs_f64(seconds));
-        let mut timed_out = false;
-        let status = match deadline {
-            None => child.wait().await?,
-            Some(deadline) => match tokio::time::timeout_at(deadline, child.wait()).await {
-                Ok(status) => status?,
-                Err(_) => {
-                    kill_group(pid);
-                    timed_out = true;
-                    child.wait().await?
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let reader = {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                let mut chunk = [0u8; 8192];
+                while let Ok(read) = stdout.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    seen.lock().unwrap().extend_from_slice(&chunk[..read]);
                 }
-            },
+            })
         };
-        let bytes = reader.await.unwrap_or_default();
-        drop(guard);
-        let code = status.code().or_else(|| {
-            // Go reports a signalled command as 128 plus the signal number.
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt as _;
-                status.signal().map(|signal| 128 + signal)
-            }
-            #[cfg(not(unix))]
-            {
-                None
+        let timeout = input.timeout;
+        let mut job = tokio::spawn(async move {
+            let deadline = timeout
+                .map(|seconds| tokio::time::Instant::now() + Duration::from_secs_f64(seconds));
+            let mut timed_out = false;
+            let status = match deadline {
+                None => child.wait().await,
+                Some(deadline) => match tokio::time::timeout_at(deadline, child.wait()).await {
+                    Ok(status) => status,
+                    Err(_) => {
+                        kill_group(pid);
+                        timed_out = true;
+                        child.wait().await
+                    }
+                },
+            };
+            let _ = reader.await;
+            let quiet = guard.quiet();
+            drop(guard);
+            Done {
+                status,
+                timed_out,
+                quiet,
             }
         });
+        let started = tokio::time::Instant::now();
+        let mut poll = tokio::time::interval_at(started + SHELL_POLL, SHELL_POLL);
+        let done = loop {
+            tokio::select! {
+                done = &mut job => break done.map_err(|error| error.to_string())?,
+                _ = poll.tick(), if self.run.is_some() => {
+                    let Some(run) = self.run else { continue };
+                    if started.elapsed() < SHELL_YIELD
+                        || !self.state.lock().unwrap().has_steers(run).unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    kill.armed = false;
+                    let partial = tail_text(&seen.lock().unwrap());
+                    let owner = Owner {
+                        state: self.state.clone(),
+                        run: run.to_owned(),
+                        thread: self.thread.to_owned(),
+                        agent: self.agent.to_owned(),
+                        call: self.call.to_owned(),
+                        command: input.command.clone(),
+                    };
+                    let fork = crate::maintenance::Fork::new();
+                    tokio::spawn(async move {
+                        let done = job.await;
+                        let (text, failed, quiet) = match done {
+                            Ok(done) => {
+                                let code = done.status.as_ref().ok().and_then(exit_code);
+                                let failed = done.timed_out || code != Some(0);
+                                let mut text = tail_text(&seen.lock().unwrap());
+                                if done.timed_out {
+                                    text.push('\n');
+                                    text.push_str(&timeout_text(timeout));
+                                } else if failed {
+                                    text.push('\n');
+                                    text.push_str(&exit_text(code));
+                                }
+                                (text, failed, done.quiet)
+                            }
+                            Err(error) => (error.to_string(), true, false),
+                        };
+                        if !quiet {
+                            let queued = owner.state.lock().unwrap().queue_shell(
+                                &owner.run,
+                                &owner.thread,
+                                &owner.agent,
+                                &owner.call,
+                                &owner.command,
+                                &text,
+                                failed,
+                            );
+                            if let Err(error) = queued {
+                                eprintln!("level=ERROR msg=\"report background command\" run={} error={error}", owner.run);
+                            }
+                        }
+                        drop(fork);
+                    });
+                    return Ok(shell_notice(&partial));
+                }
+            }
+        };
+        kill.armed = false;
+        let status = done.status?;
+        let timed_out = done.timed_out;
+        let bytes = std::mem::take(&mut *seen.lock().unwrap());
+        let code = exit_code(&status);
         // Output past the limits is kept whole in a file; the model sees its tail.
         let spill = spill_output(&bytes);
         let decoded = String::from_utf8_lossy(&bytes);
@@ -1078,6 +1154,72 @@ fn clean(path: &Path) -> PathBuf {
 }
 
 /// Kills a shell's whole process group.
+/// A command left running while its call is dropped dies with it.
+struct KillGroup {
+    pid: u32,
+    armed: bool,
+}
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        if self.armed {
+            kill_group(self.pid);
+        }
+    }
+}
+
+struct Done {
+    status: std::io::Result<std::process::ExitStatus>,
+    timed_out: bool,
+    quiet: bool,
+}
+
+struct Owner {
+    state: State,
+    run: String,
+    thread: String,
+    agent: String,
+    call: String,
+    command: String,
+}
+
+/// Go's `shellYield`: a command this short stays in the turn, even when a message waits.
+const SHELL_YIELD: Duration = Duration::from_secs(5);
+const SHELL_POLL: Duration = Duration::from_secs(1);
+const SHELL_TAIL: usize = 16 << 10;
+
+/// The last 16 KiB of what a command printed, without a split character.
+fn tail_text(bytes: &[u8]) -> String {
+    let start = bytes.len().saturating_sub(SHELL_TAIL);
+    String::from_utf8_lossy(&bytes[start..])
+        .trim_start_matches('\u{FFFD}')
+        .to_owned()
+}
+
+fn shell_notice(partial: &str) -> String {
+    let mut text = "This command is still running in the background, because a new message is waiting for you. Answer that message now. The command's result arrives by itself as a new message when it finishes, so don't run it again, wait for it, or change the files it's working on.".to_owned();
+    if !partial.is_empty() {
+        text.push_str("\nOutput so far:\n");
+        text.push_str(partial);
+    }
+    text
+}
+
+fn exit_code(status: &std::process::ExitStatus) -> Option<i32> {
+    status.code().or_else(|| {
+        // Go reports a signalled command as 128 plus the signal number.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            status.signal().map(|signal| 128 + signal)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    })
+}
+
 fn kill_group(pid: u32) {
     #[cfg(unix)]
     unsafe {

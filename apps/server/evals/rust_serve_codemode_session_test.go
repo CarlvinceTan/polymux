@@ -100,6 +100,9 @@ func codemodeScenarioWith(t *testing.T, env []string, server func(python, fixtur
 			drive(h)
 			process.stop(t)
 			h.record("log at end: %s", strings.ReplaceAll(codemodeLines(h.logPath), h.logPath, "LOG"))
+			if dir := os.Getenv("POLYMUX_EVAL_DUMP"); dir != "" {
+				_ = os.WriteFile(filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "_")+".txt"), []byte(strings.Join(seen, "\n")), 0o600)
+			}
 			if err := emulator.Done(); err != nil {
 				t.Fatalf("%v\nseen:\n%s", err, strings.Join(seen, "\n"))
 			}
@@ -192,11 +195,11 @@ func history(req *ChatRequest) string {
 		}
 		lines = append(lines, line)
 	}
-	return historyNoise.ReplaceAllString(strings.Join(lines, "\n  "), "${1}${2}N")
+	return historyNoise.ReplaceAllString(strings.Join(lines, "\n  "), "${1}${2}${3}${4}N")
 }
 
 // historyNoise hides what differs between two servers' conversations: clock times and generated IDs.
-var historyNoise = regexp.MustCompile(`(UTC time: )\S+|("ID":")[0-9a-f]{32}`)
+var historyNoise = regexp.MustCompile(`(UTC time: )\S+|("ID":")[0-9a-f]{32}|(reply:run:)[0-9a-f]{64}|("agentID":")[0-9a-f]{32}`)
 
 // waitLog waits for the fixture server's log to contain text.
 func (h *codemodeHandle) waitLog(text string) {
