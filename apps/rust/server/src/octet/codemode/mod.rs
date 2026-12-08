@@ -2,9 +2,12 @@
 //! host side of PiG's coding/extension/builtin/codemode (execute.go, run.go) and Polymux's runtime/codemode.go: the
 //! nested calls, the result's layout and the connections a session keeps.
 
+mod ecma;
 mod engine;
 mod exec;
+mod format_patterns;
 mod formats;
+mod idna;
 mod js;
 pub(crate) mod mcp;
 mod render;

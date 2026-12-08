@@ -147,6 +147,9 @@ fn try_number(value: &J) -> Option<f64> {
 
 /// TypeBox's convertLiteral: the literal, when the value converts to exactly it.
 fn convert_literal(literal: &J, value: &J) -> Option<J> {
+    if strict() {
+        return None;
+    }
     match literal {
         J::Str(want) => match value {
             J::Null => Some("null".to_owned()),
@@ -192,6 +195,9 @@ fn try_null(value: &J) -> bool {
 
 /// What pi-schema's coercion makes of a value that is not of the type: TypeBox's conversion, then Ajv's primitive rules.
 fn coerce(kind: &str, value: &J) -> Option<J> {
+    if strict() {
+        return None;
+    }
     match kind {
         "number" => try_number(value).map(J::Num),
         "integer" => match value {
@@ -246,17 +252,9 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
     if depth > 64 {
         return value.clone();
     }
+    let start = out.len();
     if let Some(J::Str(reference)) = node.get("$ref") {
-        return match resolve(root, reference) {
-            Some(target) => visit(root, target, value, path, out, depth + 1),
-            None => {
-                out.push(Failure {
-                    path: path.to_owned(),
-                    message: format!("unresolved reference {reference}"),
-                });
-                value.clone()
-            }
-        };
+        return visit_reference(root, node, reference, value, path, out, depth, start);
     }
     let mut value = value.clone();
     let mut later: Vec<Failure> = Vec::new();
@@ -299,8 +297,10 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
             .find_map(|kind| coerce(kind, &value))
             .or_else(|| {
                 // One value for an array is the array of it.
-                (kinds.iter().any(|kind| kind == "array") && !matches!(value, J::Arr(_)))
-                    .then(|| J::Arr(vec![value.clone()]))
+                (!strict()
+                    && kinds.iter().any(|kind| kind == "array")
+                    && !matches!(value, J::Arr(_)))
+                .then(|| J::Arr(vec![value.clone()]))
             });
         match coerced {
             Some(coerced) => value = coerced,
@@ -709,7 +709,419 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
             visit(root, branch, &value, path, out, depth + 1);
         }
     }
+    if out.len() == start {
+        unevaluated(root, node, &value, path, out, depth);
+    }
     value
+}
+
+thread_local! {
+    /// Set while a value is only checked: nothing is converted, as when pi-schema explains the converted value.
+    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn strict() -> bool {
+    STRICT.with(std::cell::Cell::get)
+}
+
+fn checked<T>(work: impl FnOnce() -> T) -> T {
+    let before = STRICT.with(|flag| flag.replace(true));
+    let result = work();
+    STRICT.with(|flag| flag.set(before));
+    result
+}
+
+/// A schema with a `$ref` and other keywords. pi-schema converts through the reference, then by the type beside it,
+/// and explains the converted value: the keywords beside the reference first, the reference's own errors after them.
+#[allow(clippy::too_many_arguments)]
+fn visit_reference(
+    root: &J,
+    node: &Obj,
+    reference: &str,
+    value: &J,
+    path: &str,
+    out: &mut Vec<Failure>,
+    depth: usize,
+    start: usize,
+) -> J {
+    let target = resolve(root, reference);
+    let siblings = without(node, &["$ref", "unevaluatedProperties", "unevaluatedItems"]);
+    let mut value = match target {
+        Some(target) => visit(root, target, value, path, &mut Vec::new(), depth + 1),
+        None => value.clone(),
+    };
+    if !siblings.keys.is_empty() {
+        value = visit(
+            root,
+            &J::Obj(siblings.clone()),
+            &value,
+            path,
+            &mut Vec::new(),
+            depth + 1,
+        );
+    }
+    let value = value;
+    let mut beside = Vec::new();
+    if !siblings.keys.is_empty() {
+        checked(|| {
+            visit(
+                root,
+                &J::Obj(siblings),
+                &value,
+                path,
+                &mut beside,
+                depth + 1,
+            )
+        });
+    }
+    let typed = types_of(node).len() > 0
+        && beside.first().is_some_and(|failure| {
+            failure.path == path
+                && failure.message.starts_with("expected ")
+                && failure.message.contains(", got ")
+        });
+    out.extend(beside);
+    if !typed {
+        match target {
+            Some(target) => {
+                checked(|| visit(root, target, &value, path, out, depth + 1));
+            }
+            None => out.push(Failure {
+                path: path.to_owned(),
+                message: format!("unresolved reference {reference}"),
+            }),
+        }
+        if out.len() == start {
+            unevaluated(root, node, &value, path, out, depth);
+        }
+    }
+    value
+}
+
+/// A copy of the schema without some keywords.
+fn without(node: &Obj, drop: &[&str]) -> Obj {
+    let mut copy = node.clone();
+    for key in drop {
+        copy.vals.remove(*key);
+        copy.keys.retain(|name| name != key);
+    }
+    copy
+}
+
+/// What a schema evaluated of a value, as pi-schema's annotations record it for unevaluatedProperties and
+/// unevaluatedItems: property names (or all of them), the evaluated item prefix and the items `contains` matched.
+#[derive(Default, Clone)]
+struct Evaluated {
+    props: std::collections::BTreeSet<String>,
+    all_props: bool,
+    items: usize,
+    all_items: bool,
+    indexes: std::collections::BTreeSet<usize>,
+}
+
+impl Evaluated {
+    fn merge(&mut self, other: &Evaluated) {
+        self.props.extend(other.props.iter().cloned());
+        self.all_props |= other.all_props;
+        self.items = self.items.max(other.items);
+        self.all_items |= other.all_items;
+        self.indexes.extend(other.indexes.iter().copied());
+    }
+}
+
+const ANNOTATING: [&str; 19] = [
+    "properties",
+    "patternProperties",
+    "additionalProperties",
+    "prefixItems",
+    "items",
+    "additionalItems",
+    "contains",
+    "minContains",
+    "maxContains",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "if",
+    "then",
+    "else",
+    "$ref",
+    "$dynamicRef",
+    "dependentSchemas",
+    "unevaluatedProperties",
+];
+
+/// Go's walkUnevaluated: the properties and items nothing else in the schema evaluated.
+fn unevaluated(root: &J, node: &Obj, value: &J, path: &str, out: &mut Vec<Failure>, depth: usize) {
+    if node.get("unevaluatedProperties").is_none() && node.get("unevaluatedItems").is_none() {
+        return;
+    }
+    let rest = without(node, &["unevaluatedProperties", "unevaluatedItems"]);
+    let mut seen = Evaluated::default();
+    annotate(root, &J::Obj(rest), value, &mut seen, depth + 1);
+    if let J::Obj(object) = value
+        && let Some(schema) = node.get("unevaluatedProperties")
+        && !seen.all_props
+    {
+        for key in object.order() {
+            if seen.props.contains(key) {
+                continue;
+            }
+            if matches!(schema, J::Bool(false)) {
+                out.push(Failure {
+                    path: pointer(path, key),
+                    message: "unknown field".into(),
+                });
+            } else {
+                visit(
+                    root,
+                    schema,
+                    &object.vals[key],
+                    &pointer(path, key),
+                    out,
+                    depth + 1,
+                );
+            }
+        }
+    }
+    if let J::Arr(items) = value
+        && let Some(schema) = node.get("unevaluatedItems")
+        && !seen.all_items
+    {
+        for (index, item) in items.iter().enumerate().skip(seen.items) {
+            if seen.indexes.contains(&index) {
+                continue;
+            }
+            let at = format!("{path}/{index}");
+            if matches!(schema, J::Bool(false)) {
+                out.push(Failure {
+                    path: at,
+                    message: "unexpected item".into(),
+                });
+            } else {
+                visit(root, schema, item, &at, out, depth + 1);
+            }
+        }
+    }
+}
+
+/// pi-schema's annotating check: whether the schema accepts the value, adding what it evaluated.
+fn annotate(root: &J, schema: &J, value: &J, a: &mut Evaluated, depth: usize) -> bool {
+    let J::Obj(node) = schema else {
+        return !matches!(schema, J::Bool(false));
+    };
+    if depth > 64 {
+        return true;
+    }
+    let rest = ANNOTATING
+        .iter()
+        .fold(node.clone(), |copy, key| without(&copy, &[key]));
+    let rest = without(&rest, &["unevaluatedItems"]);
+    let annotates = rest.keys.len() < node.keys.len();
+    let own = node.get("unevaluatedProperties").is_some() || node.get("unevaluatedItems").is_some();
+    let mut fresh = Evaluated::default();
+    let target: &mut Evaluated = if own { &mut fresh } else { a };
+    let passed = annotate_all(root, node, &rest, annotates, value, target, depth);
+    if own {
+        if !passed {
+            return false;
+        }
+        a.merge(&fresh);
+    }
+    passed
+}
+
+fn annotate_all(
+    root: &J,
+    node: &Obj,
+    rest: &Obj,
+    annotates: bool,
+    value: &J,
+    a: &mut Evaluated,
+    depth: usize,
+) -> bool {
+    if !rest.keys.is_empty() && !accepts(root, &J::Obj(rest.clone()), value, depth) {
+        return false;
+    }
+    if !annotates {
+        return true;
+    }
+    if (node.get("properties").is_some()
+        || node.get("patternProperties").is_some()
+        || node.get("additionalProperties").is_some())
+        && let J::Obj(object) = value
+    {
+        let properties = match node.get("properties") {
+            Some(J::Obj(properties)) => Some(properties),
+            _ => None,
+        };
+        let patterns = match node.get("patternProperties") {
+            Some(J::Obj(patterns)) => Some(patterns),
+            _ => None,
+        };
+        let mut seen: Vec<String> = Vec::new();
+        if let Some(properties) = properties {
+            for name in properties.order() {
+                if let Some(member) = object.get(name) {
+                    if !accepts(root, &properties.vals[name], member, depth) {
+                        return false;
+                    }
+                    seen.push(name.to_owned());
+                }
+            }
+        }
+        for key in object.order() {
+            let mut matched = properties.is_some_and(|properties| properties.get(key).is_some());
+            if let Some(patterns) = patterns {
+                for pattern in patterns.order() {
+                    if super::formats::matches(pattern, key) {
+                        if !accepts(root, &patterns.vals[pattern], &object.vals[key], depth) {
+                            return false;
+                        }
+                        matched = true;
+                        seen.push(key.to_owned());
+                    }
+                }
+            }
+            if !matched && let Some(extra) = node.get("additionalProperties") {
+                if !accepts(root, extra, &object.vals[key], depth) {
+                    return false;
+                }
+                seen.push(key.to_owned());
+            }
+        }
+        a.props.extend(seen);
+    }
+    if (node.get("prefixItems").is_some()
+        || node.get("items").is_some()
+        || node.get("contains").is_some())
+        && let J::Arr(list) = value
+    {
+        let (prefix, rest_schema): (&[J], Option<&J>) =
+            match (node.get("prefixItems"), node.get("items")) {
+                (Some(J::Arr(prefix)), items) => (prefix, items),
+                (_, Some(J::Arr(prefix))) => (prefix, node.get("additionalItems")),
+                (_, items) => (&[], items),
+            };
+        let kept = list.len().min(prefix.len());
+        for index in 0..kept {
+            if !accepts(root, &prefix[index], &list[index], depth) {
+                return false;
+            }
+        }
+        if let Some(rest_schema) = rest_schema {
+            for item in list.iter().skip(prefix.len()) {
+                if !accepts(root, rest_schema, item, depth) {
+                    return false;
+                }
+            }
+            a.all_items = true;
+        }
+        a.items = a.items.max(kept);
+        if let Some(contains) = node.get("contains") {
+            let low = match node.get("minContains") {
+                Some(J::Num(n)) => *n,
+                _ => 1.0,
+            };
+            let high = match node.get("maxContains") {
+                Some(J::Num(n)) => *n,
+                _ => f64::INFINITY,
+            };
+            let mut count = 0.0;
+            for (index, item) in list.iter().enumerate() {
+                if accepts(root, contains, item, depth) {
+                    count += 1.0;
+                    a.indexes.insert(index);
+                }
+            }
+            if count < low || count > high {
+                return false;
+            }
+        }
+    }
+    if let Some(J::Arr(all)) = node.get("allOf") {
+        for branch in all {
+            if !annotate(root, branch, value, a, depth + 1) {
+                return false;
+            }
+        }
+    }
+    for (key, exactly_one) in [("anyOf", false), ("oneOf", true)] {
+        if let Some(J::Arr(branches)) = node.get(key) {
+            let mut matched = 0;
+            for branch in branches {
+                let mut fresh = Evaluated::default();
+                if annotate(root, branch, value, &mut fresh, depth + 1) {
+                    matched += 1;
+                    a.merge(&fresh);
+                }
+            }
+            if if exactly_one {
+                matched != 1
+            } else {
+                matched == 0
+            } {
+                return false;
+            }
+        }
+    }
+    if let Some(condition) = node.get("if") {
+        let mut fresh = Evaluated::default();
+        if annotate(root, condition, value, &mut fresh, depth + 1) {
+            a.merge(&fresh);
+            if let Some(then) = node.get("then")
+                && !annotate(root, then, value, a, depth + 1)
+            {
+                return false;
+            }
+        } else if let Some(otherwise) = node.get("else")
+            && !annotate(root, otherwise, value, a, depth + 1)
+        {
+            return false;
+        }
+    }
+    if let Some(J::Str(reference)) = node.get("$ref") {
+        match resolve(root, reference) {
+            Some(target) => {
+                if !annotate(root, target, value, a, depth + 1) {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    if let Some(J::Obj(schemas)) = node.get("dependentSchemas")
+        && let J::Obj(object) = value
+    {
+        for name in schemas.order() {
+            if object.get(name).is_some()
+                && !annotate(root, &schemas.vals[name], value, a, depth + 1)
+            {
+                return false;
+            }
+        }
+    }
+    if let (Some(schema), J::Obj(object)) = (node.get("unevaluatedProperties"), value)
+        && !a.all_props
+    {
+        for key in object.order() {
+            if !a.props.contains(key) && !accepts(root, schema, &object.vals[key], depth) {
+                return false;
+            }
+        }
+        a.all_props = true;
+    }
+    if let (Some(schema), J::Arr(list)) = (node.get("unevaluatedItems"), value)
+        && !a.all_items
+    {
+        for (index, item) in list.iter().enumerate().skip(a.items) {
+            if !a.indexes.contains(&index) && !accepts(root, schema, item, depth) {
+                return false;
+            }
+        }
+        a.all_items = true;
+    }
+    true
 }
 
 /// Whether the value passes the schema as it is, without any conversion.
