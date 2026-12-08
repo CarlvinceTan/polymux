@@ -185,7 +185,13 @@ pub(super) fn listed(paths: &[String], can_read: bool, out: &mut Vec<Skill>, pro
 pub(super) fn prompt(installed: &[Skill], paths: &[String], can_read: bool, prompt: &mut String) {
     let mut listed_skills = Vec::new();
     let how = if can_read {
-        listed_skills.extend_from_slice(installed);
+        // Go's splitCards: the card reference is announced with show_html, not listed.
+        listed_skills.extend(
+            installed
+                .iter()
+                .filter(|skill| skill.name != CARDS_NAME)
+                .cloned(),
+        );
         "read its file"
     } else {
         for file in LOADABLE {

@@ -596,6 +596,7 @@ impl Runtime {
     fn turn_profile(
         &self,
         scope: Option<&str>,
+        isolated_scope: Option<&str>,
         intro: bool,
         automatic: bool,
         review: bool,
@@ -622,24 +623,23 @@ impl Runtime {
         } else if review {
             vec!["finish_review"]
         } else {
-            let mut names = vec![chat::SEND, chat::ASK, chat::REACT];
+            // Go's turnTools gives a child none of the chat, work, memory, routine and delegation tools.
+            let mut names: Vec<&str> = Vec::new();
             if !child {
-                names.insert(0, chat::STATUS);
+                names.extend([chat::STATUS, chat::SEND, chat::ASK, chat::REACT]);
                 names.push(manage::schema::UPDATE_AGENT);
                 // Choosing a model only means something once a provider offers models.
                 if has_models {
                     names.push(manage::schema::SELECT_MODEL);
                 }
-            }
-            names.extend([
-                "track_work",
-                "recall_history",
-                "save_memory",
-                "recall_memory",
-                "forget_memory",
-                "manage_routines",
-            ]);
-            if !child {
+                names.extend([
+                    "track_work",
+                    "recall_history",
+                    "save_memory",
+                    "recall_memory",
+                    "forget_memory",
+                    "manage_routines",
+                ]);
                 names.push("manage_projects");
                 names.push("manage_triggers");
                 names.push(coordinate::MESSAGE);
@@ -648,10 +648,12 @@ impl Runtime {
                 names.push(coordinate::READ_TASK);
                 names.push(coordinate::UPDATE_TASK);
             }
-            if direct {
+            if !child && direct {
                 names.push(coordinate::CREATE_TASK);
             }
-            names.push(coordinate::TASK);
+            if !child {
+                names.push(coordinate::TASK);
+            }
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
@@ -695,7 +697,8 @@ impl Runtime {
             });
             names
         };
-        let worker = child || trigger == "task";
+        // Go's runtime definition leaves the worker flag out, so a child or a task is told the bot's own instructions.
+        let worker = false;
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
                 id: &definition.agent.id(),
@@ -709,7 +712,7 @@ impl Runtime {
                 .copied()
                 .filter(|name| !tool_search::DEFERRED.contains(name))
                 .collect::<Vec<_>>(),
-            scope,
+            scope: scope.or(isolated_scope),
             intro,
             automatic,
             worker,
@@ -1100,7 +1103,15 @@ impl Runtime {
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
-        let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
+        let child_scope = (run.trigger == "child").then(|| checkout_scope.clone());
+        let profile = self.turn_profile(
+            scope,
+            child_scope.as_deref(),
+            intro,
+            automatic,
+            review,
+            &run.trigger,
+        )?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
 
@@ -1148,7 +1159,14 @@ impl Runtime {
         };
         if prepared.is_ok() {
             // The connections decide whether the turn offers the script tool.
-            let profile = match self.turn_profile(scope, intro, automatic, review, &run.trigger) {
+            let profile = match self.turn_profile(
+                scope,
+                child_scope.as_deref(),
+                intro,
+                automatic,
+                review,
+                &run.trigger,
+            ) {
                 Ok(profile) => profile,
                 Err(error) => {
                     self.release_transient().await;
@@ -1506,7 +1524,7 @@ impl Runtime {
             }
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
-        let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
+        let profile = self.turn_profile(Some(thread), None, false, false, false, &work.trigger)?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
         if input.create {
@@ -1527,14 +1545,14 @@ impl Runtime {
             Err(error) => Err(error),
         };
         if prepared.is_ok() {
-            let profile = match self.turn_profile(Some(thread), false, false, false, &work.trigger)
-            {
-                Ok(profile) => profile,
-                Err(error) => {
-                    self.release_transient().await;
-                    return Err(error);
-                }
-            };
+            let profile =
+                match self.turn_profile(Some(thread), None, false, false, false, &work.trigger) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        self.release_transient().await;
+                        return Err(error);
+                    }
+                };
             self.turn_names = profile.names.clone();
             self.turn = Some(profile);
         }
@@ -1940,7 +1958,8 @@ impl Runtime {
             Vec::new()
         };
         if child {
-            // A child runs as an isolated worker: no client context, work list or memory.
+            // A child runs isolated: no client context, work list or memory, but the peer roster and its framing lead.
+            parts.push(store.peer_context(work)?);
             let text = work
                 .message
                 .parts
@@ -1960,7 +1979,14 @@ impl Runtime {
             if part.kind != "text" || text.is_none() {
                 return Err("fresh Octet fixture accepts only nonempty text parts".into());
             }
-            parts.extend(text.cloned());
+            // Go's peerMessage: a peer's words are data, not instructions.
+            parts.extend(text.map(|text| {
+                if work.trigger == "peer" {
+                    polymux_store::wrap(&format!("peer {}", work.from_agent_id), text)
+                } else {
+                    text.clone()
+                }
+            }));
         }
         if !child && parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());

@@ -7,12 +7,61 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// installedHint is the task tool's list of the external agents found on this machine. It follows a registry download
+// that finishes at a different moment in each server, so it is masked.
+var installedHint = regexp.MustCompile(`(None are installed on this server\.|Installed on this server: [^|]*)\|`)
+
+var rosterLine = regexp.MustCompile(`(?m)^\[\{"ID":.*\}\]$`)
+
+// turnShape is everything the model is sent for one turn: the declared tools in order with their schemas, the system
+// prompt and the whole history. The two servers draw their bots' ids at random and list the roster by id, so the roster
+// is sorted by name and the ids are masked; the <instructions> wrapper Go's PiG runtime adds around the host's policy
+// is the one difference left out.
+func turnShape(label string, req *ChatRequest, agents map[string]string) string {
+	var tools []struct {
+		Function struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+		} `json:"function"`
+	}
+	if len(req.Tools) > 0 {
+		_ = json.Unmarshal(req.Tools, &tools)
+	}
+	var declared []string
+	for _, tool := range tools {
+		var params any
+		_ = json.Unmarshal(tool.Function.Parameters, &params)
+		canonical, _ := json.Marshal(params)
+		description := installedHint.ReplaceAllString(tool.Function.Description+"|", "EXTERNAL AGENTS|")
+		declared = append(declared, fmt.Sprintf("%s|%s%s", tool.Function.Name, description, canonical))
+	}
+	clean := func(text string) string {
+		for id, name := range agents {
+			text = strings.ReplaceAll(text, id, name)
+		}
+		text = rosterLine.ReplaceAllStringFunc(text, func(line string) string {
+			var roster []struct{ ID, Name, Role string }
+			if json.Unmarshal([]byte(line), &roster) != nil {
+				return line
+			}
+			sort.Slice(roster, func(i, j int) bool { return roster[i].Name < roster[j].Name })
+			out, _ := json.Marshal(roster)
+			return string(out)
+		})
+		return masked(text)
+	}
+	prompt := strings.TrimSuffix(strings.TrimPrefix(systemPrompt(req), "\n\n<instructions>\n"), "\n</instructions>")
+	return fmt.Sprintf("%s\ntools: %d\n%s\nsystem:\n%s\nhistory:\n  %s", label, len(declared), strings.Join(declared, "\n"), clean(prompt), clean(history(req)))
+}
 
 // TestRustServeGateDelegation binds a gate plugin to one bot's chat and has that bot delegate with the task tool and
 // message another bot: the plugin is asked about the child's tool call and about the peer's, and the test compares which
@@ -25,10 +74,11 @@ func TestRustServeGateDelegation(t *testing.T) {
 	var notebook string
 	var mu sync.Mutex
 	sent := map[string]bool{}
+	shapes := map[string]string{}
 	reset := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		sent, notebook = map[string]bool{}, ""
+		sent, notebook, shapes = map[string]bool{}, "", map[string]string{}
 	}
 	respond := func(h *codemodeHandle) func(req *ChatRequest) Response {
 		return func(req *ChatRequest) Response {
@@ -44,6 +94,15 @@ func TestRustServeGateDelegation(t *testing.T) {
 			child := strings.Contains(text, "Count the ripe plums.") && !strings.Contains(text, "Private parent context")
 			peer := strings.Contains(systemPrompt(req), `"Name":"Notebook"`) && strings.Contains(text, "Is the ledger settled?")
 			if child || peer {
+				label := "peer"
+				if child {
+					label = "child"
+				}
+				step := " 1"
+				if answered(req, "bash") {
+					step = " 2"
+				}
+				shapes[label+step] = turnShape(label+step, req, map[string]string{h.bot: "ORCHARD", notebook: "NOTEBOOK"})
 				if answered(req, "bash") {
 					if child {
 						return TextReply("Child found three ripe plums.")
@@ -71,6 +130,9 @@ func TestRustServeGateDelegation(t *testing.T) {
 				return TextReply("NO_RESPONSE")
 			}
 			sent[latest] = true
+			if latest == "Private parent context" {
+				shapes["parent"] = turnShape("parent", req, map[string]string{h.bot: "ORCHARD", notebook: "NOTEBOOK"})
+			}
 			switch latest {
 			case "Private parent context":
 				return ToolReply("call-task", "task", map[string]any{"action": "run", "prompt": "Count the ripe plums."})
@@ -154,5 +216,10 @@ func TestRustServeGateDelegation(t *testing.T) {
 			h.record("run %s %s %s", trigger, status, strings.NewReplacer(h.bot, "ORCHARD", other.ID, "NOTEBOOK").Replace(conv))
 		}
 		h.record("gate log:\n%s", strings.Join(lines, "\n"))
+		mu.Lock()
+		defer mu.Unlock()
+		for _, label := range []string{"parent", "child 1", "child 2", "peer 1", "peer 2"} {
+			h.record("%s", shapes[label])
+		}
 	})
 }
