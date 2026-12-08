@@ -90,9 +90,25 @@ pub(crate) fn erase_group(
         }
     }
     turns.halt(id);
+    // A group's checkouts are its members' own; read them before the group goes.
+    let workspaces: Vec<(String, String)> = {
+        let store = state.lock().unwrap();
+        store
+            .thread_agents(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|agent| {
+                let workspace = store.stored_definition(&agent).ok().flatten()?.workspace;
+                (!workspace.is_empty()).then_some((agent, workspace))
+            })
+            .collect()
+    };
     let result = state.lock().unwrap().delete_group(id);
     match result {
         Ok(()) => {
+            for (agent, workspace) in &workspaces {
+                let _ = crate::octet::worktree::remove(data, workspace, agent, id);
+            }
             settle(state, data, wake);
             Ok(())
         }
@@ -119,9 +135,29 @@ pub(crate) fn erase_agent(
     for thread in threads {
         turns.halt(&thread);
     }
+    let (workspace, groups) = {
+        let store = state.lock().unwrap();
+        (
+            store
+                .stored_definition(id)
+                .ok()
+                .flatten()
+                .map(|definition| definition.workspace)
+                .unwrap_or_default(),
+            store.agent_threads(id).unwrap_or_default(),
+        )
+    };
     let result = state.lock().unwrap().delete_agent(id);
     match result {
         Ok(()) => {
+            let emptied: Vec<String> = {
+                let store = state.lock().unwrap();
+                groups
+                    .into_iter()
+                    .filter(|group| group != id && !store.has_thread(group).unwrap_or(true))
+                    .collect()
+            };
+            crate::octet::worktree::retire_agent(data, &workspace, id, &emptied);
             // The bot's durable memory goes with it, as Go's memory.Delete does.
             let mut memory = polymux_store::MemoryStore::open(data.join("memory"));
             let _ = memory.delete(id);

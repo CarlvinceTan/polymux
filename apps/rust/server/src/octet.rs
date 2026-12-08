@@ -45,6 +45,7 @@ pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
     #[cfg(unix)]
@@ -95,6 +96,8 @@ pub(crate) struct Runtime {
     registry: std::sync::OnceLock<crate::acp::Registry>,
     /// The proxy token and SSH socket a bot's commands run with.
     pub(crate) shell: tools::workspace::ShellEnv,
+    /// This turn's checkout of the bot's workspace, where its tools work.
+    pub(crate) worktree: Option<PathBuf>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -343,6 +346,7 @@ impl Runtime {
             installed: Vec::new(),
             registry: std::sync::OnceLock::new(),
             shell: tools::workspace::ShellEnv::default(),
+            worktree: None,
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -645,7 +649,18 @@ impl Runtime {
     ) -> Result<()> {
         self.clients = clients.clone();
         self.auth = auth.cloned();
-        let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq, delegated) = {
+        let (
+            mut run,
+            input,
+            reply,
+            intro,
+            review,
+            isolated,
+            trigger,
+            trigger_seq,
+            delegated,
+            checkout_scope,
+        ) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let start = std::time::Instant::now();
@@ -813,6 +828,20 @@ impl Runtime {
                 external: external.clone(),
                 prompt: external::prompt(&work.message),
             });
+            // Go's `WorkspaceThread`: the checkout a turn works in is named for
+            // the conversation, or for the child or delivery an isolated turn is.
+            let scope = if !isolated {
+                thread.to_owned()
+            } else if work.trigger == "child" {
+                format!("child-{}", core::sha256_hex(&run.id))
+            } else if matches!(
+                work.trigger.as_str(),
+                "routine" | "review" | "event" | "task"
+            ) {
+                run.conversation_id.clone()
+            } else {
+                format!("peer-{}", core::sha256_hex(&work.delivery_id))
+            };
             (
                 run,
                 input,
@@ -823,6 +852,7 @@ impl Runtime {
                 work.message.id,
                 work.message.seq,
                 delegated,
+                scope,
             )
         };
 
@@ -872,7 +902,10 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let result = if let Some(delegated) = &delegated {
+        let prepared = self.prepare_worktree(thread, &checkout_scope, intro).await;
+        let result = if let Err(error) = prepared {
+            Err(error)
+        } else if let Some(delegated) = &delegated {
             self.acp_turn(
                 &state,
                 thread,
@@ -928,7 +961,7 @@ impl Runtime {
                         ..Default::default()
                     });
                     run.status = "failed".to_owned();
-                    run.summary = "Reply failed".to_owned();
+                    run.summary = failed_summary(code).to_owned();
                     run.error = Some(ChatError {
                         code: code.to_owned(),
                         message: description.to_owned(),
@@ -1022,12 +1055,7 @@ impl Runtime {
                     ..Default::default()
                 });
                 run.status = "failed".to_owned();
-                run.summary = if code == "empty" {
-                    "Empty reply"
-                } else {
-                    "Reply failed"
-                }
-                .to_owned();
+                run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
@@ -1086,7 +1114,7 @@ impl Runtime {
             .filter(|workspace| !workspace.is_empty());
         drop(store);
         #[cfg(unix)]
-        if let Some(workspace) = workspace {
+        if workspace.is_some() {
             let state = state.clone();
             let data = self.data.clone();
             let agent = thread.to_owned();
@@ -1098,7 +1126,7 @@ impl Runtime {
                     &agent,
                     &agent,
                     &id,
-                    &PathBuf::from(workspace),
+                    &worktree::path(&data, &agent, &agent),
                 )
                 .await;
             });
@@ -1230,7 +1258,10 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let result = if self.foreground && input.parts.is_none() {
+        let prepared = self.prepare_worktree(agent, thread, false).await;
+        let result = if let Err(error) = prepared {
+            Err(error)
+        } else if self.foreground && input.parts.is_none() {
             Err(INTERRUPTED_PROVIDER.into())
         } else {
             self.worker_turn(
@@ -1279,12 +1310,7 @@ impl Runtime {
                     ..Default::default()
                 });
                 run.status = "failed".to_owned();
-                run.summary = if code == "empty" {
-                    "Empty reply"
-                } else {
-                    "Reply failed"
-                }
-                .to_owned();
+                run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
@@ -1326,6 +1352,21 @@ impl Runtime {
         store.presence(agent, false)?;
         if run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent") {
             self.erase_removals(&mut store);
+        }
+        // Go's `afterTurn` republishes a member's diff card on the group's thread.
+        #[cfg(unix)]
+        if self
+            .definition
+            .as_ref()
+            .is_some_and(|definition| !definition.workspace.is_empty())
+        {
+            let (state, data) = (state.clone(), self.data.clone());
+            let (group, member, id) = (thread.to_owned(), agent.to_owned(), run.id.clone());
+            tokio::spawn(async move {
+                let checkout = worktree::path(&data, &member, &group);
+                crate::serve::diffcard::publish(&state, &data, &group, &member, &id, &checkout)
+                    .await;
+            });
         }
         // Go's chain spends streamed and final text plus the bytes send_to_user
         // posted, so the group's shared output includes this member's bubbles.
@@ -2575,11 +2616,37 @@ impl Runtime {
                 .is_some_and(|definition| definition.tools.iter().any(|tool| tool == name))
     }
 
+    /// Go's `Ensure` call before a session opens: the turn's own checkout of the
+    /// bot's workspace, none for an introduction or a bot without a workspace.
+    async fn prepare_worktree(&mut self, agent: &str, scope: &str, intro: bool) -> Result<()> {
+        self.worktree = None;
+        let workspace = self
+            .definition
+            .as_ref()
+            .map(|definition| definition.workspace.clone())
+            .unwrap_or_default();
+        if intro || workspace.is_empty() {
+            return Ok(());
+        }
+        let checkout = worktree::ensure(
+            self.data.clone(),
+            workspace,
+            agent.to_owned(),
+            scope.to_owned(),
+        )
+        .await?;
+        self.worktree = Some(checkout);
+        Ok(())
+    }
+
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.
     /// A named workspace is used as it stands; without one the bot gets its own
     /// folder under the data directory, created like Go's session does.
     fn workspace_dir(&self) -> Result<PathBuf> {
         let definition = self.definition.as_ref().ok_or("missing bot definition")?;
+        if let Some(worktree) = &self.worktree {
+            return Ok(worktree.clone());
+        }
         if !definition.workspace.is_empty() {
             return Ok(PathBuf::from(&definition.workspace));
         }
@@ -2788,9 +2855,21 @@ impl Runtime {
             for thread in store.agent_threads(&id).unwrap_or_default() {
                 self.turns.halt(&thread);
             }
+            let workspace = store
+                .stored_definition(&id)
+                .ok()
+                .flatten()
+                .map(|definition| definition.workspace)
+                .unwrap_or_default();
+            let groups = store.agent_threads(&id).unwrap_or_default();
             if store.delete_agent(&id).is_err() {
                 continue;
             }
+            let emptied: Vec<String> = groups
+                .into_iter()
+                .filter(|group| *group != id && !store.has_thread(group).unwrap_or(true))
+                .collect();
+            worktree::retire_agent(&self.data, &workspace, &id, &emptied);
             // The bot's durable memory goes with it, as Go's memory.Delete does.
             let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
             let _ = memory.delete(&id);
@@ -3306,7 +3385,19 @@ impl std::fmt::Display for ProviderRejection {
 
 impl Error for ProviderRejection {}
 
-fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str, &'a str) {
+/// Go's `failure` summary for a failed run.
+fn failed_summary(code: &str) -> &'static str {
+    match code {
+        "empty" => "Empty reply",
+        "workspace" => "Repository unavailable",
+        _ => "Reply failed",
+    }
+}
+
+fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'a str, &'a str) {
+    if let Some(repo) = error.downcast_ref::<worktree::RepoError>() {
+        return ("workspace", &repo.0, &repo.0);
+    }
     if error.is::<Elapsed>() {
         return (
             "timeout",

@@ -104,11 +104,17 @@ impl Runtime {
         // Go's `openACP`: a child scopes its own checkout, so agents that persist
         // sessions can find them again.
         let scope = format!("child-{}", super::core::sha256_hex(&run.id));
-        let cwd = self.data.join("acp").join(&run.agent_id).join(scope);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&cwd)?;
+        let cwd = match &self.worktree {
+            Some(checkout) => checkout.clone(),
+            None => {
+                let cwd = self.data.join("acp").join(&run.agent_id).join(scope);
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&cwd)?;
+                cwd
+            }
+        };
         let (mut session, mut received) = acp::Session::open(&acp::Config {
             command: launch.command,
             args: launch.args,
