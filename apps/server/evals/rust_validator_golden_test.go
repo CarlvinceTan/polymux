@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -399,7 +401,9 @@ func (g validatorGen) byType(s map[string]any, depth int) any {
 	}
 	out := map[string]any{}
 	props, _ := s["properties"].(map[string]any)
-	for name, sub := range props {
+	// Sorted, so the same seed draws the same corpus on every run.
+	for _, name := range slices.Sorted(maps.Keys(props)) {
+		sub := props[name]
 		if g.chance(4) {
 			continue
 		}

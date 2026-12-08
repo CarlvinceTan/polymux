@@ -1094,12 +1094,45 @@ fn accepts(root: &J, schema: &J, value: &J, depth: usize) -> bool {
     trial.is_empty() && coerced == *value
 }
 
+/// Whether the value is a multiple of the step, exactly for decimals: 0.0075 / 0.0001 is 74.99999999999999 in floating
+/// point.
 fn is_multiple(value: f64, step: f64) -> bool {
     if step == 0.0 {
         return false;
     }
     let quotient = value / step;
-    (quotient - quotient.round()).abs() < 1e-9 * quotient.abs().max(1.0) || quotient.fract() == 0.0
+    if quotient.is_finite() && quotient.trunc() == quotient {
+        return true;
+    }
+    if !quotient.is_finite() {
+        return value % step == 0.0;
+    }
+    let (value_coefficient, value_power) = decimal(value);
+    let (step_coefficient, step_power) = decimal(step);
+    if value_power >= step_power {
+        let mut rest = value_coefficient % step_coefficient;
+        for _ in 0..(value_power - step_power) {
+            rest = rest * 10 % step_coefficient;
+        }
+        return rest == 0;
+    }
+    let shift = (step_power - value_power) as u32;
+    // The coefficients have at most 17 digits, so a divisor of 20 or more digits exceeds the dividend.
+    if shift >= 20 {
+        return value_coefficient == 0;
+    }
+    value_coefficient % (step_coefficient * 10u128.pow(shift)) == 0
+}
+
+/// |x| as an integer coefficient and a power of ten, from its JavaScript string.
+fn decimal(x: f64) -> (u128, i32) {
+    let text = js::number(x.abs());
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let fraction = mantissa
+        .split_once('.')
+        .map_or(0, |(_, tail)| tail.len() as i32);
+    let coefficient = mantissa.replace('.', "").parse::<u128>().unwrap_or(0);
+    (coefficient, exponent.parse::<i32>().unwrap_or(0) - fraction)
 }
 
 /// Why a union with no matching alternative failed: the branch its tag selects, else the one that declares most of the
@@ -1343,6 +1376,16 @@ mod tests {
     }
 
     const SUM: &str = r#"{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"integer"}},"required":["a"]}"#;
+
+    #[test]
+    fn multiples_are_exact_for_decimals() {
+        assert!(is_multiple(0.0075, 0.0001));
+        assert!(is_multiple(4294967296.0, 2.0));
+        assert!(!is_multiple(4294967296.0, 3.0));
+        assert!(is_multiple(0.0, 0.1));
+        assert!(!is_multiple(1e-7, 3.0));
+        assert!(is_multiple(1e21, 0.5));
+    }
 
     #[test]
     fn reports_go_s_layout() {
