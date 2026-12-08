@@ -395,11 +395,20 @@ func checkServe(t *testing.T, client *http.Client, endpoint, token string, bin s
 	for _, bad := range []string{"", strings.Repeat("x", 43)} {
 		serveRequest(t, client, "GET", endpoint+"/health", bad, "", 401).Body.Close()
 	}
-	resp := serveRequest(t, client, "GET", endpoint+"/health", token, "", 200)
-	defer resp.Body.Close()
+	// A turn that just finished may still be counted for a moment, so wait for the
+	// server to report itself idle before comparing.
 	var health map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
-		t.Fatal(err)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		resp := serveRequest(t, client, "GET", endpoint+"/health", token, "", 200)
+		health = nil
+		err := json.NewDecoder(resp.Body).Decode(&health)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if maintenance, _ := health["maintenance"].(map[string]any); maintenance == nil || maintenance["active"] == float64(0) || time.Now().After(end) {
+			break
+		}
 	}
 	version, err := exec.Command(bin.file, "serve", "--version").Output()
 	if err != nil || health["buildSHA"] != strings.TrimSpace(string(version)) || health["runtime"] != bin.runtime {

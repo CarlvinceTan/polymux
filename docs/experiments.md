@@ -2018,9 +2018,8 @@ Divergences left by the first pass, and what closed them:
   `git fetch origin: context canceled`. `TestRustServeCheckoutCancel` points
   origin at an ssh command that never answers, sends Stop and compares the run
   (cancelled, `stopped`), the reply, and that the turn ends at once; before the
-  change Rust's fetch kept running and the server did not shut down. This uses the
-  thread's cancel (`track_turn`); on the stream 1 branch the same call can move
-  to `track_run`.
+  change Rust's fetch kept running and the server did not shut down. The checkout is
+  registered with `track_run`, so a thread Stop and a run cancel both reach it.
 - `ls` collation: matching x/text exactly would mean porting its tables, so the
   residual is pinned. `TestRustLsCollationGolden` writes Go's order of 82,957
   lowercase single-character names and of 6,000 fixed file-like names to goldens
@@ -2060,76 +2059,68 @@ answered with Go's `[error] Tool bash was aborted` result). Three gaps it found:
 Group Stop is no longer refused when the server runs without a roster, so an
 imported Go database's group thread answers 200 as Go does.
 
-### Parity sweep
+### Integration status
 
-The Rust core server now covers the slices the plan named for it: skills, memory
-context and `tool_search`; the secret proxy and SSH agent; workspace and shell
-tools with the diff card; live device tools; voice consultation; host move and
-merge; provider device-code sign-ins; the ACP runner; APNs delivery; and
-semantic search. On Linux, with the Go binary, a freshly built Rust binary and
-the pinned Octet worker:
+`fix/rust-parity-int` merges streams 7, 2b, 5b, 1, 3, 4 and 6 onto `fix/rust-parity`. On an
+arm64 Mac, with the Go server, a Rust build and the pinned Octet worker built by
+`apps/rust/runtime/build.sh` from the merged `octet.patch`, every `^TestRust` eval passes: three
+full runs with a debug fixture (117 passing, 4 skipped, no failures) and three runs of the
+release, launchd and app gates with release binaries and ad-hoc signing (`TestRustReleaseUpgradeGate`,
+`TestRustReleaseDrain`, `TestRustServeLaunchd*`, `TestRustServeApp*`). Skipped: the Swift wire probe
+(`POLYMUX_SWIFT_PROBE`) and live Iroh (`POLYMUX_DUMBPIPE`). The suite needs two builds because some
+evals only exist for one kind: `TestRustServeSignedInChat` and the host-update fixture pauses need a
+debug build, the release gates a release build. Both need the same `POLYMUX_BUILD_SHA` as the Go
+binary's `-X main.buildSHA` for `TestRustCLICommands/version`, and the launchd and app evals need an
+explicit stamp.
 
-```sh
-POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
-  go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
-```
+Closed per stream:
 
-reports 81 passing and none failing. `TestRustServeImportStoppedPiG` used to
-skip unless `POLYMUX_PIG_STOP_IMPORT=1`; it now always runs and passes. Every
-crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
-`settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
-clean in each of those; `canvas` has pre-existing formatting drift and is not
-part of this port.
+- Stream 1 (Octet host): fresh per-request context, aborted pending tools and the stop and run
+  cancel; the checkout preparation now uses the run's own cancel (`track_run`), so a run cancel
+  reaches a fetch that is still hanging as well as a thread Stop.
+- Stream 2b (OAuth): refresh for every PiG-refreshed provider, device-code and ChatGPT sign-ins, startup
+  provider migration, Copilot catalogue discovery, signed-in chat request shapes recorded from PiG.
+- Stream 3 (media): embedding of images, audio and video, the `CheckMedia` probe and semantic `recall_history`.
+- Stream 4 (vault): sync with merge, the Keychain adapter, RSA/ECDSA/encrypted SSH keys, settings JSON
+  parsing like Go's.
+- Stream 5b (workspace): per-conversation checkouts and reuse, cancel during checkout, task diff card, `read`
+  of images, `ls` collation pinned, agent tool outputs compared with Go.
+- Stream 6 (release): the launchd, release upgrade, drain and app gates qualified on macOS with ad-hoc signing.
+- Stream 7 (Keychain): no eval or test reaches the login Keychain (see the guard below).
 
-Still missing, each recorded with the subsection that would have covered it:
-`move-worker` and `handback-fixture` are replaced by the in-process move (see
-above) and say so when invoked. Closed since the last sweep: `PUT /vault/sync`
-with merge, the Keychain adapter, RSA/ECDSA/encrypted SSH keys, the PiG stop
-import test and the settings JSON divergences. Still open: DSA SSH keys are not
-served, and history-version attachments are not carried across a vault merge. The macOS-only
-code paths (`dns-sd`, `app download`, `permissions` on darwin) still have never
-been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s build
-script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
-is not installed here, so a macOS host remains the only way to check them. The
-release and launchd activation gates need a macOS GUI login for the same reason.
+Fixed while integrating: `TestRustServeCheckoutCancel` raced the hung command's `exec` (it matched the
+script's path, which is gone once `sleep` replaces it; it now matches a unique duration);
+`TestRustReleaseUpgradeGate/RustHandback*` compared a Rust turn that carries Go's per-request voicing
+reminder with a replayed history that never stores it, so the reminder is dropped from the Rust side;
+`checkServe` now waits for the maintenance count to settle, which had failed once on a turn Go still
+counted; `cargo fmt` drift and the `ls-names.golden` whitespace check were cleaned up.
+`TestRustServeAgentTools/Octet` (51218 against 51264 bytes) and `TestRustServeReadImage` fail only against
+an Octet worker built before the merged patch (the stream 1 and stream 5 workers reproduce both); with a
+worker built fresh from the merged `octet.patch` they pass, so rebuild the worker after any patch change.
 
-`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
-has a counterpart to run: the transfer happens in-process while the server is
-sealed, where Go hands it to a worker that waits for the server to exit, and
-`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
-code paths (`dns-sd`, `app download`, `permissions` on darwin) now compile and
-pass `cargo test` (118 tests) on an arm64 Mac; `permissions` output matches Go's,
-and `TestRustCLICommands` covers `app download`. The Bonjour advertisement still has
-no live check: the fixture requires `--no-mdns` and a loopback device listener, and
-it advertises only a non-loopback one. `bonjour_tests` in `serve.rs` therefore calls
-`advertisement` directly with a non-loopback address and an unused port: the real
-`dns-sd -Z` finds the record and its `k=` text, and it is gone after the advertisement
-is dropped; loopback is not advertised. Through the CLI the advertisement stays
-unreachable (`--no-mdns` is required and `--device-listen` must be 127.0.0.1), which
-is a design decision for the server stream, not a macOS gap.
+Still blocks replacing Go:
 
-Provider gaps still open: body parity for the signed-in chat routes (see the
-OAuth chat paragraph under Provider scope: Anthropic's `?beta=true` query and
-fallback models, and API-key credentials on built-in providers), the real
-Keychain adapter, and live provider accounts for Copilot, Kimi, Meta, xAI and
-the other OAuth hosts. Evals that sign in now run on macOS through
-`POLYMUX_KEYCHAIN_BACKEND=file` and the eval Keychain guard.
-
-The eval fixture was gated to `darwin` while the differential tests that use it
-are gated to `unix`, so the suite did not build off macOS at all. It only uses
-`syscall.Setpgid` and `syscall.Kill`, so the gate now matches its callers.
-
-Qualified on macOS (arm64, ad-hoc signed, disposable launchd labels and data
-directories, a Debug `Polymux.app` run through `testcopy`): `TestRustServeLaunchd*`,
-`TestRustReleaseUpgradeGate` (all 15 subtests, including rollback and Go-to-Rust
-handback), `TestRustReleaseDrain`, `TestRustServeAppHost`, `TestRustServeAppPairing`,
-`TestRustServeAppUpdate` and `TestRustServeApprovalAnswer` pass. Still unrun: the same
-gates signed with the Developer ID identity (needs the owner's approval to use it),
-and notarization. `TestRustServeAppTunnelPairing` passes with the pinned dumbpipe
-0.40.0 (archive checksum verified against the one in `tunnel.go`).
-`TestRustServerOctetPackagedSend` failed on macOS only because it did not drop the
-voicing reminder Rust stores; it now does, like the other Octet comparisons.
-
+- Waiting on the owner: the release, launchd and app gates signed with the Developer ID identity and
+  notarization; a decision on old Keychain items (the legacy-item move is covered only with a fake `security`
+  command, and a positive login-Keychain lookup is unverified).
+- Never run against the real thing: live OAuth sign-in and refresh for Copilot, Kimi, Meta, xAI and the other
+  hosts; a real llama-server with an mmproj for media embedding (a fake one stands in); live Iroh
+  (`TestRustServeAppTunnelPairing` needs `POLYMUX_DUMBPIPE`) and the Swift wire probe in this run.
+- Providers: Octet cannot send Anthropic's `?beta=true` query and the catalogue's Anthropic fallback models and
+  beta marker are not replayed; request bodies are compared only for the Polymux chat profile; API-key credentials
+  on built-in providers are refused for signed-in routes; a turn that outlives the five-minute token margin keeps
+  its token.
+- Vault: DSA SSH keys are not served; history-version attachments are not carried across a merge; the vault agent
+  tools, outbound requests, Chromium fill and passkeys are not ported; Rust writes KDBX 4.1 and does not preserve
+  field order.
+- Workspace: `ls` collation differs from x/text for 24,872 single code points (pinned in `ls-residual.golden`);
+  checkout reuse keys only on the bot definition and model, not on an MCP scope or device set, and has no session
+  health check; no eval holds a slow non-shell tool open for Stop.
+- Server: Go's "A server update is pending" notice is not sent by Rust; `--public-url` is validated but not yet
+  used after a merge; the Bonjour advertisement is unreachable through the CLI (`--no-mdns` and a loopback
+  device listener are required) and is checked only through `bonjour_tests`; `move-worker` and
+  `handback-fixture` are replaced by the in-process move and say so.
+- Callback pages for device sign-ins are Rust's own plain pages, not PiG's HTML.
 
 ### Keychain guard
 
