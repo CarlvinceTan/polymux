@@ -63,3 +63,4 @@ libc = "0.2"
 
 [dev-dependencies]
 rqrr = { version = "0.11.0", default-features = false }
+ruzstd = "0.9.1"

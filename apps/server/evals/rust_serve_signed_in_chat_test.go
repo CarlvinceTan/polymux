@@ -5,6 +5,7 @@ package evals
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,6 +118,108 @@ func TestRustServeSignedInChat(t *testing.T) {
 	stored := storedCredential(t, filepath.Join(data, "provider-keys"), signedInID)
 	if !strings.Contains(stored, "kimi-refresh-1") || !strings.Contains(stored, "kimi-access-1") {
 		t.Fatalf("stored credential %s was not rotated", stored)
+	}
+}
+
+// TestRustServeSignedInLongTurn runs a Rust turn that calls a tool and then
+// answers, for a Kimi Code sign-in that stays inside PiG's five-minute margin.
+// PiG resolves the sign-in at every stream call, so the second provider request
+// must carry a token refreshed after the first: two refreshes, two tokens.
+func TestRustServeSignedInLongTurn(t *testing.T) {
+	rustBin, worker := os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
+	if rustBin == "" || worker == "" {
+		t.Skip("set POLYMUX_RUST_SERVER (a debug build) and POLYMUX_OCTET_HOST")
+	}
+	emulator := &Emulator{model: "k3", steps: []Step{
+		Fixed(nil, ToolReply("call_1", "read", map[string]any{"path": "no-such-file.txt"})),
+		Fixed(nil, TextReply("Long turn answer.")),
+	}}
+	var mu sync.Mutex
+	var refreshes []string
+	var bearers []string
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oauth/token" {
+			_ = r.ParseForm()
+			mu.Lock()
+			refreshes = append(refreshes, r.PostForm.Get("refresh_token"))
+			n := len(refreshes)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			// Two minutes left: inside the margin again at the next request.
+			_, _ = fmt.Fprintf(w, `{"access_token":"kimi-access-%d","refresh_token":"kimi-refresh-%d","expires_in":120}`, n, n)
+			return
+		}
+		mu.Lock()
+		bearers = append(bearers, r.Header.Get("Authorization"))
+		mu.Unlock()
+		r.URL.Path = "/v1" + r.URL.Path
+		emulator.key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		emulator.serve(w, r)
+	}))
+	t.Cleanup(fixture.Close)
+
+	home := absoluteOctetPath(t, t.TempDir())
+	data := filepath.Join(home, "data")
+	seedSignedInAgent(t, data)
+	setAgentTools(t, data, []string{"read"})
+	bin := serveBinary{file: absoluteOctetPath(t, rustBin), runtime: "Octet",
+		flags: []string{"--octet-worker", absoluteOctetPath(t, worker), "--octet-agent", agentID},
+		env:   []string{"KIMI_CODE_OAUTH_HOST=" + fixture.URL, "POLYMUX_TEST_PROVIDER_URL=" + fixture.URL}}
+	process := startServe(t, bin, home, data)
+	defer process.stop(t)
+	db, err := sql.Open("sqlite3", filepath.Join(data, "polymux.db")+"?mode=ro&_busy_timeout=500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	client := &http.Client{Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	body, _ := json.Marshal(contract.SendRequest{ID: "long-1", Text: "Look something up."})
+	serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/messages", serveOwner(t, data), string(body), 202).Body.Close()
+	defer func() {
+		if t.Failed() {
+			mu.Lock()
+			t.Logf("refreshes %v, bearers %v, emulator failures %v", refreshes, bearers, emulator.Failures())
+			mu.Unlock()
+			logs, _ := filepath.Glob(filepath.Join(home, "logs", "*"))
+			for _, name := range logs {
+				text, _ := os.ReadFile(name)
+				t.Logf("%s:\n%s", name, text)
+			}
+		}
+	}()
+	awaitServeTurn(t, db, "long-1", "completed", "done")
+	if err := emulator.Done(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(refreshes) != 2 || refreshes[0] != "kimi-refresh-0" || refreshes[1] != "kimi-refresh-1" {
+		t.Fatalf("refresh requests = %v, want one per provider request, each of the latest sign-in", refreshes)
+	}
+	if len(bearers) != 2 || bearers[0] != "Bearer kimi-access-1" || bearers[1] != "Bearer kimi-access-2" {
+		t.Fatalf("bearers = %v, want a freshly refreshed token on each request", bearers)
+	}
+}
+
+// setAgentTools gives the seeded agent the named tools.
+func setAgentTools(t *testing.T, data string, tools []string) {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(data, "polymux.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	agent := contract.Agent{
+		ID: agentID, Name: "Signed-in probe", Model: "k3", Provider: signedInID, Reasoning: "off",
+		Fallback: &contract.AgentFallback{Mode: "off"},
+	}
+	body, err := json.Marshal(agentruntime.Definition{Agent: agent, Tools: tools})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveDefinition(t.Context(), agent, body); err != nil {
+		t.Fatal(err)
 	}
 }
 

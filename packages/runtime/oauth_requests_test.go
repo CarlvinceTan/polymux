@@ -16,17 +16,100 @@ import (
 	"time"
 
 	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/klauspost/compress/zstd"
 )
 
 type oauthRequest struct {
-	Provider string            `json:"provider"`
-	Model    string            `json:"model"`
-	API      string            `json:"api"`
-	Turn     string            `json:"turn"`
-	Method   string            `json:"method"`
-	URL      string            `json:"url"`
-	Headers  map[string]string `json:"headers"`
-	Body     map[string]any    `json:"body"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	API      string `json:"api"`
+	// Cred is the stored credential's kind: oauth or key.
+	Cred string `json:"cred"`
+	Turn string `json:"turn"`
+	// MaxTokens and Thinking are what the fallback layer hands PiG for the turn.
+	MaxTokens int               `json:"maxTokens,omitempty"`
+	Thinking  string            `json:"thinking,omitempty"`
+	Method    string            `json:"method,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      map[string]any    `json:"body,omitempty"`
+	// The conversation the request carries, as the Rust server imports a PiG transcript: the settled history, then the
+	// prompt that starts the turn.
+	System  string           `json:"system,omitempty"`
+	History []map[string]any `json:"history,omitempty"`
+	Clock   string           `json:"clock"`
+	Prompt  string           `json:"prompt"`
+	Tools   []map[string]any `json:"tools,omitempty"`
+	// Refused is PiG's error when it sent no request at all.
+	Refused string `json:"refused,omitempty"`
+}
+
+// oauthPNG is a one-pixel PNG: the smallest image a request can carry.
+const oauthPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+// oauthScenarios are the conversations recorded for every route: a first prompt, a settled tool round trip
+// followed by a prompt, tool definitions, a historical image, a system prompt of its own and a reasoning level.
+var oauthScenarios = []string{"first", "tool", "tools", "image", "system", "thinking"}
+
+// oauthClock opens every user message, as Polymux's own turns do.
+const oauthClock = "Current UTC time: 2026-01-01T00:00:00Z (Thursday)"
+
+func oauthMessages(scenario, api string, id string) []ai.Message {
+	user := func(text string) ai.Message {
+		return ai.UserMessage{Content: ai.UserContentBlocks{ai.TextContent{Text: oauthClock}, ai.TextContent{Text: text}}}
+	}
+	reply := func(text string) ai.Message {
+		return &ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.TextContent{Text: text}}, API: ai.API(api), Provider: SettingsProvider("work"), Model: id, StopReason: ai.StopReasonStop}
+	}
+	switch scenario {
+	case "image":
+		return []ai.Message{ai.UserMessage{Content: ai.UserContentBlocks{ai.TextContent{Text: oauthClock}, ai.TextContent{Text: "what is this?"}, ai.ImageContent{Data: oauthPNG, MimeType: "image/png"}}}, reply("A pixel."), user("again")}
+	case "tool":
+		return []ai.Message{user("hi"),
+			&ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.ToolCall{ID: "call_1", Name: "lookup", Arguments: map[string]any{"q": "x"}}}, API: ai.API(api), Provider: SettingsProvider("work"), Model: id, StopReason: ai.StopReasonToolUse},
+			ai.ToolResultMessage{ToolCallID: "call_1", ToolName: "lookup", Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "done"}}},
+			reply("It is done."), user("next"),
+		}
+	}
+	return []ai.Message{user("hi")}
+}
+
+// oauthHistory is oauthMessages without its last prompt, in the import format of the Rust server.
+func oauthHistory(scenario, id string) ([]map[string]any, string) {
+	switch scenario {
+	case "image":
+		return []map[string]any{{"User": []any{oauthClock, "what is this?", map[string]any{"png": oauthPNG}}}, {"Assistant": map[string]any{"model": id, "parts": []any{"A pixel."}}}}, "again"
+	case "tool":
+		return []map[string]any{{"User": []any{oauthClock, "hi"}},
+			{"Calls": map[string]any{"model": id, "calls": []any{map[string]any{"id": "call_1", "name": "lookup", "arguments": `{"q":"x"}`}}}},
+			{"Results": []any{map[string]any{"id": "call_1", "name": "lookup", "text": "done"}}},
+			{"Assistant": map[string]any{"model": id, "parts": []any{"It is done."}}}}, "next"
+	}
+	return nil, "hi"
+}
+
+func oauthTools(scenario string) []ai.ToolSchema {
+	if scenario == "tool" || scenario == "tools" {
+		return []ai.ToolSchema{{Name: "lookup", Description: "Look a thing up.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string", "description": "What to find."}}, "required": []any{"q"}}}}
+	}
+	return nil
+}
+
+// oauthWire is the request as the wire carries it: Codex bodies are zstd frames.
+func oauthWire(headers http.Header, body []byte) map[string]any {
+	if strings.EqualFold(headers.Get("Content-Encoding"), "zstd") {
+		decoder, err := zstd.NewReader(nil)
+		if err != nil {
+			return nil
+		}
+		defer decoder.Close()
+		if body, err = decoder.DecodeAll(body, nil); err != nil {
+			return nil
+		}
+	}
+	var decoded map[string]any
+	_ = json.Unmarshal(body, &decoded)
+	return decoded
 }
 
 func oauthJWT(claims string) string {
@@ -80,51 +163,87 @@ func recordOAuthRequests(t *testing.T) []oauthRequest {
 				continue
 			}
 			seen[string(route)] = true
-			for _, turn := range []string{"first", "tool"} {
-				credentials := &testCredentials{Secrets: modelSecrets{}}
-				cr := tc.credential
-				if _, err := credentials.Modify(t.Context(), SettingsProvider("work"), func(*ai.Credential) (*ai.Credential, error) { return &cr, nil }); err != nil {
-					t.Fatal(err)
+			// A stored sign-in and a stored API key are different credentials on the same provider.
+			for _, cred := range []string{"oauth", "key"} {
+				credential := tc.credential
+				if cred == "key" {
+					credential = ai.Credential{Type: ai.CredentialAPIKey, Key: "key-" + tc.kind}
 				}
-				registry := newBuiltinRegistry(ProviderSpec{ID: "work", Builtin: &builtin, Credentials: credentials, Models: []string{candidate.ID}})
-				models := registry.runtime()
-				var got *http.Request
-				var body []byte
-				fetch := &http.Client{Transport: modelTransport(func(r *http.Request) (*http.Response, error) {
-					got = r.Clone(t.Context())
-					body, _ = io.ReadAll(r.Body)
-					return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"fixture rejection"}}`))}, nil
-				})}
-				model := models.GetModel(SettingsProvider("work"), candidate.ID)
-				messages := []ai.Message{ai.UserMessage{Content: ai.UserText("hi")}}
-				if turn == "tool" {
-					messages = append(messages,
-						&ai.AssistantMessage{Content: []ai.AssistantContentBlock{ai.ToolCall{ID: "call_1", Name: "lookup", Arguments: map[string]any{"q": "x"}}}, API: candidate.ProviderMeta.API, Provider: SettingsProvider("work"), Model: candidate.ID, StopReason: ai.StopReasonToolUse},
-						ai.ToolResultMessage{ToolCallID: "call_1", ToolName: "lookup", Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "done"}}},
-					)
+				for _, turn := range oauthScenarios {
+					level := ai.ThinkingLevel("")
+					if turn == "thinking" {
+						level = ai.ClampThinkingLevel(candidate, ai.ThinkingMedium).ReasoningOption()
+						if level == "" {
+							continue
+						}
+					}
+					if turn == "image" && !candidate.Capabilities.SupportsImages {
+						continue
+					}
+					out = append(out, recordOAuthRequest(t, tc.kind, builtin, candidate, cred, credential, turn, level))
 				}
-				stream := models.StreamSimple(t.Context(), model, ai.Context{SystemPrompt: "sys", Messages: messages}, ai.StreamOptions{Fetch: fetch, SessionID: "session-1"})
-				for range stream.Events(t.Context()) {
-				}
-				models.Close()
-				if got == nil {
-					t.Fatalf("%s/%s: no request: %+v", tc.kind, candidate.ID, stream.Result())
-				}
-				headers := map[string]string{}
-				for name, values := range got.Header {
-					headers[strings.ToLower(name)] = strings.Join(values, ",")
-				}
-				// The user agent names the machine; the version stays.
-				if ua := headers["user-agent"]; strings.HasPrefix(ua, "pig/") {
-					headers["user-agent"] = ua[:strings.Index(ua, " (")] + " (os)"
-				}
-				var decoded map[string]any
-				_ = json.Unmarshal(body, &decoded)
-				out = append(out, oauthRequest{Provider: tc.kind, Model: candidate.ID, API: string(api), Turn: turn, Method: got.Method, URL: got.URL.String(), Headers: headers, Body: decoded})
 			}
 		}
 	}
 	return out
+}
+
+func recordOAuthRequest(t *testing.T, kind string, builtin ai.ModelsProvider, candidate *ai.Model, cred string, credential ai.Credential, turn string, level ai.ThinkingLevel) oauthRequest {
+	api := candidate.ProviderMeta.API
+	credentials := &testCredentials{Secrets: modelSecrets{}}
+	if _, err := credentials.Modify(t.Context(), SettingsProvider("work"), func(*ai.Credential) (*ai.Credential, error) { return &credential, nil }); err != nil {
+		t.Fatal(err)
+	}
+	registry := newBuiltinRegistry(ProviderSpec{ID: "work", Builtin: &builtin, Credentials: credentials, Models: []string{candidate.ID}})
+	models := registry.runtime()
+	defer models.Close()
+	var got *http.Request
+	var body []byte
+	fetch := &http.Client{Transport: modelTransport(func(r *http.Request) (*http.Response, error) {
+		got = r.Clone(t.Context())
+		body, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"fixture rejection"}}`))}, nil
+	})}
+	model := models.GetModel(SettingsProvider("work"), candidate.ID)
+	request := ai.Context{SystemPrompt: "sys", Messages: oauthMessages(turn, string(api), candidate.ID), Tools: oauthTools(turn)}
+	if turn == "system" {
+		request.SystemPrompt = "You are Polymux.\n\nAnswer in one line; use \"quotes\" & <tags> freely."
+	}
+	// The fallback layer gives every request the model's own output cap, held to the room the window leaves.
+	options := ai.StreamOptions{Fetch: fetch, SessionID: "session-1", Thinking: level}
+	if window := candidate.Capabilities.ContextWindow; window > 0 {
+		tokens := ai.EstimateContextTokens(ai.NormalizeContext(request)).Tokens
+		options.MaxTokens = candidate.Capabilities.MaxOutputTokens
+		if options.MaxTokens <= 0 {
+			options.MaxTokens = 4096
+		}
+		if remaining := window - tokens - 1024; options.MaxTokens > remaining {
+			options.MaxTokens = remaining
+		}
+	}
+	stream := models.StreamSimple(t.Context(), model, request, options)
+	for range stream.Events(t.Context()) {
+	}
+	row := oauthRequest{Provider: kind, Model: candidate.ID, API: string(api), Cred: cred, Turn: turn, MaxTokens: options.MaxTokens, Thinking: string(level), System: request.SystemPrompt}
+	row.Clock = oauthClock
+	row.History, row.Prompt = oauthHistory(turn, candidate.ID)
+	for _, tool := range request.Tools {
+		row.Tools = append(row.Tools, map[string]any{"name": tool.Name, "description": tool.Description, "parameters": tool.Parameters})
+	}
+	if got == nil {
+		row.Refused = stream.Result().ErrorMessage
+		return row
+	}
+	headers := map[string]string{}
+	for name, values := range got.Header {
+		headers[strings.ToLower(name)] = strings.Join(values, ",")
+	}
+	// The user agent names the machine; the version stays.
+	if ua := headers["user-agent"]; strings.HasPrefix(ua, "pig/") {
+		headers["user-agent"] = ua[:strings.Index(ua, " (")] + " (os)"
+	}
+	row.Method, row.URL, row.Headers, row.Body = got.Method, got.URL.String(), headers, oauthWire(got.Header, body)
+	return row
 }
 
 // oauthModels lists, for every signed-in provider, the wire API and endpoint each model uses.
@@ -137,11 +256,20 @@ func oauthModels(t *testing.T) map[string]map[string][]any {
 		}
 		models := map[string][]any{}
 		for _, m := range all {
-			row := []any{string(m.ProviderMeta.API), m.ProviderMeta.BaseURL}
+			var headers any
 			if len(m.ProviderMeta.Headers) > 0 {
-				row = append(row, m.ProviderMeta.Headers)
+				headers = m.ProviderMeta.Headers
 			}
-			models[m.ID] = row
+			levels := []string{}
+			for _, level := range ai.GetSupportedThinkingLevels(m) {
+				levels = append(levels, string(level))
+			}
+			facts := map[string]any{"window": m.Capabilities.ContextWindow, "max": m.Capabilities.MaxOutputTokens, "image": m.Capabilities.SupportsImages, "reasoning": m.ProviderMeta.Reasoning, "levels": levels}
+			if m.ProviderMeta.Compat != nil {
+				facts["compat"] = m.ProviderMeta.Compat
+			}
+			// A row is the wire API, the base URL, the model's own headers (or null) and what it can do.
+			models[m.ID] = []any{string(m.ProviderMeta.API), m.ProviderMeta.BaseURL, headers, facts}
 		}
 		out[tc.kind] = models
 	}
