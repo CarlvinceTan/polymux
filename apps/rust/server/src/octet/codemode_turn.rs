@@ -75,36 +75,73 @@ pub(super) async fn close_session(agent: &str, scope: &str) {
 struct TurnHooks {
     state: State,
     run: String,
+    /// What the gate plugins are told of the run, and the folder they are told it works in.
+    origin: gate::Origin,
+    dir: String,
+    /// Whether the stage ended before the script started, so each of its calls is refused.
+    ended: bool,
+    /// Set when recording a call's intent failed, as Go's hookErr.
+    failed: std::sync::atomic::AtomicBool,
     cancel: codemode::Cancel,
     /// Set once a script called a tool: Go's beforeTool then ends the reply burst, as any work tool does.
     called: std::sync::atomic::AtomicBool,
 }
 
 impl Hooks for TurnHooks {
-    fn before(&self, id: &str, name: &str, args: &str) -> Decision {
-        self.called
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        if self.cancel.is_cancelled() {
-            return Decision {
-                block: Some("Run stopped".to_owned()),
-                terminate: true,
+    fn before<'a>(
+        &'a self,
+        id: &'a str,
+        name: &'a str,
+        args: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>> {
+        Box::pin(async move {
+            if self.cancel.is_cancelled() {
+                return Decision {
+                    block: Some("Run stopped".to_owned()),
+                    terminate: true,
+                };
+            }
+            // Go asks the gate outside its lock, since a plugin takes a moment to answer.
+            let verdict = tokio::select! {
+                verdict = gate::check(&self.state, &self.origin, &self.dir, name, args) => verdict,
+                _ = self.cancel.cancelled() => {
+                    return Decision { block: Some("Run stopped".to_owned()), terminate: true };
+                }
             };
-        }
-        let recorded =
-            self.state
-                .lock()
-                .unwrap()
-                .begin_effect(&self.run, id, name, args.as_bytes());
-        match recorded {
-            Ok(()) => Decision {
-                block: None,
-                terminate: false,
-            },
-            Err(_) => Decision {
-                block: Some("Could not record tool intent".to_owned()),
-                terminate: true,
-            },
-        }
+            if let gate::Verdict::Block(reason) = verdict {
+                return Decision {
+                    block: Some(reason),
+                    terminate: false,
+                };
+            }
+            if self.ended || self.failed.load(std::sync::atomic::Ordering::Relaxed) {
+                return Decision {
+                    block: Some("This stage cannot execute tools".to_owned()),
+                    terminate: true,
+                };
+            }
+            self.called
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let recorded =
+                self.state
+                    .lock()
+                    .unwrap()
+                    .begin_effect(&self.run, id, name, args.as_bytes());
+            match recorded {
+                Ok(()) => Decision {
+                    block: None,
+                    terminate: false,
+                },
+                Err(_) => {
+                    self.failed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    Decision {
+                        block: Some("Could not record tool intent".to_owned()),
+                        terminate: true,
+                    }
+                }
+            }
+        })
     }
 
     fn after(&self, id: &str, _name: &str, failed: bool) {
@@ -216,11 +253,11 @@ impl Runtime {
         let Some(definition) = self.definition.as_ref() else {
             return;
         };
-        let dir = match (&self.worktree, definition.workspace.is_empty()) {
-            (Some(worktree), _) => worktree.clone(),
-            (None, false) => PathBuf::from(&definition.workspace),
-            (None, true) => self.data.join("agents").join(definition.agent.id()),
-        };
+        // A workspace's checkout is made by its own preparation, and only when a session opens.
+        if self.worktree.is_some() || !definition.workspace.is_empty() {
+            return;
+        }
+        let dir = self.data.join("agents").join(definition.agent.id());
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
@@ -311,6 +348,7 @@ impl Runtime {
         run: &mut Run,
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
+        coord: &coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
         // Go reports no start for the codemode call (its nested calls carry the effects), so the reply shows no chip
@@ -330,6 +368,10 @@ impl Runtime {
         let hooks = Arc::new(TurnHooks {
             state: state.clone(),
             run: run.id.clone(),
+            origin: gate::Origin::of(run),
+            dir: self.gate_dir(),
+            ended: self.stage_ended(run, coord, &call.name),
+            failed: Default::default(),
             cancel: cancel.clone(),
             called: Default::default(),
         });
@@ -343,6 +385,7 @@ impl Runtime {
         ));
         let joined = task.await;
         drop(stop);
+        self.hook_failed |= hooks.failed.load(std::sync::atomic::Ordering::Relaxed);
         if hooks.called.load(std::sync::atomic::Ordering::Relaxed) {
             chat_state.spoke = false;
             chat_state.bubbles = 0;

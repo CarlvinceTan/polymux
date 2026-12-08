@@ -201,7 +201,13 @@ pub(crate) struct Decision {
 }
 
 pub(crate) trait Hooks: Send + Sync {
-    fn before(&self, id: &str, name: &str, args: &str) -> Decision;
+    /// Asked before each nested call, which may wait on a gate plugin or a person.
+    fn before<'a>(
+        &'a self,
+        id: &'a str,
+        name: &'a str,
+        args: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>>;
     fn after(&self, id: &str, name: &str, failed: bool);
 }
 
@@ -218,6 +224,8 @@ struct Nested {
     rows: Mutex<Vec<Row>>,
     serial: AtomicU64,
     stopped: AtomicBool,
+    /// Calls a script starts together are asked about in the order it made them, so what reaches a server does too.
+    asked: tokio::sync::Mutex<()>,
 }
 
 impl Nested {
@@ -289,31 +297,34 @@ impl Calls for Arc<Nested> {
                 return Box::pin(async move { Err(message) });
             }
         };
-        let decision = self.hooks.before(&id, &name, &args);
-        if decision.terminate {
-            self.stopped.store(true, Ordering::SeqCst);
-        }
-        if let Some(reason) = decision.block {
-            self.set(row, "error");
-            return Box::pin(async move { Err(reason) });
-        }
-        // Secret references reach the server as values; the result never shows them.
-        let (sent, secrets) = match &entry.fill {
-            Some(fill) if args.contains("{{") => fill(&args),
-            _ => (args.clone(), Vec::new()),
-        };
         let cancel = call.cancel;
-        let pending: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<mcp::Outcome, String>> + Send>,
-        > = match &entry.backend {
-            Backend::Mcp(client) => {
-                Box::pin(client.call_tool(&entry.name_in_server(), Some(&sent), cancel.clone()))
-            }
-            Backend::Plugin(plugin) => {
-                Box::pin(call_plugin(plugin.clone(), sent.clone(), cancel.clone()))
-            }
-        };
         Box::pin(async move {
+            let decision = {
+                let _turn = nested.asked.lock().await;
+                nested.hooks.before(&id, &name, &args).await
+            };
+            if decision.terminate {
+                nested.stopped.store(true, Ordering::SeqCst);
+            }
+            if let Some(reason) = decision.block {
+                nested.set(row, "error");
+                return Err(reason);
+            }
+            // Secret references reach the server as values; the result never shows them.
+            let (sent, secrets) = match &entry.fill {
+                Some(fill) if args.contains("{{") => fill(&args),
+                _ => (args.clone(), Vec::new()),
+            };
+            let pending: std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<mcp::Outcome, String>> + Send>,
+            > = match &entry.backend {
+                Backend::Mcp(client) => {
+                    Box::pin(client.call_tool(&entry.name_in_server(), Some(&sent), cancel.clone()))
+                }
+                Backend::Plugin(plugin) => {
+                    Box::pin(call_plugin(plugin.clone(), sent.clone(), cancel.clone()))
+                }
+            };
             let result = pending.await;
             let (content, structured, failed): (Vec<Value>, Option<String>, bool) = match &result {
                 Ok(outcome) => (
@@ -863,6 +874,7 @@ pub(crate) async fn run(
         rows: Mutex::new(Vec::new()),
         serial: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
+        asked: tokio::sync::Mutex::new(()),
     });
     let deadline = parsed.timeout_ms.map(|ms| ms as f64);
     let wait = match parsed.timeout_ms {

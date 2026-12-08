@@ -57,6 +57,7 @@ mod coord;
 mod coordinate;
 mod core;
 pub(crate) mod external;
+mod gate;
 pub(crate) mod manage;
 mod memory_ctx;
 mod output;
@@ -113,6 +114,8 @@ pub(crate) struct Runtime {
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
+    /// Set when a hook of this turn failed, as Go's turnState.hookErr: later tool calls are refused.
+    hook_failed: bool,
     /// The server's secret and vault stores, for the tools that reference them.
     pub(crate) tools: tools::Access,
     /// Go's bundled skills, written under the data directory for agents to read.
@@ -483,6 +486,7 @@ impl Runtime {
                 .ok_or("expected fixture database directory")?
                 .to_owned(),
             review_notice: None,
+            hook_failed: false,
             tools: tools::Access::default(),
             installed: Vec::new(),
             registry: std::sync::OnceLock::new(),
@@ -1078,6 +1082,7 @@ impl Runtime {
 
         let prev_timeout = self.request.timeout_ms;
         self.review_notice = None;
+        self.hook_failed = false;
         if review {
             self.request.timeout_ms = Some(120_000);
         }
@@ -2441,6 +2446,37 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
+        let effect = if run.status == "running" && call.name != codemode::TOOL {
+            match self.before_tool(state, run, coord, &call).await {
+                Ok(effect) => effect,
+                Err(blocked) => return Ok(blocked),
+            }
+        } else {
+            None
+        };
+        let result = self
+            .dispatch_checked(state, run, buffer, chat_state, coord, call)
+            .await;
+        if let Some(effect) = effect {
+            effect.settle(
+                result
+                    .as_ref()
+                    .map_or(true, |value| value["is_error"] == true),
+            );
+        }
+        result
+    }
+
+    async fn dispatch_checked(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
         let finish_review =
             call.name == "finish_review" && run.status == "running" && run.trigger == "review";
         let chat_tool =
@@ -2527,7 +2563,7 @@ impl Runtime {
         }
         if script_tool {
             return self
-                .codemode_tool(state, run, buffer, chat_state, call)
+                .codemode_tool(state, run, buffer, chat_state, coord, call)
                 .await;
         }
         if skill_tool {
