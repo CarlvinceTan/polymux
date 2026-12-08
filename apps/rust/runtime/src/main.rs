@@ -109,6 +109,28 @@ fn fixture_key() -> String {
     "fixture".into()
 }
 
+/// The tools whose schema Go sends with its members in the order their author wrote them; Go marshals every other
+/// schema from a map, so its members come sorted by name.
+const AUTHORED: [&str; 7] = ["bash", "edit", "find", "ls", "read", "tool_search", "write"];
+
+/// The value with the members of every object sorted by name.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut names: Vec<&String> = members.keys().collect();
+            names.sort();
+            Value::Object(
+                names
+                    .into_iter()
+                    .map(|name| (name.clone(), sorted(&members[name])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct ToolSpec {
     name: String,
@@ -184,7 +206,11 @@ impl Tool for HostTool {
             constrained_sampling: None,
             name: self.spec.name.clone(),
             description: self.spec.description.clone(),
-            parameters: self.spec.parameters.clone(),
+            parameters: if AUTHORED.contains(&self.spec.name.as_str()) {
+                self.spec.parameters.clone()
+            } else {
+                sorted(&self.spec.parameters)
+            },
         }
     }
 
@@ -204,8 +230,16 @@ impl Tool for HostTool {
             Some(id) if valid_id(id) => id.to_owned(),
             _ => format!("call-{ordinal}"),
         };
-        write(&json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args}))
-            .map_err(|error| ToolError::new(error.to_string()))?;
+        let mut frame = json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args});
+        if let Some(text) = ctx
+            .progress
+            .tool_call_identity()
+            .0
+            .and_then(octet_ai::take_malformed_arguments)
+        {
+            frame["arguments_text"] = Value::String(text);
+        }
+        write(&frame).map_err(|error| ToolError::new(error.to_string()))?;
         let result = {
             let mut results = self.results.lock().await;
             loop {
@@ -1287,7 +1321,21 @@ async fn run_turn(
     }
     let mut output = String::new();
     let mut pending = None;
+    let known: std::collections::HashSet<&str> = turn.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let mut unknown = std::collections::HashMap::new();
     while let Some(event) = active.next().await {
+        // A call to a tool the host never offered is refused here; the host keeps its row, as Go does.
+        match &event {
+            AgentEvent::ToolStarted { id, name, .. } if !known.contains(name.as_str()) => {
+                unknown.insert(id.0.clone(), name.clone());
+            }
+            AgentEvent::ToolFinished { id, .. } => {
+                if let Some(name) = unknown.remove(&id.0) {
+                    events.emit("tool_unknown", json!({"call_id": id.0, "name": name}))?;
+                }
+            }
+            _ => {}
+        }
         match event {
             AgentEvent::OutputDelta { channel, text } => {
                 let channel = match channel {
