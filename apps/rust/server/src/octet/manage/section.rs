@@ -59,11 +59,7 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
     outcome
 }
 
-fn act(
-    store: &mut Store,
-    input: &Input,
-    section_id: Option<Option<String>>,
-) -> Result<String> {
+fn act(store: &mut Store, input: &Input, section_id: Option<Option<String>>) -> Result<String> {
     // Go records a sidebar change when an action actually moves something; the
     // event cursor before and after tells whether it did.
     let before = sidebar_cursor(store);
@@ -212,7 +208,10 @@ fn sidebar_error(error: SidebarError) -> Box<dyn std::error::Error + Send + Sync
         SidebarError::SectionMissing => ("section_not_found", "The section could not be found."),
         SidebarError::ChatPinned => ("chat_pinned", "Unpin the chat before moving it."),
         SidebarError::Fixed => ("fixed_section", "Unassigned cannot be renamed or removed."),
-        SidebarError::Name => ("invalid_name", "Use a section name within forty characters."),
+        SidebarError::Name => (
+            "invalid_name",
+            "Use a section name within forty characters.",
+        ),
         SidebarError::Taken => ("name_taken", "A section already uses this name."),
         SidebarError::Limit => ("limit_reached", "You can create up to thirty sections."),
         SidebarError::PinLimit => ("pin_limit", "You can pin up to twelve chats."),

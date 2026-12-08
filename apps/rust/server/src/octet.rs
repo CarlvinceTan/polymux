@@ -91,6 +91,8 @@ pub(crate) struct Runtime {
     device: String,
     /// Bots a turn's `delete_agent` scheduled, erased once the turn finalises.
     removals: Vec<String>,
+    /// Set by a setup change: the bot continues once this turn ends, as Go's `state.reload`.
+    reload: bool,
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
@@ -452,6 +454,7 @@ impl Runtime {
             auth: None,
             device: String::new(),
             removals: Vec::new(),
+            reload: false,
             data: fs::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
@@ -621,6 +624,10 @@ impl Runtime {
                 names.push(coordinate::MANAGE_TASKS);
                 names.push(coordinate::READ_TASK);
                 names.push(coordinate::UPDATE_TASK);
+            }
+            if !child && direct {
+                names.push(manage::schema::MANAGE_INTEGRATIONS);
+                names.push(manage::schema::INSTALL_PLUGIN);
             }
             if direct {
                 names.push(coordinate::CREATE_TASK);
@@ -1285,6 +1292,10 @@ impl Runtime {
         let completed =
             run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
         store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && completed {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(thread, false)?;
         store.finish_job(job)?;
         if completed {
@@ -1557,8 +1568,15 @@ impl Runtime {
             store.forget_pending_octet_group(thread, agent, &input.path.to_string_lossy())?;
         }
         store.finalize_turn(event, reply.clone(), &mut run)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent")
+        {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(agent, false)?;
-        if run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent") {
+        let completed =
+            run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
+        if completed {
             self.erase_removals(&mut store);
         }
         // Go's `afterTurn` republishes a member's diff card on the group's thread.
@@ -2454,7 +2472,9 @@ impl Runtime {
         {
             return Err("unsupported Octet fixture tool call".into());
         }
-        if run.status == "running" && self.definition.is_some() && self.turn_pool.contains(&call.name)
+        if run.status == "running"
+            && self.definition.is_some()
+            && self.turn_pool.contains(&call.name)
         {
             return self.unavailable_tool(state, run, buffer, chat_state, call);
         }
@@ -2666,7 +2686,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2756,7 +2776,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2828,7 +2848,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2894,7 +2914,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3149,7 +3169,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3182,6 +3202,14 @@ impl Runtime {
     ) -> Result<Value> {
         let mut step = std::mem::take(&mut buffer.step);
         chat_state.end_step(&mut step, &call.name);
+        // Go records these tools' effects before they run.
+        let external = matches!(
+            call.name.as_str(),
+            manage::schema::MANAGE_INTEGRATIONS
+                | manage::schema::INSTALL_PLUGIN
+                | manage::schema::GENERATE_IMAGE
+                | manage::schema::GENERATE_VIDEO
+        );
         let tool = ToolActivity {
             id: call.call_id,
             run_id: run.id.clone(),
@@ -3212,6 +3240,9 @@ impl Runtime {
                 buffer.message =
                     store.append_message(event, std::mem::take(&mut buffer.message))?;
             }
+            if external {
+                store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
+            }
         }
         let result = {
             let mut store = state.lock().unwrap();
@@ -3227,18 +3258,25 @@ impl Runtime {
                 group_allowed: run.trigger != "created"
                     && coord.handoff.is_none()
                     && coord.checkpoint.is_none(),
+                reload: &mut self.reload,
             };
             manage.execute(&tool.id, &tool.name, call.args)
         };
         let failed = result.is_err();
+        if external {
+            state
+                .lock()
+                .unwrap()
+                .end_effect(&run.id, &tool.id, failed)?;
+        }
         let mut done = tool.clone();
         done.status = if failed { "failed" } else { "completed" }.to_owned();
         // A failure that is itself a result (Go's `IsError` text) keeps its text as the output.
         done.output = Some(match &result {
-            Ok(text) => bounded(text, 2048),
+            Ok(text) => excerpt(text),
             Err(err) => err
                 .downcast_ref::<tools::output::Rendered>()
-                .map(|rendered| bounded(&rendered.0, 2048))
+                .map(|rendered| excerpt(&rendered.0))
                 .unwrap_or_default(),
         });
         run.activity = "generating".to_owned();
@@ -3423,7 +3461,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3495,7 +3533,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3514,7 +3552,10 @@ fn error_text(err: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     if err.is::<tools::output::Rendered>() {
         err.to_string()
     } else {
-        tools::output::render("", &[tools::output::Diagnostic::new("error", err.to_string())])
+        tools::output::render(
+            "",
+            &[tools::output::Diagnostic::new("error", err.to_string())],
+        )
     }
 }
 
@@ -3889,6 +3930,27 @@ fn failed_summary(code: &str) -> &'static str {
         "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
+}
+
+/// Go's `toolExcerpt`: what a chat row shows of a tool's result, with credentials masked
+/// and the text clipped to 2048 bytes, ellipsis included.
+pub(crate) fn excerpt(text: &str) -> String {
+    static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secrets = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(?:sk-|ghp_|github_pat_|xox[baprs]-|ntn_|secret_)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|["']?(?:api[_-]?key|(?:access[_-]?)?token|secret|password|passwd|authorization)["']?\s*[=:]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)|bearer\s+\S+"#,
+        )
+        .unwrap()
+    });
+    let text = secrets.replace_all(text, "[redacted]");
+    if text.len() <= 2048 {
+        return text.into_owned();
+    }
+    let mut end = 2045;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 /// Go's `errorSecrets` and `redactError`: an error's text as stored in a run, with

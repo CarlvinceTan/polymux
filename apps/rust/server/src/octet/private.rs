@@ -376,7 +376,9 @@ impl Runtime {
         let result = match name.as_str() {
             chat::SEND => sent(publish, &call_id, call.args),
             coordinate::MESSAGE => forwarded(publish, run, call.args),
-            tool_search::TOOL => tool_search::execute(call.args, &tool_search::Pool::of_names(declared)),
+            tool_search::TOOL => {
+                tool_search::execute(call.args, &tool_search::Pool::of_names(declared))
+            }
             skills::READ_SKILL => {
                 let configured = self
                     .definition
@@ -420,6 +422,7 @@ impl Runtime {
                 let cwd = data.join("agents").join(&run.agent_id);
                 let mut reply = announcement(thread, run);
                 let mut removals = Vec::new();
+                let mut reload = false;
                 manage::Manage {
                     store: &mut store,
                     run,
@@ -428,6 +431,7 @@ impl Runtime {
                     cwd: &cwd,
                     removals: &mut removals,
                     group_allowed: false,
+                    reload: &mut reload,
                 }
                 .execute(&call_id, &name, call.args)
             }
@@ -439,7 +443,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| super::excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();

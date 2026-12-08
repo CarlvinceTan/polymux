@@ -17,12 +17,42 @@ const DESCRIPTION: &str = "# Tool discovery\n\nSearches over deferred tool metad
 const DEFAULT_LIMIT: usize = 8;
 
 /// The tools Go defers behind `tool_search` and this slice declares directly.
-pub(super) const DEFERRED: [&str; 18] = [
+/// The order Go registers the deferred tools in, which breaks ties between equal search scores.
+const REGISTRATION: [&str; 22] = [
+    manage::schema::ORGANIZE_CHATS,
+    manage::schema::CREATE_GROUP_CHAT,
+    "manage_triggers",
+    manage::schema::CREATE_AGENT,
+    manage::schema::DELETE_AGENT,
+    manage::schema::UPDATE_GROUP_CHAT,
+    manage::schema::MANAGE_INTEGRATIONS,
+    manage::schema::INSTALL_PLUGIN,
+    "manage_projects",
+    manage::schema::GENERATE_IMAGE,
+    manage::schema::GENERATE_VIDEO,
+    tools::LIST_SECRETS,
+    tools::FORGET_SECRET,
+    tools::WRITE_SECRET,
+    tools::VAULT_LIST,
+    tools::VAULT_MANAGE,
+    tools::VAULT_IMPORT,
+    tools::VAULT_REVEAL,
+    tools::VAULT_REQUEST,
+    tools::VAULT_WRITE,
+    tools::VAULT_FILL,
+    tools::VAULT_PASSKEY,
+];
+
+pub(super) const DEFERRED: [&str; 22] = [
     manage::schema::CREATE_AGENT,
     manage::schema::DELETE_AGENT,
     manage::schema::CREATE_GROUP_CHAT,
     manage::schema::UPDATE_GROUP_CHAT,
     manage::schema::ORGANIZE_CHATS,
+    manage::schema::MANAGE_INTEGRATIONS,
+    manage::schema::INSTALL_PLUGIN,
+    manage::schema::GENERATE_IMAGE,
+    manage::schema::GENERATE_VIDEO,
     "manage_projects",
     "manage_triggers",
     tools::LIST_SECRETS,
@@ -341,12 +371,23 @@ pub(super) struct Pool(Vec<Candidate>);
 impl Pool {
     /// The pool of the deferred tools a request declared, from their schemas.
     pub(super) fn of_schemas(schemas: &[Value]) -> Self {
-        Self(schemas.iter().map(candidate).collect())
+        Self::registered(schemas.iter().map(candidate).collect())
     }
 
     /// The pool of the deferred tools named, from their stored schemas.
     pub(super) fn of_names(names: &[String]) -> Self {
-        Self(candidates(names))
+        Self::registered(candidates(names))
+    }
+
+    fn registered(mut candidates: Vec<Candidate>) -> Self {
+        let rank = |name: &str| {
+            REGISTRATION
+                .iter()
+                .position(|known| *known == name)
+                .unwrap_or(usize::MAX)
+        };
+        candidates.sort_by_key(|candidate| rank(&candidate.name));
+        Self(candidates)
     }
 
     /// Whether the tool is still deferred: declared but not loaded yet.

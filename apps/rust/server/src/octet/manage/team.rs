@@ -154,7 +154,12 @@ fn create(manage: &mut Manage<'_>, input: Input) -> Result<String> {
     let creator = manage
         .store
         .profile(&manage.run.agent_id)?
-        .map(|profile| (profile.agent.id().to_owned(), profile.agent.name().to_owned()))
+        .map(|profile| {
+            (
+                profile.agent.id().to_owned(),
+                profile.agent.name().to_owned(),
+            )
+        })
         .ok_or("Agent not found.")?;
     let role = input.role.as_deref().unwrap_or_default().trim().to_owned();
     let prompt = start_prompt(input.prompt.as_deref().unwrap_or_default());

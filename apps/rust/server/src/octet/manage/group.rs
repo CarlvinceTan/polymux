@@ -72,7 +72,11 @@ pub(super) fn update(manage: &mut Manage<'_>, args: &RawValue) -> Result<String>
         title = Some(trimmed.to_owned());
     }
     // Go keeps a live group per chat that is not a bot's own.
-    if manage.store.thread(&chat)?.is_none_or(|thread| thread.is_main()) {
+    if manage
+        .store
+        .thread(&chat)?
+        .is_none_or(|thread| thread.is_main())
+    {
         return Err("choose a group chat".into());
     }
     for member in input.agent_ids.iter().flatten() {

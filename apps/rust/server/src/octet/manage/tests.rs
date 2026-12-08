@@ -95,6 +95,7 @@ fn call_from(
         cwd: data,
         removals,
         group_allowed: true,
+        reload: &mut false,
     };
     manage.execute("call-0", name, &to_raw_value(&args).unwrap())
 }

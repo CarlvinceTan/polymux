@@ -870,7 +870,11 @@ impl Store {
             provider: new.provider,
             reasoning: new.reasoning,
             fallback: None,
-            created_by: new.creator.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
+            created_by: new
+                .creator
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_default(),
         };
         let id = agent.id.clone();
         let profile = journal::encoded(&agent)?;
@@ -969,7 +973,11 @@ impl Store {
                     [&id],
                 )?;
             }
-            _ => queue_intro(&tx, &id, new.creator.as_ref().map(|(_, name)| name.as_str()))?,
+            _ => queue_intro(
+                &tx,
+                &id,
+                new.creator.as_ref().map(|(_, name)| name.as_str()),
+            )?,
         }
         let changed = crate::sections::sidebar_commit(&tx, before, None, &[])?;
         tx.commit()?;
@@ -1497,7 +1505,9 @@ fn go_quote(text: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\u{b}' => out.push_str("\\v"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -1512,7 +1522,10 @@ fn queue_intro(tx: &Transaction<'_>, id: &str, creator: Option<&str>) -> Result<
         None => INTRO.to_owned(),
         Some(name) => INTRO.replacen(
             "The user created you.",
-            &format!("The bot {} created you; the user can see this chat.", go_quote(name)),
+            &format!(
+                "The bot {} created you; the user can see this chat.",
+                go_quote(name)
+            ),
             1,
         ),
     };
@@ -2073,5 +2086,151 @@ mod routine_tests {
             .unwrap();
         assert_eq!(store.routine_data("a", "r").unwrap(), Some(row));
         assert_eq!(store.routine_data("b", "r").unwrap(), None);
+    }
+}
+
+/// What the integration tool reads and edits of a stored definition.
+#[derive(Clone, Default)]
+pub struct Integrations {
+    pub mcp: Vec<McpServer>,
+    pub devices: Vec<(String, String)>,
+    pub skills: Vec<String>,
+    pub tools: Option<Vec<String>>,
+}
+
+impl Store {
+    /// A bot's integrations, with the definition document as Go re-marshals it.
+    pub fn integrations(&self, id: &str) -> Result<Option<(String, Integrations)>, JournalError> {
+        let Some(data) = self.definition_data(id)? else {
+            return Ok(None);
+        };
+        let definition: Definition = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+        let raw = journal::encoded(&definition)?;
+        Ok(Some((
+            raw,
+            Integrations {
+                mcp: definition.mcp,
+                devices: definition
+                    .devices
+                    .into_iter()
+                    .map(|device| (device.name, device.host))
+                    .collect(),
+                skills: definition.skills,
+                tools: definition.tools,
+            },
+        )))
+    }
+
+    /// The definition document with `next` in place of its integrations.
+    pub fn encode_integrations(
+        &self,
+        id: &str,
+        next: &Integrations,
+    ) -> Result<Option<String>, JournalError> {
+        let Some(data) = self.definition_data(id)? else {
+            return Ok(None);
+        };
+        let mut definition: Definition =
+            serde_json::from_str(&data).map_err(JournalError::Decode)?;
+        definition.mcp = next.mcp.clone();
+        definition.devices = next
+            .devices
+            .iter()
+            .map(|(name, host)| Device {
+                name: name.clone(),
+                host: host.clone(),
+            })
+            .collect();
+        definition.skills = next.skills.clone();
+        definition.tools = next.tools.clone();
+        Ok(Some(journal::encoded(&definition)?))
+    }
+
+    /// Go's `UpdateDefinition`: stores the document and rewrites the profile row from it.
+    pub fn write_definition(&mut self, id: &str, data: &str) -> Result<(), JournalError> {
+        let mut definition: Definition =
+            serde_json::from_str(data).map_err(JournalError::Decode)?;
+        let tx = self.0.transaction()?;
+        if tx.execute(
+            "UPDATE agent_definitions SET data=?1 WHERE agent_id=?2",
+            params![data, id],
+        )? == 0
+        {
+            return Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows));
+        }
+        let fallback =
+            serde_json::to_string(&definition.agent.fallback).map_err(|_| JournalError::Encode)?;
+        tx.execute(
+            "UPDATE agents SET data=json_remove(json_set(data,'$.name',?1,'$.role',?2,'$.model',?3,'$.provider',?4,'$.reasoning',?5,'$.fallback',json(?6)),'$.acp') WHERE id=?7",
+            params![
+                definition.agent.name,
+                definition.agent.role,
+                definition.agent.model,
+                definition.agent.provider,
+                definition.agent.reasoning,
+                fallback,
+                id
+            ],
+        )?;
+        let updated: String =
+            tx.query_row("SELECT data FROM agents WHERE id=?", [id], |row| row.get(0))?;
+        let mut saved: Agent = serde_json::from_str(&updated).map_err(JournalError::Decode)?;
+        if let Some(avatar) = definition.agent.avatar.take() {
+            saved.avatar = Some(avatar);
+            let row = journal::encoded(&saved)?;
+            tx.execute("UPDATE agents SET data=?1 WHERE id=?2", params![row, id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Go's `RemoveIntegrations`: stores the trimmed setup and turns the connection's binding off.
+    pub fn remove_integrations(
+        &mut self,
+        id: &str,
+        name: &str,
+        next: &Integrations,
+    ) -> Result<(), JournalError> {
+        let mcp = journal::encoded(&next.mcp)?;
+        let devices = journal::encoded(
+            &next
+                .devices
+                .iter()
+                .map(|(name, host)| Device {
+                    name: name.clone(),
+                    host: host.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )?;
+        let skills = journal::encoded(&next.skills)?;
+        let tx = self.0.transaction()?;
+        let known = !name.is_empty()
+            && tx.query_row::<bool, _, _>(
+                "SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE name=?1)
+                 OR EXISTS(SELECT 1 FROM mcp_bindings WHERE agent_id=?2 AND name=?1)
+                 OR EXISTS(SELECT 1 FROM agent_definitions,json_each(agent_definitions.data,'$.mcp') AS item WHERE agent_id=?2 AND json_extract(item.value,'$.name')=?1)",
+                params![name, id],
+                |row| row.get(0),
+            )?;
+        let changed = tx.execute(
+            "UPDATE agent_definitions SET data=json_set(data,'$.mcp',json(?),'$.devices',json(?),'$.skills',json(?)) WHERE agent_id=?",
+            params![mcp, devices, skills, id],
+        )?;
+        if changed != 1 {
+            return Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows));
+        }
+        if known {
+            tx.execute(
+                "INSERT INTO mcp_bindings(agent_id,name,enabled,hidden) VALUES(?,?,0,0) ON CONFLICT(agent_id,name) DO UPDATE SET enabled=0",
+                params![id, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Go's `a.revision++`: the bot's open session is rebuilt on its next turn.
+    pub fn revise_session(&self, id: &str) {
+        revised(id);
     }
 }

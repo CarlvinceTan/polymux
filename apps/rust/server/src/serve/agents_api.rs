@@ -1784,7 +1784,7 @@ fn mcp_failure(error: polymux_store::McpWriteError) -> Response<Body> {
 }
 
 // validateMCP: the name, one endpoint or executable, and every size limit.
-fn valid_mcp(config: &McpServer) -> bool {
+pub(crate) fn valid_mcp(config: &McpServer) -> bool {
     let bounded = |text: &str, limit: usize| text.len() <= limit;
     if !valid_mcp_name(&config.name) || (config.url.is_empty() == config.command.is_empty()) {
         return false;

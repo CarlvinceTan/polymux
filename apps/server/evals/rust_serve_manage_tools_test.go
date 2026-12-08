@@ -4,6 +4,8 @@ package evals
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -15,6 +17,14 @@ import (
 //	go test -count=1 -v -tags sqlite_fts5 -run '^TestRustServeManageTools$' .
 func TestRustServeManageTools(t *testing.T) {
 	learn := func(name, key string) func(e *deferredEnv) { return func(e *deferredEnv) { e.learn(name, key) } }
+	skillDir := filepath.Join(t.TempDir(), "plan-trip")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(skillDir, "SKILL.md")
+	if err := os.WriteFile(skill, []byte("# Plan trips\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var sections []deferredCall
 	for i := 0; i < 32; i++ {
 		sections = append(sections, plain("organize_chats", map[string]any{"action": "create_section", "name": fmt.Sprintf("Rate %d", i)}))
@@ -22,6 +32,37 @@ func TestRustServeManageTools(t *testing.T) {
 	scenarios := []deferredScenario{
 		{label: "load", chat: "direct", calls: []deferredCall{
 			plain("tool_search", map[string]any{"query": "create_agent delete_agent create_group_chat update_group_chat organize_chats", "limit": 5}),
+			plain("tool_search", map[string]any{"query": "manage_integrations install_plugin", "limit": 5}),
+		}},
+		{label: "integrations", chat: "direct", calls: []deferredCall{
+			plain("manage_integrations", map[string]any{"action": "list"}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "docs", "url": "https://example.com/mcp"}),
+			plain("manage_integrations", map[string]any{"action": "list"}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "docs", "url": "https://example.com/mcp", "native_only": true}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "bad_name", "url": "https://example.com/mcp"}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "both", "url": "https://example.com/mcp", "command": "echo"}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "query", "url": "https://example.com/mcp?token=1"}),
+			plain("manage_integrations", map[string]any{"action": "mcp", "name": "local", "command": "echo", "args": []any{"hi"}, "env": map[string]any{"MODE": "x"}}),
+			plain("manage_integrations", map[string]any{"action": "device", "name": "box", "host": "me@box.local"}),
+			plain("manage_integrations", map[string]any{"action": "device", "name": "box", "host": "me@box.local"}),
+			plain("manage_integrations", map[string]any{"action": "device", "name": "bad", "host": "has space"}),
+			plain("manage_integrations", map[string]any{"action": "enable_cli"}),
+			plain("manage_integrations", map[string]any{"action": "enable_cli"}),
+			plain("manage_integrations", map[string]any{"action": "skill", "path": skill}),
+			plain("manage_integrations", map[string]any{"action": "skill", "path": skill}),
+			plain("manage_integrations", map[string]any{"action": "skill", "path": "relative.md"}),
+			plain("manage_integrations", map[string]any{"action": "skill", "path": "/nowhere/missing.md"}),
+			plain("manage_integrations", map[string]any{"action": "detach", "name": "docs"}),
+			plain("manage_integrations", map[string]any{"action": "attach", "name": "docs"}),
+			plain("manage_integrations", map[string]any{"action": "attach", "name": "nope"}),
+			with("manage_integrations", map[string]any{"action": "skill", "path": skill, "agent_id": ref("notebook")}),
+			with("manage_integrations", map[string]any{"action": "device", "name": "box", "host": "me@box.local", "agent_id": ref("notebook")}),
+			plain("manage_integrations", map[string]any{"action": "skill", "path": skill, "agent_id": "nobody"}),
+			plain("manage_integrations", map[string]any{"action": "list"}),
+			plain("manage_integrations", map[string]any{"action": "remove", "name": "docs"}),
+			plain("manage_integrations", map[string]any{"action": "remove", "name": "box"}),
+			plain("manage_integrations", map[string]any{"action": "remove", "path": skill}),
+			plain("manage_integrations", map[string]any{"action": "list"}),
 		}},
 		{label: "create", chat: "direct", calls: []deferredCall{
 			plain("create_agent", map[string]any{"name": "Fern", "role": "travel planner", "prompt": "Plan trips."}),
