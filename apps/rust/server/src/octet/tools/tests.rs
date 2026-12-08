@@ -87,6 +87,8 @@ async fn call(
         state: state.clone(),
         run,
         access,
+        cwd: std::path::PathBuf::new(),
+        posted: 0,
     };
     caller.execute("call-0", name, &raw).await
 }

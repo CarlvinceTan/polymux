@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 #![recursion_limit = "1024"]
+// Optional features were removed from this copy's manifest; their cfg gates stay as upstream wrote them.
+#![allow(unexpected_cfgs)]
 
 mod compression;
 pub mod config;

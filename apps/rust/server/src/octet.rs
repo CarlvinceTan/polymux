@@ -70,6 +70,8 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// The deferred tools a `tool_search` has already offered this turn.
+    loaded_tools: Vec<String>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -332,6 +334,7 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            loaded_tools: Vec::new(),
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -535,6 +538,14 @@ impl Runtime {
             }
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
+            // Go defers the vault tools behind tool_search. Octet cannot load a tool mid-turn,
+            // so, like projects and triggers, they are declared directly and the search lists them.
+            names.extend(tools::VAULT_TOOLS);
+            names.extend([
+                tools::LIST_SECRETS,
+                tools::FORGET_SECRET,
+                tools::WRITE_SECRET,
+            ]);
             // Without file access, skills load through read_skill rather than the prompt.
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
@@ -940,6 +951,7 @@ impl Runtime {
         let scope = automatic.then(|| run.conversation_id.as_str());
         let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
         self.turn_names = profile.names.clone();
+        self.loaded_tools.clear();
         self.turn = Some(profile);
 
         let mut buffer = ReplyBuffer {
@@ -1308,6 +1320,7 @@ impl Runtime {
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
         let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
         self.turn_names = profile.names.clone();
+        self.loaded_tools.clear();
         self.turn = Some(profile);
         if input.create {
             self.ids += 1;
@@ -2643,8 +2656,12 @@ impl Runtime {
                 state: state.clone(),
                 run,
                 access: &self.tools,
+                cwd: self.data.join("agents").join(&run.agent_id),
+                posted: 0,
             };
-            caller.execute(&tool.id, &tool.name, call.args).await
+            let result = caller.execute(&tool.id, &tool.name, call.args).await;
+            chat_state.posts += caller.posted;
+            result
         };
         let failed = result.is_err();
         let mut done = tool.clone();
@@ -3083,10 +3100,14 @@ impl Runtime {
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let declared = self.turn_names();
-        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
-            tool_search::execute(args, &declared)
-        })
-        .await
+        let mut loaded = std::mem::take(&mut self.loaded_tools);
+        let reply = self
+            .lookup_tool(state, run, buffer, chat_state, call, |args| {
+                tool_search::execute(args, &declared, &mut loaded)
+            })
+            .await;
+        self.loaded_tools = loaded;
+        reply
     }
 
     /// The tool names this turn declared, for `tool_search`.

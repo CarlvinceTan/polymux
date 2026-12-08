@@ -54,6 +54,15 @@ struct FillInput {
     bindings: Vec<Binding>,
 }
 
+/// A `vault_passkey`: start a ceremony for an entry, or poll an earlier one.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PasskeyInput {
+    id: String,
+    target: String,
+    operation: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Binding {
@@ -61,23 +70,36 @@ struct Binding {
     selector: String,
 }
 
-pub(super) fn execute(tools: &mut Tools<'_>, action: &str, args: &RawValue) -> Result<String> {
+pub(super) async fn execute(
+    tools: &mut Tools<'_>,
+    call_id: &str,
+    action: &str,
+    args: &RawValue,
+) -> Result<String> {
     scoped(tools.run)?;
     if action == "reveal" {
         // A saved value can never be read back into the model.
         return Err("saved values cannot be viewed or revealed".into());
     }
     match action {
-        "list" => result(&with(tools, |vault| vault.list())?),
-        "manage" => manage(tools, serde_json::from_str(args.get())?),
-        "import" => import(tools, serde_json::from_str(args.get())?),
+        "list" => {
+            let _: Empty = serde_json::from_str(args.get())?;
+            result(&with(tools, |vault| vault.list())?)
+        }
+        "manage" => manage(tools, call_id, serde_json::from_str(args.get())?),
+        "import" => import(tools, call_id, serde_json::from_str(args.get())?),
         "request" => request(tools, serde_json::from_str(args.get())?),
         "write" => write(tools, serde_json::from_str(args.get())?),
-        "fill" => fill(tools, serde_json::from_str(args.get())?),
-        "passkey" => passkey(tools, serde_json::from_str(args.get())?),
+        "fill" => fill(tools, serde_json::from_str(args.get())?).await,
+        "passkey" => passkey(tools, serde_json::from_str(args.get())?).await,
         _ => Err("unsupported vault action".into()),
     }
 }
+
+/// A call that takes no arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
 
 /// Runs one vault operation off the async reactor, since key derivation is slow.
 fn with<T>(tools: &Tools<'_>, run: impl FnOnce(&mut polymux_vault::Store) -> T) -> T {
@@ -95,7 +117,7 @@ fn failed(error: Error) -> Box<dyn std::error::Error + Send + Sync> {
     }
 }
 
-fn manage(tools: &mut Tools<'_>, input: Manage) -> Result<String> {
+fn manage(tools: &mut Tools<'_>, call_id: &str, input: Manage) -> Result<String> {
     match input.operation.as_str() {
         "browser" => {
             with(tools, |vault| vault.set_browser(&input.endpoint))
@@ -126,44 +148,45 @@ fn manage(tools: &mut Tools<'_>, input: Manage) -> Result<String> {
             }
             post(
                 tools,
-                "edit",
-                &card_id(&tools.run.id, "add"),
-                &input.title,
-                kind,
-                &input.url,
+                call_id,
+                VaultCard {
+                    action: "edit".to_owned(),
+                    item_id: card_id(&tools.run.id, call_id),
+                    title: input.title.clone(),
+                    kind: kind.to_owned(),
+                    url: input.url.clone(),
+                    ..Default::default()
+                },
             )
         }
         "edit" => {
             let item = with(tools, |vault| vault.get(&input.id))
                 .map_err(|_| "vault entry unavailable".to_owned())?;
-            post(tools, "edit", &item.id, &item.title, &item.kind, "")
+            post(
+                tools,
+                call_id,
+                VaultCard {
+                    action: "edit".to_owned(),
+                    item_id: item.id,
+                    title: item.title,
+                    kind: item.kind,
+                    ..Default::default()
+                },
+            )
         }
         _ => Err("choose add, edit, delete, or browser".into()),
     }
 }
 
-fn post(
-    tools: &mut Tools<'_>,
-    action: &str,
-    item_id: &str,
-    title: &str,
-    kind: &str,
-    url: &str,
-) -> Result<String> {
+/// Go's `postVault`: a private card the user completes in the app.
+fn post(tools: &mut Tools<'_>, call_id: &str, mut card: VaultCard) -> Result<String> {
     let owner = tools.run.agent_id.clone();
-    let card = VaultCard {
-        action: action.to_owned(),
-        item_id: item_id.to_owned(),
-        title: title.to_owned(),
-        kind: kind.to_owned(),
-        url: url.to_owned(),
-        path: None,
-        key_path: None,
-        status: "pending".to_owned(),
-    };
+    card.status = "pending".to_owned();
+    let action = card.action.clone();
+    let item_id = card.item_id.clone();
     let created_at = tools.store().timestamp()?;
     let message = polymux_store::Message {
-        id: format!("vault:{}:{}", tools.run.id, item_id),
+        id: format!("vault:{}:{}", tools.run.id, call_id),
         thread_id: tools.run.conversation_id.clone(),
         role: "assistant".to_owned(),
         status: "done".to_owned(),
@@ -178,7 +201,10 @@ fn post(
         ..Default::default()
     };
     let card = tools.store().post_message(message)?;
+    tools.posted += 1;
     result(&json!({
+        "action": action,
+        "item_id": item_id,
         "message_id": card.id,
         "status": card
             .parts
@@ -186,12 +212,39 @@ fn post(
             .and_then(|parts| parts.first())
             .and_then(|part| part.vault.as_ref())
             .map_or("pending", |card| card.status.as_str()),
-        "action": action,
-        "item_id": item_id,
     }))
 }
 
-fn import(tools: &mut Tools<'_>, input: Manage) -> Result<String> {
+/// Go's `resolveImportPath`: a relative path starts in the bot's workspace.
+fn resolve_import_path(cwd: &std::path::Path, raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        return Err("invalid vault import".into());
+    }
+    let joined = if std::path::Path::new(raw).is_absolute() {
+        std::path::PathBuf::from(raw)
+    } else {
+        if cwd.as_os_str().is_empty() {
+            return Err("provide an absolute import path".into());
+        }
+        cwd.join(raw)
+    };
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for part in joined.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
+            std::path::Component::Normal(name) => parts.push(name.to_owned()),
+        }
+    }
+    let mut out = std::path::PathBuf::from("/");
+    out.extend(parts);
+    Ok(out.to_string_lossy().into_owned())
+}
+
+fn import(tools: &mut Tools<'_>, call_id: &str, input: Manage) -> Result<String> {
     if input.path.len() > 4096 || input.key_path.len() > 4096 {
         return Err("import paths are too long".into());
     }
@@ -199,26 +252,46 @@ fn import(tools: &mut Tools<'_>, input: Manage) -> Result<String> {
         return Err("keyPath is only used with an encrypted KDBX path".into());
     }
     if input.path.is_empty() {
-        // A private file picker belongs to the app, so there is nothing to import here.
-        return Err("import requires a regular file path on the server".into());
-    }
-    let data = read_regular(&input.path, KDBX_LIMIT as u64)?;
-    if polymux_vault::is_kdbx(&data) {
-        // An encrypted KDBX needs its password only in the private card.
         return post(
             tools,
-            "import",
-            &card_id(&tools.run.id, "import"),
-            "Unlock KDBX import",
-            "",
-            "",
+            call_id,
+            VaultCard {
+                action: "import".to_owned(),
+                title: "Import vault entries".to_owned(),
+                ..Default::default()
+            },
+        );
+    }
+    let path = resolve_import_path(&tools.cwd, &input.path)?;
+    let data = read_regular(&path, KDBX_LIMIT as u64)?;
+    if polymux_vault::is_kdbx(&data) {
+        // An encrypted KDBX needs its password only in the private card.
+        let mut key_path = None;
+        if !input.key_path.is_empty() {
+            let key = resolve_import_path(&tools.cwd, &input.key_path)
+                .map_err(|_| "could not open the key file".to_owned())?;
+            read_regular(&key, polymux_vault::KEY_FILE_LIMIT as u64)
+                .map_err(|_| "could not open the key file".to_owned())?;
+            key_path = Some(key);
+        }
+        return post(
+            tools,
+            call_id,
+            VaultCard {
+                action: "import".to_owned(),
+                title: "Unlock KDBX import".to_owned(),
+                path: Some(path),
+                key_path,
+                ..Default::default()
+            },
         );
     }
     if !input.key_path.is_empty() {
         return Err("keyPath is only used with an encrypted KDBX path".into());
     }
-    let items = tokio::task::block_in_place(|| polymux_vault::parse_import(&data))
-        .map_err(|error| error.message())?;
+    let items =
+        tokio::task::block_in_place(|| polymux_vault::parse_import_columns(&data, &input.columns))
+            .map_err(|error| error.message())?;
     let imported: Imported = with(tools, |vault| vault.import(items, || Ok(())))
         .map_err(|_| "vault import was not saved".to_owned())?;
     result(&imported)
@@ -242,7 +315,10 @@ fn request(tools: &mut Tools<'_>, input: RequestInput) -> Result<String> {
         let mut vault = vault.lock().unwrap();
         tokio::runtime::Handle::current().block_on(vault.request(request))
     })
-    .map_err(|_| "vault request failed; check the destination before retrying".to_owned())?;
+    .map_err(|error| match error {
+        Error::Io => "vault request failed; check the destination before retrying".to_owned(),
+        other => other.to_string(),
+    })?;
     let mut output = result(&receipt)?;
     if !(200..300).contains(&receipt.status) {
         return Err(output.into());
@@ -257,17 +333,136 @@ fn write(tools: &mut Tools<'_>, input: WriteInput) -> Result<String> {
     result(&json!({"path": input.path, "written": true}))
 }
 
-fn fill(tools: &mut Tools<'_>, input: FillInput) -> Result<String> {
-    // No Chromium page is attached to this server, so filling is refused exactly
-    // as Go's Fill does when its browser endpoint is empty.
-    let _ = (tools, input);
-    Err("configure Chromium using vault_manage operation=browser".into())
+async fn fill(tools: &mut Tools<'_>, input: FillInput) -> Result<String> {
+    let bindings = input
+        .bindings
+        .into_iter()
+        .map(|binding| polymux_vault::Binding {
+            field: binding.field,
+            selector: binding.selector,
+        })
+        .collect();
+    let plan = with(tools, |vault| vault.fill_plan(&input.id, bindings)).map_err(failed)?;
+    let (_, _, vault) = tools
+        .access
+        .parts()
+        .expect("vault tools need a vault store");
+    let filled = polymux_vault::fill(&plan, &input.target, |origin, fields| {
+        tokio::task::block_in_place(|| vault.lock().unwrap().values(&plan.id, origin, fields))
+            .map_err(|error| match error {
+                polymux_vault::ValuesError::Dedicated => Error::Invalid,
+                polymux_vault::ValuesError::Store(error) => error,
+            })
+    })
+    .await
+    .map_err(failed)?;
+    result(&json!({"filled": filled}))
 }
 
-fn passkey(tools: &mut Tools<'_>, input: Manage) -> Result<String> {
-    // No Chromium page is attached, so the passkey ceremony is refused.
-    let _ = (tools, input);
-    Err("configure Chromium using vault_manage operation=browser".into())
+/// Go's `vaultOperation`: the state of one passkey operation its caller started.
+fn operation(tools: &Tools<'_>, id: &str) -> Result<String> {
+    let jobs = tools.access.jobs.0.lock().unwrap();
+    let Some(job) = jobs
+        .get(id)
+        .filter(|job| job.owner == tools.run.agent_id && std::time::Instant::now() <= job.expires)
+    else {
+        return Err("vault operation is unavailable".into());
+    };
+    // Passkey errors are fixed text, never key material.
+    if let Some(failure) = &job.failure {
+        return Err(failure.clone().into());
+    }
+    result(&json!({"operation": id, "status": job.state}))
+}
+
+/// Go's `startPasskey`: loads a software passkey into Chromium and returns once
+/// it is ready, leaving a job that finishes when the page uses it or time runs out.
+async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
+    if !input.operation.is_empty() {
+        return operation(tools, &input.operation);
+    }
+    let owner = tools.run.agent_id.clone();
+    let id = {
+        let mut jobs = tools.access.jobs.0.lock().unwrap();
+        let now = std::time::Instant::now();
+        jobs.retain(|_, job| now <= job.expires);
+        if jobs
+            .values()
+            .any(|job| job.item == input.id && matches!(job.state.as_str(), "starting" | "ready"))
+        {
+            return Err("a passkey operation is already active for this entry".into());
+        }
+        if jobs.len() >= 32 {
+            return Err("too many recent passkey operations".into());
+        }
+        let mut bytes = [0u8; 16];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+            .map_err(|_| "could not create an operation")?;
+        let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        jobs.insert(
+            id.clone(),
+            super::Job {
+                owner,
+                item: input.id.clone(),
+                state: "starting".to_owned(),
+                failure: None,
+                expires: now + std::time::Duration::from_secs(300),
+            },
+        );
+        id
+    };
+    let (_, _, vault) = tools
+        .access
+        .parts()
+        .expect("vault tools need a vault store");
+    let vault = vault.clone();
+    let jobs = tools.access.jobs.clone();
+    let host = tools.access.host.clone();
+    let signal = std::sync::Arc::new(tokio::sync::Notify::new());
+    let background = {
+        let (id, signal, item, target) = (
+            id.clone(),
+            signal.clone(),
+            input.id.clone(),
+            input.target.clone(),
+        );
+        async move {
+            let _fork = host.clone().map(|host| host.fork());
+            let cancel = host
+                .map(|host| host.stopped())
+                .unwrap_or_else(|| tokio::sync::watch::channel(false).1);
+            let plan = tokio::task::block_in_place(|| vault.lock().unwrap().passkey_plan(&item));
+            let outcome = match plan {
+                Err(error) => Err(error),
+                Ok(plan) => {
+                    let ready = || {
+                        if let Some(job) = jobs.0.lock().unwrap().get_mut(&id) {
+                            job.state = "ready".to_owned();
+                        }
+                        signal.notify_one();
+                    };
+                    let saver = vault.clone();
+                    polymux_vault::passkey(plan, &target, ready, cancel, |item, count| {
+                        saver.lock().unwrap().save_counter(item, count)
+                    })
+                    .await
+                }
+            };
+            if let Some(job) = jobs.0.lock().unwrap().get_mut(&id) {
+                match outcome {
+                    Ok(()) => job.state = "completed".to_owned(),
+                    Err(error) => {
+                        job.state = "failed".to_owned();
+                        job.failure = Some(failed(error).to_string());
+                    }
+                }
+            }
+            signal.notify_one();
+        }
+    };
+    tokio::spawn(background);
+    signal.notified().await;
+    operation(tools, &id)
 }
 
 /// Go's `readRegular`: only a regular file of bounded size, never a pipe.
@@ -290,8 +485,8 @@ fn read_regular(path: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn card_id(run: &str, action: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{run}:{action}").as_bytes());
+fn card_id(run: &str, call: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{run}:{call}").as_bytes());
     digest
         .as_ref()
         .iter()

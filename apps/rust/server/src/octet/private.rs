@@ -376,7 +376,7 @@ impl Runtime {
         let result = match name.as_str() {
             chat::SEND => sent(publish, &call_id, call.args),
             coordinate::MESSAGE => forwarded(publish, run, call.args),
-            tool_search::TOOL => tool_search::execute(call.args, declared),
+            tool_search::TOOL => tool_search::execute(call.args, declared, &mut Vec::new()),
             skills::READ_SKILL => {
                 let configured = self
                     .definition
@@ -408,6 +408,8 @@ impl Runtime {
                     state: state.clone(),
                     run,
                     access: &self.tools,
+                    cwd: self.data.join("agents").join(&run.agent_id),
+                    posted: 0,
                 }
                 .execute(&call_id, &name, call.args)
                 .await

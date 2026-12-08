@@ -875,7 +875,7 @@ impl Store {
     pub fn field(&mut self, id: &str, field: &str) -> Result<String, Error> {
         let mut item = self.get(id)?;
         match field {
-            "" => return Err(Error::Field),
+            "" => return Err(Error::Choose),
             "totp" => return Ok(otp(item.field("totp"), now())?.0),
             "recovery" => {
                 if let Some(code) = item
@@ -888,7 +888,7 @@ impl Store {
                     self.mutate(|db| save_item(db, item))?;
                     return Ok(value);
                 }
-                return Err(Error::Field);
+                return Err(Error::NoRecovery);
             }
             _ => {}
         }
@@ -996,7 +996,7 @@ impl Store {
                 body.insert(name.clone(), value.clone());
             }
         }
-        let (data, content_type) = if input.form {
+        let (mut data, content_type) = if input.form {
             let encoded = form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(body.iter())
                 .finish();
@@ -1007,6 +1007,9 @@ impl Store {
                 "application/json",
             )
         };
+        if body.is_empty() {
+            data.clear();
+        }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .connect_timeout(std::time::Duration::from_secs(30))
