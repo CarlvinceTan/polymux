@@ -32,6 +32,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 mod chat;
 mod chat_prompt;
+pub(crate) mod codemode;
 mod coord;
 mod coordinate;
 mod core;
