@@ -98,7 +98,7 @@ struct Turn {
     shape: Option<Shape>,
     /// The model's own output cap, where the host knows it.
     #[serde(default)]
-    max_output_tokens: Option<u64>,
+    output_cap: Option<u64>,
     /// Ask the host for the current sign-in before every provider request.
     #[serde(default)]
     refresh_credentials: bool,
@@ -545,7 +545,7 @@ impl Turn {
             limits: ModelLimits {
                 context_window: self.context_window_tokens,
                 max_output_tokens: self
-                    .max_output_tokens
+                    .output_cap
                     .unwrap_or(16384)
                     .min(self.context_window_tokens),
             },
@@ -1289,7 +1289,7 @@ async fn run_turn(
             oauth: shape.auth == "anthropic-oauth",
             facts: shape.facts.clone(),
             has_tools: !turn.tools.is_empty(),
-            max_output_tokens: turn.max_output_tokens.unwrap_or_default(),
+            max_output_tokens: turn.output_cap.unwrap_or_default(),
         }));
     }
     for spec in &turn.tools {

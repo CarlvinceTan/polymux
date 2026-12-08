@@ -18,8 +18,11 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// PiG's providers that sign in with OAuth and that chat can use. Radius signs
-/// in but has no chat route, in Go as here.
+/// PiG's providers that sign in with OAuth and that chat can use. Radius is not
+/// here: PiG streams it over its own pi-messages wire to the Radius gateway, which
+/// Octet has no codec for (a Radius-pinned bot fails in the worker here, while Go
+/// reaches the gateway). Its sign-in ends at once in both servers, and a key saves
+/// the same; `TestRustServeRadius` pins those and logs the turn.
 pub(crate) const KINDS: [&str; 8] = [
     "anthropic",
     "openai-codex",

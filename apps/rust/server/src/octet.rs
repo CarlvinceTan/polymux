@@ -1629,7 +1629,7 @@ impl Runtime {
             if let Some(signed_in) = &signed_in {
                 request["headers"] = json!(signed_in.headers);
                 request["shape"] = signed_in.shape.clone();
-                request["max_output_tokens"] = json!(signed_in.max_output_tokens);
+                request["output_cap"] = json!(signed_in.max_output_tokens);
                 request["refresh_credentials"] = json!(true);
                 if signed_in.https {
                     request["provider_https"] = json!(true);
@@ -2031,7 +2031,7 @@ impl Runtime {
         }
         if let Some(signed_in) = &signed_in {
             request["shape"] = signed_in.shape.clone();
-            request["max_output_tokens"] = json!(signed_in.max_output_tokens);
+            request["output_cap"] = json!(signed_in.max_output_tokens);
             request["refresh_credentials"] = json!(true);
             if signed_in.https {
                 if hello.data["features"]["provider_https"] != true {

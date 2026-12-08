@@ -189,7 +189,7 @@ async fn through_worker(worker: &Path, resolved: &Resolved, case: &Case<'_>) -> 
         "input_parts":[row["clock"], prompt],
         "headers":resolved.headers,
         "shape":resolved.shape,
-        "max_output_tokens":resolved.max_output_tokens,
+        "output_cap":resolved.max_output_tokens,
     });
     input
         .write_all(format!("{run}\n").as_bytes())
@@ -477,7 +477,7 @@ data: [DONE]
         "tools":[{"name":"lookup","description":"Look a thing up.","parameters":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}],
         "input_parts":[row["clock"], "hi"],
         "headers":resolved.headers,"shape":resolved.shape,
-        "max_output_tokens":resolved.max_output_tokens,"refresh_credentials":true,
+        "output_cap":resolved.max_output_tokens,"refresh_credentials":true,
     });
     input
         .write_all(format!("{run}\n").as_bytes())
