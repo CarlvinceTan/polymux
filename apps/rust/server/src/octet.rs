@@ -148,6 +148,7 @@ const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
+const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const SESSION_COMMIT_UNSUPPORTED: &str =
     "foreground Octet worker does not support durable session creation";
@@ -2768,6 +2769,22 @@ impl Runtime {
         isolated: bool,
     ) -> Result<()> {
         self.worktree = None;
+        // Go resolves the MCP scope before it looks at the session: an enabled binding that
+        // names nothing fails the turn, and opens nothing. A session whose own connections
+        // are unchanged stays open; one that differs, and an introduction's, is closed.
+        if let Some(local) = crate::serve::agents_api::unknown_binding(state, agent) {
+            if intro || isolated {
+                if intro {
+                    worktree::closed(agent, scope);
+                }
+            } else {
+                let (fingerprint, _) = self.definition_fingerprint_for(state, agent, Some(local));
+                if worktree::open_session(agent, scope, &fingerprint).is_none() {
+                    worktree::closed(agent, scope);
+                }
+            }
+            return Err(MCP_UNKNOWN.into());
+        }
         let workspace = self
             .definition
             .as_ref()
@@ -2816,10 +2833,18 @@ impl Runtime {
         state: &State,
         agent: &str,
     ) -> (String, Vec<polymux_store::McpServer>) {
+        self.definition_fingerprint_for(state, agent, crate::serve::agents_api::effective_mcp(state, agent))
+    }
+
+    fn definition_fingerprint_for(
+        &self,
+        _state: &State,
+        agent: &str,
+        servers: Option<Vec<polymux_store::McpServer>>,
+    ) -> (String, Vec<polymux_store::McpServer>) {
         let Some(definition) = &self.definition else {
             return (String::new(), Vec::new());
         };
-        let servers = crate::serve::agents_api::effective_mcp(state, agent);
         let scope = serde_json::to_string(&servers).unwrap_or_default();
         let fingerprint = format!(
             "{}\u{0}{}\u{0}{}\u{0}{}",
