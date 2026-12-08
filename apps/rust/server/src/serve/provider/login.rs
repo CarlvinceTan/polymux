@@ -508,10 +508,10 @@ async fn run_flow(
     kind: &str,
     auth: &str,
     api_key_label: &str,
-    _device_id: &str,
+    device_id: &str,
 ) -> Result<Value, LoginErr> {
     let credential = if auth == "oauth" {
-        run_oauth(session, cancel.clone(), kind).await
+        run_oauth(session, cancel.clone(), kind, device_id).await
     } else {
         run_api_key(session, cancel.clone(), kind, api_key_label).await
     };
@@ -738,11 +738,13 @@ async fn run_oauth(
     session: &LoginSession,
     cancel: watch::Receiver<bool>,
     kind: &str,
+    device_id: &str,
 ) -> Result<Credential, LoginErr> {
     match kind {
         "anthropic" => oauth_anthropic(session, cancel).await,
         "openrouter" => oauth_openrouter(session, cancel).await,
-        "openai" | "openai-codex" => oauth_openai(session, cancel).await,
+        "openai" => oauth_chatgpt(session, cancel, device_id).await,
+        "openai-codex" => oauth_openai(session, cancel).await,
         "github-copilot" => oauth_copilot(session, cancel).await,
         "kimi-coding" => kimi_login(session, cancel).await,
         "meta" => meta_login(session, cancel).await,
@@ -1104,6 +1106,237 @@ async fn oauth_openai(
     openai_token(form).await
 }
 
+const CHATGPT_AUTHORIZE: &str = "https://auth.openai.com/api/accounts/authorize";
+const CHATGPT_SCOPE: &str =
+    "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const CHATGPT_PORT: u16 = 1455;
+
+async fn oauth_chatgpt(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+    device_id: &str,
+) -> Result<Credential, LoginErr> {
+    let hosts = super::oauth::Hosts::live();
+    chatgpt_flow(
+        session,
+        cancel,
+        device_id,
+        &hosts.chatgpt_token,
+        CHATGPT_PORT,
+    )
+    .await
+}
+
+/// The URN OpenAI knows an installation by, from its UUID.
+fn chatgpt_host_id(device_id: &str) -> Option<String> {
+    let groups: Vec<&str> = device_id.split('-').collect();
+    let sizes = [8, 4, 4, 4, 12];
+    let valid = groups.len() == sizes.len()
+        && groups.iter().zip(sizes).all(|(group, size)| {
+            group.len() == size && group.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    valid.then(|| format!("urn:uuid:{}", device_id.to_ascii_lowercase()))
+}
+
+/// What a ChatGPT callback must carry: the code, the state this sign-in issued
+/// and the client ID OpenAI registered for it.
+fn chatgpt_callback(query: &[(String, String)], state: &str) -> Result<(String, String), ()> {
+    let get = |name: &str| {
+        query
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
+    let client = get("client_id").trim();
+    if get("code").is_empty() || get("state") != state || client.is_empty() {
+        return Err(());
+    }
+    Ok((get("code").to_owned(), client.to_owned()))
+}
+
+/// PiG's `LoginOpenAIChatGPT`: Sign in with ChatGPT registers a client per
+/// sign-in, so the callback names the client ID the token exchange and every
+/// later refresh must use.
+async fn chatgpt_flow(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+    device_id: &str,
+    token_url: &str,
+    port: u16,
+) -> Result<Credential, LoginErr> {
+    let host = chatgpt_host_id(device_id).ok_or(LoginErr::Failed)?;
+    let (verifier, challenge) = generate_pkce()?;
+    let mut bytes = [0u8; 64];
+    if !random::fill(&mut bytes) {
+        return Err(LoginErr::Failed);
+    }
+    let state = URL_SAFE_NO_PAD.encode(&bytes[..32]);
+    let nonce = URL_SAFE_NO_PAD.encode(&bytes[32..]);
+    // A port someone else holds fails the sign-in: the callback would reach them.
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|_| LoginErr::Failed)?;
+    let port = listener.local_addr().map_err(|_| LoginErr::Failed)?.port();
+    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+    let (found_tx, found_rx) = oneshot::channel::<Result<(String, String), ()>>();
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let expected = state.clone();
+    tokio::spawn(async move {
+        let mut found = Some(found_tx);
+        loop {
+            let accepted = tokio::select! {
+                _ = stop_rx.wait_for(|stop| *stop) => break,
+                accepted = listener.accept() => accepted,
+            };
+            let Ok((mut socket, _)) = accepted else { break };
+            let mut buffer = [0u8; 4096];
+            let Ok(read) = socket.read(&mut buffer).await else {
+                continue;
+            };
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let Some(target) = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+            else {
+                continue;
+            };
+            let (route, raw) = target.split_once('?').unwrap_or((target, ""));
+            let query: Vec<(String, String)> = form_urlencoded::parse(raw.as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect();
+            let reply = |status: &str, body: &str| {
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            if route != "/auth/callback" {
+                let _ = socket
+                    .write_all(reply("404 Not Found", "Callback route not found.").as_bytes())
+                    .await;
+                continue;
+            }
+            if query
+                .iter()
+                .any(|(key, value)| key == "error" && !value.is_empty())
+            {
+                let _ = socket
+                    .write_all(reply("400 Bad Request", "ChatGPT was not connected.").as_bytes())
+                    .await;
+                if let Some(tx) = found.take() {
+                    let _ = tx.send(Err(()));
+                }
+                break;
+            }
+            match chatgpt_callback(&query, &expected) {
+                Ok(result) => {
+                    let _ = socket
+                        .write_all(
+                            reply(
+                                "200 OK",
+                                "ChatGPT authentication completed. You can close this window.",
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    if let Some(tx) = found.take() {
+                        let _ = tx.send(Ok(result));
+                    }
+                    break;
+                }
+                Err(()) => {
+                    let _ = socket
+                        .write_all(
+                            reply("400 Bad Request", "The callback was not valid.").as_bytes(),
+                        )
+                        .await;
+                }
+            }
+        }
+    });
+    let authorize = form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", "dynamic_agent_client")
+        .append_pair("agent_name_hint", "Polymux")
+        .append_pair("ext_agent_host_id", &host)
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", &redirect)
+        .append_pair("resource", super::oauth::CHATGPT_RESOURCE)
+        .append_pair("scope", CHATGPT_SCOPE)
+        .append_pair("state", &state)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("nonce", &nonce)
+        .finish();
+    session.notify(LoginEvent {
+        kind: "auth_url".into(),
+        url: format!("{CHATGPT_AUTHORIZE}?{authorize}"),
+        instructions: "Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.".into(),
+        ..Default::default()
+    });
+    let manual = session.ask(
+        cancel,
+        "manual_code",
+        "Complete login in your browser, or paste the final redirect URL here:",
+        redirect.as_str(),
+        Vec::new(),
+    );
+    let outcome = tokio::select! {
+        Ok(found) = found_rx => found.map_err(|()| LoginErr::Failed),
+        pasted = manual => pasted.and_then(|input| chatgpt_pasted(&input, &redirect, &state)),
+    };
+    stop_tx.send_replace(true);
+    let (code, issued) = outcome?;
+    session.notify(LoginEvent {
+        kind: "progress".into(),
+        message: "Exchanging authorization code for tokens...".into(),
+        ..Default::default()
+    });
+    let value = super::oauth::chatgpt_token(
+        &discovery_client(),
+        token_url,
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &issued),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", &redirect),
+            ("resource", super::oauth::CHATGPT_RESOURCE),
+        ],
+    )
+    .await
+    .map_err(|_| LoginErr::Failed)?;
+    if value
+        .get("id_token")
+        .and_then(Value::as_str)
+        .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err(LoginErr::Failed);
+    }
+    super::oauth::chatgpt_credential(&value, &issued).map_err(|_| LoginErr::Failed)
+}
+
+/// A pasted redirect URL: it must be this sign-in's callback, with no error.
+fn chatgpt_pasted(input: &str, redirect: &str, state: &str) -> Result<(String, String), LoginErr> {
+    let pasted = url::Url::parse(input.trim()).map_err(|_| LoginErr::Failed)?;
+    let expected = url::Url::parse(redirect).map_err(|_| LoginErr::Failed)?;
+    if pasted.origin() != expected.origin() || pasted.path() != expected.path() {
+        return Err(LoginErr::Failed);
+    }
+    let query: Vec<(String, String)> = pasted
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    if query
+        .iter()
+        .any(|(key, value)| key == "error" && !value.is_empty())
+    {
+        return Err(LoginErr::Failed);
+    }
+    chatgpt_callback(&query, state).map_err(|()| LoginErr::Failed)
+}
+
 /// Exchanges an OpenAI authorization code for the credential a sign-in stores.
 async fn openai_token(form: String) -> Result<Credential, LoginErr> {
     let resp = discovery_client()
@@ -1137,11 +1370,19 @@ async fn openai_token(form: String) -> Result<Credential, LoginErr> {
     if access.is_empty() {
         return Err(LoginErr::Failed);
     }
-    Ok(oauth_credential(
+    // Codex's sign-in is for one ChatGPT account, which the access token names.
+    let account = super::oauth::codex_account_id(access);
+    if account.is_empty() {
+        return Err(LoginErr::Failed);
+    }
+    let mut credential = super::oauth::credential(
         access,
         refresh,
-        now_millis() + expires_in * 1000,
-    ))
+        (now_millis() + expires_in * 1000) as f64,
+        &["type", "access", "refresh", "expires", "accountId"],
+    );
+    credential.account_id = account.into_bytes();
+    Ok(credential)
 }
 
 async fn oauth_copilot(
@@ -2344,5 +2585,164 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    const CHATGPT_REPLY: &str = r#"{"access_token":"A","refresh_token":"R","id_token":"I","scope":"openid chatgpt.tokens.use.direct","expires_in":3600}"#;
+    const DEVICE: &str = "0A1B2C3D-0000-4000-8000-1234567890AB";
+
+    /// The auth_url event's value of one query member, once the flow has shown it.
+    async fn shown(session: &LoginSession, name: &str) -> String {
+        for _ in 0..200 {
+            let url = session
+                .state
+                .lock()
+                .unwrap()
+                .login
+                .events
+                .iter()
+                .find(|event| event.kind == "auth_url")
+                .map(|event| event.url.clone());
+            if let Some(url) = url {
+                let parsed = url::Url::parse(&url).unwrap();
+                return parsed
+                    .query_pairs()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.into_owned())
+                    .unwrap_or_default();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no sign-in link was shown");
+    }
+
+    #[tokio::test]
+    async fn a_chatgpt_sign_in_keeps_the_client_openai_issued_and_refreshes_with_it() {
+        let token = serve(vec![(200, CHATGPT_REPLY.to_owned())]).await;
+        let session = Arc::new(LoginSession::new("l".into(), "t".into(), "p".into(), false).0);
+        let (_quiet, cancel) = quiet();
+        let flow = {
+            let session = session.clone();
+            let token = token.clone();
+            tokio::spawn(async move { chatgpt_flow(&session, cancel, DEVICE, &token, 0).await })
+        };
+        let redirect = shown(&session, "redirect_uri").await;
+        let state = shown(&session, "state").await;
+        assert_eq!(shown(&session, "client_id").await, "dynamic_agent_client");
+        assert_eq!(shown(&session, "agent_name_hint").await, "Polymux");
+        assert_eq!(
+            shown(&session, "ext_agent_host_id").await,
+            "urn:uuid:0a1b2c3d-0000-4000-8000-1234567890ab"
+        );
+        // A callback without the issued client ID is refused and the flow keeps waiting.
+        let bad = format!("{redirect}?code=c&state={state}");
+        let reply = reqwest::get(&bad).await.unwrap();
+        assert_eq!(reply.status(), 400);
+        let good = format!("{redirect}?code=c&state={state}&client_id=client_issued");
+        assert_eq!(reqwest::get(&good).await.unwrap().status(), 200);
+        let credential = flow.await.unwrap().unwrap();
+        assert_eq!(credential.access, b"A");
+        assert_eq!(
+            credential
+                .extra
+                .get(b"clientId".as_slice())
+                .map(String::as_str),
+            Some(r#""client_issued""#)
+        );
+        assert_eq!(
+            credential
+                .extra
+                .get(b"scopes".as_slice())
+                .map(String::as_str),
+            Some(r#"["openid","chatgpt.tokens.use.direct"]"#)
+        );
+        // The sign-in this server just made refreshes.
+        let refreshed_to = serve(vec![(200, CHATGPT_REPLY.to_owned())]).await;
+        let hosts = super::super::oauth::Hosts {
+            chatgpt_token: refreshed_to,
+            ..super::super::oauth::Hosts::live()
+        };
+        let again = super::super::oauth::refresh(&hosts, "openai", &credential, &|_| true)
+            .await
+            .unwrap();
+        assert_eq!(again.access, b"A");
+    }
+
+    #[tokio::test]
+    async fn a_chatgpt_sign_in_accepts_a_pasted_redirect_and_refuses_a_foreign_one() {
+        let token = serve(vec![(200, CHATGPT_REPLY.to_owned())]).await;
+        let session = Arc::new(LoginSession::new("l".into(), "t".into(), "p".into(), false).0);
+        let (_quiet, cancel) = quiet();
+        let flow = {
+            let session = session.clone();
+            let token = token.clone();
+            tokio::spawn(async move { chatgpt_flow(&session, cancel, DEVICE, &token, 0).await })
+        };
+        let redirect = shown(&session, "redirect_uri").await;
+        let state = shown(&session, "state").await;
+        let (prompt, answer) = loop {
+            let found = {
+                let mut inner = session.state.lock().unwrap();
+                let id = inner.login.prompt.as_ref().map(|prompt| prompt.id);
+                id.and_then(|id| inner.answers.remove(&id).map(|tx| (id, tx)))
+            };
+            if let Some(found) = found {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let _ = prompt;
+        answer
+            .send(format!(
+                "{redirect}?code=c&state={state}&client_id=client_pasted"
+            ))
+            .unwrap();
+        let credential = flow.await.unwrap().unwrap();
+        assert_eq!(
+            credential
+                .extra
+                .get(b"clientId".as_slice())
+                .map(String::as_str),
+            Some(r#""client_pasted""#)
+        );
+        assert!(
+            chatgpt_pasted(
+                "http://evil.example/auth/callback?code=c&state=s&client_id=x",
+                "http://127.0.0.1:1455/auth/callback",
+                "s"
+            )
+            .is_err()
+        );
+        assert!(
+            chatgpt_pasted(
+                "http://127.0.0.1:1455/auth/callback?error=denied&state=s",
+                "http://127.0.0.1:1455/auth/callback",
+                "s"
+            )
+            .is_err()
+        );
+        assert!(
+            chatgpt_pasted(
+                "http://127.0.0.1:1455/auth/callback?code=c&state=other&client_id=x",
+                "http://127.0.0.1:1455/auth/callback",
+                "s"
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chatgpt_sign_in_needs_an_installation_id_and_a_token_that_may_be_used_directly() {
+        assert_eq!(chatgpt_host_id("not-a-uuid"), None);
+        let (session, cancel) = LoginSession::new("l".into(), "t".into(), "p".into(), false);
+        assert!(
+            chatgpt_flow(&session, cancel, "", "http://127.0.0.1:1", 0)
+                .await
+                .is_err()
+        );
+        let value: Value = serde_json::from_str(
+            r#"{"access_token":"A","refresh_token":"R","scope":"openid","expires_in":60}"#,
+        )
+        .unwrap();
+        assert!(super::super::oauth::chatgpt_credential(&value, "c").is_err());
     }
 }

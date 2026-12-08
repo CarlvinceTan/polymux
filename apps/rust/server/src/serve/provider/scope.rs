@@ -17,8 +17,7 @@ use crate::{Body, fail, full};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use polymux_providers::{
-    AuthKind, Credentials, Keychain, catalogue, key_id, new_connection_id, next_name,
-    set_key as store_key_on,
+    Credentials, Keychain, catalogue, key_id, new_connection_id, next_name, set_key as store_key_on,
 };
 use polymux_settings::{
     GoList, GoMap, Provider, ProviderConnection, ProviderModel, SettingsPatch, to_json,
@@ -430,6 +429,18 @@ async fn remove(settings: &Settings, id: &str) -> Response<Body> {
 }
 
 async fn test(settings: &Settings, id: &str, query: Option<&str>) -> Response<Body> {
+    let source = oauth::Source::keychain(settings.key_dir.clone());
+    test_with(settings, id, query, &source, &oauth::Hosts::live()).await
+}
+
+/// `test` with the sign-in store and the OAuth hosts it uses named.
+pub(super) async fn test_with(
+    settings: &Settings,
+    id: &str,
+    query: Option<&str>,
+    source: &oauth::Source,
+    hosts: &oauth::Hosts,
+) -> Response<Body> {
     let _lock = GUARD.lock().await;
     let list = settings.store.providers();
     let Some(mut provider) = list.into_iter().find(|provider| provider.id == id) else {
@@ -452,10 +463,9 @@ async fn test(settings: &Settings, id: &str, query: Option<&str>) -> Response<Bo
     if let Some(builtin) = CATALOGUE.builtin(&provider.kind) {
         // Go resolves the stored sign-in, refreshing it first when it expires
         // within five minutes, and answers one 502 when resolution fails.
-        let source = oauth::Source::keychain(settings.key_dir.clone());
         let resolved = oauth::resolve(
-            &source,
-            &oauth::Hosts::live(),
+            source,
+            hosts,
             &provider.kind,
             builtin.oauth.is_some(),
             &account,

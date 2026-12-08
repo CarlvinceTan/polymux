@@ -31,7 +31,7 @@ const ACCESS_FIRST: [&str; 4] = ["type", "access", "refresh", "expires"];
 
 const ANTHROPIC_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-const CHATGPT_RESOURCE: &str = "https://api.openai.com/v1";
+pub(super) const CHATGPT_RESOURCE: &str = "https://api.openai.com/v1";
 const CHATGPT_DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
 const KIMI_CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
 const KIMI_RETRIES: u32 = 3;
@@ -167,7 +167,7 @@ fn non_empty<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-fn credential(access: &str, refresh: &str, expires: f64, order: &[&str]) -> Credential {
+pub(super) fn credential(access: &str, refresh: &str, expires: f64, order: &[&str]) -> Credential {
     let mut credential = Credential {
         kind: text("oauth"),
         access: text(access),
@@ -355,17 +355,32 @@ async fn chatgpt(
         .filter(|id| !id.trim().is_empty())
         .ok_or("Stored OpenAI OAuth credential does not contain an issued client ID; reconnect ChatGPT")?;
     let refresh = String::from_utf8_lossy(&current.refresh).into_owned();
+    let value = chatgpt_token(
+        client,
+        &hosts.chatgpt_token,
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", &issued),
+            ("refresh_token", &refresh),
+            ("resource", CHATGPT_RESOURCE),
+        ],
+    )
+    .await?;
+    chatgpt_credential(&value, &issued)
+}
+
+/// One token request to OpenAI's ChatGPT sign-in, answered as a JSON object.
+pub(super) async fn chatgpt_token(
+    client: &reqwest::Client,
+    url: &str,
+    fields: &[(&str, &str)],
+) -> Result<Value, String> {
     let (status, raw) = send(
         client
-            .post(&hosts.chatgpt_token)
+            .post(url)
             .header("accept", "application/json")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(form(&[
-                ("grant_type", "refresh_token"),
-                ("client_id", &issued),
-                ("refresh_token", &refresh),
-                ("resource", CHATGPT_RESOURCE),
-            ])),
+            .body(form(fields)),
     )
     .await?;
     if !ok(status) {
@@ -375,6 +390,12 @@ async fn chatgpt(
     if !value.is_object() {
         return Err("OpenAI OAuth token response must be an object".into());
     }
+    Ok(value)
+}
+
+/// The credential a ChatGPT token response makes, whether from a sign-in or a
+/// refresh: it keeps the client ID OpenAI issued and the scopes it granted.
+pub(super) fn chatgpt_credential(value: &Value, issued: &str) -> Result<Credential, String> {
     let required = |key: &str| -> Result<String, String> {
         match value.get(key).and_then(Value::as_str) {
             Some(text) if !text.trim().is_empty() => Ok(text.to_owned()),
@@ -401,9 +422,10 @@ async fn chatgpt(
         now_millis() + expires_in * 1000.0 - 3.0 * 60.0 * 1000.0,
         &["type", "access", "refresh", "expires", "clientId", "scopes"],
     );
-    refreshed
-        .extra
-        .insert(text("clientId"), Value::String(issued).to_string());
+    refreshed.extra.insert(
+        text("clientId"),
+        Value::String(issued.to_owned()).to_string(),
+    );
     refreshed
         .extra
         .insert(text("scopes"), serde_json::json!(scopes).to_string());
@@ -1828,5 +1850,122 @@ mod tests {
             },
         );
         assert!(resolved(&store, &hosts(&base), true).await.is_none());
+    }
+
+    // ----- the provider test route
+
+    async fn route(
+        kind: &str,
+        store: &Shared,
+        hosts: &Hosts,
+    ) -> (u16, Value, polymux_settings::Provider) {
+        use http_body_util::BodyExt;
+        let dir = std::env::temp_dir().join(format!(
+            "polymux-oauth-route-{}-{}",
+            std::process::id(),
+            kind
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = crate::serve::settings::Settings::open(&dir, dir.join("keys")).unwrap();
+        settings
+            .store
+            .set_providers(&[polymux_settings::Provider {
+                id: "p".into(),
+                kind: kind.into(),
+                name: "P".into(),
+                enabled: true,
+                connections: polymux_settings::GoList(Some(vec![
+                    polymux_settings::ProviderConnection {
+                        id: "acct".into(),
+                        ..Default::default()
+                    },
+                ])),
+                ..Default::default()
+            }])
+            .unwrap();
+        let reply =
+            super::super::scope::test_with(&settings, "p", None, &source(store), hosts).await;
+        let status = reply.status().as_u16();
+        let body = reply.into_body().collect().await.unwrap().to_bytes();
+        let saved = settings.store.providers().remove(0);
+        std::fs::remove_dir_all(&dir).ok();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
+            saved,
+        )
+    }
+
+    fn model_ids(provider: &polymux_settings::Provider) -> Vec<String> {
+        provider
+            .models
+            .0
+            .iter()
+            .flatten()
+            .map(|model| model.id.clone())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_test_route_refreshes_an_expiring_sign_in_and_lists_its_models() {
+        let (base, seen) = serve(vec![(200, KIMI_OK)]).await;
+        let store = Shared::default();
+        put(&store, stored("A", "R1", now_millis() + 60_000.0));
+        let (status, _, saved) = route("kimi-coding", &store, &hosts(&base)).await;
+        assert_eq!(status, 200);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            get(&store).access,
+            b"A2",
+            "the refreshed sign-in was stored"
+        );
+        assert!(
+            !model_ids(&saved).is_empty(),
+            "the catalogue's models were saved"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_test_route_answers_one_502_when_the_sign_in_cannot_be_used() {
+        let (base, _) = serve(vec![(401, r#"{"error":"invalid_grant"}"#)]).await;
+        let store = Shared::default();
+        put(&store, stored("A", "R1", now_millis() + 60_000.0));
+        let (status, body, saved) = route("kimi-coding", &store, &hosts(&base)).await;
+        assert_eq!(status, 502);
+        assert_eq!(body["code"], "provider_test");
+        assert_eq!(
+            get(&store).access,
+            b"A",
+            "a failed refresh keeps the old sign-in"
+        );
+        assert!(model_ids(&saved).is_empty(), "nothing was saved");
+        // No stored sign-in at all answers the same.
+        let (status, _, _) = route("kimi-coding", &Shared::default(), &hosts(&base)).await;
+        assert_eq!(status, 502);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_test_route_lists_only_the_models_a_copilot_account_can_use() {
+        let store = Shared::default();
+        let mut account = credential(
+            "tid",
+            "gho",
+            now_millis() + 3_600_000.0,
+            &[
+                "type",
+                "refresh",
+                "access",
+                "expires",
+                "enterpriseUrl",
+                "availableModelIds",
+            ],
+        );
+        account.available_model_ids = Some(r#"["claude-sonnet-4.6"]"#.to_owned());
+        put(&store, account);
+        let (status, _, saved) =
+            route("github-copilot", &store, &hosts("http://127.0.0.1:1")).await;
+        assert_eq!(status, 200);
+        assert_eq!(model_ids(&saved), ["claude-sonnet-4.6"]);
     }
 }

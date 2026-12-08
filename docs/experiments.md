@@ -168,7 +168,9 @@ onto stored connections, discovery headers and every pre-engine refusal.
 matching Go across single-key and multi-step API-key flows (including Bedrock,
 Vertex and Cloudflare), Anthropic/OpenAI/OpenRouter PKCE callback and manual
 code flows, stale/blank/invalid-choice refusals, the 4-session concurrency cap,
-cancellation, and credential persistence with rollback. Device-code sign-in
+cancellation, and credential persistence with rollback. ChatGPT sign-in
+(`a_chatgpt_sign_in_*`) and the refresh of exactly the credential it stores are
+tested against loopback servers. Device-code sign-in
 for `kimi-coding`, `meta`, `xai`, headless OpenAI and GitHub Copilot (domain
 prompt, device code, polling, token exchange, model enabling) is ported;
 `radius` is not offered by either engine.
@@ -1815,8 +1817,11 @@ POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... POLYMUX_OCTET_HOST=... \
 
 Deliberate differences: a stored credential keeps the Rust codec's refresh-first
 key order where PiG writes what its provider built (kimi access-first, meta
-refresh-first), and the OpenAI Codex `accountId` claim is not extracted at
-sign-in, as on the browser path already (refresh does extract it, as PiG does).
+refresh-first). `openai` signs in with ChatGPT, as PiG's registry does (a client
+OpenAI registers per sign-in, kept as `clientId` and used by every refresh,
+with the `scopes` granted and a three-minute margin), and `openai-codex` keeps
+the method prompt and now requires and stores the `accountId` claim. The
+callback pages are Rust's own plain pages, not PiG's HTML.
 
 ### Workspace and shell tools
 
@@ -1899,7 +1904,10 @@ Provider gaps still open: chat-time use of an OAuth credential (the Rust model
 route refuses structured credentials and the Octet worker needs the provider's
 request shaping), a Go-versus-Rust refresh eval (PiG's Keychain calls
 `/usr/bin/security` on macOS with no test switch, so it needs a Linux run),
-the real Keychain adapter, and live provider accounts for Copilot, Kimi, Meta,
+the real Keychain adapter, `TestRustServeProviderDeviceLogin` and other evals
+that sign in (they write temp-scoped provider items to the macOS login Keychain,
+because PiG's Keychain has no test switch and the Rust provider Keychain is
+separate from `POLYMUX_VAULT_TEST_KEYS`; a Linux run avoids that), and live provider accounts for Copilot, Kimi, Meta,
 xAI and the other OAuth hosts.
 
 The eval fixture was gated to `darwin` while the differential tests that use it
