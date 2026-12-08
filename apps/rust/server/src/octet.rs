@@ -841,7 +841,7 @@ impl Runtime {
                 None => None,
             };
             // Go's `WorkspaceThread`: the checkout a turn works in is named for
-            // the conversation, or for the child or delivery an isolated turn is.
+            // the conversation, or for the child an isolated turn is.
             let scope = if !isolated {
                 thread.to_owned()
             } else if work.trigger == "child" {
@@ -852,7 +852,8 @@ impl Runtime {
             ) {
                 run.conversation_id.clone()
             } else {
-                format!("peer-{}", core::sha256_hex(&work.delivery_id))
+                // Go runs an assigned task in the bot's own chat checkout.
+                thread.to_owned()
             };
             (
                 run,
@@ -2881,7 +2882,11 @@ impl Runtime {
                 .into_iter()
                 .filter(|group| *group != id && !store.has_thread(group).unwrap_or(true))
                 .collect();
-            worktree::retire_agent(&self.data, &workspace, &id, &emptied);
+            // Git can wait on a slow fetch holding the checkout lock, so the store
+            // lock is not held for it.
+            let data = self.data.clone();
+            let agent = id.clone();
+            std::thread::spawn(move || worktree::retire_agent(&data, &workspace, &agent, &emptied));
             // The bot's durable memory goes with it, as Go's memory.Delete does.
             let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
             let _ = memory.delete(&id);
