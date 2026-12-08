@@ -444,10 +444,10 @@ index e4c8d2d..52e8e4b 100644
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
 diff --git a/crates/octet-ai/src/json_repair.rs b/crates/octet-ai/src/json_repair.rs
-index f3bc588..c918598 100644
+index f3bc588..779c27a 100644
 --- a/crates/octet-ai/src/json_repair.rs
 +++ b/crates/octet-ai/src/json_repair.rs
-@@ -45,0 +46,296 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
+@@ -45,0 +46,294 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
 +/// Polymux's tool-argument parse, the one Go's server applies to a finished call: empty text is an empty object,
 +/// text that parses as a JSON object is taken as sent, and otherwise the string repair (raw control characters
 +/// and backslashes before a non-escape) is tried once. Nothing else is repaired: a trailing comma, a single
@@ -546,19 +546,14 @@ index f3bc588..c918598 100644
 +    }
 +}
 +
-+/// A string as JSON.stringify writes it, a lone surrogate's private character as its escape.
++/// A string as JSON.stringify writes it; a lone surrogate keeps its private character until the request body.
 +fn write_js_string(text: &str, out: &mut String) {
-+    for character in serde_json::to_string(text).unwrap_or_default().chars() {
-+        match u32::from(character).checked_sub(LONE_SURROGATE_BASE) {
-+            Some(offset) if offset < 0x800 => {
-+                out.push_str(&format!("\\u{:04x}", 0xd800 + offset));
-+            }
-+            _ => out.push(character),
-+        }
-+    }
++    out.push_str(&serde_json::to_string(text).unwrap_or_default());
 +}
 +
-+/// A request body with each private character that stands for a lone surrogate written as the escape.
++/// A request body with each private character that stands for a lone surrogate written as the escape text the
++/// model sent. The character only lives in call arguments, which the body holds as a string, so the backslash is
++/// itself escaped.
 +pub fn restore_lone_surrogates(body: Vec<u8>) -> Vec<u8> {
 +    if !body.windows(2).any(|pair| pair == [0xf4, 0x8d]) {
 +        return body;
@@ -571,8 +566,11 @@ index f3bc588..c918598 100644
 +                | (u32::from(body[index + 1] & 0x3f) << 12)
 +                | (u32::from(body[index + 2] & 0x3f) << 6)
 +                | u32::from(body[index + 3] & 0x3f);
-+            if let Some(offset) = scalar.checked_sub(LONE_SURROGATE_BASE).filter(|o| *o < 0x800) {
-+                out.extend_from_slice(format!("\\u{:04x}", 0xd800 + offset).as_bytes());
++            if let Some(offset) = scalar
++                .checked_sub(LONE_SURROGATE_BASE)
++                .filter(|offset| *offset < 0x800)
++            {
++                out.extend_from_slice(format!("\\\\u{:04x}", 0xd800 + offset).as_bytes());
 +                index += 4;
 +                continue;
 +            }
@@ -744,7 +742,7 @@ index f3bc588..c918598 100644
 +        .remove(call_id)
 +}
 +
-@@ -63 +359 @@ pub(crate) fn normalize_completed_tool_arguments(
+@@ -63 +357 @@ pub(crate) fn normalize_completed_tool_arguments(
 -    match normalize_json_object(raw_arguments) {
 +    match go_tool_arguments(raw_arguments) {
 diff --git a/crates/octet-ai/src/lib.rs b/crates/octet-ai/src/lib.rs
