@@ -36,6 +36,8 @@ func TestRustServeRegistryRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	const registry = `{"agents":[{"id":"fakecoder-acp","name":"Fake Coder","version":"1.0.0","description":"A coding agent that exists for a test.","distribution":{"npx":{"package":"fakecoder-acp@1.0.0"}}}]}`
+	keepInstructions = true
+	t.Cleanup(func() { keepInstructions = false })
 	var bodies [2][]string
 	var ids [2]*regexp.Regexp
 	for index, bin := range []struct{ name, file string }{{"PiG", goBin}, {"Octet", rustBin}} {

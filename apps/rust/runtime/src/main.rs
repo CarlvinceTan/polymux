@@ -1140,6 +1140,8 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     }
     let imported = messages.len();
     let mut session = Session::create(&path)?;
+    // A log kept for an earlier journal at this path describes another transcript.
+    let _ = fs::remove_file(path.with_extension("system"));
     session.append_extension_entry(
         PIG_HANDOFF,
         None,
@@ -1575,9 +1577,13 @@ async fn run_turn(
         let mut earlier = session_replies(&session);
         earlier.change = turn.config_change.clone();
         // PiG's history keeps every configuration change as its own system message; this log keeps them between turns.
-        let sidecar = path.with_extension("system");
-        earlier.log = if turn.create { Vec::new() } else { pig::load_log(&sidecar) };
-        earlier.sidecar = Some(sidecar);
+        // A turn that names no run (an isolated one, a routing or voice call) keeps nothing, as its journal is removed.
+        let sidecar = (!turn.config_run.is_empty()).then(|| path.with_extension("system"));
+        earlier.log = match &sidecar {
+            Some(sidecar) if !turn.create => pig::load_log(sidecar),
+            _ => Vec::new(),
+        };
+        earlier.sidecar = sidecar;
         earlier.run = turn.config_run.clone();
         *history.lock().unwrap_or_else(|e| e.into_inner()) = earlier;
     }

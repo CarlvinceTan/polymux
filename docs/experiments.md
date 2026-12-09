@@ -2162,10 +2162,16 @@ Still differing:
   session (`<session>.system`): the first request declares everything, and each later turn replays the log and plans
   the change as `planSections` and `planTools` do (a changed declaration removed and declared again, a reorder removing
   and declaring every tool), adds it once per host run (`config_run`) and inserts every entry behind the message that
-  was last when it was made. `TestRustServeConfigChangeBodies` compares whole request bodies across a bot's first turn
-  after its intro, a tool change, no change, fewer, more and reordered tools, a provider and model change, a tool step
-  across a change and an instructions change, with the peer roster (random ids, random order) the one thing blanked.
-  The eval no longer drops `manage_projects`, `manage_triggers` or the task description from the bodies it compares.
+  was last when it was made. A turn that names no run (an isolated child or routine turn, a routing or voice call)
+  keeps no log file, and a PiG import removes a log left at its path. `TestRustServeConfigChangeBodies` compares whole
+  request bodies, instructions text included, across a bot's first turn after its intro, a tool change, no change,
+  fewer, more and reordered tools, a switch to another provider (Radius offers one usable model, so the model id stays
+  `balanced`, and the two bodies are equal), a tool step across a change and an instructions change,
+  with the peer roster (random ids, random order) the one thing blanked. The eval no longer drops `manage_projects`,
+  `manage_triggers` or the task description from the bodies it compares. Not compared: a conversation Octet has compacted
+  (the log is then collapsed to one baseline at the start, as PiG's first `PlanSystemEntries` branch writes one, but no
+  eval reaches a compaction), and a Go conversation Rust takes over (its log starts at the first Rust turn). The
+  ledger no longer counts tools still deferred behind `tool_search`, which had made its removed list longer than Go's.
 - Provider load: Go's per-host in-flight limiter (`providerLoad`) is ported (`octet/load.rs`) as a host-mediated
   slot protocol. A worker that advertises `features.provider_slots` asks the host for a slot (`slot`) before each
   model request, from the `fresh_source` seam, so the wait has no 5 s hook timeout and is inside the 30 s

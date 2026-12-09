@@ -39,6 +39,9 @@ type gatewayStep struct {
 
 // offlineRegistry keeps the ACP registry unreachable, so the delegate tool's text (it lists the coding agents installed on
 // the machine) is the same in both servers on every run. TestRustServeConfigChangeBodies serves a registry of its own.
+// keepInstructions makes the scrub leave the text of the instructions section in place, for the evals that compare it.
+var keepInstructions bool
+
 const offlineRegistry = "POLYMUX_TEST_REGISTRY_URL=http://127.0.0.1:1"
 
 // gatewayEmulator stands in for the Radius gateway (POST /v1/messages) and records every request it gets.
@@ -441,7 +444,7 @@ func scrubGateway(value any) any {
 		}
 		// The host prompt names its temporary directories and bots after the run; the wrapper around it is what a gateway reads.
 		if sections, ok := out["sections"].(map[string]any); ok {
-			if text, ok := sections["instructions"].(string); ok && os.Getenv("POLYMUX_EVAL_RAW") == "" {
+			if text, ok := sections["instructions"].(string); ok && os.Getenv("POLYMUX_EVAL_RAW") == "" && !keepInstructions {
 				sections["instructions"] = fmt.Sprint(strings.HasPrefix(text, "<instructions>\n"), strings.HasSuffix(text, "\n</instructions>"))
 			}
 		}

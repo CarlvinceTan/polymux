@@ -897,12 +897,17 @@ impl PigWire {
     fn plan(&self, payload: &Value) {
         let mut seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
         let run = seen.run.clone();
-        if seen.log.iter().any(|entry| entry.run == run) {
-            return;
-        }
         let instructions = payload["context"]["systemPrompt"].as_str().filter(|text| !text.is_empty());
         let declared: Vec<Value> = payload["context"]["tools"].as_array().cloned().unwrap_or_default();
         let messages = payload["context"]["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        // A transcript that has lost messages (compaction) no longer lines up with the log's places. PiG then writes one
+        // baseline in place of every earlier entry, which the log does too.
+        if seen.log.iter().any(|entry| entry.anchor > messages.len()) {
+            seen.log.clear();
+        }
+        if seen.log.iter().any(|entry| entry.run == run) {
+            return;
+        }
         let entry = if seen.log.is_empty() {
             (instructions.is_some() || !declared.is_empty()).then(|| Entry {
                 run,
@@ -1448,5 +1453,22 @@ mod tests {
         assert_eq!(log[0].instructions.as_deref(), Some("one"));
         assert!(load_log(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_that_lost_messages_gets_one_baseline_and_a_nameless_run_keeps_no_file() {
+        let wire = wire();
+        let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let answer = json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]});
+        let tools = [tool("a", "first")];
+        let history = [user("hi"), answer.clone(), user("again"), answer.clone(), user("third")];
+        turn(&wire, "r1", &request("one", &tools, &history[..1]));
+        let changed = [tool("a", "reworded")];
+        let seen = turn(&wire, "r2", &request("one", &changed, &history));
+        assert_eq!(seen.len(), 2);
+        // The same conversation after a compaction left two messages: one entry declares everything again.
+        let seen = turn(&wire, "r3", &request("one", &changed, &history[3..]));
+        assert_eq!(seen, vec![("one".to_owned(), vec!["a".to_owned()], vec![])]);
+        assert!(wire.history.lock().unwrap().sidecar.is_none());
     }
 }

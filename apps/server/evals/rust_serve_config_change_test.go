@@ -30,6 +30,8 @@ func TestRustServeConfigChangeBodies(t *testing.T) {
 	if goBin == "" || rustBin == "" || worker == "" {
 		t.Skip("set POLYMUX_GO_GATEWAY_SERVER (built with -tags polymux_test_gateway), POLYMUX_RUST_DEBUG_SERVER and POLYMUX_OCTET_HOST")
 	}
+	keepInstructions = true
+	t.Cleanup(func() { keepInstructions = false })
 	var bodies [2][]string
 	// A bot's id is random, and the peer roster in a request names it.
 	var ids [2]*regexp.Regexp

@@ -2511,7 +2511,8 @@ impl Runtime {
         // conversation was made.
         // The delegate tool lists the coding agents found on the machine, so a registry refresh between turns changes
         // its declaration, which Go plans as a configuration change like any other.
-        let declared: Vec<Value> = tools.to_vec();
+        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
+        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
         let shown = mints::Shown {
             instructions: mints::configuration(&[&profile.prompt]),
             tools: declared
@@ -2545,7 +2546,10 @@ impl Runtime {
         if let Some(change) = change {
             request["config_change"] = json!(change);
         }
-        request["config_run"] = json!(run.id);
+        // An isolated turn keeps no log between turns, so it names no run.
+        if !turn.isolated {
+            request["config_run"] = json!(run.id);
+        }
         if signed_in.is_none() {
             if let Some(level) = &self.thinking {
                 request["thinking"] = json!(level);
