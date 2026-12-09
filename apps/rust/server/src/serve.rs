@@ -58,8 +58,8 @@ mod multi_bot;
 mod mux;
 mod network_api;
 mod notices;
-mod plugin_service;
-mod plugins_api;
+pub(crate) mod plugin_service;
+pub(crate) mod plugins_api;
 pub(crate) mod provider;
 mod reaction;
 mod roster;
@@ -1205,6 +1205,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             )?;
         }
     }
+    crate::octet::close_connections().await;
     drop(public);
     result?;
     Ok(())

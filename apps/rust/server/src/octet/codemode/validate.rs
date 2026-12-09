@@ -1,0 +1,971 @@
+//! Validation of a nested tool call's arguments against the tool's schema, with the message layout of PiG's
+//! validateToolArguments. It coerces what pi-schema coerces for scalars (a numeric string for a number, a scalar for a
+//! one-item array) and checks what pi-schema's explain walk reports: type, enum, const, string, number, object and
+//! array keywords, the combinators and local references, and the formats of formats.rs.
+
+use super::js::{self, J, Obj};
+
+struct Failure {
+    path: String,
+    message: String,
+}
+
+fn kind_of(value: &J) -> &'static str {
+    match value {
+        J::Null => "null",
+        J::Bool(_) => "boolean",
+        J::Num(n) if n.fract() == 0.0 => "integer",
+        J::Num(_) => "number",
+        J::Str(_) => "string",
+        J::Arr(_) => "array",
+        J::Obj(_) => "object",
+    }
+}
+
+fn pointer(path: &str, key: &str) -> String {
+    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
+fn resolve<'a>(root: &'a J, reference: &str) -> Option<&'a J> {
+    let rest = reference.strip_prefix('#')?;
+    let mut node = root;
+    for part in rest.split('/').filter(|part| !part.is_empty()) {
+        let key = part.replace("~1", "/").replace("~0", "~");
+        node = match node {
+            J::Obj(object) => object.get(&key)?,
+            J::Arr(items) => items.get(key.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(node)
+}
+
+fn types_of(schema: &Obj) -> Vec<String> {
+    match schema.get("type") {
+        Some(J::Str(kind)) => vec![kind.clone()],
+        Some(J::Arr(kinds)) => kinds
+            .iter()
+            .filter_map(|kind| match kind {
+                J::Str(kind) => Some(kind.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn matches_type(kind: &str, value: &J) -> bool {
+    match kind {
+        "string" => matches!(value, J::Str(_)),
+        "number" => matches!(value, J::Num(_)),
+        "integer" => matches!(value, J::Num(n) if n.fract() == 0.0),
+        "boolean" => matches!(value, J::Bool(_)),
+        "null" => matches!(value, J::Null),
+        "array" => matches!(value, J::Arr(_)),
+        "object" => matches!(value, J::Obj(_)),
+        _ => true,
+    }
+}
+
+/// JavaScript's Number(text): surrounding whitespace is ignored, an empty string is 0, and 0x, 0o and 0b are literals.
+fn js_number(text: &str) -> Option<f64> {
+    let trimmed = js::trim(text);
+    if trimmed.is_empty() {
+        return Some(0.0);
+    }
+    let radix = |prefix: &str, base: u32| {
+        trimmed
+            .strip_prefix(prefix)
+            .or_else(|| trimmed.strip_prefix(&prefix.to_uppercase()))
+            .map(|digits| u64::from_str_radix(digits, base).ok().map(|n| n as f64))
+    };
+    if let Some(parsed) = radix("0x", 16)
+        .or_else(|| radix("0o", 8))
+        .or_else(|| radix("0b", 2))
+    {
+        return parsed;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_alphabetic() && !matches!(c, 'e' | 'E'))
+    {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+/// TypeBox's tryNumber for a value that is not a number already.
+fn try_number(value: &J) -> Option<f64> {
+    match value {
+        J::Null => Some(0.0),
+        J::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        J::Num(n) => n.is_finite().then_some(*n),
+        J::Str(text) => {
+            if let Some(n) = js_number(text).filter(|n| n.is_finite()) {
+                return Some(n);
+            }
+            match text.to_lowercase().as_str() {
+                "false" => return Some(0.0),
+                "true" => return Some(1.0),
+                _ => {}
+            }
+            // 12n, or 12.5 truncated: a safe integer's digits.
+            let (negative, rest) = match text.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, text.as_str()),
+            };
+            let digits = if let Some(digits) = rest.strip_suffix('n') {
+                digits
+            } else if let Some((whole, fraction)) = rest.split_once('.') {
+                if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                whole
+            } else {
+                rest
+            };
+            let canonical = digits == "0"
+                || (!digits.is_empty()
+                    && !digits.starts_with('0')
+                    && digits.bytes().all(|b| b.is_ascii_digit()));
+            if !canonical
+                || digits.len() > 16
+                || (digits.len() == 16 && digits > "9007199254740991")
+            {
+                return None;
+            }
+            let magnitude: f64 = digits.parse().ok()?;
+            Some(if negative && magnitude != 0.0 {
+                -magnitude
+            } else {
+                magnitude
+            })
+        }
+        _ => None,
+    }
+}
+
+/// TypeBox's convertLiteral: the literal, when the value converts to exactly it.
+fn convert_literal(literal: &J, value: &J) -> Option<J> {
+    match literal {
+        J::Str(want) => match value {
+            J::Null => Some("null".to_owned()),
+            J::Bool(b) => Some(b.to_string()),
+            J::Num(n) if n.is_finite() => Some(js::number(*n)),
+            _ => None,
+        }
+        .filter(|text| text == want)
+        .map(J::Str),
+        J::Bool(want) => try_boolean(value).filter(|b| b == want).map(J::Bool),
+        J::Num(want) => try_number(value).filter(|n| n == want).map(J::Num),
+        _ => None,
+    }
+}
+
+fn try_boolean(value: &J) -> Option<bool> {
+    match value {
+        J::Null => Some(false),
+        J::Bool(b) => Some(*b),
+        J::Str(text) => match text.to_lowercase().as_str() {
+            "0" | "false" => Some(false),
+            "1" | "true" => Some(true),
+            _ => None,
+        },
+        J::Num(n) if *n == 0.0 => Some(false),
+        J::Num(n) if *n == 1.0 => Some(true),
+        _ => None,
+    }
+}
+
+fn try_null(value: &J) -> bool {
+    match value {
+        J::Null => true,
+        J::Bool(b) => !b,
+        J::Str(text) => matches!(
+            text.to_lowercase().as_str(),
+            "" | "0" | "undefined" | "null"
+        ),
+        J::Num(n) => *n == 0.0,
+        _ => false,
+    }
+}
+
+/// What pi-schema's coercion makes of a value that is not of the type: TypeBox's conversion, then Ajv's primitive rules.
+fn coerce(kind: &str, value: &J) -> Option<J> {
+    match kind {
+        "number" => try_number(value).map(J::Num),
+        "integer" => match value {
+            J::Num(n) if n.is_finite() => Some(J::Num(n.trunc())),
+            other => try_number(other).map(|n| J::Num(n.trunc())),
+        },
+        "boolean" => try_boolean(value).map(J::Bool),
+        "string" => match value {
+            J::Null => Some(J::Str("null".into())),
+            J::Bool(b) => Some(J::Str(b.to_string())),
+            J::Num(n) if n.is_finite() => Some(J::Str(js::number(*n))),
+            _ => None,
+        },
+        "null" => try_null(value).then_some(J::Null),
+        _ => None,
+    }
+}
+
+fn list_values(values: &[J]) -> String {
+    const LISTED: usize = 20;
+    let join = |values: &[J]| {
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(js::stringify)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    if values.len() <= LISTED {
+        return join(values);
+    }
+    let listed = join(&values[..LISTED]);
+    format!(
+        "{}, ... and {} more]",
+        &listed[..listed.len() - 1],
+        values.len() - LISTED
+    )
+}
+
+fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, depth: usize) -> J {
+    let J::Obj(node) = schema else {
+        if matches!(schema, J::Bool(false)) {
+            out.push(Failure {
+                path: path.to_owned(),
+                message: "no value is allowed here".into(),
+            });
+        }
+        return value.clone();
+    };
+    if depth > 64 {
+        return value.clone();
+    }
+    if let Some(J::Str(reference)) = node.get("$ref") {
+        return match resolve(root, reference) {
+            Some(target) => visit(root, target, value, path, out, depth + 1),
+            None => {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("unresolved reference {reference}"),
+                });
+                value.clone()
+            }
+        };
+    }
+    let mut value = value.clone();
+    let mut later: Vec<Failure> = Vec::new();
+    for key in ["anyOf", "oneOf"] {
+        if let Some(J::Arr(variants)) = node.get(key) {
+            // A value one alternative accepts as it is stays; otherwise the alternatives that accept its conversion count.
+            let mut matched: Vec<J> = Vec::new();
+            let mut converted: Vec<J> = Vec::new();
+            for variant in variants {
+                let mut trial = Vec::new();
+                let coerced = visit(root, variant, &value, path, &mut trial, depth + 1);
+                if trial.is_empty() {
+                    if coerced == value {
+                        matched.push(coerced);
+                    } else {
+                        converted.push(coerced);
+                    }
+                }
+            }
+            if matched.is_empty() {
+                matched = converted;
+            }
+            let exactly_one = key == "oneOf";
+            if matched.len() == 1 || (!exactly_one && !matched.is_empty()) {
+                value = matched.swap_remove(0);
+            } else if matched.len() > 1 {
+                later.push(Failure {
+                    path: path.to_owned(),
+                    message: "matches more than one alternative".into(),
+                });
+            } else if !variants.is_empty() {
+                later.extend(blame(root, variants, &value, path, depth));
+            }
+        }
+    }
+    let kinds = types_of(node);
+    if !kinds.is_empty() && !kinds.iter().any(|kind| matches_type(kind, &value)) {
+        let coerced = kinds
+            .iter()
+            .find_map(|kind| coerce(kind, &value))
+            .or_else(|| {
+                // One value for an array is the array of it.
+                (kinds.iter().any(|kind| kind == "array") && !matches!(value, J::Arr(_)))
+                    .then(|| J::Arr(vec![value.clone()]))
+            });
+        match coerced {
+            Some(coerced) => value = coerced,
+            None => {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected {}, got {}", kinds.join(" or "), kind_of(&value)),
+                });
+                return value;
+            }
+        }
+    }
+    // A value that converts to one literal of an enum or a const becomes it.
+    if let Some(J::Arr(options)) = node.get("enum")
+        && !options.contains(&value)
+        && let Some(converted) = options
+            .iter()
+            .find_map(|member| convert_literal(member, &value))
+    {
+        value = converted;
+    } else if let Some(constant) = node.get("const")
+        && *constant != value
+        && let Some(converted) = convert_literal(constant, &value)
+    {
+        value = converted;
+    }
+    if let Some(J::Arr(options)) = node.get("enum")
+        && !options.contains(&value)
+    {
+        out.push(Failure {
+            path: path.to_owned(),
+            message: format!("expected one of {}", list_values(options)),
+        });
+    }
+    if let Some(constant) = node.get("const")
+        && *constant != value
+    {
+        out.push(Failure {
+            path: path.to_owned(),
+            message: format!("expected {}", js::stringify(constant)),
+        });
+    }
+    match &mut value {
+        J::Num(n) => {
+            let bound = |key: &str| match node.get(key) {
+                Some(J::Num(limit)) => Some(*limit),
+                _ => None,
+            };
+            if let Some(limit) = bound("minimum")
+                && *n < limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected >= {}", js::number(limit)),
+                });
+            }
+            if let Some(limit) = bound("maximum")
+                && *n > limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected <= {}", js::number(limit)),
+                });
+            }
+            if let Some(limit) = bound("exclusiveMinimum")
+                && *n <= limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected > {}", js::number(limit)),
+                });
+            }
+            if let Some(limit) = bound("exclusiveMaximum")
+                && *n >= limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected < {}", js::number(limit)),
+                });
+            }
+            if let Some(step) = bound("multipleOf")
+                && !is_multiple(*n, step)
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected a multiple of {}", js::number(step)),
+                });
+            }
+        }
+        J::Str(text) => {
+            let units = text.chars().count();
+            if let Some(J::Num(limit)) = node.get("minLength")
+                && (units as f64) < *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at least {} characters", js::number(*limit)),
+                });
+            }
+            if let Some(J::Num(limit)) = node.get("maxLength")
+                && (units as f64) > *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at most {} characters", js::number(*limit)),
+                });
+            }
+            if let Some(J::Str(pattern)) = node.get("pattern")
+                && !super::formats::matches(pattern, text)
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected to match {pattern}"),
+                });
+            }
+            if let Some(J::Str(name)) = node.get("format")
+                && super::formats::valid(name, text) == Some(false)
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected format {name}"),
+                });
+            }
+        }
+        J::Arr(items) => {
+            if let Some(J::Num(limit)) = node.get("minItems")
+                && (items.len() as f64) < *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at least {} items", js::number(*limit)),
+                });
+            }
+            if let Some(J::Num(limit)) = node.get("maxItems")
+                && (items.len() as f64) > *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at most {} items", js::number(*limit)),
+                });
+            }
+            let (prefix, rest): (&[J], Option<&J>) = match node.get("items") {
+                Some(J::Arr(prefix)) => (prefix, node.get("additionalItems")),
+                other => match node.get("prefixItems") {
+                    Some(J::Arr(prefix)) => (prefix, other),
+                    _ => (&[], other),
+                },
+            };
+            for (index, item) in items.iter_mut().enumerate() {
+                if let Some(item_schema) = prefix.get(index).or(rest) {
+                    *item = visit(
+                        root,
+                        item_schema,
+                        item,
+                        &pointer(path, &index.to_string()),
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+            if let Some(contains) = node.get("contains") {
+                let low = match node.get("minContains") {
+                    Some(J::Num(n)) => *n,
+                    _ => 1.0,
+                };
+                let high = match node.get("maxContains") {
+                    Some(J::Num(n)) => *n,
+                    _ => f64::INFINITY,
+                };
+                let count = items
+                    .iter()
+                    .filter(|item| accepts(root, contains, item, depth))
+                    .count() as f64;
+                if count < low || count > high {
+                    let plural = |n: f64| if n == 1.0 { "item" } else { "items" };
+                    out.push(Failure {
+                        path: path.to_owned(),
+                        message: if high.is_infinite() {
+                            format!(
+                                "expected at least {} matching {}",
+                                js::number(low),
+                                plural(low)
+                            )
+                        } else if low == 0.0 {
+                            format!(
+                                "expected at most {} matching {}",
+                                js::number(high),
+                                plural(high)
+                            )
+                        } else {
+                            format!(
+                                "expected between {} and {} matching items",
+                                js::number(low),
+                                js::number(high)
+                            )
+                        },
+                    });
+                }
+            }
+            if matches!(node.get("uniqueItems"), Some(J::Bool(true))) {
+                let mut seen: Vec<&J> = Vec::new();
+                let mut repeated = false;
+                for item in items.iter() {
+                    if seen.contains(&item) {
+                        repeated = true;
+                    }
+                    seen.push(item);
+                }
+                if repeated {
+                    out.push(Failure {
+                        path: path.to_owned(),
+                        message: "expected unique items".into(),
+                    });
+                }
+            }
+        }
+        J::Obj(object) => {
+            if let Some(J::Arr(required)) = node.get("required") {
+                for name in required {
+                    if let J::Str(name) = name
+                        && object.get(name).is_none()
+                    {
+                        out.push(Failure {
+                            path: pointer(path, name),
+                            message: "missing".into(),
+                        });
+                    }
+                }
+            }
+            let properties = match node.get("properties") {
+                Some(J::Obj(properties)) => Some(properties),
+                _ => None,
+            };
+            // A null in an optional property whose schema rejects null is dropped, as if it was omitted.
+            if let Some(properties) = properties {
+                let required: Vec<&str> = match node.get("required") {
+                    Some(J::Arr(list)) => list
+                        .iter()
+                        .filter_map(|name| {
+                            if let J::Str(name) = name {
+                                Some(name.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for name in properties.order() {
+                    let schema = &properties.vals[name];
+                    if matches!(object.get(name), Some(J::Null))
+                        && !required.contains(&name)
+                        && !matches!(schema, J::Obj(own) if own.get("$ref").is_some())
+                    {
+                        if !accepts(root, schema, &J::Null, depth) {
+                            object.vals.remove(name);
+                            object.keys.retain(|key| key != name);
+                        }
+                    }
+                }
+            }
+            if let Some(properties) = properties {
+                for name in properties.order() {
+                    if let Some(member) = object.get(name) {
+                        let coerced = visit(
+                            root,
+                            &properties.vals[name],
+                            member,
+                            &pointer(path, name),
+                            out,
+                            depth + 1,
+                        );
+                        object.vals.insert(name.to_owned(), coerced);
+                    }
+                }
+            }
+            let patterns = match node.get("patternProperties") {
+                Some(J::Obj(patterns)) => Some(patterns),
+                _ => None,
+            };
+            let keys: Vec<String> = object.order().into_iter().map(str::to_owned).collect();
+            for key in &keys {
+                let mut declared =
+                    properties.is_some_and(|properties| properties.get(key).is_some());
+                if let Some(patterns) = patterns {
+                    for pattern in patterns.order() {
+                        if super::formats::matches(pattern, key) {
+                            declared = true;
+                            let member = object.vals[key].clone();
+                            let coerced = visit(
+                                root,
+                                &patterns.vals[pattern],
+                                &member,
+                                &pointer(path, key),
+                                out,
+                                depth + 1,
+                            );
+                            object.vals.insert(key.clone(), coerced);
+                        }
+                    }
+                }
+                match node.get("additionalProperties") {
+                    Some(J::Bool(false)) if !declared => out.push(Failure {
+                        path: pointer(path, key),
+                        message: "unknown field".into(),
+                    }),
+                    Some(extra @ J::Obj(_)) if !declared => {
+                        let member = object.vals[key].clone();
+                        let coerced =
+                            visit(root, extra, &member, &pointer(path, key), out, depth + 1);
+                        object.vals.insert(key.clone(), coerced);
+                    }
+                    _ => {}
+                }
+                if let Some(names) = node.get("propertyNames") {
+                    if !accepts(root, names, &J::Str(key.clone()), depth) {
+                        out.push(Failure {
+                            path: pointer(path, key),
+                            message: "invalid property name".into(),
+                        });
+                    }
+                }
+            }
+            let count = keys.len() as f64;
+            if let Some(J::Num(limit)) = node.get("minProperties")
+                && count < *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at least {} properties", js::number(*limit)),
+                });
+            }
+            if let Some(J::Num(limit)) = node.get("maxProperties")
+                && count > *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at most {} properties", js::number(*limit)),
+                });
+            }
+            let mut dependencies: Vec<(String, &J)> = Vec::new();
+            for key in ["dependentRequired", "dependencies"] {
+                if let Some(J::Obj(map)) = node.get(key) {
+                    for name in map.order() {
+                        match dependencies.iter_mut().find(|(known, _)| known == name) {
+                            Some(slot) => slot.1 = &map.vals[name],
+                            None => dependencies.push((name.to_owned(), &map.vals[name])),
+                        }
+                    }
+                }
+            }
+            let whole = J::Obj(object.clone());
+            for (name, dependency) in dependencies {
+                if object.get(&name).is_none() {
+                    continue;
+                }
+                match dependency {
+                    J::Arr(required) => {
+                        for need in required {
+                            if let J::Str(need) = need
+                                && object.get(need).is_none()
+                            {
+                                out.push(Failure {
+                                    path: pointer(path, need),
+                                    message: format!("required when {name} is present"),
+                                });
+                            }
+                        }
+                    }
+                    schema => {
+                        visit(root, schema, &whole, path, out, depth + 1);
+                    }
+                }
+            }
+            if let Some(J::Obj(schemas)) = node.get("dependentSchemas") {
+                for name in schemas.order() {
+                    if object.get(name).is_some() {
+                        visit(root, &schemas.vals[name], &whole, path, out, depth + 1);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(J::Arr(all)) = node.get("allOf") {
+        for branch in all {
+            visit(root, branch, &value, path, out, depth + 1);
+        }
+    }
+    out.extend(later);
+    if let Some(not) = node.get("not") {
+        if accepts(root, not, &value, depth) {
+            out.push(Failure {
+                path: path.to_owned(),
+                message: "must not match the schema in not".into(),
+            });
+        }
+    }
+    if let Some(condition) = node.get("if") {
+        let branch = if accepts(root, condition, &value, depth) {
+            "then"
+        } else {
+            "else"
+        };
+        if let Some(branch) = node.get(branch) {
+            visit(root, branch, &value, path, out, depth + 1);
+        }
+    }
+    value
+}
+
+/// Whether the value passes the schema as it is, without any conversion.
+fn accepts(root: &J, schema: &J, value: &J, depth: usize) -> bool {
+    let mut trial = Vec::new();
+    let coerced = visit(root, schema, value, "", &mut trial, depth + 1);
+    trial.is_empty() && coerced == *value
+}
+
+fn is_multiple(value: f64, step: f64) -> bool {
+    if step == 0.0 {
+        return false;
+    }
+    let quotient = value / step;
+    (quotient - quotient.round()).abs() < 1e-9 * quotient.abs().max(1.0) || quotient.fract() == 0.0
+}
+
+/// Why a union with no matching alternative failed: the branch its tag selects, else the one that declares most of the
+/// value's properties, else the one whose first error is deepest.
+fn blame(root: &J, variants: &[J], value: &J, path: &str, depth: usize) -> Vec<Failure> {
+    let resolved: Vec<&J> = variants
+        .iter()
+        .map(|variant| match variant {
+            J::Obj(node) => match node.get("$ref") {
+                Some(J::Str(reference)) => resolve(root, reference).unwrap_or(variant),
+                _ => variant,
+            },
+            other => other,
+        })
+        .collect();
+    if let (Some(J::Obj(first)), J::Obj(object)) = (resolved.first(), value)
+        && let Some(J::Obj(properties)) = first.get("properties")
+    {
+        for key in properties.order() {
+            let tags: Vec<Option<&J>> = resolved
+                .iter()
+                .map(|branch| match branch {
+                    J::Obj(node) => match node.get("properties") {
+                        Some(J::Obj(properties)) => match properties.get(key) {
+                            Some(J::Obj(tag)) => tag.get("const"),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let scalar = |tag: &Option<&J>| matches!(tag, Some(tag) if !matches!(tag, J::Arr(_) | J::Obj(_)));
+            let distinct = tags
+                .iter()
+                .enumerate()
+                .all(|(index, tag)| tags[..index].iter().all(|other| other != tag));
+            if tags.iter().all(scalar) && distinct {
+                let values: Vec<J> = tags.iter().flatten().map(|tag| (*tag).clone()).collect();
+                let picked = tags
+                    .iter()
+                    .position(|tag| object.get(key).is_some() && object.get(key) == *tag);
+                return match picked {
+                    Some(index) => {
+                        let mut out = Vec::new();
+                        visit(root, &variants[index], value, path, &mut out, depth + 1);
+                        out
+                    }
+                    None => vec![Failure {
+                        path: pointer(path, key),
+                        message: format!("expected one of {}", list_values(&values)),
+                    }],
+                };
+            }
+        }
+    }
+    let mut best: Option<(usize, Vec<Failure>)> = None;
+    for (index, variant) in variants.iter().enumerate() {
+        let mut errors = Vec::new();
+        visit(root, variant, value, path, &mut errors, depth + 1);
+        if errors.is_empty() {
+            continue;
+        }
+        let declared = match (resolved[index], value) {
+            (J::Obj(node), J::Obj(object)) => match node.get("properties") {
+                Some(J::Obj(properties)) => object
+                    .order()
+                    .into_iter()
+                    .filter(|key| properties.get(key).is_some())
+                    .count(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let better = match &best {
+            None => true,
+            Some((known, kept)) => {
+                declared > *known
+                    || (declared == *known
+                        && errors[0].path.encode_utf16().count()
+                            > kept[0].path.encode_utf16().count())
+            }
+        };
+        if better {
+            best = Some((declared, errors));
+        }
+    }
+    match best {
+        Some((_, errors)) => errors,
+        None => vec![Failure {
+            path: path.to_owned(),
+            message: "matches no alternative".into(),
+        }],
+    }
+}
+
+/// The value with every object's keys in byte order, which is how Go marshals the arguments it hands on.
+fn canon(value: &J) -> J {
+    match value {
+        J::Arr(items) => J::Arr(items.iter().map(canon).collect()),
+        J::Obj(object) => {
+            let mut keys = object.keys.clone();
+            keys.sort();
+            let mut sorted = Obj::default();
+            for key in keys {
+                sorted.insert(key.clone(), canon(&object.vals[&key]));
+            }
+            J::Obj(sorted)
+        }
+        other => other.clone(),
+    }
+}
+
+/// JSON.stringify(value, null, 2).
+pub(crate) fn pretty(value: &J) -> String {
+    let mut out = String::new();
+    pretty_at(value, 0, &mut out);
+    out
+}
+
+fn dotted(pointer: &str) -> String {
+    if pointer.is_empty() {
+        return "root".into();
+    }
+    pointer[1..]
+        .split('/')
+        .map(|part| part.replace("~1", "/").replace("~0", "~"))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn pretty_at(value: &J, depth: usize, out: &mut String) {
+    let pad = "  ".repeat(depth + 1);
+    let end = "  ".repeat(depth);
+    match value {
+        J::Arr(items) if !items.is_empty() => {
+            out.push_str("[\n");
+            for (index, item) in items.iter().enumerate() {
+                out.push_str(&pad);
+                pretty_at(item, depth + 1, out);
+                out.push_str(if index + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&end);
+            out.push(']');
+        }
+        J::Obj(object) if !object.keys.is_empty() => {
+            out.push_str("{\n");
+            let keys = object.order();
+            for (index, key) in keys.iter().enumerate() {
+                out.push_str(&format!("{pad}{}: ", js::quote(key)));
+                pretty_at(&object.vals[*key], depth + 1, out);
+                out.push_str(if index + 1 < keys.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&end);
+            out.push('}');
+        }
+        other => out.push_str(&js::stringify(other)),
+    }
+}
+
+/// The arguments the tool runs with, or the message the model sees. The text comes back as it came in when nothing
+/// was coerced.
+pub(crate) fn arguments(tool: &str, schema: &str, args: &str) -> Result<String, String> {
+    let Some(value) = js::parse(args) else {
+        return Err(format!(
+            "Validation failed for tool \"{tool}\":\n  - invalid JSON\n\nReceived arguments:\n{args}"
+        ));
+    };
+    let root = js::parse(schema).unwrap_or(J::Obj(Obj::default()));
+    let mut failures = Vec::new();
+    let coerced = visit(&root, &root, &value, "", &mut failures, 0);
+    if !failures.is_empty() {
+        let mut message = format!("Validation failed for tool \"{tool}\":\n");
+        message.push_str(
+            &failures
+                .iter()
+                .map(|failure| format!("  - {}: {}", dotted(&failure.path), failure.message))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        message.push_str("\n\nReceived arguments:\n");
+        pretty_at(&canon(&value), 0, &mut message);
+        return Err(message);
+    }
+    Ok(js::stringify(&canon(&coerced)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUM: &str = r#"{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"integer"}},"required":["a"]}"#;
+
+    #[test]
+    fn reports_go_s_layout() {
+        let message = arguments("docs__sum", SUM, r#"{"b":"x"}"#).unwrap_err();
+        assert_eq!(
+            message,
+            "Validation failed for tool \"docs__sum\":\n  - a: missing\n  - b: expected integer, got string\n\nReceived arguments:\n{\n  \"b\": \"x\"\n}"
+        );
+    }
+
+    #[test]
+    fn checks_patterns_formats_and_combinators() {
+        let schema = r#"{"type":"object","properties":{"a":{"type":"string","pattern":"^a"},"d":{"type":"string","format":"date"},"n":{"type":"number","multipleOf":0.5},"u":{"oneOf":[{"type":"integer","minimum":10},{"type":"string"}]}}}"#;
+        let message =
+            arguments("t", schema, r#"{"a":"b","d":"2020-02-30","n":0.25,"u":{}}"#).unwrap_err();
+        assert!(message.contains("  - a: expected to match ^a\n"));
+        assert!(message.contains("  - d: expected format date\n"));
+        assert!(message.contains("  - n: expected a multiple of 0.5\n"));
+        assert!(
+            message.contains("  - u: expected integer, got object\n"),
+            "{message}"
+        );
+        assert_eq!(
+            arguments(
+                "t",
+                schema,
+                r#"{"a":"ab","d":"2020-02-29","n":1.5,"u":"x"}"#
+            )
+            .unwrap(),
+            r#"{"a":"ab","d":"2020-02-29","n":1.5,"u":"x"}"#
+        );
+    }
+
+    #[test]
+    fn drops_an_optional_null_and_sorts_the_keys_it_hands_on() {
+        assert_eq!(
+            arguments("t", SUM, r#"{"b":null,"a":1}"#).unwrap(),
+            r#"{"a":1}"#
+        );
+        assert_eq!(arguments("t", SUM, r#"{"a":null}"#).unwrap(), r#"{"a":0}"#);
+        assert_eq!(
+            arguments("t", SUM, r#"{"b":2.7,"a":"0x10"}"#).unwrap(),
+            r#"{"a":16,"b":2}"#
+        );
+    }
+
+    #[test]
+    fn coerces_a_numeric_string() {
+        assert_eq!(arguments("t", SUM, r#"{"a":"2"}"#).unwrap(), r#"{"a":2}"#);
+        assert_eq!(arguments("t", SUM, r#"{"a":2}"#).unwrap(), r#"{"a":2}"#);
+    }
+}

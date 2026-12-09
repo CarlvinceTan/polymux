@@ -293,6 +293,8 @@ impl<'a> Filler<'a> {
 pub(crate) enum Escape {
     Path,
     Query,
+    /// The inside of a JSON string, as Go's jsonString writes it.
+    Json,
     None,
 }
 
@@ -301,6 +303,10 @@ impl Escape {
         match self {
             Self::Path => percent_encode(value, false),
             Self::Query => percent_encode(value, true),
+            Self::Json => {
+                let quoted = serde_json::to_string(value).unwrap_or_default();
+                quoted[1..quoted.len().saturating_sub(1)].to_owned()
+            }
             Self::None => value.to_owned(),
         }
     }

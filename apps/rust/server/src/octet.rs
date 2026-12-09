@@ -32,6 +32,22 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 mod chat;
 mod chat_prompt;
+pub(crate) mod codemode;
+mod codemode_turn;
+
+/// Closes the MCP connections the open sessions keep, at server shutdown.
+pub(crate) async fn close_connections() {
+    codemode_turn::close_all().await;
+}
+
+/// Closes the MCP connections of a deleted bot's sessions, or of a deleted group's.
+pub(crate) async fn close_deleted(agent: Option<&str>, scope: Option<&str>) {
+    codemode_turn::close_where(|a, s| {
+        agent.is_some_and(|id| id == a) || scope.is_some_and(|id| id == s)
+    })
+    .await;
+}
+
 mod coord;
 mod coordinate;
 mod core;
@@ -111,6 +127,12 @@ pub(crate) struct Runtime {
     pub(crate) shell: tools::workspace::ShellEnv,
     /// This turn's checkout of the bot's workspace, where its tools work.
     pub(crate) worktree: Option<PathBuf>,
+    /// The MCP connections this turn's session keeps, which the codemode tool calls through.
+    connections: Arc<codemode::Connections>,
+    /// The connections of an isolated turn, closed when it ends.
+    transient: Option<Arc<codemode::Connections>>,
+    /// A checkout that opens its session once the session's connections answer.
+    pending_open: Option<(String, String, String, PathBuf)>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
@@ -255,6 +277,8 @@ const GO_HEAD: &[&str] = &[
     "vault_write",
     "vault_fill",
     "vault_passkey",
+    // The tools of the session's MCP connections come next, then the device and directory tools.
+    "codemode",
 ];
 const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
@@ -485,6 +509,9 @@ impl Runtime {
             registry: std::sync::OnceLock::new(),
             shell: tools::workspace::ShellEnv::default(),
             worktree: None,
+            connections: codemode::Connections::none(),
+            transient: None,
+            pending_open: None,
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -648,6 +675,10 @@ impl Runtime {
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
             names.push(tools::REQUEST_SECRET);
+            // The session's MCP tools fold into one script tool, as Go wraps them.
+            if self.connections.offered() {
+                names.push(codemode::TOOL);
+            }
             // Device tools appear only once a device allows them, so they cost
             // nothing otherwise.
             names.extend(tools::device::allowed(&self.clients));
@@ -703,6 +734,7 @@ impl Runtime {
             installed: &self.installed,
             configured: &definition.skills,
             can_read: self.can_read(definition),
+            mcp_down: !intro && self.connections.degraded(),
         })?;
         let mut schemas = tools::chat_schemas(&names);
         schemas.extend(core::declared(&names));
@@ -711,6 +743,9 @@ impl Runtime {
         schemas.extend(tools::schemas(&names));
         schemas.extend(tools::device::schemas(&names));
         schemas.extend(tools::workspace::schemas(&names));
+        if names.contains(&codemode::TOOL) {
+            schemas.push(codemode::schema(&self.connections));
+        }
         if names.contains(&skills::READ_SKILL) {
             schemas.push(skills::schema());
         }
@@ -1100,7 +1135,7 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self
+        let prepared = match self
             .prepare_worktree(
                 &state,
                 thread,
@@ -1110,7 +1145,36 @@ impl Runtime {
                 intro,
                 isolated,
             )
-            .await;
+            .await
+        {
+            Ok(()) => {
+                self.prepare_connections(
+                    &state,
+                    thread,
+                    &checkout_scope,
+                    thread,
+                    thread,
+                    &run.id,
+                    intro,
+                    isolated,
+                    review,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if prepared.is_ok() {
+            // The connections decide whether the turn offers the script tool.
+            let profile = match self.turn_profile(scope, intro, automatic, review, &run.trigger) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
+            self.turn_names = profile.names.clone();
+            self.turn = Some(profile);
+        }
         let result = if let Err(error) = prepared {
             Err(error)
         } else if let Some(delegated) = &delegated {
@@ -1141,6 +1205,7 @@ impl Runtime {
             .await
         };
         self.request.timeout_ms = prev_timeout;
+        self.release_transient().await;
         if !review {
             buffer.flush(&state)?;
         }
@@ -1466,9 +1531,30 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let prepared = self
+        let prepared = match self
             .prepare_worktree(&state, agent, thread, thread, &run.id, false, false)
-            .await;
+            .await
+        {
+            Ok(()) => {
+                self.prepare_connections(
+                    &state, agent, thread, thread, thread, &run.id, false, false, false,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if prepared.is_ok() {
+            let profile = match self.turn_profile(Some(thread), false, false, false, &work.trigger)
+            {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
+            self.turn_names = profile.names.clone();
+            self.turn = Some(profile);
+        }
         let result = if let Err(error) = prepared {
             Err(error)
         } else if self.foreground && input.parts.is_none() {
@@ -1486,6 +1572,7 @@ impl Runtime {
             )
             .await
         };
+        self.release_transient().await;
         buffer.flush(&state)?;
         let mut reply = buffer.message;
         let streamed_len = buffer.text.len();
@@ -2878,6 +2965,11 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && call.name == tool_search::TOOL;
+        let script_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && call.name == codemode::TOOL
+            && self.connections.offered();
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
             && call.call_id == "scripted-call"
@@ -2901,6 +2993,7 @@ impl Runtime {
             || file_tool
             || skill_tool
             || search_tool
+            || script_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
@@ -2914,12 +3007,18 @@ impl Runtime {
                 && !file_tool
                 && !skill_tool
                 && !search_tool
+                && !script_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
         }
         if search_tool {
             return self.search_tool(state, run, buffer, chat_state, call).await;
+        }
+        if script_tool {
+            return self
+                .codemode_tool(state, run, buffer, chat_state, call)
+                .await;
         }
         if skill_tool {
             return self.skill_tool(state, run, buffer, chat_state, call).await;
@@ -3392,6 +3491,7 @@ impl Runtime {
         isolated: bool,
     ) -> Result<()> {
         self.worktree = None;
+        self.pending_open = None;
         // Go resolves the MCP scope before it looks at the session: an enabled binding that
         // names nothing fails the turn, and opens nothing. A session whose own connections
         // are unchanged stays open; one that differs, and an introduction's, is closed.
@@ -3399,12 +3499,14 @@ impl Runtime {
             if intro || isolated {
                 if intro {
                     worktree::closed(agent, scope);
+                    codemode_turn::close_session(agent, scope).await;
                 }
             } else {
                 let (fingerprint, _) = self.definition_fingerprint_for(state, agent, Some(local));
                 if worktree::open_session(agent, scope, &fingerprint).is_none() {
                     worktree::closed(agent, scope);
                 }
+                codemode_turn::keep_or_close(agent, scope, &fingerprint).await;
             }
             return Err(MCP_UNKNOWN.into());
         }
@@ -3437,13 +3539,17 @@ impl Runtime {
         )
         .await?;
         self.worktree = Some(checkout);
-        // Go's session health check: connections that did not answer leave a degraded
-        // session that the next turn reopens, so it is not kept.
-        if keep && self.mcp_reachable(state, agent, &servers).await {
-            if let Some(checkout) = &self.worktree {
-                worktree::opened(agent, scope, &fingerprint, checkout);
-            }
+        // The session opens once its connections answer (Go's session health check), which the
+        // connections of this turn decide.
+        if keep && let Some(checkout) = &self.worktree {
+            self.pending_open = Some((
+                agent.to_owned(),
+                scope.to_owned(),
+                fingerprint,
+                checkout.clone(),
+            ));
         }
+        let _ = servers;
         Ok(())
     }
 
@@ -3481,24 +3587,6 @@ impl Runtime {
             self.clients.allowed().join(","),
         );
         (fingerprint, servers.unwrap_or_default())
-    }
-
-    /// Whether every connection of the scope answers, as Go's `connectMCP` finds when a
-    /// session opens. Without a connection there is nothing to ask.
-    async fn mcp_reachable(
-        &self,
-        state: &State,
-        agent: &str,
-        servers: &[polymux_store::McpServer],
-    ) -> bool {
-        let Some((_, secrets, vault)) = self.tools.parts() else {
-            return true;
-        };
-        if servers.is_empty() {
-            return true;
-        }
-        let dir = self.workspace_dir().unwrap_or_default();
-        crate::serve::agents_api::mcp_reachable(state, secrets, vault, agent, servers, &dir).await
     }
 
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.
