@@ -822,13 +822,17 @@ mod lossy_tests {
     fn each_invalid_byte_is_its_own_replacement_character() {
         // A lone continuation byte, a truncated three-byte sequence and an encoded surrogate, as Go decodes them.
         let bytes = b"a\xffb\xe2\x82c\xed\xa0\x80d";
-        assert_eq!(go_lossy(bytes), "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}\u{FFFD}\u{FFFD}d");
+        assert_eq!(
+            go_lossy(bytes),
+            "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}\u{FFFD}\u{FFFD}d"
+        );
         assert_eq!(go_lossy("héllo".as_bytes()), "héllo");
     }
 
     #[test]
     fn a_gate_answer_with_bad_bytes_in_its_reason_still_decodes() {
-        let answer = GateAnswer::decode(b"{\"allow\": false, \"reason\": \"Off \xff end\"}").expect("decodes");
+        let answer = GateAnswer::decode(b"{\"allow\": false, \"reason\": \"Off \xff end\"}")
+            .expect("decodes");
         assert!(!answer.allow);
         assert_eq!(answer.reason, "Off \u{FFFD} end");
     }

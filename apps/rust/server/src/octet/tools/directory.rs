@@ -63,12 +63,40 @@ pub(crate) fn ls(cwd: &Path, args: &RawValue) -> Result<String> {
             super::workspace::node_error(&error, "scandir", &shown)
         ))
     })?;
-    // A name that is not UTF-8 reads as U+FFFD in Node, and the stat that follows
-    // misses it, so Go's listing skips it.
-    let mut names: Vec<String> = entries
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
+    let (results, reached) = arrange(
+        &dir,
+        entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name())
+            .collect(),
+        limit,
+    );
+    if results.is_empty() {
+        return Ok("(empty directory)".to_owned());
+    }
+    let mut notices = Vec::new();
+    if reached {
+        notices.push(format!(
+            "{} entries limit reached. Use limit={} for more",
+            number(limit),
+            number(limit * 2.0)
+        ));
+    }
+    Ok(listing(&results.join("\n"), notices))
+}
+
+/// A directory entry name as Go reads it: Node decodes the bytes the system gives as UTF-8, one U+FFFD for each
+/// maximal ill-formed subpart (`jsstring.FromUTF8`), which is what `from_utf8_lossy` does.
+fn decoded(name: &std::ffi::OsStr) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    String::from_utf8_lossy(name.as_bytes()).into_owned()
+}
+
+/// The entries `ls` shows, in Go's order, and whether the limit cut the list short. Go sorts the decoded names, then
+/// stats `dir/<decoded name>`: a name that was not UTF-8 misses its own entry and is skipped, unless a file really
+/// named with the replacement characters exists, which then answers for it and shows once more for each such entry.
+fn arrange(dir: &Path, raw: Vec<std::ffi::OsString>, limit: f64) -> (Vec<String>, bool) {
+    let mut names: Vec<String> = raw.iter().map(|name| decoded(name)).collect();
     sort_like_locale_compare(&mut names);
     let mut results = Vec::new();
     let mut reached = false;
@@ -86,18 +114,7 @@ pub(crate) fn ls(cwd: &Path, args: &RawValue) -> Result<String> {
             name
         });
     }
-    if results.is_empty() {
-        return Ok("(empty directory)".to_owned());
-    }
-    let mut notices = Vec::new();
-    if reached {
-        notices.push(format!(
-            "{} entries limit reached. Use limit={} for more",
-            number(limit),
-            number(limit * 2.0)
-        ));
-    }
-    Ok(listing(&results.join("\n"), notices))
+    (results, reached)
 }
 
 /// Go's byte-limited head truncation and its notice line, shared by both tools.
@@ -286,5 +303,56 @@ mod tests {
         );
         let long = "x".repeat(MAX_BYTES + 1);
         assert_eq!(listing(&long, Vec::new()), "\n\n[50.0KB limit reached]");
+    }
+}
+#[cfg(test)]
+mod name_tests {
+    use super::{arrange, decoded};
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    fn raw(bytes: &[u8]) -> OsString {
+        OsStr::from_bytes(bytes).to_owned()
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_reads_one_replacement_for_each_ill_formed_subpart() {
+        assert_eq!(decoded(&raw(b"a\xffb")), "a\u{FFFD}b");
+        // A cut three-byte sequence and a cut four-byte sequence are one subpart each.
+        assert_eq!(decoded(&raw(b"a\xe2\x82c")), "a\u{FFFD}c");
+        assert_eq!(decoded(&raw(b"\xf0\x9f\x98x")), "\u{FFFD}x");
+        // An encoded surrogate and an overlong form are a replacement for each byte.
+        assert_eq!(decoded(&raw(b"\xed\xa0\x80")), "\u{FFFD}\u{FFFD}\u{FFFD}");
+        assert_eq!(decoded(&raw(b"\xc0\x80")), "\u{FFFD}\u{FFFD}");
+        assert_eq!(decoded(&raw("héllo".as_bytes())), "héllo");
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_skipped_unless_a_file_has_its_decoded_name() {
+        let dir = std::env::temp_dir().join(format!("polymux-ls-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a"), b"").unwrap();
+        std::fs::write(dir.join("b\u{FFFD}c"), b"").unwrap();
+        std::fs::create_dir(dir.join("\u{FFFD}")).unwrap();
+        // The directory holds these names; the three that are not UTF-8 cannot be made on every file system.
+        let names = vec![
+            raw(b"a"),
+            raw(b"b\xffc"),
+            raw("b\u{FFFD}c".as_bytes()),
+            raw(b"\xed\xa0\x80"),
+            raw(b"\xfe"),
+            raw(b"missing\xff"),
+        ];
+        let (shown, reached) = arrange(&dir, names.clone(), 500.0);
+        assert!(!reached);
+        // The real file answers for the entry that decoded to its name, so it shows twice; a lone 0xFE reads as the one
+        // directory named U+FFFD; the surrogate bytes read as three replacements and the missing name drops.
+        assert_eq!(shown, ["a", "b\u{FFFD}c", "b\u{FFFD}c", "\u{FFFD}/"]);
+        // The limit counts what was shown, not what was skipped.
+        let (shown, reached) = arrange(&dir, names, 2.0);
+        assert!(reached);
+        assert_eq!(shown, ["a", "b\u{FFFD}c"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

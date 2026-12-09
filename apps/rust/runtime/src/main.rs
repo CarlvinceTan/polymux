@@ -115,6 +115,10 @@ struct Turn {
     /// How many digits the conversation's number has, which PiG's estimate counts in the id it keeps in the prompt.
     #[serde(default)]
     conversation_digits: usize,
+    /// The turn changed how the conversation is configured, which puts an entry newer than every earlier reply into the
+    /// history: PiG's estimate then skips their usage and sizes the whole transcript.
+    #[serde(default)]
+    reconfigured: bool,
 }
 
 /// Octet's effort for one of PiG's thinking levels.
@@ -1533,7 +1537,13 @@ async fn run_turn(
         client = client.capture_polymux_rejection(rejection.clone());
     }
     let mut session = open_session(&path, turn)?;
-    *history.lock().unwrap_or_else(|e| e.into_inner()) = session_replies(&session);
+    {
+        let mut earlier = session_replies(&session);
+        if turn.reconfigured {
+            earlier.replies.iter_mut().for_each(|reply| reply.counts = false);
+        }
+        *history.lock().unwrap_or_else(|e| e.into_inner()) = earlier;
+    }
     if let Some(origin) = &turn.fresh_origin {
         session.append_extension_entry(
             PIG_HANDOFF,

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -22,6 +23,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -51,6 +53,8 @@ func TestRustServeAgentTools(t *testing.T) {
 		{id: "ls-default", name: "ls", args: map[string]any{"path": "lsdir"}},
 		{id: "ls-collate", name: "ls", args: map[string]any{"path": "collate"}},
 		{id: "ls-collate-marks", name: "ls", args: map[string]any{"path": "collate-marks"}},
+		{id: "ls-bytes", name: "ls", args: map[string]any{"path": "lsbytes"}},
+		{id: "ls-bytes-limit", name: "ls", args: map[string]any{"path": "lsbytes", "limit": 4}},
 		{id: "ls-limit", name: "ls", args: map[string]any{"path": "lsdir", "limit": 3}},
 		{id: "ls-empty", name: "ls", args: map[string]any{"path": "emptydir"}},
 		{id: "ls-missing", name: "ls", args: map[string]any{"path": "nope"}},
@@ -301,6 +305,17 @@ func agentToolFixtures(t *testing.T, folder string) {
 	// Hangul, other digits and U+FFFD, none canonically equivalent to another (APFS would merge those).
 	for _, name := range []string{"e\u0301x", "ex", "a\u0323\u0301", "a\u0301", "\u0e40\u0e01", "\u0e01", "\u0e40", "\u0ec0\u0e81", "\u0e81", "\u1100\u1161", "\uac01", "\uac00", "\u1100", "\u0627\u064b", "ch", "cz", "l\u00b7l", "ll", "\u0f40\u0fb1", "\u0f40", "٣", "४", "①", "ａ", "𝐚", "ǆ", "Ꜳ", "ᴀ", "\u0300", "\u0301a", "a\u200d", "a\u034f", "𠀀", "a\ufffdb", "ab\u0334\u0303\u0316", "Σ", "ΑΣ", "ΑΣ.", "Σα", "\u00e5\u0323", "\u01c5\u0308", "\u0ba4\u0bc6", "\ufb01\u0301", "\u2460\u0338"} {
 		write(filepath.Join("collate-marks", name), []byte("x"))
+	}
+	// Names that are not UTF-8 are read as U+FFFD by Node and by Go, and the stat of the decoded name misses the
+	// entry unless a file really has that name, so it shows once for each such entry. A file system that refuses these
+	// names (APFS) leaves only the valid ones, which the comparison still holds to the same list.
+	for _, name := range []string{"plain", "b\ufffdc", "x\ufffdy", "\ufffd"} {
+		write(filepath.Join("lsbytes", name), []byte("x"))
+	}
+	for _, name := range []string{"b\xffc", "b\xfec", "x\xe2\x82y", "x\xf0\x9f\x98y", "\xed\xa0\x80", "\xc0\x80", "lone\xff", "\xff"} {
+		if err := os.WriteFile(filepath.Join(folder, "lsbytes", name), []byte("x"), 0o644); err != nil && !errors.Is(err, syscall.EILSEQ) {
+			t.Fatal(err)
+		}
 	}
 	for _, name := range []string{"Subdir", "emptydir"} {
 		if err := os.MkdirAll(filepath.Join(folder, name), 0o755); err != nil {

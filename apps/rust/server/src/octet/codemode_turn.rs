@@ -403,7 +403,10 @@ impl Runtime {
         let (result, images) = match joined {
             Ok(Ok(reply)) => (Ok(reply.text), reply.images),
             // The script's own failure text is what the model reads, as Go returns it, with no harness block.
-            Ok(Err(text)) => (Err(Box::new(super::tools::output::Rendered(text)) as _), Vec::new()),
+            Ok(Err(text)) => (
+                Err(Box::new(super::tools::output::Rendered(text)) as _),
+                Vec::new(),
+            ),
             Err(error) => (Err(error.to_string().into()), Vec::new()),
         };
         self.close_tool(state, run, tool, result, images)

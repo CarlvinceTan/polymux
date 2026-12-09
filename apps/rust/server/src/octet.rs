@@ -62,6 +62,7 @@ mod gate;
 mod jsonerr;
 pub(crate) mod manage;
 mod memory_ctx;
+mod mints;
 pub(crate) mod output;
 pub(crate) mod private;
 #[cfg(unix)]
@@ -907,6 +908,9 @@ impl Runtime {
         thread: &str,
     ) -> rusqlite::Result<()> {
         if let Some(mut staged) = self.migration.take() {
+            if let Some((id, session)) = staged.origin() {
+                mints::adopt(&self.data, &session, id);
+            }
             staged.commit(store, thread)?;
         }
         Ok(())
@@ -2003,6 +2007,8 @@ impl Runtime {
             };
             drop(input);
             let _ = timeout_at(deadline, worker.wait()).await;
+            // Go's routing call is a conversation of its own, made, asked once and forgotten.
+            mints::ephemeral(&self.data);
             Ok(answer)
         }
         .await;
@@ -2464,7 +2470,39 @@ impl Runtime {
         if self.chain.is_some() {
             request["host_retries"] = json!(true);
         }
-        request["conversation_digits"] = json!(sessions_made(&self.sessions).to_string().len());
+        // PiG counts the conversation's number in the prompt, and the number is the store's counter when the
+        // conversation was made.
+        let (conversation, reconfigured) = mints::begin(
+            &self.data,
+            session,
+            &run.id,
+            create,
+            &mints::configuration(&[
+                &profile.prompt,
+                // The delegate tool lists the coding agents found on the machine, which the host learns as it goes.
+                &serde_json::to_string(
+                    &tools
+                        .iter()
+                        .cloned()
+                        .map(|mut tool| {
+                            if tool["name"] == "task" {
+                                tool["description"] = json!("");
+                            }
+                            tool
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_default(),
+                &self.turn_names.join(","),
+                &self.model,
+                self.thinking.as_deref().unwrap_or_default(),
+            ]),
+            mints::length(&turn.path),
+        );
+        request["conversation_digits"] = json!(conversation.to_string().len());
+        if reconfigured {
+            request["reconfigured"] = json!(true);
+        }
         if signed_in.is_none() {
             if let Some(level) = &self.thinking {
                 request["thinking"] = json!(level);
@@ -2695,7 +2733,36 @@ impl Runtime {
     /// Runs one turn on the bot's model, and on the models its policy names when that one cannot answer. A request that
     /// fails before the reply begins is sent again, switched to the next model or waited out as Go's fallback layer does,
     /// by resuming the saved conversation on a fresh worker.
+    /// One turn, from its first attempt to its end: what Go's durable store creates for it is counted when it is done.
     async fn run_chain(
+        &mut self,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        let result = self
+            .run_attempts(
+                state,
+                turn,
+                run,
+                buffer,
+                chat_state,
+                coord,
+                #[cfg(unix)]
+                receipt,
+            )
+            .await;
+        if let Some(session) = turn.path.file_stem().and_then(|name| name.to_str()) {
+            mints::end(&self.data, session, &run.id, &turn.path);
+        }
+        result
+    }
+
+    async fn run_attempts(
         &mut self,
         state: &State,
         turn: &TurnInput,
@@ -4703,29 +4770,6 @@ fn provider_detail(data: &Value) -> Option<&str> {
     data["provider_http_400"]
         .as_str()
         .filter(|detail| detail.starts_with(PROVIDER_400) && sound(detail))
-}
-
-/// How many conversations the data directory holds, the number Go's own would have reached.
-fn sessions_made(directory: &Path) -> usize {
-    fn count(directory: &Path, depth: usize) -> usize {
-        let Ok(entries) = fs::read_dir(directory) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .map(|entry| match entry.file_type() {
-                Ok(kind) if kind.is_dir() && depth < 4 => count(&entry.path(), depth + 1),
-                Ok(kind)
-                    if kind.is_file()
-                        && entry.path().extension().is_some_and(|ext| ext == "jsonl") =>
-                {
-                    1
-                }
-                _ => 0,
-            })
-            .sum()
-    }
-    count(directory, 0).max(1)
 }
 
 /// Where Go's `turnTools` puts a tool in the list a request declares: the host tools in its registration order, the
