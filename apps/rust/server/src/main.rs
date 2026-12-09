@@ -287,6 +287,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                             &clients,
                             None,
                             false,
+                            false,
                         )
                         .await
                     } else {

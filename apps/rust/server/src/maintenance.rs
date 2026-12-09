@@ -134,6 +134,11 @@ impl Maintenance {
         })
     }
 
+    /// Go's `admission.snapshot().State == "running"`: a message sent now may steer a running turn.
+    pub(crate) fn running(&self) -> bool {
+        *self.changes.borrow() == Phase::Running
+    }
+
     pub(crate) fn sealed(&self) -> bool {
         *self.changes.borrow() == Phase::Ready
     }

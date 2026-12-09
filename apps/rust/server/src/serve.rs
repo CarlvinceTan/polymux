@@ -1782,6 +1782,9 @@ impl Http {
                     &self.clients,
                     Some(&self.admission),
                     self.dynamic,
+                    self.maintenance
+                        .as_ref()
+                        .is_some_and(|maintenance| !maintenance.running()),
                 )
                 .await;
             }

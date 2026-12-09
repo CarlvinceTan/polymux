@@ -112,9 +112,7 @@ func TestRustReleaseDrain(t *testing.T) {
 		t.Helper()
 		var state string
 		err := db.QueryRow("SELECT state FROM jobs WHERE id='release-queued'").Scan(&state)
-		// A message sent while a turn runs steers it, as in Go (store.go's insertJobTx); either way the draining server
-		// must not have started it.
-		if err != nil || (state != "queued" && state != "steer") || provider.Count() != 1 {
+		if err != nil || state != "queued" || provider.Count() != 1 {
 			t.Fatalf("queued job claimed early: state=%s calls=%d (%v)", state, provider.Count(), err)
 		}
 	}
