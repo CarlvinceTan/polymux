@@ -99,7 +99,7 @@ func codemodeScenarioWith(t *testing.T, env []string, server func(python, fixtur
 			}
 			drive(h)
 			process.stop(t)
-			h.record("log at end: %s", strings.ReplaceAll(codemodeLines(h.logPath), h.logPath, "LOG"))
+			h.record("log at end: %s", strings.ReplaceAll(codemodeOrdered(codemodeLines(h.logPath)), h.logPath, "LOG"))
 			if dir := os.Getenv("POLYMUX_EVAL_DUMP"); dir != "" {
 				_ = os.WriteFile(filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "_")+".txt"), []byte(strings.Join(seen, "\n")), 0o600)
 			}
@@ -170,7 +170,7 @@ func (h *codemodeHandle) outcome(id string) {
 	if err := h.db.QueryRow(`SELECT COALESCE(m.id,'') FROM runs r LEFT JOIN messages m ON m.id=json_extract(r.data,'$.messageID') WHERE r.id=?`, run0).Scan(&parts); err == nil && parts != "" {
 		parts = replyParts(h.t, h.db, parts)
 	}
-	h.record("%s: run=%s code=%q reply=%s parts=%q effects=%s", id, run, code, status, parts, codemodeText(effects(h.t, h.db, run0)))
+	h.record("%s: run=%s code=%q reply=%s parts=%q effects=%s", id, run, code, status, parts, sortedEffects(codemodeText(effects(h.t, h.db, run0))))
 }
 
 // history lists what the model is told of the conversation, without the system prompt.

@@ -103,7 +103,7 @@ impl Hooks for TurnHooks {
             }
             // Go asks the gate outside its lock, since a plugin takes a moment to answer.
             let verdict = tokio::select! {
-                verdict = gate::check(&self.state, &self.origin, &self.dir, name, args) => verdict,
+                verdict = gate::decide(&self.state, &self.origin, &self.dir, name, args, id) => verdict,
                 _ = self.cancel.cancelled() => {
                     return Decision { block: Some("Run stopped".to_owned()), terminate: true };
                 }
@@ -392,6 +392,8 @@ impl Runtime {
         ));
         let joined = task.await;
         drop(stop);
+        // A question a script's call asked left its line on the run record.
+        gate::keep_waiting_status(state, run);
         self.hook_failed |= hooks.failed.load(std::sync::atomic::Ordering::Relaxed);
         if hooks.called.load(std::sync::atomic::Ordering::Relaxed) {
             chat_state.spoke = false;

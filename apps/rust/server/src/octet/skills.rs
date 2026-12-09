@@ -185,7 +185,7 @@ pub(super) fn listed(paths: &[String], can_read: bool, out: &mut Vec<Skill>, pro
 pub(super) fn prompt(installed: &[Skill], paths: &[String], can_read: bool, prompt: &mut String) {
     let mut listed_skills = Vec::new();
     let how = if can_read {
-        // The card reference comes with show_html (card_prompt), not with the skills.
+        // Go's splitCards: the card reference is announced with show_html, not listed.
         listed_skills.extend(
             installed
                 .iter()

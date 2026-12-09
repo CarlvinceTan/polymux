@@ -26,8 +26,14 @@ fn pointer(path: &str, key: &str) -> String {
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-fn resolve<'a>(root: &'a J, reference: &str) -> Option<&'a J> {
+pub(super) fn resolve<'a>(root: &'a J, reference: &str) -> Option<&'a J> {
     let rest = reference.strip_prefix('#')?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        // A plain name: the schema that declares it as its $anchor or $dynamicAnchor (the last, as pi-schema indexes).
+        let mut found = None;
+        anchored(root, rest, &mut found);
+        return found;
+    }
     let mut node = root;
     for part in rest.split('/').filter(|part| !part.is_empty()) {
         let key = part.replace("~1", "/").replace("~0", "~");
@@ -38,6 +44,56 @@ fn resolve<'a>(root: &'a J, reference: &str) -> Option<&'a J> {
         };
     }
     Some(node)
+}
+
+/// Every subschema in pi-schema's indexing order that names itself with the anchor.
+fn anchored<'a>(node: &'a J, name: &str, found: &mut Option<&'a J>) {
+    let J::Obj(object) = node else {
+        return;
+    };
+    for key in ["$anchor", "$dynamicAnchor"] {
+        if matches!(object.get(key), Some(J::Str(anchor)) if anchor == name) {
+            *found = Some(node);
+        }
+    }
+    for key in [
+        "not",
+        "if",
+        "then",
+        "else",
+        "contains",
+        "additionalProperties",
+        "additionalItems",
+        "propertyNames",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "contentSchema",
+    ] {
+        if let Some(child) = object.get(key) {
+            anchored(child, name, found);
+        }
+    }
+    for key in [
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+        "dependencies",
+    ] {
+        if let Some(J::Obj(map)) = object.get(key) {
+            for name_key in map.order() {
+                anchored(&map.vals[name_key], name, found);
+            }
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf", "prefixItems", "items"] {
+        if let Some(J::Arr(list)) = object.get(key) {
+            for child in list {
+                anchored(child, name, found);
+            }
+        }
+    }
 }
 
 fn types_of(schema: &Obj) -> Vec<String> {
@@ -68,7 +124,7 @@ fn matches_type(kind: &str, value: &J) -> bool {
 }
 
 /// JavaScript's Number(text): surrounding whitespace is ignored, an empty string is 0, and 0x, 0o and 0b are literals.
-fn js_number(text: &str) -> Option<f64> {
+pub(super) fn js_number(text: &str) -> Option<f64> {
     let trimmed = js::trim(text);
     if trimmed.is_empty() {
         return Some(0.0);
@@ -95,7 +151,7 @@ fn js_number(text: &str) -> Option<f64> {
 }
 
 /// TypeBox's tryNumber for a value that is not a number already.
-fn try_number(value: &J) -> Option<f64> {
+pub(super) fn try_number(value: &J) -> Option<f64> {
     match value {
         J::Null => Some(0.0),
         J::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
@@ -145,27 +201,31 @@ fn try_number(value: &J) -> Option<f64> {
     }
 }
 
-/// TypeBox's convertLiteral: the literal, when the value converts to exactly it.
-fn convert_literal(literal: &J, value: &J) -> Option<J> {
-    if strict() {
-        return None;
-    }
-    match literal {
-        J::Str(want) => match value {
-            J::Null => Some("null".to_owned()),
-            J::Bool(b) => Some(b.to_string()),
-            J::Num(n) if n.is_finite() => Some(js::number(*n)),
-            _ => None,
-        }
-        .filter(|text| text == want)
-        .map(J::Str),
-        J::Bool(want) => try_boolean(value).filter(|b| b == want).map(J::Bool),
-        J::Num(want) => try_number(value).filter(|n| n == want).map(J::Num),
+/// TypeBox's tryString.
+pub(super) fn try_string(value: &J) -> Option<String> {
+    match value {
+        J::Null => Some("null".to_owned()),
+        J::Bool(b) => Some(b.to_string()),
+        J::Str(text) => Some(text.clone()),
+        J::Num(n) if n.is_finite() => Some(js::number(*n)),
         _ => None,
     }
 }
 
-fn try_boolean(value: &J) -> Option<bool> {
+/// Whether the value has the JSON Schema type; a name that is none of them matches nothing.
+pub(super) fn matches_type_strict(kind: &str, value: &J) -> bool {
+    matches!(
+        kind,
+        "string" | "number" | "integer" | "boolean" | "null" | "array" | "object"
+    ) && matches_type(kind, value)
+}
+
+/// Whether the value passes the schema node as it is.
+pub(super) fn accepts_as_is(root: &J, schema: &J, value: &J) -> bool {
+    accepts(root, schema, value, 0)
+}
+
+pub(super) fn try_boolean(value: &J) -> Option<bool> {
     match value {
         J::Null => Some(false),
         J::Bool(b) => Some(*b),
@@ -180,7 +240,7 @@ fn try_boolean(value: &J) -> Option<bool> {
     }
 }
 
-fn try_null(value: &J) -> bool {
+pub(super) fn try_null(value: &J) -> bool {
     match value {
         J::Null => true,
         J::Bool(b) => !b,
@@ -190,29 +250,6 @@ fn try_null(value: &J) -> bool {
         ),
         J::Num(n) => *n == 0.0,
         _ => false,
-    }
-}
-
-/// What pi-schema's coercion makes of a value that is not of the type: TypeBox's conversion, then Ajv's primitive rules.
-fn coerce(kind: &str, value: &J) -> Option<J> {
-    if strict() {
-        return None;
-    }
-    match kind {
-        "number" => try_number(value).map(J::Num),
-        "integer" => match value {
-            J::Num(n) if n.is_finite() => Some(J::Num(n.trunc())),
-            other => try_number(other).map(|n| J::Num(n.trunc())),
-        },
-        "boolean" => try_boolean(value).map(J::Bool),
-        "string" => match value {
-            J::Null => Some(J::Str("null".into())),
-            J::Bool(b) => Some(J::Str(b.to_string())),
-            J::Num(n) if n.is_finite() => Some(J::Str(js::number(*n))),
-            _ => None,
-        },
-        "null" => try_null(value).then_some(J::Null),
-        _ => None,
     }
 }
 
@@ -292,40 +329,11 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
     }
     let kinds = types_of(node);
     if !kinds.is_empty() && !kinds.iter().any(|kind| matches_type(kind, &value)) {
-        let coerced = kinds
-            .iter()
-            .find_map(|kind| coerce(kind, &value))
-            .or_else(|| {
-                // One value for an array is the array of it.
-                (!strict()
-                    && kinds.iter().any(|kind| kind == "array")
-                    && !matches!(value, J::Arr(_)))
-                .then(|| J::Arr(vec![value.clone()]))
-            });
-        match coerced {
-            Some(coerced) => value = coerced,
-            None => {
-                out.push(Failure {
-                    path: path.to_owned(),
-                    message: format!("expected {}, got {}", kinds.join(" or "), kind_of(&value)),
-                });
-                return value;
-            }
-        }
-    }
-    // A value that converts to one literal of an enum or a const becomes it.
-    if let Some(J::Arr(options)) = node.get("enum")
-        && !options.contains(&value)
-        && let Some(converted) = options
-            .iter()
-            .find_map(|member| convert_literal(member, &value))
-    {
-        value = converted;
-    } else if let Some(constant) = node.get("const")
-        && *constant != value
-        && let Some(converted) = convert_literal(constant, &value)
-    {
-        value = converted;
+        out.push(Failure {
+            path: path.to_owned(),
+            message: format!("expected {}, got {}", kinds.join(" or "), kind_of(&value)),
+        });
+        return value;
     }
     if let Some(J::Arr(options)) = node.get("enum")
         && !options.contains(&value)
@@ -426,22 +434,6 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
             }
         }
         J::Arr(items) => {
-            if let Some(J::Num(limit)) = node.get("minItems")
-                && (items.len() as f64) < *limit
-            {
-                out.push(Failure {
-                    path: path.to_owned(),
-                    message: format!("expected at least {} items", js::number(*limit)),
-                });
-            }
-            if let Some(J::Num(limit)) = node.get("maxItems")
-                && (items.len() as f64) > *limit
-            {
-                out.push(Failure {
-                    path: path.to_owned(),
-                    message: format!("expected at most {} items", js::number(*limit)),
-                });
-            }
             let (prefix, rest): (&[J], Option<&J>) = match node.get("items") {
                 Some(J::Arr(prefix)) => (prefix, node.get("additionalItems")),
                 other => match node.get("prefixItems") {
@@ -459,6 +451,38 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
                         out,
                         depth + 1,
                     );
+                }
+            }
+            if let Some(J::Num(limit)) = node.get("minItems")
+                && (items.len() as f64) < *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at least {} items", js::number(*limit)),
+                });
+            }
+            if let Some(J::Num(limit)) = node.get("maxItems")
+                && (items.len() as f64) > *limit
+            {
+                out.push(Failure {
+                    path: path.to_owned(),
+                    message: format!("expected at most {} items", js::number(*limit)),
+                });
+            }
+            if matches!(node.get("uniqueItems"), Some(J::Bool(true))) {
+                let mut seen: Vec<&J> = Vec::new();
+                let mut repeated = false;
+                for item in items.iter() {
+                    if seen.contains(&item) {
+                        repeated = true;
+                    }
+                    seen.push(item);
+                }
+                if repeated {
+                    out.push(Failure {
+                        path: path.to_owned(),
+                        message: "expected unique items".into(),
+                    });
                 }
             }
             if let Some(contains) = node.get("contains") {
@@ -500,22 +524,6 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
                     });
                 }
             }
-            if matches!(node.get("uniqueItems"), Some(J::Bool(true))) {
-                let mut seen: Vec<&J> = Vec::new();
-                let mut repeated = false;
-                for item in items.iter() {
-                    if seen.contains(&item) {
-                        repeated = true;
-                    }
-                    seen.push(item);
-                }
-                if repeated {
-                    out.push(Failure {
-                        path: path.to_owned(),
-                        message: "expected unique items".into(),
-                    });
-                }
-            }
         }
         J::Obj(object) => {
             if let Some(J::Arr(required)) = node.get("required") {
@@ -534,34 +542,6 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
                 Some(J::Obj(properties)) => Some(properties),
                 _ => None,
             };
-            // A null in an optional property whose schema rejects null is dropped, as if it was omitted.
-            if let Some(properties) = properties {
-                let required: Vec<&str> = match node.get("required") {
-                    Some(J::Arr(list)) => list
-                        .iter()
-                        .filter_map(|name| {
-                            if let J::Str(name) = name {
-                                Some(name.as_str())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for name in properties.order() {
-                    let schema = &properties.vals[name];
-                    if matches!(object.get(name), Some(J::Null))
-                        && !required.contains(&name)
-                        && !matches!(schema, J::Obj(own) if own.get("$ref").is_some())
-                    {
-                        if !accepts(root, schema, &J::Null, depth) {
-                            object.vals.remove(name);
-                            object.keys.retain(|key| key != name);
-                        }
-                    }
-                }
-            }
             if let Some(properties) = properties {
                 for name in properties.order() {
                     if let Some(member) = object.get(name) {
@@ -712,23 +692,22 @@ fn visit(root: &J, schema: &J, value: &J, path: &str, out: &mut Vec<Failure>, de
     if out.len() == start {
         unevaluated(root, node, &value, path, out, depth);
     }
+    if out.len() == start
+        && let Some(J::Str(reference)) = node.get("$dynamicRef")
+    {
+        let refused = resolve(root, reference).is_none_or(|target| {
+            let mut trial = Vec::new();
+            visit(root, target, &value, path, &mut trial, depth + 1);
+            !trial.is_empty()
+        });
+        if refused {
+            out.push(Failure {
+                path: path.to_owned(),
+                message: "does not match the dynamically referenced schema".into(),
+            });
+        }
+    }
     value
-}
-
-thread_local! {
-    /// Set while a value is only checked: nothing is converted, as when pi-schema explains the converted value.
-    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn strict() -> bool {
-    STRICT.with(std::cell::Cell::get)
-}
-
-fn checked<T>(work: impl FnOnce() -> T) -> T {
-    let before = STRICT.with(|flag| flag.replace(true));
-    let result = work();
-    STRICT.with(|flag| flag.set(before));
-    result
 }
 
 /// A schema with a `$ref` and other keywords. pi-schema converts through the reference, then by the type beside it,
@@ -746,33 +725,17 @@ fn visit_reference(
 ) -> J {
     let target = resolve(root, reference);
     let siblings = without(node, &["$ref", "unevaluatedProperties", "unevaluatedItems"]);
-    let mut value = match target {
-        Some(target) => visit(root, target, value, path, &mut Vec::new(), depth + 1),
-        None => value.clone(),
-    };
-    if !siblings.keys.is_empty() {
-        value = visit(
-            root,
-            &J::Obj(siblings.clone()),
-            &value,
-            path,
-            &mut Vec::new(),
-            depth + 1,
-        );
-    }
-    let value = value;
+    let value = value.clone();
     let mut beside = Vec::new();
     if !siblings.keys.is_empty() {
-        checked(|| {
-            visit(
-                root,
-                &J::Obj(siblings),
-                &value,
-                path,
-                &mut beside,
-                depth + 1,
-            )
-        });
+        visit(
+            root,
+            &J::Obj(siblings),
+            &value,
+            path,
+            &mut beside,
+            depth + 1,
+        );
     }
     let typed = types_of(node).len() > 0
         && beside.first().is_some_and(|failure| {
@@ -784,7 +747,7 @@ fn visit_reference(
     if !typed {
         match target {
             Some(target) => {
-                checked(|| visit(root, target, &value, path, out, depth + 1));
+                visit(root, target, &value, path, out, depth + 1);
             }
             None => out.push(Failure {
                 path: path.to_owned(),
@@ -1131,12 +1094,45 @@ fn accepts(root: &J, schema: &J, value: &J, depth: usize) -> bool {
     trial.is_empty() && coerced == *value
 }
 
+/// Whether the value is a multiple of the step, exactly for decimals: 0.0075 / 0.0001 is 74.99999999999999 in floating
+/// point.
 fn is_multiple(value: f64, step: f64) -> bool {
     if step == 0.0 {
         return false;
     }
     let quotient = value / step;
-    (quotient - quotient.round()).abs() < 1e-9 * quotient.abs().max(1.0) || quotient.fract() == 0.0
+    if quotient.is_finite() && quotient.trunc() == quotient {
+        return true;
+    }
+    if !quotient.is_finite() {
+        return value % step == 0.0;
+    }
+    let (value_coefficient, value_power) = decimal(value);
+    let (step_coefficient, step_power) = decimal(step);
+    if value_power >= step_power {
+        let mut rest = value_coefficient % step_coefficient;
+        for _ in 0..(value_power - step_power) {
+            rest = rest * 10 % step_coefficient;
+        }
+        return rest == 0;
+    }
+    let shift = (step_power - value_power) as u32;
+    // The coefficients have at most 17 digits, so a divisor of 20 or more digits exceeds the dividend.
+    if shift >= 20 {
+        return value_coefficient == 0;
+    }
+    value_coefficient % (step_coefficient * 10u128.pow(shift)) == 0
+}
+
+/// |x| as an integer coefficient and a power of ten, from its JavaScript string.
+fn decimal(x: f64) -> (u128, i32) {
+    let text = js::number(x.abs());
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let fraction = mantissa
+        .split_once('.')
+        .map_or(0, |(_, tail)| tail.len() as i32);
+    let coefficient = mantissa.replace('.', "").parse::<u128>().unwrap_or(0);
+    (coefficient, exponent.parse::<i32>().unwrap_or(0) - fraction)
 }
 
 /// Why a union with no matching alternative failed: the branch its tag selects, else the one that declares most of the
@@ -1307,7 +1303,8 @@ pub(crate) fn arguments(tool: &str, schema: &str, args: &str) -> Result<String, 
     };
     let root = js::parse(schema).unwrap_or(J::Obj(Obj::default()));
     let mut failures = Vec::new();
-    let coerced = visit(&root, &root, &value, "", &mut failures, 0);
+    let coerced = super::coerce::all(&root, &value);
+    visit(&root, &root, &coerced, "", &mut failures, 0);
     if !failures.is_empty() {
         let mut message = format!("Validation failed for tool \"{tool}\":\n");
         message.push_str(
@@ -1328,7 +1325,67 @@ pub(crate) fn arguments(tool: &str, schema: &str, args: &str) -> Result<String, 
 mod tests {
     use super::*;
 
+    /// What pi-schema answers to random schemas and arguments, through PiG's coerce, check and explain
+    /// (TestRustValidatorGolden writes the file). A rejection is its failure lines and a digest of the arguments it
+    /// repeats.
+    #[test]
+    fn answers_match_pi_schema() {
+        let golden: Vec<(String, String, u8, String)> =
+            serde_json::from_str(include_str!("validate_golden.json")).unwrap();
+        let mut wrong = Vec::new();
+        for (schema, args, ok, want) in &golden {
+            let got = match arguments("tool", schema, args) {
+                Ok(text) => (1, text),
+                Err(message) => {
+                    let (failures, received) = message
+                        .split_once("\n\nReceived arguments:\n")
+                        .expect("a rejection repeats the arguments");
+                    let digest = super::super::super::core::sha256_hex(received);
+                    (0, format!("{failures}\n#{}", &digest[..16]))
+                }
+            };
+            if got != (*ok, want.clone()) {
+                wrong.push(format!(
+                    "schema {schema}\nargs   {args}\nGo   {want}\nRust {}",
+                    got.1
+                ));
+                if let Ok(path) = std::env::var("POLYMUX_VALIDATOR_DUMP") {
+                    use std::io::Write;
+                    let mut file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .unwrap();
+                    let line = serde_json::json!([schema, args, want, got.1]);
+                    writeln!(file, "{line}").unwrap();
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} differ\n{}",
+            wrong.len(),
+            golden.len(),
+            wrong
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        );
+    }
+
     const SUM: &str = r#"{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"integer"}},"required":["a"]}"#;
+
+    #[test]
+    fn multiples_are_exact_for_decimals() {
+        assert!(is_multiple(0.0075, 0.0001));
+        assert!(is_multiple(4294967296.0, 2.0));
+        assert!(!is_multiple(4294967296.0, 3.0));
+        assert!(is_multiple(0.0, 0.1));
+        assert!(!is_multiple(1e-7, 3.0));
+        assert!(is_multiple(1e21, 0.5));
+    }
 
     #[test]
     fn reports_go_s_layout() {

@@ -43,7 +43,7 @@ use tokio::{
 };
 
 pub(crate) mod agents_api;
-mod approval_api;
+pub(crate) mod approval_api;
 pub(crate) mod attachment;
 mod body;
 mod client_api;

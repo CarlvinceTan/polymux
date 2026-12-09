@@ -119,28 +119,100 @@ pub(crate) struct ToolResult {
 }
 
 /// A gate plugin's answer to POST /gate: anything short of an allow blocks the call.
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(Default)]
 pub(crate) struct GateAnswer {
     pub(crate) allow: bool,
     pub(crate) reason: String,
     pub(crate) ask: Option<GateAsk>,
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(Default)]
 pub(crate) struct GateAsk {
     pub(crate) title: String,
     pub(crate) detail: String,
     pub(crate) options: Vec<GateOption>,
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(Default)]
 pub(crate) struct GateOption {
     pub(crate) id: String,
     pub(crate) label: String,
     pub(crate) outcome: String,
+}
+
+/// A member of a JSON object the way Go's decoder finds a struct field: by its exact name, else ignoring case.
+fn member<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    object.get(name).or_else(|| {
+        object
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    })
+}
+
+/// Go's decoding of a string field: absent and null leave it empty, any other type is an error.
+fn text(object: &serde_json::Map<String, serde_json::Value>, name: &str) -> Option<String> {
+    match member(object, name) {
+        None | Some(serde_json::Value::Null) => Some(String::new()),
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(_) => None,
+    }
+}
+
+/// Go's decoding of a struct: null is a zero value, an object fills what it names, anything else is an error.
+fn object(
+    value: &serde_json::Value,
+) -> Option<std::borrow::Cow<'_, serde_json::Map<String, serde_json::Value>>> {
+    match value {
+        serde_json::Value::Null => Some(std::borrow::Cow::Owned(Default::default())),
+        serde_json::Value::Object(map) => Some(std::borrow::Cow::Borrowed(map)),
+        _ => None,
+    }
+}
+
+impl GateAnswer {
+    /// Go's `json.Unmarshal` into `plugins.Decision`: fields match without regard to case, null leaves a field
+    /// empty, and a field of the wrong type fails the whole answer.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let top = object(&value)?;
+        let allow = match member(&top, "allow") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(allow)) => *allow,
+            Some(_) => return None,
+        };
+        let reason = text(&top, "reason")?;
+        let ask = match member(&top, "ask") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(ask) => {
+                let ask = object(ask)?;
+                let options = match member(&ask, "options") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(serde_json::Value::Array(items)) => items
+                        .iter()
+                        .map(|item| {
+                            let item = object(item)?;
+                            Some(GateOption {
+                                id: text(&item, "id")?,
+                                label: text(&item, "label")?,
+                                outcome: text(&item, "outcome")?,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                    Some(_) => return None,
+                };
+                Some(GateAsk {
+                    title: text(&ask, "title")?,
+                    detail: text(&ask, "detail")?,
+                    options,
+                })
+            }
+        };
+        Some(Self { allow, reason, ask })
+    }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -242,7 +314,7 @@ impl PluginHost {
             return None;
         }
         let bytes = response.bytes().await.ok()?;
-        serde_json::from_slice(&bytes[..bytes.len().min(QUICK_LIMIT)]).ok()
+        GateAnswer::decode(&bytes[..bytes.len().min(QUICK_LIMIT)])
     }
 
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
@@ -689,4 +761,33 @@ fn random_hex() -> Option<String> {
         let _ = write!(out, "{b:02x}");
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod gate_answer_tests {
+    use super::GateAnswer;
+
+    #[test]
+    fn reads_a_decision_like_go() {
+        let decode = |text: &str| GateAnswer::decode(text.as_bytes());
+        // Fields match without regard to case; null and unknown members are ignored.
+        let answer = decode(r#"{"Allow":true,"REASON":null,"extra":[1]}"#).unwrap();
+        assert!(answer.allow && answer.reason.is_empty() && answer.ask.is_none());
+        // A null document is the empty decision.
+        assert!(!decode("null").unwrap().allow);
+        // A field of the wrong type, or a document that is not an object, fails.
+        assert!(decode(r#"{"allow":"yes"}"#).is_none());
+        assert!(decode("[]").is_none());
+        assert!(decode(r#"{"ask":{"title":5}}"#).is_none());
+        assert!(decode(r#"{"ask":{"options":{"id":"a"}}}"#).is_none());
+        let ask = decode(r#"{"Ask":{"TITLE":"Run?","detail":null,"Options":[null,{"ID":"a","outcome":"allow"}]}}"#)
+            .unwrap()
+            .ask
+            .unwrap();
+        assert_eq!(
+            (ask.title.as_str(), ask.detail.as_str(), ask.options.len()),
+            ("Run?", "", 2)
+        );
+        assert_eq!(ask.options[1].id, "a");
+    }
 }
