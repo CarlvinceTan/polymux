@@ -77,8 +77,10 @@ func TestRustServeShellDetach(t *testing.T) {
 			}
 			h.t.Fatal("no background result arrived")
 		}
-		h.record("note job: shell:RUN:%s", note[strings.LastIndex(note, ":")+1:])
 		awaitJob(h.t, h.db, note)
+		// Recorded once the note's turn has ended, so it never races the provider request that carries the note: the
+		// poll above sees the job row up to 200 ms after it exists, and a fast server asks the provider before then.
+		h.record("note job: shell:RUN:%s", note[strings.LastIndex(note, ":")+1:])
 		time.Sleep(500 * time.Millisecond)
 
 		// Stopped after it left: no note, and the process is gone.
