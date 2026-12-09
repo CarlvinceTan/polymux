@@ -336,7 +336,9 @@ func TestRustServeVaultTools(t *testing.T) {
 		{id: "import-json", name: "vault_import", args: fixedArgs(map[string]any{"path": "import.json"})},
 		{id: "import-dir", name: "vault_import", args: fixedArgs(map[string]any{"path": "."})},
 		{id: "import-keypath", name: "vault_import", args: fixedArgs(map[string]any{"path": "import.csv", "keyPath": "key.bin"})},
-		{id: "import-junk", name: "vault_import", args: fixedArgs(map[string]any{"path": "junk.bin"})},
+		// The passkey ceremony saves its sign count about a second after it starts. Wait for it so the
+		// final list shows the same revision however long the steps in between took.
+		{id: "import-junk", name: "vault_import", args: fixedArgs(map[string]any{"path": "junk.bin"}), after: func(*vaultToolEnv) string { cdp.settled(); return "" }},
 		{id: "list-end", name: "vault_list", args: fixedArgs(map[string]any{})},
 	}
 	var reference []string
