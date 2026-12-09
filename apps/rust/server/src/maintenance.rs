@@ -176,6 +176,17 @@ impl Maintenance {
         Some(Permit(self))
     }
 
+    /// Counts one background job as active work whatever the phase, as Go's
+    /// `admission.fork` does for a passkey ceremony.
+    pub(crate) fn fork(&self) {
+        self.inner.lock().unwrap().active += 1;
+    }
+
+    /// Ends the work `fork` counted.
+    pub(crate) fn done(&self) {
+        self.inner.lock().unwrap().active -= 1;
+    }
+
     pub(crate) fn while_running<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
         let admission = self.inner.lock().unwrap();
         (admission.phase == Phase::Running).then(write)

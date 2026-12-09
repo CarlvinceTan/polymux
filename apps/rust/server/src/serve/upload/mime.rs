@@ -147,6 +147,57 @@ pub(crate) fn detect(data: &[u8]) -> String {
             return kind.to_owned();
         }
     }
+    // Go's masked signatures: a zero in the mask skips that byte.
+    for (sig, mask, kind) in [
+        (
+            &b"RIFF\0\0\0\0WEBPVP"[..],
+            &b"\xff\xff\xff\xff\0\0\0\0\xff\xff\xff\xff\xff\xff"[..],
+            "image/webp",
+        ),
+        (
+            &b"FORM\0\0\0\0AIFF"[..],
+            &b"\xff\xff\xff\xff\0\0\0\0\xff\xff\xff\xff"[..],
+            "audio/aiff",
+        ),
+        (
+            &b"RIFF\0\0\0\0AVI "[..],
+            &b"\xff\xff\xff\xff\0\0\0\0\xff\xff\xff\xff"[..],
+            "video/avi",
+        ),
+        (
+            &b"RIFF\0\0\0\0WAVE"[..],
+            &b"\xff\xff\xff\xff\0\0\0\0\xff\xff\xff\xff"[..],
+            "audio/wave",
+        ),
+    ] {
+        if data.len() >= sig.len()
+            && sig
+                .iter()
+                .zip(mask)
+                .zip(data)
+                .all(|((expected, mask), actual)| actual & mask == *expected)
+        {
+            return kind.to_owned();
+        }
+    }
+    for (sig, kind) in [
+        (&b".snd"[..], "audio/basic"),
+        (&b"ID3"[..], "audio/mpeg"),
+        (&b"OggS\0"[..], "application/ogg"),
+        (&b"MThd\0\0\0\x06"[..], "audio/midi"),
+        (&b"\0\x01\0\0"[..], "font/ttf"),
+        (&b"OTTO"[..], "font/otf"),
+        (&b"ttcf"[..], "font/collection"),
+        (&b"wOFF"[..], "font/woff"),
+        (&b"wOF2"[..], "font/woff2"),
+    ] {
+        if data.starts_with(sig) {
+            return kind.to_owned();
+        }
+    }
+    if mp4(data) {
+        return "video/mp4".to_owned();
+    }
     // Any binary control byte means not text.
     for byte in &text[..text.len().min(512)] {
         if matches!(*byte, 0x00..=0x08 | 0x0b | 0x0e..=0x1a | 0x1c..=0x1f) {
@@ -154,6 +205,20 @@ pub(crate) fn detect(data: &[u8]) -> String {
         }
     }
     "text/plain".to_owned()
+}
+
+/// Go's MP4 signature: an `ftyp` box whose major or compatible brands start with `mp4`.
+fn mp4(data: &[u8]) -> bool {
+    if data.len() < 12 {
+        return false;
+    }
+    let size = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    if data.len() < size || size % 4 != 0 || &data[4..8] != b"ftyp" {
+        return false;
+    }
+    (8..size)
+        .step_by(4)
+        .any(|at| at != 12 && data.get(at..at + 3) == Some(&b"mp4"[..]))
 }
 
 fn html_sig(data: &[u8], tag: &[u8]) -> bool {

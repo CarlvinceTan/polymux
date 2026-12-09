@@ -282,7 +282,6 @@ impl Store {
         let event = MessageEvent {
             conversation_id: message.thread_id.clone(),
             kind: "message.start".to_owned(),
-            message_id: Some(message.id.clone()),
             agent_id: message.agent_id.clone(),
             run_id: message.run_id.clone(),
             ..Default::default()

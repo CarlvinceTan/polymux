@@ -61,13 +61,14 @@ pub(crate) mod fallback;
 mod gate;
 pub(crate) mod manage;
 mod memory_ctx;
-mod output;
+pub(crate) mod output;
 pub(crate) mod private;
 #[cfg(unix)]
 pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+mod validate;
 mod words;
 pub(crate) mod worktree;
 
@@ -100,6 +101,10 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// The deferred tools this turn's `tool_search` can still load.
+    turn_pool: tool_search::Pool,
+    /// The parameters of every tool this turn declared, for Go's argument validation.
+    turn_schemas: HashMap<String, Value>,
     /// Where the conversation's loaded tools are kept.
     loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
@@ -121,6 +126,8 @@ pub(crate) struct Runtime {
     device: String,
     /// Bots a turn's `delete_agent` scheduled, erased once the turn finalises.
     removals: Vec<String>,
+    /// Set by a setup change: the bot continues once this turn ends, as Go's `state.reload`.
+    reload: bool,
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
@@ -216,7 +223,7 @@ fn write_loaded(path: &Path, loaded: &[String]) -> Result<()> {
 
 /// Marks the tools Go defers as deferred unless the conversation loaded them, and moves the
 /// loaded ones to the end of the list in the order they were loaded.
-fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>) {
+fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<Value>) {
     let mut kept = Vec::new();
     let mut deferred = Vec::new();
     let mut late = Vec::new();
@@ -227,8 +234,8 @@ fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>
         } else if loaded.contains(&name) {
             late.push(tool);
         } else {
+            deferred.push(tool.clone());
             tool["deferred"] = json!(true);
-            deferred.push(name);
             kept.push(tool);
         }
     }
@@ -487,6 +494,8 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            turn_pool: tool_search::Pool::default(),
+            turn_schemas: HashMap::new(),
             loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
@@ -508,6 +517,7 @@ impl Runtime {
             auth: None,
             device: String::new(),
             removals: Vec::new(),
+            reload: false,
             data: fs::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
@@ -666,6 +676,16 @@ impl Runtime {
                     "forget_memory",
                     "manage_routines",
                 ]);
+            }
+            // Go defers these behind tool_search; they are declared so a search can load them.
+            names.push(manage::schema::ORGANIZE_CHATS);
+            if !child {
+                names.extend([
+                    manage::schema::CREATE_GROUP_CHAT,
+                    manage::schema::CREATE_AGENT,
+                    manage::schema::DELETE_AGENT,
+                    manage::schema::UPDATE_GROUP_CHAT,
+                ]);
                 names.push("manage_projects");
                 names.push("manage_triggers");
                 names.push(coordinate::MESSAGE);
@@ -675,6 +695,8 @@ impl Runtime {
                 names.push(coordinate::UPDATE_TASK);
             }
             if !child && direct {
+                names.push(manage::schema::MANAGE_INTEGRATIONS);
+                names.push(manage::schema::INSTALL_PLUGIN);
                 names.push(coordinate::CREATE_TASK);
             }
             if !child {
@@ -683,6 +705,9 @@ impl Runtime {
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
+            // Go defers the two generation tools behind tool_search.
+            names.push(manage::schema::GENERATE_IMAGE);
+            names.push(manage::schema::GENERATE_VIDEO);
             // Saved secrets and outbound API requests work in every chat, in
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
@@ -702,6 +727,10 @@ impl Runtime {
             }
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
+            // Go defers the vault tools behind tool_search. Octet cannot load a tool mid-turn,
+            // so, like projects and triggers, they are declared directly and the search lists them.
+            names.extend(tools::VAULT_TOOLS);
+            names.extend(tools::DEFERRED_SECRETS);
             // Without file access, skills load through read_skill rather than the prompt.
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
@@ -772,6 +801,17 @@ impl Runtime {
                 .position(|name| schema["name"] == *name)
                 .unwrap_or(usize::MAX)
         });
+        if !has_models {
+            // Go offers a model only once a provider has some.
+            for schema in &mut schemas {
+                if schema["name"] == manage::schema::CREATE_AGENT {
+                    if let Some(properties) = schema["parameters"]["properties"].as_object_mut() {
+                        properties.remove("model");
+                        properties.remove("provider");
+                    }
+                }
+            }
+        }
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -1381,6 +1421,10 @@ impl Runtime {
         let completed =
             run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
         store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && completed {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(thread, false)?;
         store.finish_job(job)?;
         if completed {
@@ -1675,8 +1719,15 @@ impl Runtime {
             store.forget_pending_octet_group(thread, agent, &input.path.to_string_lossy())?;
         }
         store.finalize_turn(event, reply.clone(), &mut run)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent")
+        {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(agent, false)?;
-        if run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent") {
+        let completed =
+            run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
+        if completed {
             self.erase_removals(&mut store);
         }
         // Go's `afterTurn` republishes a member's diff card on the group's thread.
@@ -2311,16 +2362,26 @@ impl Runtime {
                     .collect(),
             });
         let sidecar = turn.path.with_extension("tools");
+        self.turn_schemas = profile
+            .tools
+            .iter()
+            .filter_map(|tool| Some((tool["name"].as_str()?.to_owned(), tool.get("parameters")?.clone())))
+            .collect();
         // A roster turn defers what Go defers; a fixture turn sends the tools it was given.
         let (tools, unloaded) = if self.definition.is_some() {
             defer_tools(profile.tools, &read_loaded(&sidecar))
         } else {
             (profile.tools, Vec::new())
         };
+        let unloaded_names: Vec<String> = unloaded
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
         if !unloaded.is_empty() && hello.data["features"]["deferred_tools"] != true {
             return Err(WRONG_WORKER.into());
         }
-        self.turn_names = unloaded;
+        self.turn_pool = tool_search::Pool::of_schemas(&unloaded);
+        self.turn_names = unloaded_names;
         self.loaded_path = Some(sidecar);
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
@@ -2971,6 +3032,28 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // Go checks a call's arguments against the tool's schema before anything runs, and runs the tool on the
+        // coerced ones.
+        let coerced;
+        let call = match self
+            .turn_schemas
+            .get(&call.name)
+            .filter(|_| run.status == "running" && self.definition.is_some())
+            .map(|schema| validate::parse(&call.name, schema, call.args.get()))
+        {
+            Some(Err(message)) => {
+                return self.refused_tool(state, run, buffer, chat_state, call, message);
+            }
+            Some(Ok(Some(arguments))) => {
+                coerced = RawValue::from_string(arguments)?;
+                ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    args: &coerced,
+                }
+            }
+            _ => call,
+        };
         // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
         let effect = if run.status == "running" && call.name != codemode::TOOL {
             let gated = self.before_tool(state, run, coord, &call).await;
@@ -3085,6 +3168,12 @@ impl Runtime {
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
+        }
+        if run.status == "running"
+            && self.definition.is_some()
+            && self.turn_pool.contains(&call.name)
+        {
+            return self.unavailable_tool(state, run, buffer, chat_state, call);
         }
         if search_tool {
             return self.search_tool(state, run, buffer, chat_state, call).await;
@@ -3229,9 +3318,11 @@ impl Runtime {
             store.end_effect(&run.id, &tool.id, failed)?;
         }
         store.run_tool_event(run, "tool.done", &tool)?;
+        // A roster turn reads Go's harness block around a failure; the fixture turns keep the bare text.
+        let roster = self.definition.is_some();
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
-            "content": result.unwrap_or_else(|err| err.to_string()),
+            "content": result.unwrap_or_else(|err| if roster { error_text(&*err) } else { err.to_string() }),
             "is_error": failed,
         }))
     }
@@ -3299,7 +3390,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3389,7 +3480,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3448,8 +3539,12 @@ impl Runtime {
                 state: state.clone(),
                 run,
                 access: &self.tools,
+                cwd: self.data.join("agents").join(&run.agent_id),
+                posted: 0,
             };
-            caller.execute(&tool.id, &tool.name, call.args).await
+            let result = caller.execute(&tool.id, &tool.name, call.args).await;
+            chat_state.posts += caller.posted;
+            result
         };
         let failed = result.is_err();
         let mut done = tool.clone();
@@ -3457,7 +3552,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3523,7 +3618,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3769,7 +3864,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -3802,6 +3897,14 @@ impl Runtime {
     ) -> Result<Value> {
         let mut step = std::mem::take(&mut buffer.step);
         chat_state.end_step(&mut step, &call.name);
+        // Go records these tools' effects before they run.
+        let external = matches!(
+            call.name.as_str(),
+            manage::schema::MANAGE_INTEGRATIONS
+                | manage::schema::INSTALL_PLUGIN
+                | manage::schema::GENERATE_IMAGE
+                | manage::schema::GENERATE_VIDEO
+        );
         let tool = ToolActivity {
             id: call.call_id,
             run_id: run.id.clone(),
@@ -3832,8 +3935,40 @@ impl Runtime {
                 buffer.message =
                     store.append_message(event, std::mem::take(&mut buffer.message))?;
             }
+            if external {
+                store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
+            }
         }
-        let result = {
+        let mut posted = 0usize;
+        let media = match call.name.as_str() {
+            manage::schema::GENERATE_IMAGE => Some("image"),
+            manage::schema::GENERATE_VIDEO => Some("video"),
+            _ => None,
+        };
+        let result = if let Some(kind) = media {
+            // The provider call runs outside the store lock, which a slow provider would hold.
+            let env = crate::generate::Env {
+                data: self.data.clone(),
+                secrets: self.tools.secrets(),
+                state: state.clone(),
+            };
+            let mut sink = ReplySink {
+                state,
+                reply: &mut buffer.message,
+            };
+            let message = sink.reply.id.clone();
+            crate::generate::execute(
+                &env,
+                &mut sink,
+                kind,
+                &run.agent_id,
+                &run.conversation_id,
+                &message,
+                &tool.id,
+                call.args.get(),
+            )
+            .await
+        } else {
             let mut store = state.lock().unwrap();
             let data = self.data.clone();
             let cwd = self.data.join("agents").join(&run.agent_id);
@@ -3847,18 +3982,32 @@ impl Runtime {
                 group_allowed: run.trigger != "created"
                     && coord.handoff.is_none()
                     && coord.checkpoint.is_none(),
+                reload: &mut self.reload,
+                posted: &mut posted,
             };
             manage.execute(&tool.id, &tool.name, call.args)
         };
         let failed = result.is_err();
+        if posted > 0 {
+            chat_state.posts += posted;
+            chat_state.spoke = true;
+        }
+        if external {
+            state
+                .lock()
+                .unwrap()
+                .end_effect(&run.id, &tool.id, failed)?;
+        }
         let mut done = tool.clone();
         done.status = if failed { "failed" } else { "completed" }.to_owned();
-        done.output = Some(
-            result
-                .as_deref()
-                .map(|text| bounded(text, 2048))
+        // A failure that is itself a result (Go's `IsError` text) keeps its text as the output.
+        done.output = Some(match &result {
+            Ok(text) => excerpt(text),
+            Err(err) => err
+                .downcast_ref::<tools::output::Rendered>()
+                .map(|rendered| excerpt(&rendered.0))
                 .unwrap_or_default(),
-        );
+        });
         run.activity = "generating".to_owned();
         run.summary = "Composing reply".to_owned();
         run.tool_id = None;
@@ -3867,6 +4016,55 @@ impl Runtime {
         let mut store = state.lock().unwrap();
         store.run_tool_event(run, "tool.done", &done)?;
         Ok(tool_result(&tool.id, result))
+    }
+
+    /// Go refuses a deferred tool the model has not loaded with `tool_search`: the run only
+    /// reports the failed tool, with no start and no chip.
+    fn unavailable_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let message = format!("Tool {} is not available", call.name);
+        self.refused_tool(state, run, buffer, chat_state, call, message)
+    }
+
+    /// A call the harness refuses before it runs: the run only reports the failed tool.
+    fn refused_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+        message: String,
+    ) -> Result<Value> {
+        if call.name == "set_status" {
+            // Go's stream ignores the end of a status call: no row and no event.
+            return Ok(tool_result(&call.call_id, Err(message.into())));
+        }
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, &call.name);
+        let done = ToolActivity {
+            id: call.call_id,
+            run_id: run.id.clone(),
+            name: call.name.clone(),
+            status: "failed".to_owned(),
+            summary: None,
+            output: Some(String::new()),
+        };
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        run.tools.push(done.clone());
+        state
+            .lock()
+            .unwrap()
+            .run_tool_event(run, "tool.done", &done)?;
+        Ok(tool_result(&done.id, Err(message.into())))
     }
 
     /// Go's `userZone`: the sending device's zone, else the last used device's.
@@ -3936,11 +4134,11 @@ impl Runtime {
         chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
-        let declared = self.turn_names();
+        let pool = self.turn_pool.clone();
         let mut found = Vec::new();
         let mut reply = self
             .lookup_tool(state, run, buffer, chat_state, call, |args| {
-                let text = tool_search::execute(args, &declared)?;
+                let text = tool_search::execute(args, &pool)?;
                 found = loaded_names(&text);
                 Ok(text)
             })
@@ -3958,14 +4156,10 @@ impl Runtime {
                 write_loaded(path, &loaded)?;
             }
             self.turn_names.retain(|name| !found.contains(name));
+            self.turn_pool.remove(&found);
             reply["add_tools"] = json!(found);
         }
         Ok(reply)
-    }
-
-    /// The tool names this turn defers and the conversation has not loaded, for `tool_search`.
-    fn turn_names(&self) -> Vec<String> {
-        self.turn_names.clone()
     }
 
     /// Shared bookkeeping for the tools that only report text: a tool row, its
@@ -4011,7 +4205,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -4083,7 +4277,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -4096,6 +4290,19 @@ impl Runtime {
         Ok(tool_result(&tool.id, result))
     }
 }
+/// What the model reads for a failed tool: Go's `<harness>` block around the error, unless the
+/// tool already rendered its own text.
+fn error_text(err: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if err.is::<tools::output::Rendered>() {
+        err.to_string()
+    } else {
+        tools::output::render(
+            "",
+            &[tools::output::Diagnostic::new("error", err.to_string())],
+        )
+    }
+}
+
 fn tool_result(call_id: &str, result: Result<String>) -> Value {
     tool_result_with(call_id, result, false)
 }
@@ -4105,10 +4312,31 @@ fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> V
     let failed = result.is_err();
     json!({
         "type": "tool_result", "call_id": call_id,
-        "content": result.unwrap_or_else(|err| err.to_string()),
+        "content": result.unwrap_or_else(|err| error_text(&*err)),
         "is_error": failed,
         "terminate": terminate,
     })
+}
+
+/// Attaches generated media to a turn's live reply, taking the store lock only for each step.
+struct ReplySink<'a> {
+    state: &'a State,
+    reply: &'a mut Message,
+}
+
+impl output::Sink for ReplySink<'_> {
+    fn find(&mut self, id: &str) -> Option<(polymux_store::Attachment, String)> {
+        self.state.lock().unwrap().attachment(id).ok()
+    }
+
+    fn publish(&mut self, attachment: polymux_store::Attachment, path: &str) -> Result<()> {
+        output::publish(
+            &mut self.state.lock().unwrap(),
+            self.reply,
+            attachment,
+            path,
+        )
+    }
 }
 
 /// Go's `quietTools`: tools that report their own results, so the reply shows no chip.
@@ -4117,6 +4345,8 @@ fn quiet_tool(name: &str) -> bool {
         name,
         manage::schema::SHOW_HTML
             | manage::schema::ATTACH_FILE
+            | manage::schema::GENERATE_IMAGE
+            | manage::schema::GENERATE_VIDEO
             | chat::SEND
             | chat::ASK
             | chat::STATUS
@@ -4599,6 +4829,27 @@ fn failed_summary(code: &str) -> &'static str {
         "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
+}
+
+/// Go's `toolExcerpt`: what a chat row shows of a tool's result, with credentials masked
+/// and the text clipped to 2048 bytes, ellipsis included.
+pub(crate) fn excerpt(text: &str) -> String {
+    static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secrets = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(?:sk-|ghp_|github_pat_|xox[baprs]-|ntn_|secret_)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|["']?(?:api[_-]?key|(?:access[_-]?)?token|secret|password|passwd|authorization)["']?\s*[=:]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)|bearer\s+\S+"#,
+        )
+        .unwrap()
+    });
+    let text = secrets.replace_all(text, "[redacted]");
+    if text.len() <= 2048 {
+        return text.into_owned();
+    }
+    let mut end = 2045;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 /// Go's `errorSecrets` and `redactError`: an error's text as stored in a run, with

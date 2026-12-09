@@ -4,7 +4,7 @@
 
 use super::{Config, Open, Stamp, Store, merge::merge_into, stamp_of, write_atomic};
 use crate::{Error, is_kdbx};
-use keepass::{Database, DatabaseKey, config::DatabaseVersion};
+use keepass::{Database, DatabaseKey};
 use serde::Serialize;
 use std::{
     fs,
@@ -62,12 +62,8 @@ pub(super) fn read_database(path: &Path, password: &str) -> Result<Database, Rea
     if !is_kdbx(&data) {
         return Err(Read::Locked);
     }
-    let mut db = Database::parse(&data, DatabaseKey::new().with_password(password))
-        .map_err(|_| Read::Locked)?;
-    if matches!(db.config.version, DatabaseVersion::KDB4(_)) {
-        db.config.version = DatabaseVersion::KDB4(1);
-    }
-    Ok(db)
+    // The file's own KDBX version stays, as Go keeps the header it read.
+    Database::parse(&data, DatabaseKey::new().with_password(password)).map_err(|_| Read::Locked)
 }
 
 /// The sync folder's own copies that services leave beside a file both devices

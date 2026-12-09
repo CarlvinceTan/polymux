@@ -39,8 +39,8 @@ mod wake;
 mod watch;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
-    McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WatchStatus, WriteError,
-    default_avatar, float_text,
+    Integrations, McpServer, NewAgent, RoutineInput, StoredDefinition, WatchInput, WatchStatus,
+    WriteError, default_avatar, float_text,
 };
 
 pub use open_work::{WorkError, WorkItem};
@@ -88,8 +88,8 @@ pub use secrets::{
     Credential, CredentialError, CredentialImports, CredentialStore, valid_credential_name,
 };
 pub use sections::{
-    Placement, PlacementRequest, Section, SidebarError, SidebarImport, SidebarOrder, SidebarReport,
-    SourceSection, UNASSIGNED,
+    Placement, PlacementRequest, Section, SidebarActor, SidebarError, SidebarImport, SidebarOrder,
+    SidebarReport, SourceSection, UNASSIGNED,
 };
 pub use threads::{TaskEdit, TaskInfo, Thread, ThreadError};
 pub use transcripts::Cleanup;
@@ -104,11 +104,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub struct Store(Connection, Arc<()>, wake::Wakes);
+pub struct Store(
+    Connection,
+    Arc<()>,
+    wake::Wakes,
+    Option<sections::SidebarActor>,
+);
 
 impl Store {
     fn new(connection: Connection) -> Self {
-        Self(connection, Arc::new(()), wake::Wakes::default())
+        Self(connection, Arc::new(()), wake::Wakes::default(), None)
     }
 
     pub fn thread_changed(&self, thread: &str) -> Wake {

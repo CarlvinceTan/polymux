@@ -201,7 +201,7 @@ impl Runtime {
                     name,
                     status: if failed { "failed" } else { "completed" }.to_owned(),
                     summary: None,
-                    output: Some(super::bounded(&output, 2048)),
+                    output: Some(super::excerpt(&output)),
                 };
                 if let Some(tool) = run.tools.iter_mut().find(|tool| tool.id == done.id) {
                     tool.status.clone_from(&done.status);

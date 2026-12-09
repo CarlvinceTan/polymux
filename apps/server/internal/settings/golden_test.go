@@ -202,5 +202,9 @@ func goldJSON(value any) string {
 	if err != nil {
 		return ""
 	}
+	if !utf8.Valid(data) {
+		// A capability choice is a json.RawMessage, which keeps bytes JSON text cannot hold.
+		return goldBinary + base64.StdEncoding.EncodeToString(data)
+	}
 	return string(data)
 }

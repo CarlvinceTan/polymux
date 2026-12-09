@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 base64 = "0.22"
 chrono = "0.4"
-keepass = { version = "=0.15.0", features = ["save_kdbx4"] }
+# A copy of keepass 0.15.0 whose entry fields and attachments keep file order (it used a
+# HashMap, so a saved entry listed its fields in arbitrary order; Go keeps them in order).
+keepass = { version = "=0.15.0", path = "../keepass", features = ["save_kdbx4"] }
 form_urlencoded = "1"
 percent-encoding = "2"
 polymux-settings = { path = "../settings" }
@@ -17,7 +19,11 @@ ring = "0.17"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
 # Argon2 at the vault's real cost is unusably slow unoptimized.
 [profile.dev.package.rust-argon2]

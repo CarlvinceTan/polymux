@@ -21,14 +21,25 @@ pub struct Thread {
     agent_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pinned: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "go_number")]
     pin_order: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     task: Option<TaskInfo>,
     #[serde(rename = "sectionID", skip_serializing_if = "Option::is_none")]
     section_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "go_number")]
     section_order: Option<f64>,
+}
+
+/// Writes a whole number without a fraction, as Go's encoder does for a float64.
+fn go_number<S: serde::Serializer>(value: &Option<f64>, out: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(number) if number.fract() == 0.0 && number.abs() < 9e15 => {
+            out.serialize_i64(*number as i64)
+        }
+        Some(number) => out.serialize_f64(*number),
+        None => out.serialize_none(),
+    }
 }
 
 impl Thread {

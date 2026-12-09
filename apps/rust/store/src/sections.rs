@@ -89,6 +89,7 @@ pub enum SidebarError {
     Placement,
     Anchor,
     PinLimit,
+    Rate,
     Import,
     Encode,
     Db(rusqlite::Error),
@@ -107,6 +108,7 @@ impl fmt::Display for SidebarError {
             SidebarError::Placement => f.write_str("invalid chat placement"),
             SidebarError::Anchor => f.write_str("invalid sidebar anchor"),
             SidebarError::PinLimit => f.write_str("pin limit reached"),
+            SidebarError::Rate => f.write_str("sidebar mutation rate reached"),
             SidebarError::Import => f.write_str("invalid sidebar import"),
             SidebarError::Encode => f.write_str("sidebar event could not be encoded"),
             SidebarError::Db(error) => fmt::Display::fmt(error, f),
@@ -322,9 +324,41 @@ pub(crate) fn sidebar_commit(
     deleted: Option<&Section>,
     returned: &[String],
 ) -> Result<Vec<String>, SidebarError> {
+    sidebar_commit_as(tx, None, "", before, deleted, returned)
+}
+
+/// The bot and run behind a sidebar change made by the `organize_chats` tool.
+#[derive(Clone)]
+pub struct SidebarActor {
+    pub agent: String,
+    pub run: String,
+}
+
+/// Go's `sidebarCommit`: the actor, when there is one, is rate limited and its chat gets an
+/// activity line saying what changed.
+pub(crate) fn sidebar_commit_as(
+    tx: &Transaction<'_>,
+    actor: Option<&SidebarActor>,
+    label: &str,
+    before: Snapshot,
+    deleted: Option<&Section>,
+    returned: &[String],
+) -> Result<Vec<String>, SidebarError> {
     let after = snapshot(tx)?;
     if same_sections(&before.sections, &after.sections) && before.placements == after.placements {
         return Ok(Vec::new());
+    }
+    let agent = actor.map_or("", |actor| actor.agent.as_str());
+    let at = clock::millis();
+    if !agent.is_empty() {
+        let count = tx.query_row::<i64, _, _>(
+            "SELECT count(*) FROM sidebar_events WHERE actor_id=? AND at>?",
+            params![agent, at - 60_000],
+            |row| row.get(0),
+        )?;
+        if count >= 30 {
+            return Err(SidebarError::Rate);
+        }
     }
     let mut changed: Vec<String> = Vec::new();
     let mut placements: Vec<&Placement> = Vec::new();
@@ -349,10 +383,9 @@ pub(crate) fn sidebar_commit(
     }
     changed.extend(previous.keys().cloned());
     changed.sort();
-    let at = clock::millis();
     let seq = tx.query_row(
-        "INSERT INTO sidebar_events(actor_id,at,data) VALUES('',?,'') RETURNING seq",
-        [at],
+        "INSERT INTO sidebar_events(actor_id,at,data) VALUES(?,?,'') RETURNING seq",
+        params![agent, at],
         |row| row.get::<_, i64>(0),
     )?;
     let created_at = clock::utc(tx)?;
@@ -383,14 +416,48 @@ pub(crate) fn sidebar_commit(
     if let Some(section) = deleted {
         tx.execute(
             "INSERT INTO sidebar_audit(seq,actor_id,section,returned_ids,created_at) \
-             VALUES(?,'',?,?,?)",
+             VALUES(?,?,?,?,?)",
             params![
                 seq,
+                agent,
                 encoded(section)?,
                 encoded(&returned.to_vec())?,
                 created_at
             ],
         )?;
+    }
+    let mut changed = changed;
+    if let Some(actor) = actor.filter(|actor| !actor.agent.is_empty()) {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Activity<'a> {
+            seq: i64,
+            #[serde(rename = "conversationID")]
+            conversation_id: &'a str,
+            #[serde(rename = "type")]
+            kind: &'static str,
+            #[serde(rename = "agentID")]
+            agent_id: &'a str,
+            created_at: &'a str,
+            #[serde(rename = "runID", skip_serializing_if = "str::is_empty")]
+            run_id: &'a str,
+            summary: &'a str,
+        }
+        let seq = crate::journal::next_seq(tx, &actor.agent)?;
+        let line = Activity {
+            seq,
+            conversation_id: &actor.agent,
+            kind: "activity",
+            agent_id: &actor.agent,
+            created_at: &created_at,
+            run_id: &actor.run,
+            summary: label,
+        };
+        tx.execute(
+            "INSERT INTO events(thread_id,seq,data) VALUES(?,?,?)",
+            params![actor.agent, seq, encoded(&line)?],
+        )?;
+        changed.push(actor.agent.clone());
     }
     Ok(changed)
 }
@@ -595,7 +662,8 @@ impl Store {
             )?;
         }
         let section = one_section(&tx, id)?;
-        let changed = sidebar_commit(&tx, before, None, &[])?;
+        let label = format!("Created section 📁 {}", section.name);
+        let changed = sidebar_commit_as(&tx, self.3.as_ref(), &label, before, None, &[])?;
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok((section, true))
@@ -636,7 +704,12 @@ impl Store {
             "UPDATE sections SET name=?,collapsed=?,updated_at=? WHERE id=?",
             params![section.name, section.collapsed, section.updated_at, id],
         )?;
-        let changed = sidebar_commit(&tx, before, None, &[])?;
+        let label = if old_name != section.name {
+            format!("Renamed section 📁 {old_name} → {}", section.name)
+        } else {
+            format!("Updated section 📁 {}", section.name)
+        };
+        let changed = sidebar_commit_as(&tx, self.3.as_ref(), &label, before, None, &[])?;
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(section)
@@ -898,7 +971,19 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM sections WHERE id=?", [id])?;
-        let changed = sidebar_commit(&tx, before, Some(&section), &returned)?;
+        let label = format!(
+            "Deleted section 📁 {} · {} chats returned",
+            section.name,
+            returned.len()
+        );
+        let changed = sidebar_commit_as(
+            &tx,
+            self.3.as_ref(),
+            &label,
+            before,
+            Some(&section),
+            &returned,
+        )?;
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(returned)
@@ -968,10 +1053,30 @@ impl Store {
                 },
             )?;
         }
-        let changed = sidebar_commit(&tx, before, None, &[])?;
+        let title: String = tx.query_row(
+            "SELECT COALESCE(NULLIF(t.title,''),json_extract(a.data,'$.name'),t.id) \
+             FROM threads t JOIN agents a ON a.id=t.agent_id WHERE t.id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        let mut label = "Reordered chats".to_owned();
+        if request.pinned.is_some() {
+            label = format!("{} {title}", if pinned { "Pinned" } else { "Unpinned" });
+        } else if request.section_set {
+            label = format!("Moved {title} to main list");
+            if let Some(section) = &section {
+                label = format!("Moved {title} to {}", one_section(&tx, section)?.name);
+            }
+        }
+        let changed = sidebar_commit_as(&tx, self.3.as_ref(), &label, before, None, &[])?;
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(())
+    }
+
+    /// Marks the bot and run that make the next sidebar changes, or clears them.
+    pub fn sidebar_actor(&mut self, actor: Option<SidebarActor>) {
+        self.3 = actor;
     }
 
     pub fn reorder_sidebar(&mut self, request: &SidebarOrder<'_>) -> Result<f64, SidebarError> {
@@ -995,7 +1100,8 @@ impl Store {
                 |row| row.get::<_, f64>(0),
             )?,
         };
-        let changed = sidebar_commit(&tx, before, None, &[])?;
+        let label = format!("Reordered {}", request.kind);
+        let changed = sidebar_commit_as(&tx, self.3.as_ref(), &label, before, None, &[])?;
         tx.commit()?;
         self.wake_sidebar(&changed);
         Ok(order)

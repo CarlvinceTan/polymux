@@ -254,6 +254,76 @@ impl Store {
         self.reconcile_peers()
     }
 
+    /// Go's `RunningRun`: the turn a bot is taking in its own chat.
+    pub fn running_run(&self, agent: &str) -> Result<Option<Run>, JournalError> {
+        let data: Option<String> = self
+            .0
+            .query_row(
+                "SELECT data FROM runs WHERE thread_id=?1 AND agent_id=?1 AND status='running' ORDER BY rowid DESC LIMIT 1",
+                [agent],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|data| decode::<Run>(&data)).transpose()
+    }
+
+    /// Go's `queueNote`: a follow-up turn that opens with a system note, once per id.
+    pub fn queue_note(&mut self, parent: &Run, id: &str, text: &str) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Ok(());
+        }
+        let work = Work {
+            trigger: "follow_up".to_owned(),
+            parent_run_id: Some(parent.id.clone()),
+            message: Message {
+                id: id.to_owned(),
+                thread_id: parent.conversation_id.clone(),
+                role: "system".to_owned(),
+                created_at: clock::utc(&tx)?,
+                parts: Some(vec![Part {
+                    kind: "text".to_owned(),
+                    text: Some(text.to_owned()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?",
+            [&work.message.thread_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq)
+            VALUES(?,?,'{}',?,'queued','queue',?)",
+            params![
+                work.message.id,
+                work.message.thread_id,
+                journal::encoded(&work)?,
+                seq
+            ],
+        )?;
+        tx.wakes.jobs.notify(&work.message.thread_id);
+        let mut run = runs::new_run(
+            &tx,
+            &work.message.id,
+            &work.message.thread_id,
+            &parent.agent_id,
+            &work.trigger,
+        )?;
+        run.parent_run_id = work.parent_run_id;
+        append_run(&tx, &mut run, "run.start")?;
+        tx.sql.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
         Ok(RecoveryTx {
             sql: self.0.transaction()?,

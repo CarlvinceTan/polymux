@@ -4,7 +4,9 @@
 //! `POLYMUX_SETTINGS_GOLDEN=1 go test -run TestGoGoldenForRust ./apps/server/internal/settings`.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use polymux_settings::{to_json, Capability, Error, GoMap, Provider, SettingsPatch, Store};
+use polymux_settings::{
+    to_json, to_json_bytes, Capability, Error, GoMap, Provider, SettingsPatch, Store,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
@@ -43,13 +45,14 @@ struct Record {
     snapshot: String,
     bytes: Option<Vec<u8>>,
     mode: u32,
-    result: String,
+    result: Vec<u8>,
 }
 
 impl Record {
     fn field(&self, name: &str) -> Option<Vec<u8>> {
         match name {
             "snapshot" => Some(self.snapshot.clone().into_bytes()),
+            "result" => Some(self.result.clone()),
             _ => self.bytes.clone(),
         }
     }
@@ -70,7 +73,7 @@ impl Runner {
         self.dir.join("settings.json")
     }
 
-    fn record(&mut self, err: Option<Error>, result: String) {
+    fn record(&mut self, err: Option<Error>, result: Vec<u8>) {
         let path = self.path();
         let (bytes, mode) = match fs::metadata(&path) {
             Ok(info) => {
@@ -137,7 +140,7 @@ impl Runner {
             records: Vec::new(),
         };
         let err = runner.open();
-        runner.record(err, String::new());
+        runner.record(err, Vec::new());
         for step in &case.steps {
             if runner.store.is_none() {
                 break;
@@ -149,27 +152,25 @@ impl Runner {
                     Ok(settings) => (None, to_json(&settings).unwrap_or_default()),
                     Err(e) => (Some(e), String::new()),
                 };
-                runner.record(err, result);
+                runner.record(err, result.into_bytes());
             } else if let Some(providers) = step.set_providers.as_deref() {
                 let providers: Vec<Provider> = decode(providers);
                 let err = store.set_providers(&providers).err();
-                runner.record(err, String::new());
+                runner.record(err, Vec::new());
             } else if let Some(capabilities) = step.set_capabilities.as_deref() {
                 let capabilities: GoMap<String, Capability> = decode(capabilities);
                 let err = store.set_capabilities(&capabilities).err();
-                runner.record(err, String::new());
+                runner.record(err, Vec::new());
             } else if step.get_providers.is_some() {
                 let result = to_json(&store.providers()).unwrap_or_default();
-                runner.record(None, result);
+                runner.record(None, result.into_bytes());
             } else if step.get_capabilities.is_some() {
-                // Bytes that are not UTF-8 reach the golden as U+FFFD, which is all JSON can hold.
-                let result = to_json(&store.capabilities()).unwrap_or_default();
-                let result =
-                    String::from_utf8_lossy(&polymux_settings::spilled(&result)).into_owned();
+                // A choice may hold bytes that are not UTF-8; they are compared exactly.
+                let result = to_json_bytes(&store.capabilities()).unwrap_or_default();
                 runner.record(None, result);
             } else if step.reopen.is_some() {
                 let err = runner.open();
-                runner.record(err, String::new());
+                runner.record(err, Vec::new());
             } else {
                 panic!("unknown step in {}", case.name);
             }
@@ -237,7 +238,7 @@ fn matches_go_store() {
                 snapshot: String::from_utf8(field("snapshot").unwrap_or_default()).unwrap(),
                 bytes: field("bytes"),
                 mode: want["mode"].as_u64().unwrap() as u32,
-                result: want["result"].as_str().unwrap().to_owned(),
+                result: field("result").unwrap_or_default(),
             };
             if &expected != got {
                 let lossy = |bytes: &Option<Vec<u8>>| {

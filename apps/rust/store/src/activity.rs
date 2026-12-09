@@ -17,7 +17,12 @@ impl Store {
             "memory.saved" => ("Saved", "brain"),
             "memory.deleted" => ("Deleted", "brain"),
             "skill.saved" => ("Saved", "sparkles"),
+            "skill.removed" => ("Removed", "sparkles"),
+            "connector.added" => ("Connected", "powerplug"),
+            "connector.removed" => ("Disconnected", "powerplug"),
             "instructions.updated" => ("Updated", "doc.text"),
+            "device.added" => ("Connected", "desktopcomputer"),
+            "device.removed" => ("Disconnected", "desktopcomputer"),
             _ => return Err(JournalError::Encode),
         };
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");

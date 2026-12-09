@@ -268,63 +268,26 @@ where
         .unwrap_or_default())
 }
 
-/// Compactly stored JSON, as Go's `json.RawMessage` keeps it.
+/// Compactly stored JSON, as Go's `json.RawMessage` keeps it: the exact bytes, so a
+/// choice holding invalid UTF-8 stays as the file wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawJson(String);
+pub struct RawJson(Vec<u8>);
 
 impl RawJson {
     /// A value as the file holds it, bytes that are not UTF-8 included.
     fn from_bytes(raw: &[u8]) -> Self {
-        let text = lossless(raw);
-        RawJson(compact(&text).unwrap_or(text))
+        RawJson(compact(raw).unwrap_or_else(|| raw.to_vec()))
     }
-}
 
-/// Bytes that are not valid UTF-8 ride through a string as private-use characters
-/// (U+10FF00 plus the byte), so a `json.RawMessage` keeps them as Go does.
-const SPILL: u32 = 0x10ff00;
-
-fn lossless(raw: &[u8]) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(text) => {
-                out.push_str(text);
-                break;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                out.push_str(std::str::from_utf8(&rest[..valid]).unwrap_or_default());
-                let bad = error.error_len().unwrap_or(rest.len() - valid);
-                for byte in &rest[valid..valid + bad] {
-                    out.extend(char::from_u32(SPILL + u32::from(*byte)));
-                }
-                rest = &rest[valid + bad..];
-            }
-        }
+    /// The bytes Go's `json.RawMessage` would hold.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
-    out
-}
-
-/// The bytes a string stands for, undoing `lossless`.
-pub fn spilled(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut buffer = [0u8; 4];
-    for c in text.chars() {
-        let code = c as u32;
-        if (SPILL..SPILL + 0x100).contains(&code) {
-            out.push((code - SPILL) as u8);
-        } else {
-            out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
-        }
-    }
-    out
 }
 
 impl Default for RawJson {
     fn default() -> Self {
-        RawJson("null".into())
+        RawJson(b"null".to_vec())
     }
 }
 
@@ -334,13 +297,32 @@ impl<'de> Deserialize<'de> for RawJson {
             .map_err(serde::de::Error::custom)?
             .get()
             .to_owned();
-        Ok(RawJson(compact(&raw).unwrap_or(raw)))
+        Ok(RawJson::from_bytes(raw.as_bytes()))
     }
+}
+
+thread_local! {
+    /// While `to_json_bytes` runs: the token it hands serde for each value that is not
+    /// UTF-8, and the bytes it will put back. serde_json can only write text, so the
+    /// token exists only inside one serialization and never in a stored value.
+    static SPLICE: std::cell::RefCell<Option<(String, Vec<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Serialize for RawJson {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match RawValue::from_string(self.0.clone()) {
+        let text = match std::str::from_utf8(&self.0) {
+            Ok(text) => text.to_owned(),
+            Err(_) => SPLICE
+                .with(|slot| {
+                    slot.borrow_mut().as_mut().map(|(nonce, parts)| {
+                        parts.push(self.0.clone());
+                        format!("\"{nonce}{}\"", parts.len() - 1)
+                    })
+                })
+                .ok_or_else(|| serde::ser::Error::custom("value is not UTF-8"))?,
+        };
+        match RawValue::from_string(text) {
             Ok(raw) => raw.serialize(s),
             Err(e) => Err(serde::ser::Error::custom(e)),
         }
@@ -348,29 +330,29 @@ impl Serialize for RawJson {
 }
 
 /// Drops the whitespace outside JSON strings, as Go's `json.Marshal` does for a
-/// `json.RawMessage`.
-fn compact(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len());
+/// `json.RawMessage`. It works on bytes, so invalid UTF-8 passes through untouched.
+fn compact(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw.len());
     let mut in_string = false;
     let mut escaped = false;
-    for c in raw.chars() {
+    for &c in raw {
         if in_string {
             out.push(c);
             if escaped {
                 escaped = false;
-            } else if c == '\\' {
+            } else if c == b'\\' {
                 escaped = true;
-            } else if c == '"' {
+            } else if c == b'"' {
                 in_string = false;
             }
             continue;
         }
         match c {
-            '"' => {
+            b'"' => {
                 in_string = true;
                 out.push(c);
             }
-            ' ' | '\t' | '\n' | '\r' => {}
+            b' ' | b'\t' | b'\n' | b'\r' => {}
             _ => out.push(c),
         }
     }
@@ -381,37 +363,81 @@ fn compact(raw: &str) -> Option<String> {
 }
 
 /// Go's encoder escapes these so JSON stays a valid HTML or JavaScript literal.
-fn escape_html(json: &str) -> String {
-    if !json.bytes().any(|b| matches!(b, b'<' | b'>' | b'&'))
-        && !json.contains('\u{2028}')
-        && !json.contains('\u{2029}')
-    {
-        return json.to_owned();
-    }
-    let mut out = String::with_capacity(json.len());
-    for c in json.chars() {
-        match c {
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            _ => out.push(c),
+/// The scan is over bytes, as Go's `compact` is.
+fn escape_html(json: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len());
+    let mut at = 0;
+    while at < json.len() {
+        let byte = json[at];
+        match byte {
+            b'<' => out.extend_from_slice(b"\\u003c"),
+            b'>' => out.extend_from_slice(b"\\u003e"),
+            b'&' => out.extend_from_slice(b"\\u0026"),
+            0xe2 if json.get(at + 1) == Some(&0x80)
+                && matches!(json.get(at + 2), Some(0xa8 | 0xa9)) =>
+            {
+                let low = json[at + 2];
+                out.extend_from_slice(if low == 0xa8 { b"\\u2028" } else { b"\\u2029" });
+                at += 2;
+            }
+            _ => out.push(byte),
         }
+        at += 1;
     }
     out
 }
 
-fn marshal<T: Serialize>(value: &T) -> Result<String, Error> {
-    to_json(value).ok_or(Error::Io)
+fn marshal<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
+    to_json_bytes(value).ok_or(Error::Io)
 }
 
 /// Encodes a value exactly as Go's `json.Marshal` does, including its HTML
-/// escaping, so stored files and API bodies match byte for byte.
+/// escaping, so stored files and API bodies match byte for byte. A `json.RawMessage`
+/// holding bytes that are not UTF-8 keeps them, which a Rust string cannot.
+pub fn to_json_bytes<T: Serialize>(value: &T) -> Option<Vec<u8>> {
+    for _ in 0..8 {
+        let nonce = format!(
+            "polymux-raw-{:016x}-",
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8)
+        );
+        SPLICE.with(|slot| *slot.borrow_mut() = Some((nonce.clone(), Vec::new())));
+        let json = serde_json::to_vec(value);
+        let (_, parts) = SPLICE
+            .with(|slot| slot.borrow_mut().take())
+            .unwrap_or_default();
+        let mut json = json.ok()?;
+        if parts.is_empty() {
+            return Some(escape_html(&json));
+        }
+        // Each token must stand for exactly one value: retry on a collision with the data.
+        let tokens: Vec<Vec<u8>> = (0..parts.len())
+            .map(|i| format!("\"{nonce}{i}\"").into_bytes())
+            .collect();
+        let at = |json: &[u8], token: &[u8]| -> Vec<usize> {
+            json.windows(token.len())
+                .enumerate()
+                .filter(|(_, w)| *w == token)
+                .map(|(at, _)| at)
+                .collect()
+        };
+        if tokens.iter().any(|token| at(&json, token).len() != 1) {
+            continue;
+        }
+        for (token, part) in tokens.iter().zip(&parts) {
+            let at = at(&json, token)[0];
+            json.splice(at..at + token.len(), part.iter().copied());
+        }
+        return Some(escape_html(&json));
+    }
+    None
+}
+
+/// Like `to_json_bytes`, as text, for values that never hold bytes that are not UTF-8.
 pub fn to_json<T: Serialize>(value: &T) -> Option<String> {
-    serde_json::to_string(value)
-        .ok()
-        .map(|json| escape_html(&json))
+    to_json_bytes(value).map(|bytes| match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
 }
 
 // ---------------------------------------------------------------------- Types
@@ -719,7 +745,7 @@ fn default_capabilities() -> BTreeMap<String, Capability> {
             (
                 (*cap).to_owned(),
                 Capability {
-                    choice: RawJson("\"auto\"".into()),
+                    choice: RawJson(b"\"auto\"".to_vec()),
                     fallback: false,
                 },
             )
@@ -849,8 +875,7 @@ fn valid_capabilities(values: &GoMap<String, Capability>) -> bool {
 
 /// A choice of `"auto"` defers to the provider list.
 fn choice_auto(choice: &RawJson) -> bool {
-    let bytes = spilled(&choice.0);
-    gojson::with_parsed(&bytes, |node| {
+    gojson::with_parsed(choice.as_bytes(), |node| {
         matches!(
             node,
             Some(gojson::Node { kind: gojson::Kind::Str(text), .. }) if text == "auto"
@@ -862,8 +887,7 @@ fn choice_auto(choice: &RawJson) -> bool {
 /// decoder matches field names case-insensitively, keeps the last duplicate,
 /// leaves a `null` field untouched and rejects anything else.
 fn choice_model(choice: &RawJson) -> bool {
-    let bytes = spilled(&choice.0);
-    gojson::with_parsed(&bytes, |node| {
+    gojson::with_parsed(choice.as_bytes(), |node| {
         let Some(gojson::Node {
             kind: gojson::Kind::Object(members),
             ..
@@ -1188,7 +1212,7 @@ impl Store {
                 .map_err(|_| Error::Io)?;
             #[cfg(not(unix))]
             let mut file = fs::File::create(&temp).map_err(|_| Error::Io)?;
-            file.write_all(&spilled(&data)).map_err(|_| Error::Io)?;
+            file.write_all(&data).map_err(|_| Error::Io)?;
             file.sync_all().map_err(|_| Error::Io)?;
             drop(file);
             fs::rename(&temp, &self.path).map_err(|_| Error::Io)
@@ -1241,6 +1265,43 @@ fn clone_capabilities(values: &GoMap<String, Capability>) -> BTreeMap<String, Ca
 mod tests {
     use super::*;
 
+    fn escaped(text: &str) -> String {
+        String::from_utf8(escape_html(text.as_bytes())).unwrap()
+    }
+
+    fn compacted(text: &str) -> Option<String> {
+        compact(text.as_bytes()).map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    /// A capability document whose choice holds bytes that are not UTF-8.
+    const BAD_CHOICE: &[u8] = b"{\"provider\":\"p\xff\",\"model\":\"m\x80\xe2\x82\"}";
+
+    #[test]
+    fn a_choice_keeps_bytes_that_are_not_utf8() {
+        // The bytes are held, serialized and rewritten exactly; no stand-in character exists.
+        let choice = RawJson::from_bytes(BAD_CHOICE);
+        assert_eq!(choice.as_bytes(), BAD_CHOICE);
+        let capability = Capability {
+            choice: choice.clone(),
+            ..Capability::default()
+        };
+        let bytes = to_json_bytes(&capability).unwrap();
+        let at = bytes
+            .windows(BAD_CHOICE.len())
+            .position(|w| w == BAD_CHOICE);
+        assert!(at.is_some(), "{:?}", String::from_utf8_lossy(&bytes));
+        assert!(
+            !bytes.iter().any(|b| *b == 0xf4),
+            "a stand-in character appeared"
+        );
+        // Text output cannot hold the bytes, but does not panic.
+        assert!(to_json(&capability).is_some());
+        // Whitespace outside strings goes, and HTML escapes apply to the bytes as Go's do.
+        let spaced = RawJson::from_bytes(b" { \"a\" : \"<\xff>\" } ");
+        let out = to_json_bytes(&spaced).unwrap();
+        assert_eq!(out, b"{\"a\":\"\\u003c\xff\\u003e\"}");
+    }
+
     #[test]
     fn models_follow_go_rules() {
         for model in ["gpt-5", "gpt-5.1", "a-b_C.9", "models/gemini-3.8-live"] {
@@ -1277,14 +1338,14 @@ mod tests {
     fn go_json_escaping() {
         let input = "{\"a\":\"<b> & \u{2028} \u{2029} e\"}";
         let want = "{\"a\":\"\\u003cb\\u003e \\u0026 \\u2028 \\u2029 e\"}";
-        assert_eq!(escape_html(input), want);
-        assert_eq!(escape_html(r#"{"a":"plain"}"#), r#"{"a":"plain"}"#);
+        assert_eq!(escaped(input), want);
+        assert_eq!(escaped(r#"{"a":"plain"}"#), r#"{"a":"plain"}"#);
         assert_eq!(
-            compact(r#"{ "a" : 1 , "b" : " x \" y " }"#),
+            compacted(r#"{ "a" : 1 , "b" : " x \" y " }"#),
             Some(r#"{"a":1,"b":" x \" y "}"#.to_owned())
         );
-        assert_eq!(compact(r#"["a b"]"#), Some(r#"["a b"]"#.to_owned()));
-        assert_eq!(compact(r#""unterminated"#), None);
+        assert_eq!(compacted(r#"["a b"]"#), Some(r#"["a b"]"#.to_owned()));
+        assert_eq!(compacted(r#""unterminated"#), None);
     }
 
     #[test]

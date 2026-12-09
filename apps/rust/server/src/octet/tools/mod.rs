@@ -20,6 +20,21 @@ pub(super) const VAULT_WRITE: &str = "vault_write";
 pub(super) const VAULT_FILL: &str = "vault_fill";
 pub(super) const VAULT_PASSKEY: &str = "vault_passkey";
 
+/// The saved-secret tools Go defers behind `tool_search`.
+pub(super) const DEFERRED_SECRETS: [&str; 3] = [LIST_SECRETS, FORGET_SECRET, WRITE_SECRET];
+
+/// The vault tools, in the order Go builds them.
+pub(super) const VAULT_TOOLS: [&str; 8] = [
+    VAULT_LIST,
+    VAULT_MANAGE,
+    VAULT_IMPORT,
+    VAULT_REVEAL,
+    VAULT_REQUEST,
+    VAULT_WRITE,
+    VAULT_FILL,
+    VAULT_PASSKEY,
+];
+
 /// The secret and vault tools this slice declares. Go defers its vault tools
 /// and the non-request secret tools behind `tool_search`, which this slice does
 /// not port, so Rust offers them directly (a documented divergence).
@@ -44,12 +59,38 @@ pub(crate) fn handles(name: &str) -> bool {
     HANDLED.contains(&name)
 }
 
+/// What the server lends a long-running tool: a way to count the work as active
+/// and to learn that the server is stopping. Go's `admission.fork` and `s.ctx`.
+pub(crate) trait Host: Send + Sync {
+    /// Counts one background job as active work until the guard drops.
+    fn fork(self: Arc<Self>) -> Box<dyn Send>;
+    /// Becomes true once the server is stopping.
+    fn stopped(&self) -> tokio::sync::watch::Receiver<bool>;
+}
+
+/// Go's `vaultJob`: one passkey ceremony running in the background.
+pub(super) struct Job {
+    pub(super) owner: String,
+    pub(super) item: String,
+    pub(super) state: String,
+    pub(super) failure: Option<String>,
+    pub(super) expires: std::time::Instant,
+}
+
+/// Go's `Server.vaultJobs`.
+#[derive(Default)]
+pub(crate) struct Jobs {
+    pub(super) map: Mutex<std::collections::HashMap<String, Job>>,
+}
+
 /// A turn's handle on the server's encrypted secret and KeePass vault stores.
 #[derive(Clone, Default)]
 pub(crate) struct Access {
     state: Option<State>,
     secrets: Option<Arc<Mutex<CredentialStore>>>,
     vault: Option<Arc<Mutex<polymux_vault::Store>>>,
+    jobs: Arc<Jobs>,
+    host: Option<Arc<dyn Host>>,
 }
 
 impl Access {
@@ -62,7 +103,34 @@ impl Access {
             state: Some(state),
             secrets: Some(secrets),
             vault: Some(vault),
+            jobs: Arc::default(),
+            host: None,
         }
+    }
+
+    /// The saved-secret store, for a tool that sends a credential to its own origin.
+    pub(crate) fn secrets(&self) -> Option<Arc<Mutex<CredentialStore>>> {
+        self.secrets.clone()
+    }
+
+    /// Shares one set of jobs across every bot's turns.
+    pub(crate) fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    pub(super) fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    pub(super) fn jobs_arc(&self) -> Arc<Jobs> {
+        self.jobs.clone()
+    }
+
+    /// Lends the server's admission count and stop signal to background jobs.
+    pub(crate) fn with_host(mut self, host: Arc<dyn Host>) -> Self {
+        self.host = Some(host);
+        self
     }
 
     pub(crate) fn parts(
@@ -84,6 +152,10 @@ pub(super) struct Tools<'a> {
     pub(super) state: State,
     pub(super) run: &'a Run,
     pub(super) access: &'a Access,
+    /// The bot's workspace, where a relative import path starts.
+    pub(super) cwd: std::path::PathBuf,
+    /// Cards this call posted into the chat, as Go's `state.posts`.
+    pub(super) posted: usize,
 }
 
 impl Tools<'_> {
@@ -100,14 +172,14 @@ impl Tools<'_> {
             FORGET_SECRET => credential::execute(self, call_id, "forget", args),
             WRITE_SECRET => credential::execute(self, call_id, "write", args),
             HTTP_REQUEST => http::execute(self, args).await,
-            VAULT_LIST => vault::execute(self, "list", args),
-            VAULT_MANAGE => vault::execute(self, "manage", args),
-            VAULT_IMPORT => vault::execute(self, "import", args),
-            VAULT_REVEAL => vault::execute(self, "reveal", args),
-            VAULT_REQUEST => vault::execute(self, "request", args),
-            VAULT_WRITE => vault::execute(self, "write", args),
-            VAULT_FILL => vault::execute(self, "fill", args),
-            VAULT_PASSKEY => vault::execute(self, "passkey", args),
+            VAULT_LIST => vault::execute(self, call_id, "list", args).await,
+            VAULT_MANAGE => vault::execute(self, call_id, "manage", args).await,
+            VAULT_IMPORT => vault::execute(self, call_id, "import", args).await,
+            VAULT_REVEAL => vault::execute(self, call_id, "reveal", args).await,
+            VAULT_REQUEST => vault::execute(self, call_id, "request", args).await,
+            VAULT_WRITE => vault::execute(self, call_id, "write", args).await,
+            VAULT_FILL => vault::execute(self, call_id, "fill", args).await,
+            VAULT_PASSKEY => vault::execute(self, call_id, "passkey", args).await,
             _ => Err("unsupported secret or vault tool".into()),
         }
     }

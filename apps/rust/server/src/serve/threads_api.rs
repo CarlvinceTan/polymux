@@ -46,7 +46,7 @@ pub(crate) async fn reply(
         Target::Create => create(&http.state, request).await,
         Target::Update(id) => update(&http.state, &id, request).await,
         Target::Task(id) => task(&http.state, &id, request).await,
-        Target::Answer(id, message) => answer(&http.state, &id, &message, request).await,
+        Target::Answer(id, message) => answer(http, &id, &message, request).await,
         Target::Credential(id, message) => credential(http, &id, &message, request).await,
         Target::Voice(id) => match http.dynamic {
             // A live roster runs a real private consultation.
@@ -270,11 +270,12 @@ async fn task(state: &State, id: &str, request: Request<Incoming>) -> Response<B
 // plugin install; this serve has no plugin host, so an install choice always
 // fails confirmation exactly as it does on a machine without that plugin.
 async fn answer(
-    state: &State,
+    http: &Http,
     thread_id: &str,
     message: &str,
     request: Request<Incoming>,
 ) -> Response<Body> {
+    let state = &http.state;
     match state.lock().unwrap().thread(thread_id) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -298,12 +299,32 @@ async fn answer(
     );
     match answered {
         Ok(card) => {
-            if card.id.starts_with("install_plugin:") && input.option_id == "_install" {
-                return fail(
-                    StatusCode::CONFLICT,
-                    "plugin",
-                    "This plugin can't be installed.",
-                );
+            if let Some(rest) = card.id.strip_prefix("install_plugin:")
+                && input.option_id == "_install"
+            {
+                let name = rest.split(':').next().unwrap_or_default();
+                let maker = card
+                    .agent_id
+                    .as_deref()
+                    .and_then(|id| state.lock().unwrap().profile(id).ok().flatten())
+                    .map(|profile| profile.agent.name().to_owned())
+                    .unwrap_or_else(|| "a bot".to_owned());
+                let adopted = super::plugins_api::adopt(
+                    state,
+                    &http.data.join("plugins"),
+                    &http.plugins,
+                    name,
+                    thread_id,
+                    &maker,
+                )
+                .await;
+                if adopted.is_err() {
+                    return fail(
+                        StatusCode::CONFLICT,
+                        "plugin",
+                        "This plugin can't be installed.",
+                    );
+                }
             }
             match polymux_settings::to_json(&card) {
                 Some(json) => read::json_reply(json),
