@@ -2127,17 +2127,26 @@ Cannot be verified here (input needed):
   ChatGPT paste; a real provider outage (the Radius gateway fixture stands in).
 - A real llama-server with an mmproj; real image and video generation provider keys.
 - Live Iroh (`POLYMUX_DUMBPIPE`) and the Swift wire probe (`POLYMUX_SWIFT_PROBE`).
-- Invalid-UTF-8 file names in `ls`: both servers skip them, but the names cannot be made on APFS (Linux only).
+- Invalid-UTF-8 file names in `ls`: `ls` now decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
+  unit-tested with raw bytes), but a name of raw invalid bytes cannot be created on APFS, so the live `ls-bytes`
+  case of `TestRustServeAgentTools` lists only the U+FFFD-named file here; the raw-byte names need a Linux run
+  (not done: no disposable Linux VM was run for this tree).
 
 Still differing:
 
-- Conversation-id digits: Go's id comes from the durable store's counter; Rust counts session files, which can
-  differ at 10, 100, ... and after restarts. Per-message usage estimates are anchored as in c11 but not compared
-  against live Go at those boundaries.
-- Rust has no per-host in-flight limiter for provider loads and does not compare notice-per-request against
-  notice-per-attempt in a fallback; the 30 s first-event timeout exists and is exercised by the Radius outage eval.
-- A resumed run's approval card is not compared live against Go (the gate-ask scenarios in
-  `TestRustServeApprovalAnswer` cover the card itself).
+- Conversation-id digits: Rust now keeps a ledger of Go's shared record counter (`mints.rs`), and
+  `TestRustServeConversationID` compares every conversation number against Go's durable store across 10, 100, 1000
+  and a restart, plus the output caps of anchored requests. Not equal: the window estimate of the first request after
+  a reconfiguration (a bot's first turn after its intro, a change of tools), because Go's history carries each
+  configuration change as its own system message and Octet sends the current one; those requests are left out of the
+  comparison.
+- Rust has no per-host in-flight limiter for provider loads (Go halves its limit when a host answers busy and holds
+  the slot until the stream ends); the worker makes its own HTTP calls, so it needs a host-mediated slot protocol,
+  not built. Fallback notices and requests per request versus per attempt are compared against Go
+  (`TestRustServeFallbackRequests`: tool steps on a replacement, switches after one or two tool calls, a blip after
+  a tool, the next turn) and match; the 30 s first-event timeout is exercised by the Radius outage eval.
+- A resumed run's approval card is compared live against Go (`TestRustServeApprovalResume`: stored answer, closed
+  card refusal) and matches.
 - Vault: Rust writes KDBX 4.1; the vault's outbound-request tools stay as c4 left them.
 - Callback pages for device sign-ins in an unsupported host are Rust's own plain pages; `move-worker` and
   `handback-fixture` are replaced by the in-process move and say so.
