@@ -173,11 +173,33 @@ fn object(
     }
 }
 
+/// `bytes` as text the way Go's JSON decoder reads strings: every byte that is not valid UTF-8 becomes U+FFFD on its
+/// own, where `String::from_utf8_lossy` folds a truncated sequence into one.
+fn go_lossy(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                return text;
+            }
+            Err(error) => {
+                let (valid, bad) = rest.split_at(error.valid_up_to());
+                text.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                text.push('\u{FFFD}');
+                rest = &bad[1..];
+            }
+        }
+    }
+}
+
 impl GateAnswer {
     /// Go's `json.Unmarshal` into `plugins.Decision`: fields match without regard to case, null leaves a field
     /// empty, and a field of the wrong type fails the whole answer.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        // Go's decoder reads each byte of invalid UTF-8 inside a string as U+FFFD, one for each byte.
+        let value: serde_json::Value = serde_json::from_str(&go_lossy(bytes)).ok()?;
         let top = object(&value)?;
         let allow = match member(&top, "allow") {
             None | Some(serde_json::Value::Null) => false,
@@ -789,5 +811,25 @@ mod gate_answer_tests {
             ("Run?", "", 2)
         );
         assert_eq!(ask.options[1].id, "a");
+    }
+}
+
+#[cfg(test)]
+mod lossy_tests {
+    use super::{GateAnswer, go_lossy};
+
+    #[test]
+    fn each_invalid_byte_is_its_own_replacement_character() {
+        // A lone continuation byte, a truncated three-byte sequence and an encoded surrogate, as Go decodes them.
+        let bytes = b"a\xffb\xe2\x82c\xed\xa0\x80d";
+        assert_eq!(go_lossy(bytes), "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}\u{FFFD}\u{FFFD}d");
+        assert_eq!(go_lossy("héllo".as_bytes()), "héllo");
+    }
+
+    #[test]
+    fn a_gate_answer_with_bad_bytes_in_its_reason_still_decodes() {
+        let answer = GateAnswer::decode(b"{\"allow\": false, \"reason\": \"Off \xff end\"}").expect("decodes");
+        assert!(!answer.allow);
+        assert_eq!(answer.reason, "Off \u{FFFD} end");
     }
 }

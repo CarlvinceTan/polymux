@@ -25,7 +25,11 @@ import (
 // and answers by tool name, and returns the market's address.
 func guardMarket(t *testing.T) string {
 	t.Helper()
-	return guardMarketWith(t, `#!/usr/bin/env python3
+	return guardMarketWith(t, gatePluginScript)
+}
+
+// gatePluginScript is the guard plugin's service.
+const gatePluginScript = `#!/usr/bin/env python3
 import http.server, json, os, signal, sys
 
 PORT = int(os.environ["POLYMUX_PLUGIN_PORT"])
@@ -71,8 +75,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(("127.0.0.1", PORT), Handler)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 server.serve_forever()
-`)
-}
+`
 
 // guardMarketWith is guardMarket with the plugin service's own script.
 func guardMarketWith(t *testing.T, script string) string {
@@ -195,4 +198,55 @@ func TestRustServeGate(t *testing.T) {
 		h.outcome("go")
 	})
 	_ = os.Getenv
+}
+
+// TestRustServeGateBadBytes has the gate plugin answer with bytes that are not UTF-8 inside the reason. Go's JSON
+// decoder reads each such byte as U+FFFD, one per byte (a truncated sequence is not folded into one), so the refusal
+// reaches the model with those characters, and Rust must read the answer the same way.
+func TestRustServeGateBadBytes(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed for the plugin service")
+	}
+	script := strings.Replace(gatePluginScript, `            return self.send(200, {"allow": False, "reason": "Reading is off."})`,
+		`            data = b'{"allow": false, "reason": "Off \xff then \xe2\x82 and \xed\xa0\x80 end"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return`, 1)
+	if script == gatePluginScript {
+		t.Fatal("the guard script did not change")
+	}
+	marketURL := guardMarketWith(t, script)
+	codemodeScenarioWith(t, []string{"POLYMUX_PLUGIN_INDEX=" + marketURL + "/index.json"}, func(python, fixture, logPath string) string {
+		return fmt.Sprintf(`{"name":"docs","command":%q,"args":[%q,"stdio",%q]}`, python, fixture, logPath)
+	}, func(h *codemodeHandle) []Step {
+		return []Step{
+			Fixed(func(req *ChatRequest) error { return nil }, ToolReply("read-1", "read", map[string]any{"path": "notes.txt"})),
+			Fixed(func(req *ChatRequest) error {
+				text := codemodeText(toolText(toolContent(req, "read-1")))
+				if !strings.Contains(text, "\uFFFD") {
+					h.t.Errorf("the refusal kept no replacement character: %q", text)
+				}
+				h.record("read-1: %s", text)
+				return nil
+			}, TextReply("Done.")),
+		}
+	}, func(h *codemodeHandle) {
+		if code := h.status("POST", "/plugins", `{"name":"guard"}`); code != 202 {
+			h.t.Fatalf("install: HTTP %d", code)
+		}
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if h.status("GET", "/plugins/guard/api/ping", "") == 200 {
+				break
+			}
+			if time.Now().After(end) {
+				h.t.Fatal("the plugin service never answered")
+			}
+		}
+		h.call("PATCH", "/plugins/guard", fmt.Sprintf(`{"chats":[%q]}`, h.bot), 200)
+		h.send("go", "Use the tool.")
+		h.outcome("go")
+	})
 }
