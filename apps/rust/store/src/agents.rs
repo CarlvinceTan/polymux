@@ -1704,17 +1704,29 @@ fn profile_avatar(definition: &str) -> Option<Avatar> {
 }
 
 impl Agent {
+    /// Returns the provider and model a Go agent definition pins, whatever its policies.
+    pub fn chat_model(&self) -> Option<(&str, &str)> {
+        (!self.provider.is_empty() && !self.model.is_empty())
+            .then_some((&self.provider, &self.model))
+    }
+
+    /// The reasoning level the definition asks for ("" when it names none).
+    pub fn reasoning(&self) -> &str {
+        &self.reasoning
+    }
+
+    /// Whether the definition keeps the bot on its own model (fallback mode off).
+    pub fn fallback_off(&self) -> bool {
+        self.fallback
+            .as_ref()
+            .map(|fallback| fallback.mode.as_str())
+            == Some("off")
+    }
+
     /// Returns the model pinned in a Go agent definition with both policies off.
     pub fn pinned_model(&self) -> Option<(&str, &str)> {
-        (!self.provider.is_empty()
-            && !self.model.is_empty()
-            && self.reasoning == "off"
-            && self
-                .fallback
-                .as_ref()
-                .map(|fallback| fallback.mode.as_str())
-                == Some("off"))
-        .then_some((&self.provider, &self.model))
+        self.chat_model()
+            .filter(|_| self.reasoning == "off" && self.fallback_off())
     }
 }
 

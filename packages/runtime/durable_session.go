@@ -586,6 +586,10 @@ func (r *modelRegistry) register(models *ai.Models) {
 	})
 }
 
+// testGateway moves a built-in provider's endpoint to a loopback stand-in. It is nil except in a binary built with the
+// polymux_test_gateway tag (test_gateway.go), so no production build can redirect a credential.
+var testGateway func(*ai.Model)
+
 // noAmbient keeps the server's environment and files from signing in a provider.
 var noAmbient = ai.AuthContext{
 	Env:        func(string) (string, bool) { return "", false },
@@ -598,6 +602,9 @@ func (r *modelRegistry) registerBuiltin(models *ai.Models) {
 		// PiG uses its provider ID for endpoint compatibility and subscription routing.
 		selected := *model
 		selected.ProviderMeta.ProviderID = r.builtin.ID
+		if testGateway != nil {
+			testGateway(&selected)
+		}
 		for name, value := range r.client.Headers {
 			if opts.Headers == nil {
 				opts.Headers = ai.ProviderHeaders{}

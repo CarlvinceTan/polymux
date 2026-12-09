@@ -10,7 +10,57 @@ use octet_ai::{AiError, ProviderRequestContext, ProviderRequestHook};
 use serde_json::{json, Value};
 
 const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+const INTERLEAVED_BETA: &str = "interleaved-thinking-2025-05-14";
 const INLINE_TOOLS_BETA: &str = "inline-tools-2026-09-15";
+/// How a failed provider request ends the turn, as PiG's fallback layer settles it: a refusal (400, 413, 422 that is not
+/// a usage limit) shows the provider's own reason, and anything else leaves the bot's model unavailable.
+pub fn provider_failure(error: &AiError, captured: Option<String>) -> Value {
+    let mut error = error;
+    while let AiError::StreamFailure { inner, .. } = error {
+        error = inner;
+    }
+    if let AiError::Http(http) = error {
+        let status = http.status.as_u16();
+        let body = http.body_snippet.clone().unwrap_or_default();
+        let lowered = body.to_lowercase();
+        let quota = [
+            "insufficient_quota",
+            "usage_limit_reached",
+            "usage limit",
+            "quota exceeded",
+            "quota_exceeded",
+            "out of budget",
+            "available balance",
+            "subscription_sharing_usage_limit_exceeded",
+        ]
+        .iter()
+        .any(|pattern| lowered.contains(pattern));
+        if matches!(status, 400 | 413 | 422) && !quota {
+            if let Some(text) = captured {
+                return json!({"kind": "rejected", "detail": text});
+            }
+            let reason = match status {
+                400 => "Bad Request",
+                413 => "Request Entity Too Large",
+                _ => "Unprocessable Entity",
+            };
+            let parsed: Option<Value> = serde_json::from_str(&body).ok();
+            let fields = parsed.as_ref().and_then(|value| value.get("error")).filter(|field| field.is_object());
+            let message = fields
+                .and_then(|field| field["message"].as_str())
+                .map_or_else(|| body.clone(), str::to_owned);
+            let mut text = format!("{status} {reason}: {message}");
+            if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
+                text.push_str(&format!(" ({code})"));
+            }
+            return json!({"kind": "rejected", "detail": text});
+        }
+    }
+    json!({"kind": "unavailable"})
+}
+
+/// What the worker reports when PiG would send no request: the transcript fills the window.
+pub const CONTEXT_FULL: &str = "context window full";
 const PLACEHOLDER: &str = "__pi_deferred_placeholder__";
 
 /// What the hook needs to know about one signed-in route.
@@ -23,8 +73,185 @@ pub struct PigWire {
     pub has_tools: bool,
     /// PiG's output cap for the request, written into a chat body that carries none.
     pub max_output_tokens: u64,
+    /// The thinking level the agent asked for ("off" for none), which PiG stamps on every reply it keeps.
+    pub thinking: String,
+    /// The model's context window: a request that leaves PiG no room to answer is not sent.
+    pub window: u64,
     /// Present when the host hands out the current sign-in before each request.
     pub refresh: Option<Refresh>,
+}
+
+/// PiG sizes a transcript at 3.5 characters a token, counted in UTF-16 units, and an image at 4800 characters.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Go keeps the durable conversation's id in the system message ("\npolymux-conversation-id:" and its digits, joined to
+/// the instructions with a blank line) and PiG counts it. The id is Go's own row number, which a run here does not have,
+/// so a one-digit id stands in: the estimate is exact for the first nine conversations and a token or so low after.
+const MARKER: usize = 1 + "polymux-conversation-id:".len() + 1 + 2;
+
+fn tokens(chars: usize) -> u64 {
+    (chars as f64 / 3.5).ceil() as u64
+}
+
+fn json_units(value: &Value) -> usize {
+    units(&serde_json::to_string(value).unwrap_or_default())
+}
+
+/// The characters PiG counts in one block of message content.
+fn block_chars(block: &Value) -> usize {
+    match block {
+        Value::String(text) => units(text),
+        Value::Array(blocks) => blocks.iter().map(block_chars).sum(),
+        Value::Object(map) => match map.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "text" | "input_text" | "output_text" => units(block["text"].as_str().unwrap_or_default()),
+            "image" | "image_url" | "input_image" => 4800,
+            "thinking" => units(block["thinking"].as_str().unwrap_or_default()),
+            "reasoning" => block["summary"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|part| units(part["text"].as_str().unwrap_or_default()))
+                .sum(),
+            "tool_use" => units(block["name"].as_str().unwrap_or_default()) + json_units(&block["input"]),
+            "toolCall" => units(block["name"].as_str().unwrap_or_default()) + json_units(&block["arguments"]),
+            "function_call" => {
+                units(block["name"].as_str().unwrap_or_default())
+                    + units(block["arguments"].as_str().unwrap_or_default())
+            }
+            "function_call_output" => block_chars(&block["output"]),
+            "tool_result" => block_chars(&block["content"]),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// One declaration as PiG serialises it, whatever shape the codec gave it.
+fn declaration(tool: &Value) -> Value {
+    let function = tool.get("function").unwrap_or(tool);
+    json!({
+        "name": function["name"],
+        "description": function["description"],
+        "parameters": function.get("parameters").or_else(|| function.get("input_schema")).cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// PiG's estimate of the request before it is reshaped: the system text, each message, and the tool declarations.
+/// It has no earlier reply's usage to start from (Octet keeps none on the wire), so it sizes the whole transcript.
+fn estimate(api: &str, body: &Value) -> u64 {
+    let mut total = 0u64;
+    let mut system = String::new();
+    let mut tools: Vec<Value>;
+    let messages: Vec<Value>;
+    match api {
+        "pi-messages" => {
+            system = body["context"]["systemPrompt"].as_str().unwrap_or_default().to_owned();
+            tools = body["context"]["tools"].as_array().cloned().unwrap_or_default();
+            messages = body["context"]["messages"].as_array().cloned().unwrap_or_default();
+        }
+        "anthropic-messages" => {
+            system = match &body["system"] {
+                Value::String(text) => text.clone(),
+                Value::Array(blocks) => blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                _ => String::new(),
+            };
+            tools = body["tools"].as_array().cloned().unwrap_or_default();
+            messages = body["messages"].as_array().cloned().unwrap_or_default();
+        }
+        _ => {
+            tools = body["tools"].as_array().cloned().unwrap_or_default();
+            let mut rest = Vec::new();
+            let list = body.get("messages").or_else(|| body.get("input"));
+            for message in list.and_then(Value::as_array).into_iter().flatten() {
+                if matches!(message["role"].as_str(), Some("system" | "developer")) && rest.is_empty() && system.is_empty() {
+                    system = match &message["content"] {
+                        Value::String(text) => text.clone(),
+                        other => block_chars_text(other),
+                    };
+                } else {
+                    rest.push(message.clone());
+                }
+            }
+            if let Some(text) = body["instructions"].as_str() {
+                system = text.to_owned();
+            }
+            messages = rest;
+        }
+    }
+    if !system.is_empty() {
+        total += tokens(units(&system) + MARKER);
+    }
+    // Go's harness defers these behind tool_search, so PiG's estimate never counts them; Octet declares them directly.
+    tools.retain(|tool| {
+        let name = tool.get("function").unwrap_or(tool)["name"].as_str().unwrap_or_default();
+        !matches!(name, "manage_projects" | "manage_triggers")
+    });
+    if !tools.is_empty() {
+        total += tokens(json_units(&Value::Array(tools.iter().map(declaration).collect())));
+    }
+    // A Responses transcript is flat: the parts of one reply are one PiG message.
+    let flat = api.contains("responses");
+    let mut reply: Option<usize> = None;
+    for message in &messages {
+        let kind = message["type"].as_str().unwrap_or("message");
+        let assistant = message["role"] == "assistant" || matches!(kind, "function_call" | "reasoning");
+        if !(flat && assistant) {
+            if let Some(chars) = reply.take() {
+                total += tokens(chars);
+            }
+        }
+        if message["role"] == "system" {
+            let mut chars = block_chars(&message["content"]);
+            chars += message["sections"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(_, value)| units(value.as_str().unwrap_or_default()))
+                .sum::<usize>();
+            total += tokens(chars);
+            continue;
+        }
+        if message["role"] == "user" {
+            let blocks = message["content"].as_array();
+            if blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result")) {
+                // Each result is its own PiG message.
+                for block in blocks.into_iter().flatten() {
+                    total += tokens(block_chars(block));
+                }
+                continue;
+            }
+        }
+        let mut chars = if message.get("type").is_none() || kind == "message" {
+            block_chars(&message["content"])
+        } else {
+            block_chars(message)
+        };
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            chars += units(call["function"]["name"].as_str().unwrap_or_default())
+                + units(call["function"]["arguments"].as_str().unwrap_or_default());
+        }
+        if flat && assistant {
+            *reply.get_or_insert(0) += chars;
+        } else {
+            total += tokens(chars);
+        }
+    }
+    if let Some(chars) = reply {
+        total += tokens(chars);
+    }
+    total
+}
+
+fn block_chars_text(content: &Value) -> String {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 /// Asks the host for the sign-in to present, so a long turn never sends a token
@@ -58,6 +285,218 @@ impl Refresh {
 }
 
 impl PigWire {
+    /// The harness hands every provider its instructions wrapped, as a section of the system message.
+    fn wrap_system(&self, body: &mut Value) {
+        fn wrap(text: &mut Value) {
+            if let Value::String(text) = text {
+                if !text.is_empty() {
+                    *text = format!("<instructions>\n{text}\n</instructions>");
+                }
+            }
+        }
+        fn first(content: &mut Value) {
+            match content {
+                Value::Array(parts) => {
+                    if let Some(part) = parts.first_mut() {
+                        wrap(&mut part["text"]);
+                    }
+                }
+                text => wrap(text),
+            }
+        }
+        match self.api.as_str() {
+            "pi-messages" => {
+                if let Some(text) = body["context"].get_mut("systemPrompt") {
+                    wrap(text);
+                }
+            }
+            "anthropic-messages" => {
+                if let Some(system) = body.get_mut("system") {
+                    first(system);
+                }
+            }
+            _ => {
+                let key = if body.get("messages").is_some() { "messages" } else { "input" };
+                if let Some(Value::Array(list)) = body.get_mut(key) {
+                    if let Some(lead) = list.first_mut() {
+                        if matches!(lead["role"].as_str(), Some("system" | "developer")) {
+                            first(&mut lead["content"]);
+                        }
+                    }
+                }
+                if let Some(text) = body.get_mut("instructions") {
+                    wrap(text);
+                }
+            }
+        }
+    }
+
+    /// The wire value for a level: the model's own word for it, else the level (null in its map: none).
+    fn mapped(&self, level: &str) -> Option<String> {
+        match self.facts["map"].get(level) {
+            Some(Value::String(word)) => Some(word.clone()),
+            Some(_) => None,
+            None => Some(level.to_owned()),
+        }
+    }
+
+    /// PiG's openai-completions thinking dispatch: how each `thinkingFormat` writes the level (or its absence).
+    fn chat_thinking(&self, map: &mut serde_json::Map<String, Value>) {
+        let format = self.facts["compat"]["thinkingFormat"].as_str().unwrap_or("openai");
+        if !matches!(format, "openai" | "zai" | "deepseek" | "openrouter" | "together" | "string-thinking") {
+            return;
+        }
+        for field in ["reasoning_effort", "reasoning", "thinking"] {
+            map.remove(field);
+        }
+        // Only a reasoning model carries a level at all.
+        if self.facts["reasoning"] != true {
+            return;
+        }
+        let on = !matches!(self.thinking.as_str(), "" | "off");
+        let supports = self.compat("supportsReasoningEffort") != Some(false);
+        let effort = || self.mapped(&self.thinking);
+        // The word for "off": none unless the model's map names one, and nothing when it maps off to null.
+        let off = || match self.facts["map"].get("off") {
+            Some(Value::String(word)) => Some(word.clone()),
+            Some(_) => None,
+            None => Some("none".to_owned()),
+        };
+        let mut set = |name: &str, value: Value| {
+            map.insert(name.to_owned(), value);
+        };
+        match format {
+            "zai" => {
+                set("thinking", if on { json!({"type": "enabled", "clear_thinking": false}) } else { json!({"type": "disabled"}) });
+                if let (true, true, Some(word)) = (on, supports, effort()) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "deepseek" => {
+                if on {
+                    set("thinking", json!({"type": "enabled"}));
+                } else if off().is_some() {
+                    set("thinking", json!({"type": "disabled"}));
+                }
+                if let (true, true, Some(word)) = (on, supports, effort()) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "openrouter" => {
+                let word = if on { effort() } else { off() };
+                if let Some(word) = word {
+                    set("reasoning", json!({"effort": word}));
+                }
+            }
+            "together" => {
+                set("reasoning", json!({"enabled": on}));
+                if let (true, true, Some(word)) = (on, supports, effort()) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "string-thinking" => {
+                if let Some(word) = if on { effort() } else { off() } {
+                    set("thinking", json!(word));
+                }
+            }
+            _ => {
+                if supports {
+                    let word = if on {
+                        effort()
+                    } else {
+                        match self.facts["map"].get("off") {
+                            Some(Value::String(word)) => Some(word.clone()),
+                            _ => None,
+                        }
+                    };
+                    if let Some(word) = word {
+                        set("reasoning_effort", json!(word));
+                    }
+                }
+            }
+        }
+    }
+
+    /// PiG's output cap: the model's own (4096 when it names none), held to what the window has left.
+    fn cap(&self, body: &mut Value, room: u64, used: u64) {
+        let own = if self.max_output_tokens > 0 { self.max_output_tokens } else { 4096 };
+        let value = json!(own.min(room));
+        let slot = match self.api.as_str() {
+            "pi-messages" => body.get_mut("options").and_then(Value::as_object_mut),
+            _ => body.as_object_mut(),
+        };
+        let Some(map) = slot else {
+            return;
+        };
+        let field = match self.api.as_str() {
+            "pi-messages" => "maxTokens",
+            "anthropic-messages" => "max_tokens",
+            "openai-chat" | "openai-completions" => self.facts["compat"]["maxTokensField"].as_str().unwrap_or("max_completion_tokens"),
+            _ => "max_output_tokens",
+        };
+        // A route whose body carries none (OpenAI's Responses) sends none.
+        if self.api.contains("responses") && !map.contains_key(field) {
+            return;
+        }
+        map.insert(field.to_owned(), value);
+        if self.api == "anthropic-messages" {
+            self.anthropic_budget(map, used);
+        }
+    }
+
+    /// A thinking budget PiG sets from the level: the output cap grows by it (to the model's own cap and what the
+    /// window leaves, minus 4096), and the budget keeps 1024 of the answer.
+    fn anthropic_budget(&self, map: &mut serde_json::Map<String, Value>, used: u64) {
+        if map.get("thinking").and_then(|thinking| thinking["type"].as_str()) != Some("enabled") {
+            return;
+        }
+        let budget: u64 = match self.thinking.as_str() {
+            "minimal" => 1024,
+            "low" => 2048,
+            "medium" => 8192,
+            _ => 16384,
+        };
+        let own = if self.max_output_tokens > 0 { self.max_output_tokens } else { 4096 };
+        let base = map.get("max_tokens").and_then(Value::as_u64).unwrap_or(own);
+        let available = (self.window as i64 - used as i64 - 4096).max(1) as u64;
+        let adjusted = base.saturating_add(budget).min(own).min(available);
+        let mut budget = budget;
+        if adjusted <= budget {
+            // PiG's answer-room clamp keeps 1024 for the answer.
+            budget = budget.min(adjusted.saturating_sub(1024));
+        }
+        budget = budget.min(adjusted.saturating_sub(1024));
+        if budget == 0 {
+            budget = 1024;
+        }
+        map.insert("max_tokens".into(), json!(adjusted));
+        map["thinking"]["budget_tokens"] = json!(budget);
+    }
+
+    /// PiG's Anthropic thinking: adaptive models say so with a summarised display, others carry a token budget, and a
+    /// reasoning model asked for none is told so unless it has no off.
+    fn anthropic_thinking(&self, map: &mut serde_json::Map<String, Value>) {
+        if self.facts["reasoning"] != true {
+            return;
+        }
+        let on = !matches!(self.thinking.as_str(), "" | "off");
+        if !on {
+            if self.levels_include_off() {
+                map.insert("thinking".into(), json!({"type": "disabled"}));
+            } else {
+                map.remove("thinking");
+            }
+            map.remove("output_config");
+            return;
+        }
+        if self.compat("forceAdaptiveThinking") == Some(true) {
+            map.insert("thinking".into(), json!({"type": "adaptive", "display": "summarized"}));
+        } else {
+            map.insert("thinking".into(), json!({"type": "enabled", "budget_tokens": 1024, "display": "summarized"}));
+            map.remove("output_config");
+        }
+    }
+
     fn compat(&self, name: &str) -> Option<bool> {
         self.facts["compat"][name].as_bool()
     }
@@ -71,8 +510,57 @@ impl PigWire {
     fn reshape(&self, body: &mut Value) {
         match self.api.as_str() {
             "anthropic-messages" => self.anthropic(body),
+            "pi-messages" => self.pi_messages(body),
             "openai-chat" | "openai-completions" => self.chat(body),
             _ => self.responses(body),
+        }
+    }
+
+    /// PiG's pi-messages document: the system prompt and the tools lead the
+    /// messages as one system message, and the request names only the options
+    /// PiG's caller set (no tool choice, no cache retention).
+    fn pi_messages(&self, body: &mut Value) {
+        let Some(map) = body.as_object_mut() else {
+            return;
+        };
+        if let Some(Value::Object(options)) = map.get_mut("options") {
+            options.remove("toolChoice");
+            options.remove("cacheRetention");
+        }
+        let Some(Value::Object(context)) = map.get_mut("context") else {
+            return;
+        };
+        let system = context.remove("systemPrompt");
+        let tools = context.remove("tools");
+        let Some(Value::Array(messages)) = context.get_mut("messages") else {
+            return;
+        };
+        for message in messages.iter_mut() {
+            if message["role"] != "assistant" {
+                continue;
+            }
+            // The cost buckets PiG keeps are whole numbers; Octet writes decimals. PiG's loop stamps the reply with
+            // the provider it streamed through and the thinking level it asked for.
+            if let Some(Value::Object(cost)) = message.get_mut("usage").and_then(|u| u.get_mut("cost")) {
+                for value in cost.values_mut() {
+                    *value = json!(0);
+                }
+            }
+            message["provider"] = json!(self.provider);
+            message["thinkingLevel"] = json!(self.thinking);
+        }
+        let tools = tools.filter(|tools| tools.as_array().is_some_and(|tools| !tools.is_empty()));
+        let instructions = system.filter(|text| text.as_str() != Some(""));
+        if instructions.is_some() || tools.is_some() {
+            // The durable harness keeps a bot's instructions as the "instructions" section of its system message.
+            let mut lead = json!({"role": "system", "content": "", "timestamp": 0});
+            if let Some(text) = instructions {
+                lead["sections"] = json!({"instructions": text});
+            }
+            if let Some(tools) = tools {
+                lead["toolsAdded"] = tools;
+            }
+            messages.insert(0, lead);
         }
     }
 
@@ -81,6 +569,7 @@ impl PigWire {
             return;
         };
         map.remove("tool_choice");
+        self.anthropic_thinking(map);
         if self.oauth {
             let mut system = vec![json!({
                 "type": "text",
@@ -149,9 +638,7 @@ impl PigWire {
         if let Some(limit) = limit {
             map.insert(field.to_owned(), limit);
         }
-        if self.levels_include_off() && self.compat("supportsReasoningEffort") != Some(false) {
-            map.entry("reasoning").or_insert(json!({"effort": "none"}));
-        }
+        self.chat_thinking(map);
         if self.compat("supportsStrictMode") == Some(false) {
             if let Some(Value::Array(tools)) = map.get_mut("tools") {
                 for tool in tools {
@@ -188,7 +675,10 @@ impl PigWire {
         };
         map.remove("tool_choice");
         map.remove("parallel_tool_calls");
-        if self.levels_include_off() && self.compat("supportsReasoningEffort") != Some(false) {
+        if self.facts["reasoning"] != false
+            && self.levels_include_off()
+            && self.compat("supportsReasoningEffort") != Some(false)
+        {
             map.entry("reasoning").or_insert(json!({"effort": "none"}));
         }
         if matches!(self.provider.as_str(), "xai" | "openai-codex") {
@@ -221,7 +711,9 @@ impl PigWire {
                 if codex {
                     instructions = Some(text);
                 } else {
-                    shaped.push(json!({"role": "developer", "content": text}));
+                    // Only a reasoning model is told its instructions as a developer message.
+                    let role = if self.facts["reasoning"] == false { "system" } else { "developer" };
+                    shaped.push(json!({"role": role, "content": text}));
                 }
             }
             if codex && !tools.is_empty() {
@@ -319,7 +811,17 @@ impl ProviderRequestHook for PigWire {
         if let Some(refresh) = &self.refresh {
             refresh.renew().await?;
         }
+        self.wrap_system(&mut payload);
+        // PiG's fallback layer sizes the reply by what the transcript leaves of the window, per request.
+        let used = estimate(&self.api, &payload);
+        let room = self.window as i64 - used as i64 - 1024;
+        if self.window > 0 && room <= 0 {
+            return Err(AiError::Config(octet_ai::ConfigError::ExtensionHook(CONTEXT_FULL.into())));
+        }
         self.reshape(&mut payload);
+        if self.window > 0 {
+            self.cap(&mut payload, room as u64, used);
+        }
         Ok(Some(payload))
     }
 
@@ -330,6 +832,19 @@ impl ProviderRequestHook for PigWire {
     ) -> Result<(), AiError> {
         if self.provider == "openai-codex" {
             headers.remove("session_id");
+        }
+        if self.api == "anthropic-messages"
+            && self.facts["reasoning"] == true
+            && !matches!(self.thinking.as_str(), "" | "off")
+            && self.compat("forceAdaptiveThinking") != Some(true)
+        {
+            let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+            if !beta.split(',').any(|item| item == INTERLEAVED_BETA) {
+                let joined = if beta.is_empty() { INTERLEAVED_BETA.to_owned() } else { format!("{beta},{INTERLEAVED_BETA}") };
+                if let Ok(value) = http::HeaderValue::from_str(&joined) {
+                    headers.insert("anthropic-beta", value);
+                }
+            }
         }
         if self.provider == "anthropic" && self.has_tools {
             if let Some(beta) = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()) {

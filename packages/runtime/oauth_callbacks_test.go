@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +147,121 @@ func recordOAuthCallback(t *testing.T, c oauthCallbackCase) oauthCallbackCase {
 	return c
 }
 
+// chatgptCallbackCases are the requests a browser (or anything else on this machine) can make of PiG's Sign in with
+// ChatGPT callback server. The state placeholder S stands for the state the login issued.
+func chatgptCallbackCases() []oauthCallbackCase {
+	get := func(target string) []oauthCallbackRequest { return []oauthCallbackRequest{{"GET", target}} }
+	ok := "/auth/callback?code=c&state=S&client_id=cid"
+	cases := []oauthCallbackCase{
+		{Name: "chatgpt success", Requests: get(ok)},
+		{Name: "chatgpt padded client", Requests: get("/auth/callback?code=c&state=S&client_id=%20%09cid%0A")},
+		{Name: "chatgpt byte order mark client", Requests: get("/auth/callback?code=c&state=S&client_id=%EF%BB%BFcid")},
+		{Name: "chatgpt blank client", Requests: get("/auth/callback?code=c&state=S&client_id=%20")},
+		{Name: "chatgpt no client", Requests: get("/auth/callback?code=c&state=S")},
+		{Name: "chatgpt missing code", Requests: get("/auth/callback?state=S&client_id=cid")},
+		{Name: "chatgpt empty code", Requests: get("/auth/callback?code=&state=S&client_id=cid")},
+		{Name: "chatgpt missing state", Requests: get("/auth/callback?code=c&client_id=cid")},
+		{Name: "chatgpt state mismatch", Requests: get("/auth/callback?code=c&state=bad&client_id=cid")},
+		{Name: "chatgpt provider error", Requests: get("/auth/callback?error=access_denied&state=S")},
+		{Name: "chatgpt provider error markup", Requests: get("/auth/callback?error=%3Cb%3Ex%26%22&state=S")},
+		{Name: "chatgpt error before state", Requests: get("/auth/callback?error=access_denied&state=bad")},
+		{Name: "chatgpt unknown path", Requests: get("/nope?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt old callback path", Requests: get("/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt post", Requests: []oauthCallbackRequest{{"POST", ok}}},
+		{Name: "chatgpt head", Requests: []oauthCallbackRequest{{"HEAD", ok}}},
+		{Name: "chatgpt encoded path", Requests: get("/%61uth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt dot segment", Requests: get("/./auth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt parent segment", Requests: get("/x/../auth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt encoded dot segment", Requests: get("/%2e/auth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt authority form", Requests: get("//auth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt absolute form", Requests: get("http://127.0.0.1:1455/auth/callback?code=c&state=S&client_id=cid")},
+		{Name: "chatgpt first code wins", Requests: get("/auth/callback?code=c&code=d&state=S&client_id=cid")},
+		{Name: "chatgpt retry after refusal", Requests: []oauthCallbackRequest{{"GET", "/auth/callback?code=c&state=bad&client_id=cid"}, {"GET", ok}}},
+		{Name: "chatgpt retry after wrong path", Requests: []oauthCallbackRequest{{"GET", "/nope"}, {"GET", ok}}},
+	}
+	for i := range cases {
+		cases[i].Provider = "ChatGPT"
+		s := "S"
+		cases[i].State = &s
+	}
+	return cases
+}
+
+// stubTransport answers the sign-in's token request and keeps its form, so a settled callback shows what it would exchange.
+type stubTransport struct{ form chan string }
+
+func (s stubTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	raw, _ := io.ReadAll(r.Body)
+	select {
+	case s.form <- string(raw):
+	default:
+	}
+	return &http.Response{StatusCode: 500, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+}
+
+func recordChatGPTCallback(t *testing.T, c oauthCallbackCase) oauthCallbackCase {
+	t.Helper()
+	stub := stubTransport{form: make(chan string, 1)}
+	previous := http.DefaultTransport
+	http.DefaultTransport = stub
+	defer func() { http.DefaultTransport = previous }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	issued := make(chan string, 1)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := ai.LoginOpenAIChatGPT(ctx, ai.OAuthLoginCallbacks{GetDeviceID: func() string { return "11111111-2222-4333-8444-555555555555" }, OnAuth: func(info ai.OAuthAuthInfo) {
+			if u, err := url.Parse(info.URL); err == nil {
+				issued <- u.Query().Get("state")
+			}
+		}})
+		finished <- err
+	}()
+	var state string
+	select {
+	case state = <-issued:
+	case err := <-finished:
+		t.Fatalf("%s: the login ended before it asked for a browser: %v", c.Name, err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: the login never asked for a browser", c.Name)
+	}
+	c.Replies = nil
+	for _, request := range c.Requests {
+		connection, err := net.Dial("tcp", "127.0.0.1:1455")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(connection, "%s %s HTTP/1.1\r\nHost: 127.0.0.1:1455\r\nConnection: close\r\n\r\n", request.Method, strings.ReplaceAll(request.Target, "state=S", "state="+state))
+		response, err := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: request.Method})
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		_ = connection.Close()
+		c.Replies = append(c.Replies, oauthCallbackReply{
+			Status: response.StatusCode, ContentType: response.Header.Get("Content-Type"),
+			CacheControl: response.Header.Get("Cache-Control"), Body: string(body),
+		})
+	}
+	select {
+	case err := <-finished:
+		select {
+		case form := <-stub.form:
+			values, _ := url.ParseQuery(form)
+			c.Outcome = "code:" + values.Get("code") + "|" + values.Get("client_id")
+		default:
+			c.Outcome = "error:" + err.Error()
+		}
+	case <-time.After(300 * time.Millisecond):
+		c.Outcome = "pending"
+		cancel()
+		<-finished
+	}
+	return c
+}
+
 func TestRecordOAuthCallbacks(t *testing.T) {
 	var pages []oauthPage
 	for _, message := range []string{"Signed in to Anthropic. You may now close this page.", "ChatGPT authentication completed. You can close this window.", "<b>&\"'x</b> {title} {details}"} {
@@ -162,6 +278,9 @@ func TestRecordOAuthCallbacks(t *testing.T) {
 	var callbacks []oauthCallbackCase
 	for _, c := range oauthCallbackCases() {
 		callbacks = append(callbacks, recordOAuthCallback(t, c))
+	}
+	for _, c := range chatgptCallbackCases() {
+		callbacks = append(callbacks, recordChatGPTCallback(t, c))
 	}
 	dir := filepath.Join("..", "..", "apps", "rust", "server", "tests")
 	for name, value := range map[string]any{"oauth-pages.json": pages, "oauth-callbacks.json": callbacks} {

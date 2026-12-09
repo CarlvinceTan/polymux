@@ -217,10 +217,58 @@ index 408122e..52c0581 100644
 @@ -1410,0 +1421 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
-index cf240f9..9b86000 100644
+index cf240f9..4b21f61 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
 +++ b/crates/octet-ai/src/client/diagnostics.rs
-@@ -159,0 +160,113 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
+@@ -159,0 +160,161 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
++/// A refused request's reason as a provider's error body gives it: `400 Bad Request: <message> (<code>)`, with
++/// credentials masked. The whole body stands in for a message the provider did not give.
++pub(super) fn provider_reason(body: &[u8], status: u16, redactor: &CredentialRedactor) -> Option<String> {
++    static SECRETS: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
++        fancy_regex::Regex::new(r#"(?i)(authorization["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?(?:bearer[\t\n\f\r ]+|basic[\t\n\f\r ]+)?|bearer[\t\n\f\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?)[^\t\n\f\r "',;&}]+|sk-[a-z0-9_-]+"#).unwrap()
++    });
++    let reason = match status {
++        400 => "Bad Request",
++        413 => "Request Entity Too Large",
++        422 => "Unprocessable Entity",
++        _ => return None,
++    };
++    let text = std::str::from_utf8(body).ok()?;
++    let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
++    let fields = parsed.get("error").filter(|field| field.is_object());
++    let message = fields.and_then(|field| field["message"].as_str()).unwrap_or(text);
++    let mut detail = format!("{status} {reason}: {message}");
++    if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
++        detail.push_str(&format!(" ({code})"));
++    }
++    if detail.chars().any(|c| c.is_control() || matches!(c,
++        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
++    )) {
++        return None;
++    }
++    let mut spans = redactor.redaction_ranges(&detail);
++    for span in SECRETS.find_iter(&detail) {
++        spans.push(span.ok()?.range());
++    }
++    spans.sort_unstable_by_key(|span| (span.start, span.end));
++    let mut safe = String::with_capacity(detail.len());
++    let mut end = 0;
++    for span in spans {
++        if span.start >= end {
++            safe.push_str(&detail[end..span.start]);
++            safe.push_str("[redacted]");
++        }
++        end = end.max(span.end);
++    }
++    safe.push_str(&detail[end..]);
++    let mut end = safe.len().min(1024);
++    while !safe.is_char_boundary(end) {
++        end -= 1;
++    }
++    safe.truncate(end);
++    Some(safe)
++}
++
 +pub(super) fn polymux_rejection(body: &[u8], redactor: &CredentialRedactor) -> Option<String> {
 +    use serde::de::{MapAccess, Visitor};
 +    use serde::{Deserialize, Deserializer};
@@ -335,7 +383,7 @@ index cf240f9..9b86000 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..52e8e4b 100644
+index e4c8d2d..bfce774 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
 @@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
@@ -344,7 +392,7 @@ index e4c8d2d..52e8e4b 100644
 +        polymux_rejection,
 @@ -413,0 +416 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +436,15 @@ pub(super) async fn stream_http(
+@@ -433 +436,22 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
@@ -360,6 +408,13 @@ index e4c8d2d..52e8e4b 100644
 +            if let Some(detail) = polymux_rejection {
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
++                    .flatten();
++            }
++        } else if matches!(status.as_u16(), 400 | 413 | 422) {
++            // A signed-in provider's refusal, in the words the provider used.
++            if let Some(detail) = polymux_rejection {
++                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
++                    .then(|| super::diagnostics::provider_reason(&body, status.as_u16(), &diagnostic_redactor))
 +                    .flatten();
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644

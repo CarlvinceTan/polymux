@@ -162,7 +162,7 @@ func TestRustServeRegistryModel(t *testing.T) {
 			name, fallback, kind, want string
 			alter                      func(t *testing.T, data string)
 		}{
-			{name: "auto fallback", fallback: "auto", kind: "custom", want: "reasoning and fallback off"},
+			{name: "auto fallback", fallback: "auto", kind: "custom", want: "with fallback off"},
 			{name: "builtin auth", fallback: "off", kind: "deepseek", want: "custom OpenAI-compatible provider"},
 			{name: "structured credential with a raw key present", fallback: "off", kind: "custom", want: "does not support structured provider credentials", alter: func(t *testing.T, data string) {
 				keys := providers.NewKeychain(filepath.Join(data, "provider-keys"))
