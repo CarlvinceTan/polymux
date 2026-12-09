@@ -1652,7 +1652,6 @@ async fn run_turn(
     }
     let mut output = String::new();
     let mut pending = None;
-    let mut boundary_seen = false;
     let mut started = false;
     let known: std::collections::HashSet<&str> = turn.tools.iter().map(|tool| tool.name.as_str()).collect();
     let mut unknown = std::collections::HashMap::new();
