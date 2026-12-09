@@ -118,6 +118,31 @@ pub(crate) struct ToolResult {
     pub(crate) structured: Option<Box<serde_json::value::RawValue>>,
 }
 
+/// A gate plugin's answer to POST /gate: anything short of an allow blocks the call.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct GateAnswer {
+    pub(crate) allow: bool,
+    pub(crate) reason: String,
+    pub(crate) ask: Option<GateAsk>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct GateAsk {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(crate) options: Vec<GateOption>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct GateOption {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) outcome: String,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct ToolImage {
@@ -194,6 +219,30 @@ impl PluginHost {
             result.structured = None;
         }
         Ok(result)
+    }
+
+    /// Go's `service.post(ctx, "/gate", call, &decision, quick)`: a gate plugin's answer, or nothing when its service
+    /// isn't running or answers badly.
+    pub(crate) async fn post_gate(&self, plugin: &str, body: String) -> Option<GateAnswer> {
+        let unit = self.services.lock().unwrap().get(plugin).cloned()?;
+        let (address, token) = unit.current()?;
+        let client = reqwest::Client::builder()
+            .timeout(QUICK_WAIT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let response = client
+            .post(format!("http://{address}/gate"))
+            .header("Authorization", format!("Bearer {token}"))
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        if response.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        serde_json::from_slice(&bytes[..bytes.len().min(QUICK_LIMIT)]).ok()
     }
 
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {

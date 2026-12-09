@@ -1808,6 +1808,7 @@ impl Http {
                     &self.secrets,
                     &self.vault,
                     &self.data,
+                    &self.shell_env(),
                     target,
                     request,
                 )

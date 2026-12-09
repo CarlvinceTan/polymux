@@ -1583,6 +1583,48 @@ pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
     out
 }
 
+/// A gate plugin active in a chat, whatever its health: a stopped gate still binds the chat (Go's `gates`).
+pub(crate) struct ChatGate {
+    pub(crate) plugin: String,
+    pub(crate) chat: String,
+    pub(crate) title: String,
+}
+
+/// Go's Manager.gates: each gate plugin active in the chats, in plugin order, then chat order.
+pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate>, ()> {
+    let mut chats = chats.to_vec();
+    chats.sort();
+    chats.dedup();
+    let records = state.lock().unwrap().plugins().map_err(|_| ())?;
+    let mut out = Vec::new();
+    for saved in records {
+        let active: Vec<&String> = chats
+            .iter()
+            .filter(|chat| saved.chats.contains(chat))
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let record: Record = serde_json::from_str(&saved.data).map_err(|_| ())?;
+        if !record
+            .manifest
+            .provides
+            .iter()
+            .any(|p| p == CAPABILITY_GATE)
+        {
+            continue;
+        }
+        for chat in active {
+            out.push(ChatGate {
+                plugin: saved.name.clone(),
+                chat: chat.clone(),
+                title: record.title.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Record {

@@ -213,7 +213,7 @@ type codemodeConfig struct {
 }
 
 func (cfg codemodeConfig) log(path string) string {
-	if cfg.unordered {
+	if cfg.unordered && os.Getenv("POLYMUX_CODEMODE_ORDERED") == "" {
 		return codemodeOrdered(codemodeLines(path))
 	}
 	return codemodeLines(path)

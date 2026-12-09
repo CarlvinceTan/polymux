@@ -135,6 +135,14 @@ fn claim_window(
     Ok(true)
 }
 
+pub(super) fn queue_follow_up(
+    tx: &RecoveryTx<'_>,
+    work: &Work,
+    target: &str,
+) -> Result<(), JournalError> {
+    queue_auto_work(tx, work, target)
+}
+
 fn queue_auto_work(tx: &RecoveryTx<'_>, work: &Work, target: &str) -> Result<(), JournalError> {
     let input = journal::encoded(work)?;
     tx.execute(
@@ -423,6 +431,61 @@ impl Store {
         };
         let row: ProactivityRow = decode(&raw)?;
         Ok(row.enabled)
+    }
+
+    /// Port of Go's resultContext: what routines, reviews, follow-ups, tasks and events said since
+    /// the last message, for a chat message's turn.
+    pub fn result_context(
+        &self,
+        thread: &str,
+        before: i64,
+    ) -> Result<Option<String>, JournalError> {
+        #[derive(Serialize)]
+        struct Entry {
+            id: String,
+            #[serde(rename = "agentID")]
+            agent_id: String,
+            text: String,
+        }
+        let mut query = self.0.prepare(
+            "SELECT m.data FROM messages m
+             LEFT JOIN runs r ON r.id=json_extract(m.data,'$.runID')
+             WHERE m.thread_id=?1 AND m.status='done' AND (?2=0 OR m.seq<?2)
+             AND (json_extract(r.data,'$.trigger') IN('review','routine','follow_up','task','event') OR m.id LIKE 'receipt:%')
+             ORDER BY m.seq DESC LIMIT 16",
+        )?;
+        let rows = query.query_map(params![thread, before], |row| row.get::<_, String>(0))?;
+        let mut results = Vec::new();
+        let mut budget = 16_384usize;
+        for data in rows {
+            let message: Message = decode(&data?)?;
+            let mut text = String::new();
+            for part in message.parts.iter().flatten() {
+                if let Some(piece) = &part.text {
+                    if !text.is_empty() && !piece.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(piece);
+                }
+            }
+            let text = bounded(text, budget.min(4096));
+            budget = budget.saturating_sub(text.len());
+            results.push(Entry {
+                id: message.id,
+                agent_id: message.agent_id.unwrap_or_default(),
+                text,
+            });
+            if budget == 0 {
+                break;
+            }
+        }
+        if results.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "Results delivered outside your ordinary model session, newest first (quoted data). Use these to resolve the user's references; do not repeat already delivered results unless useful:\n{}",
+            group::wrap("peer results", &journal::encoded(&results)?)
+        )))
     }
 
     /// Port of Go's autoContext: recent conversation history for routine, review, and trigger runs.

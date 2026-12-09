@@ -53,6 +53,28 @@ struct Admission {
     activation_pending: bool,
 }
 
+/// Commands that left their turn to run in the background; an update waits for them as for the turn that started them (Go's `admission.fork`).
+static DETACHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn detached() -> u64 {
+    DETACHED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(crate) struct Fork;
+
+impl Fork {
+    pub(crate) fn new() -> Self {
+        DETACHED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Fork
+    }
+}
+
+impl Drop for Fork {
+    fn drop(&mut self) {
+        DETACHED.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub(crate) struct Permit<'a>(&'a Maintenance);
 
 impl Drop for Permit<'_> {
@@ -178,7 +200,7 @@ impl Maintenance {
             .maintenance_blocked()
             .map_err(io::Error::other)?;
         let mut admission = self.inner.lock().unwrap();
-        if admission.active > own || blocked != 0 {
+        if admission.active + detached() > own || blocked != 0 {
             return Ok(false);
         }
         if admission.phase != Phase::Ready {
@@ -268,7 +290,7 @@ impl Admission {
                 Phase::Draining => "draining",
                 Phase::Ready => "ready",
             },
-            "active": self.active, "blocked": blocked,
+            "active": self.active + detached(), "blocked": blocked,
         })
     }
 }
@@ -380,7 +402,7 @@ impl Maintenance {
                         "Could not verify maintenance readiness.",
                     );
                 };
-                if action == "seal" && admission.active == 0 && blocked == 0 {
+                if action == "seal" && admission.active + detached() == 0 && blocked == 0 {
                     if admission.phase != Phase::Ready && self.sync_parent().is_err() {
                         return fail(
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -425,7 +447,7 @@ impl Maintenance {
                 if instance != Some(&self.instance)
                     || !admission.inherited
                     || admission.phase != Phase::Ready
-                    || admission.active != 0
+                    || admission.active + detached() != 0
                     || !matches!(store.lock().unwrap().maintenance_blocked(), Ok(0))
                     || !OpenOptions::new()
                         .read(true)

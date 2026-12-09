@@ -71,6 +71,33 @@ TOOLS = [
             "pick": {"enum": [1, 2, 3]}, "word": {"enum": ["a", "b"]}, "flag": {"const": True},
             "many": {"enum": list(range(25))},
         }}},
+    {"name": "sibs", "description": "References with keywords beside them.", "inputSchema": {
+        "type": "object", "properties": {
+            "a": {"$ref": "#/$defs/n", "minimum": 5, "description": "beside"},
+            "b": {"$ref": "#/$defs/s", "maxLength": 2},
+            "c": {"$ref": "#/$defs/n", "type": "string"},
+            "d": {"$ref": "#/$defs/missing", "title": "gone"}},
+        "$defs": {"n": {"type": "integer"}, "s": {"type": "string"}}}},
+    {"name": "uneval", "description": "Unevaluated properties and items.", "inputSchema": {
+        "type": "object", "properties": {
+            "p": {"type": "object", "properties": {"x": {"type": "integer"}}, "unevaluatedProperties": False},
+            "q": {"allOf": [{"properties": {"k": {"type": "string"}}}], "unevaluatedProperties": {"type": "integer"}},
+            "r": {"type": "array", "prefixItems": [{"type": "string"}], "unevaluatedItems": False},
+            "s": {"anyOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}], "unevaluatedProperties": False},
+            "t": {"$ref": "#/$defs/base", "properties": {"extra": {"type": "string"}}, "unevaluatedProperties": False},
+            "u": {"if": {"properties": {"k": {"const": 1}}, "required": ["k"]}, "then": {"properties": {"k": {}, "z": {}}}, "unevaluatedProperties": False},
+            "v": {"contains": {"type": "integer"}, "unevaluatedItems": False},
+            "w": {"type": "array", "items": [{"type": "string"}], "unevaluatedItems": {"type": "integer"}}},
+        "$defs": {"base": {"properties": {"id": {"type": "integer"}}}}}},
+    {"name": "pat", "description": "Patterns with ECMAScript classes.", "inputSchema": {
+        "type": "object", "properties": {
+            "digits": {"type": "string", "pattern": "^\\d+$"}, "word": {"type": "string", "pattern": "^\\w+$"},
+            "space": {"type": "string", "pattern": "^a\\sb$"}, "edge": {"type": "string", "pattern": "\\bfoo\\b"},
+            "dot": {"type": "string", "pattern": "^a.b$"}, "notdigit": {"type": "string", "pattern": "^\\D+$"},
+            "notword": {"type": "string", "pattern": "^\\W+$"}, "notspace": {"type": "string", "pattern": "^\\S+$"},
+            "klass": {"type": "string", "pattern": "^[\\d\\s]+$"}, "fold": {"type": "string", "pattern": "^(?i:k)$"}}}},
+    {"name": "cjk", "description": "東京タワーの高さを調べる 北京大学の学生 한국어 문장", "inputSchema": schema()},
+    {"name": "thai", "description": "สวัสดีครับ ประเทศไทย ภาษาไทย ກາດາ ភាសាខ្មែរ မြန်မာဘာသာ", "inputSchema": schema()},
     {"name": "browser_open", "description": "A browser tool.", "inputSchema": schema()},
     {"name": "weird-name.v2", "description": "", "inputSchema": schema({"x": {"type": ["string", "null"]}})},
     {"name": "structured", "description": "Returns structured content only.", "inputSchema": schema(), "outputSchema": {"type": "object", "properties": {"n": {"type": "number"}}}},

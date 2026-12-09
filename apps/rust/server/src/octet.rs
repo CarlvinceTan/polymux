@@ -48,11 +48,17 @@ pub(crate) async fn close_deleted(agent: Option<&str>, scope: Option<&str>) {
     .await;
 }
 
+/// Go's groupTurn closes the session of a member the group no longer lists, when its next turn starts.
+pub(crate) async fn close_removed(scope: &str, members: &[String]) {
+    codemode_turn::close_where(|a, s| s == scope && !members.iter().any(|id| id == a)).await;
+}
+
 mod coord;
 mod coordinate;
 mod core;
 pub(crate) mod external;
 pub(crate) mod fallback;
+mod gate;
 pub(crate) mod manage;
 mod memory_ctx;
 mod output;
@@ -62,6 +68,7 @@ pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+mod words;
 pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
@@ -117,6 +124,8 @@ pub(crate) struct Runtime {
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
+    /// Set when a hook of this turn failed, as Go's turnState.hookErr: later tool calls are refused.
+    hook_failed: bool,
     /// The server's secret and vault stores, for the tools that reference them.
     pub(crate) tools: tools::Access,
     /// Go's bundled skills, written under the data directory for agents to read.
@@ -504,6 +513,7 @@ impl Runtime {
                 .ok_or("expected fixture database directory")?
                 .to_owned(),
             review_notice: None,
+            hook_failed: false,
             tools: tools::Access::default(),
             installed: Vec::new(),
             registry: std::sync::OnceLock::new(),
@@ -1101,6 +1111,7 @@ impl Runtime {
 
         let prev_timeout = self.request.timeout_ms;
         self.review_notice = None;
+        self.hook_failed = false;
         if review {
             self.request.timeout_ms = Some(120_000);
         }
@@ -1962,15 +1973,12 @@ impl Runtime {
                 store.peer_context(work)?,
             ]
         } else if matches!(work.trigger.as_str(), "peer" | "follow_up") {
-            let mut parts = vec![store.peer_context(work)?];
-            if work.trigger == "peer" {
-                // The source bot's chat context travels with the peer message.
-                parts.insert(
-                    0,
-                    store.work_context(&work.message.thread_id, &work.message.thread_id)?,
-                );
-            }
-            parts
+            // The source bot's chat context travels with the peer message, and a
+            // command that left its run reports into the same chat with it.
+            vec![
+                store.work_context(&work.message.thread_id, &work.message.thread_id)?,
+                store.peer_context(work)?,
+            ]
         } else if work.trigger == "task" {
             vec![store.work_context(&work.message.thread_id, &work.message.thread_id)?]
         } else if work.trigger == "assigned" {
@@ -2009,12 +2017,18 @@ impl Runtime {
         }
         if matches!(
             work.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up" | "task"
+            "routine" | "review" | "event" | "task"
         ) {
             parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
         }
         // PiG puts the quote ahead of every other block, after the memory Go
         // rebuilds for each request.
+        if work.trigger == "message"
+            && let Some(results) =
+                store.result_context(&work.message.thread_id, work.message.seq)?
+        {
+            parts.insert(0, results);
+        }
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
@@ -2931,6 +2945,37 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
+        let effect = if run.status == "running" && call.name != codemode::TOOL {
+            match self.before_tool(state, run, coord, &call).await {
+                Ok(effect) => effect,
+                Err(blocked) => return Ok(blocked),
+            }
+        } else {
+            None
+        };
+        let result = self
+            .dispatch_checked(state, run, buffer, chat_state, coord, call)
+            .await;
+        if let Some(effect) = effect {
+            effect.settle(
+                result
+                    .as_ref()
+                    .map_or(true, |value| value["is_error"] == true),
+            );
+        }
+        result
+    }
+
+    async fn dispatch_checked(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
         let finish_review =
             call.name == "finish_review" && run.status == "running" && run.trigger == "review";
         let chat_tool =
@@ -3017,7 +3062,7 @@ impl Runtime {
         }
         if script_tool {
             return self
-                .codemode_tool(state, run, buffer, chat_state, call)
+                .codemode_tool(state, run, buffer, chat_state, coord, call)
                 .await;
         }
         if skill_tool {
@@ -3668,6 +3713,8 @@ impl Runtime {
                 agent: &agent,
                 env: self.shell.values(&agent),
                 vision: self.image_input,
+                run: Some(&run.id),
+                call: &tool.id,
             };
             caller.execute(&tool.name, call.args).await
         };

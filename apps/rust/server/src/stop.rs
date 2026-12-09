@@ -16,7 +16,32 @@ struct Active {
     pids: Vec<(String, String, Option<String>, u32)>,
     cancels: Vec<(String, Arc<Cancel>)>,
     /// Shell process groups a turn started, by thread and agent.
-    shells: Vec<(String, String, u32)>,
+    shells: Vec<(String, String, u32, Arc<AtomicBool>)>,
+    /// Background calls that left their turn, by thread and agent.
+    jobs: Vec<(String, String, Arc<AtomicBool>, Abort)>,
+}
+
+type Abort = Arc<dyn Fn() + Send + Sync>;
+
+/// A background call a Stop ends without a note (Go's `shellJob`).
+pub(crate) struct JobGuard {
+    turns: Arc<Turns>,
+    quiet: Arc<AtomicBool>,
+}
+
+impl JobGuard {
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        let mut active = self.turns.0.lock().unwrap();
+        active
+            .jobs
+            .retain(|(_, _, quiet, _)| !Arc::ptr_eq(quiet, &self.quiet));
+    }
 }
 
 /// Abort signal for a multi-step group turn.
@@ -64,12 +89,20 @@ impl Drop for CancelGuard {
 pub(crate) struct ShellGuard {
     turns: Arc<Turns>,
     pid: u32,
+    /// Set by a Stop, so a command it ends leaves no note (Go's `shellJob.quiet`).
+    quiet: Arc<AtomicBool>,
+}
+
+impl ShellGuard {
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for ShellGuard {
     fn drop(&mut self) {
         let mut active = self.turns.0.lock().unwrap();
-        active.shells.retain(|(_, _, pid)| *pid != self.pid);
+        active.shells.retain(|(_, _, pid, _)| *pid != self.pid);
     }
 }
 
@@ -150,14 +183,32 @@ impl Turns {
     /// Go's `Detach`: a command that outlives its turn stays stoppable by the
     /// thread or agent that started it.
     pub(crate) fn began_shell(self: &Arc<Self>, thread: &str, agent: &str, pid: u32) -> ShellGuard {
-        self.0
-            .lock()
-            .unwrap()
-            .shells
-            .push((thread.to_owned(), agent.to_owned(), pid));
+        let quiet = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap().shells.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            pid,
+            quiet.clone(),
+        ));
         ShellGuard {
             turns: self.clone(),
             pid,
+            quiet,
+        }
+    }
+
+    /// Registers a call that left its turn, so a Stop of its thread or agent can end it.
+    pub(crate) fn began_job(self: &Arc<Self>, thread: &str, agent: &str, abort: Abort) -> JobGuard {
+        let quiet = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap().jobs.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            quiet.clone(),
+            abort,
+        ));
+        JobGuard {
+            turns: self.clone(),
+            quiet,
         }
     }
 
@@ -180,8 +231,14 @@ impl Turns {
             shells: active
                 .shells
                 .iter()
-                .filter(|(id, agent, _)| id == thread || agent == thread)
-                .map(|(_, _, pid)| *pid)
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, pid, quiet)| (*pid, quiet.clone()))
+                .collect(),
+            jobs: active
+                .jobs
+                .iter()
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, quiet, abort)| (quiet.clone(), abort.clone()))
                 .collect(),
             workers: active
                 .pids
@@ -196,7 +253,8 @@ impl Turns {
 /// The signals, shells and workers a Stop was aimed at when it arrived.
 pub(crate) struct Stopping {
     cancels: Vec<Arc<Cancel>>,
-    shells: Vec<u32>,
+    shells: Vec<(u32, Arc<AtomicBool>)>,
+    jobs: Vec<(Arc<AtomicBool>, Abort)>,
     workers: Vec<u32>,
 }
 
@@ -207,8 +265,13 @@ impl Stopping {
         }
         // A shell leads its own process group, so the signal reaches the whole
         // command, including anything it started.
-        for pid in &self.shells {
+        for (pid, quiet) in &self.shells {
+            quiet.store(true, Ordering::Release);
             unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
+        }
+        for (quiet, abort) in &self.jobs {
+            quiet.store(true, Ordering::Release);
+            abort();
         }
         for pid in &self.workers {
             // The owning task reaps this child; the kernel releases its writer lock at death.

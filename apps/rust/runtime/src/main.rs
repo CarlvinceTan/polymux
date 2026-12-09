@@ -294,7 +294,14 @@ impl Tool for HostTool {
             }
         };
         if result.is_error {
-            return Err(ToolError::new(result.content));
+            // A refused call that also ends the turn keeps its termination request on the error result, so a batch
+            // of results all asking for it ends the run as Go's parked stage does.
+            let error = ToolError::new(result.content.clone());
+            return Err(if result.terminate {
+                error.with_output(ToolOutput::new(result.content).requesting_termination())
+            } else {
+                error
+            });
         }
         if !result.add_tools.is_empty() {
             self.host
