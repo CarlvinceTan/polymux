@@ -68,6 +68,9 @@ struct Turn {
     /// Model-only text placed before the latest prompt in every request; never stored.
     #[serde(default)]
     fresh_parts: Vec<String>,
+    /// The host rebuilds the model-only text before every request.
+    #[serde(default)]
+    fresh_callback: bool,
     /// The session's previous run was stopped by the user.
     #[serde(default)]
     abort_pending_tools: bool,
@@ -148,9 +151,14 @@ enum HostFrame {
     SteerCommit {
         call_id: String,
     },
+    FreshResult {
+        call_id: String,
+        parts: Vec<String>,
+    },
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
+type Fresh = Arc<AsyncMutex<mpsc::UnboundedReceiver<(String, Vec<String>)>>>;
 
 struct HostTool {
     spec: ToolSpec,
@@ -1102,6 +1110,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
     let (send, receive) = mpsc::unbounded_channel();
     let (steer, steers) = mpsc::unbounded_channel();
+    let (fresh_send, fresh_receive) = mpsc::unbounded_channel();
     let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
         // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
@@ -1114,6 +1123,11 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                         return;
                     }
                 }
+                Ok(HostFrame::FreshResult { call_id, parts }) => {
+                    if fresh_send.send((call_id, parts)).is_err() {
+                        return;
+                    }
+                }
                 Ok(frame) => {
                     if steer.send(frame).is_err() {
                         return;
@@ -1123,7 +1137,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
             }
         }
     });
-    let running = run_turn(turn, events, dir, receive, steers);
+    let running = run_turn(turn, events, dir, receive, steers, fresh_receive);
     if !turn.stop_on_host_eof {
         return running.await;
     }
@@ -1140,6 +1154,7 @@ async fn run_turn(
     dir: PathBuf,
     receive: mpsc::UnboundedReceiver<ToolResult>,
     mut steers: mpsc::UnboundedReceiver<HostFrame>,
+    fresh_receive: mpsc::UnboundedReceiver<(String, Vec<String>)>,
 ) -> Result<()> {
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     // Keep the descriptor until the turn (including its last journal append) drops.
@@ -1214,6 +1229,26 @@ async fn run_turn(
     agent.set_max_network_wait(Some(Duration::ZERO));
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
     agent.set_fresh_context(turn.fresh_parts.clone());
+    if turn.fresh_callback {
+        let fresh: Fresh = Arc::new(AsyncMutex::new(fresh_receive));
+        let counter = Arc::new(AtomicU64::new(0));
+        agent.set_fresh_source(Arc::new(move || {
+            let fresh = fresh.clone();
+            let call = format!("fresh-{}", counter.fetch_add(1, Ordering::Relaxed));
+            Box::pin(async move {
+                if write(&json!({"type": "fresh_request", "call_id": call})).is_err() {
+                    return Vec::new();
+                }
+                let mut fresh = fresh.lock().await;
+                while let Some((id, parts)) = fresh.recv().await {
+                    if id == call {
+                        return parts;
+                    }
+                }
+                Vec::new()
+            })
+        }));
+    }
     agent.set_abort_pending_tools(turn.abort_pending_tools);
     let input = UserInput::from(
         turn.input_parts
@@ -1423,7 +1458,7 @@ async fn main() -> Result<()> {
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "provider_shapes": true,
-                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "abort_pending_tools": true,
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
         }))?;

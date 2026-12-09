@@ -27,24 +27,40 @@ index 144d3e9..b0befb5 100644
 @@ -3,0 +4 @@ members = [
 +    "crates/polymux-runtime",
 diff --git a/crates/octet-agent/src/agent.rs b/crates/octet-agent/src/agent.rs
-index fe7130b..b6cb8f7 100644
+index fe7130b..c16872f 100644
 --- a/crates/octet-agent/src/agent.rs
 +++ b/crates/octet-agent/src/agent.rs
-@@ -361,0 +362,6 @@ pub struct Agent {
+@@ -302,0 +303,7 @@ impl Drop for RunSessionGuard<'_> {
++/// Builds the model-only text for one request.
++pub type FreshSource = std::sync::Arc<
++    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send>>
++        + Send
++        + Sync,
++>;
++
+@@ -361,0 +369,8 @@ pub struct Agent {
 +    /// Model-only text placed before the latest prompt in every request and
 +    /// never persisted.
 +    fresh_context: Vec<String>,
++    /// Rebuilds the model-only text for every request when the host owns it.
++    fresh_source: Option<FreshSource>,
 +    /// The previous run ended because the user stopped it: calls it left
 +    /// unresolved are recorded as aborted, never replayed or called unknown.
 +    abort_pending_tools: bool,
-@@ -678,0 +685,2 @@ impl Agent {
+@@ -678,0 +694,3 @@ impl Agent {
 +            fresh_context: Vec::new(),
++            fresh_source: None,
 +            abort_pending_tools: false,
-@@ -988,0 +997,12 @@ impl Agent {
+@@ -988,0 +1007,17 @@ impl Agent {
 +    /// Text a host rebuilds for every model request. It precedes the latest
 +    /// prompt in the request only; the session never stores it.
 +    pub fn set_fresh_context(&mut self, texts: Vec<String>) {
 +        self.fresh_context = texts;
++    }
++
++    /// Asks the host for the fresh text again before every model request.
++    pub fn set_fresh_source(&mut self, source: FreshSource) {
++        self.fresh_source = Some(source);
 +    }
 +
 +    /// Records tool calls a stopped run left unresolved as aborted when the
@@ -53,10 +69,10 @@ index fe7130b..b6cb8f7 100644
 +        self.abort_pending_tools = abort;
 +    }
 +
-@@ -1439 +1459 @@ impl Agent {
+@@ -1439 +1474 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, false, None)
 +        self.prompt_with_tools(input.into(), true, false, None, true)
-@@ -1442,0 +1463,7 @@ impl Agent {
+@@ -1442,0 +1478,7 @@ impl Agent {
 +    /// Continues the persisted conversation head without appending another
 +    /// user message. A host uses this after it has durably recorded a tool
 +    /// result and needs the model turn that follows it.
@@ -64,11 +80,11 @@ index fe7130b..b6cb8f7 100644
 +        self.prompt_with_tools(UserInput::from(Vec::<crate::InputPart>::new()), true, false, None, false)
 +            .await
 +    }
-@@ -1456 +1483,2 @@ impl Agent {
+@@ -1456 +1498,2 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, true, None).await
 +        self.prompt_with_tools(input.into(), true, true, None, true)
 +            .await
-@@ -1466 +1494 @@ impl Agent {
+@@ -1466 +1509 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), false, false, None)
 +        self.prompt_with_tools(input.into(), false, false, None, true)
 diff --git a/crates/octet-agent/src/agent/prepared_prompt.rs b/crates/octet-agent/src/agent/prepared_prompt.rs
@@ -78,7 +94,7 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..dc7714d 100644
+index 7c9a01f..b88f570 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
 @@ -73,0 +74 @@ impl Agent {
@@ -107,13 +123,14 @@ index 7c9a01f..dc7714d 100644
 +        } else {
 +            input
 +        };
-@@ -206,0 +221 @@ impl Agent {
+@@ -206,0 +221,2 @@ impl Agent {
 +        let fresh_context = self.fresh_context.clone();
-@@ -214 +229,2 @@ impl Agent {
++        let fresh_source = self.fresh_source.clone();
+@@ -214 +230,2 @@ impl Agent {
 -        let observer_input = (!self.extensions.observers.is_empty()).then(|| input.clone());
 +        let observer_input =
 +            (append_input && !self.extensions.observers.is_empty()).then(|| input.clone());
-@@ -219 +235,7 @@ impl Agent {
+@@ -219 +236,7 @@ impl Agent {
 -        let first_entry = input.append_to(&mut self.session, Some(prompt_metadata.clone()))?;
 +        let first_entry = if append_input {
 +            input.append_to(&mut self.session, Some(prompt_metadata.clone()))?
@@ -122,10 +139,14 @@ index 7c9a01f..dc7714d 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
-@@ -946 +968 @@ impl Agent {
+@@ -946 +969 @@ impl Agent {
 -                let messages = match session.context() {
 +                let mut messages = match session.context() {
-@@ -949,0 +972,12 @@ impl Agent {
+@@ -949,0 +973,16 @@ impl Agent {
++                let fresh_context = match &fresh_source {
++                    Some(source) => source().await,
++                    None => fresh_context.clone(),
++                };
 +                if !fresh_context.is_empty() {
 +                    // The latest prompt is the last user message that carries no tool result.
 +                    if let Some(Message::User(user)) = messages.iter_mut().rev().find(|message| {
@@ -138,6 +159,13 @@ index 7c9a01f..dc7714d 100644
 +                        user.content = content;
 +                    }
 +                }
+diff --git a/crates/octet-agent/src/lib.rs b/crates/octet-agent/src/lib.rs
+index 55502fa..8730173 100644
+--- a/crates/octet-agent/src/lib.rs
++++ b/crates/octet-agent/src/lib.rs
+@@ -136 +136 @@ pub use agent::{
+-    PreparedHostPrompt, PreparedPromptMode, PreparedSteering, RequestContextEstimate, Run,
++    FreshSource, PreparedHostPrompt, PreparedPromptMode, PreparedSteering, RequestContextEstimate, Run,
 diff --git a/crates/octet-ai/src/auth.rs b/crates/octet-ai/src/auth.rs
 index 6f9a401..7cb26e8 100644
 --- a/crates/octet-ai/src/auth.rs

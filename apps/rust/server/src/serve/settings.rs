@@ -80,15 +80,7 @@ impl Settings {
             Ok(patch) => patch,
             Err(message) => return fail(StatusCode::BAD_REQUEST, "invalid_request", message),
         };
-        // Speech, media and new-agent defaults are stored for Go handback.
-        // Pairing runs here, so refuse changes its invite route can't apply.
-        if patch.transport.is_some() {
-            return no_store(fail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unsupported_settings",
-                "Rust serve does not support changing the pairing transport.",
-            ));
-        }
+        // The pairing transport is applied by the invite route (`pick_invite`).
         // Store::update syncs to disk. Keep the write in the request's
         // maintenance permit even if the client disconnects during the sync.
         match tokio::task::block_in_place(|| {

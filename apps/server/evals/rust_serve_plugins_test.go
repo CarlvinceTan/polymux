@@ -717,6 +717,21 @@ server.serve_forever()
 			st, hdr, body = call("GET", "/transports", "", nil)
 			record("transports-live", st, hdr, body)
 
+			// A ready transport plugin takes the invite; an explicit `+"`iroh`"+` preference restores the direct address.
+			invite := func(label string) {
+				st, hdr, body := call("GET", "/network/invite", "", nil)
+				text := regexp.MustCompile(`"token":"[^"]*"`).ReplaceAllString(string(body), `"token":"TOKEN"`)
+				text = regexp.MustCompile(`http://127\.0\.0\.1:\d+`).ReplaceAllString(text, "http://DIRECT")
+				record(label, st, hdr, []byte(text))
+			}
+			invite("invite-plugin")
+			for _, transport := range []string{"iroh", "relay", "missing", "public"} {
+				st, hdr, body = call("PATCH", "/settings", `{"transport":"`+transport+`"}`, nil)
+				record("transport-"+transport, st, hdr, []byte(regexp.MustCompile(`"(revision|updatedAt)":[^,}]*`).ReplaceAllString(string(body), "")))
+				invite("invite-" + transport)
+			}
+			call("PATCH", "/settings", `{"transport":""}`, nil)
+
 			// Settings update restarts the service with the new settings.json
 			st, hdr, body = call("PUT", "/plugins/relay/settings", `{"label":"restarted"}`, nil)
 			record("settings-update", st, hdr, body)
