@@ -3,6 +3,7 @@
 package evals
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -32,7 +33,6 @@ type deferredEnv struct {
 	db      *sql.DB
 	ids     map[string]string
 	runtime string
-	loose   bool
 
 	schemaMu sync.Mutex
 	// schemas holds the parameters of every tool a request has declared, by name.
@@ -118,6 +118,21 @@ func resolve(e *deferredEnv, value any) any {
 type deferredCall struct {
 	name string
 	args func(e *deferredEnv) map[string]any
+	// raw, when set, is the arguments text the model sends as it is, valid JSON or not.
+	raw *string
+}
+
+// malformed calls a tool with the arguments text exactly as given.
+func malformed(name, text string) deferredCall {
+	return deferredCall{name: name, raw: &text}
+}
+
+// callReply is the model's answer that makes one scripted call.
+func (c deferredCall) reply(e *deferredEnv, id string) Response {
+	if c.raw != nil {
+		return Response{Kind: "tool", ToolBatch: []ScriptedTool{{ID: id, Name: c.name, Arguments: *c.raw}}}
+	}
+	return ToolReply(id, c.name, c.args(e))
 }
 
 func plain(name string, args map[string]any) deferredCall {
@@ -153,7 +168,6 @@ var (
 	indexingPattern = regexp.MustCompile("indexing_state=[a-z]+")
 	blocksPattern   = regexp.MustCompile(`"blocks":\[[^\]]*\]`)
 	indexedPattern  = regexp.MustCompile(`"indexingState":"[a-z]+"`)
-	numberedPattern = regexp.MustCompile(`("seq":|seq=|last_seq=)[0-9]+`)
 	loopbackPattern = regexp.MustCompile("127\\.0\\.0\\.1:[0-9]+")
 	unixPattern     = regexp.MustCompile("\"(createdAt|updatedAt|at|nextAt|lastRun|ts|time)\":[0-9]{9,}")
 )
@@ -181,9 +195,6 @@ func (e *deferredEnv) normalise(text string) string {
 	text = indexingPattern.ReplaceAllString(text, "indexing_state=<state>")
 	text = indexedPattern.ReplaceAllString(text, `"indexingState":"<state>"`)
 	text = unixPattern.ReplaceAllString(text, "\"$1\":<unix>")
-	if e.loose {
-		text = numberedPattern.ReplaceAllString(text, "$1<n>")
-	}
 	return idPattern.ReplaceAllString(text, "<id>")
 }
 
@@ -206,11 +217,6 @@ func (e *deferredEnv) snapshot(tables ...string) []string {
 			}
 			if err := rows.Scan(pointers...); err != nil {
 				e.t.Fatal(err)
-			}
-			if e.loose && table == "events" {
-				if data, _ := values[len(values)-1].(string); strings.Contains(data, `"type":"message.attachment"`) && regexp.MustCompile(`"indexingState":"(error|ready)"`).MatchString(data) {
-					continue
-				}
 			}
 			var cells []string
 			for i, value := range values {
@@ -247,6 +253,25 @@ func (e *deferredEnv) settle() {
 	e.t.Fatalf("jobs did not settle")
 }
 
+// indexed waits for the search indexer to take every finished message that carries an attachment: it extracts
+// their text and announces the result on its own one-second clock, so a snapshot taken earlier sees an
+// arbitrary part of it.
+func (e *deferredEnv) indexed() {
+	e.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		var open int
+		if err := e.db.QueryRow(`SELECT count(*) FROM messages WHERE indexing_state='pending' AND status IN ('done','error') AND data LIKE '%"kind":"attachment"%'`).Scan(&open); err == nil && open == 0 {
+			time.Sleep(150 * time.Millisecond)
+			if err := e.db.QueryRow(`SELECT count(*) FROM messages WHERE indexing_state='pending' AND status IN ('done','error') AND data LIKE '%"kind":"attachment"%'`).Scan(&open); err == nil && open == 0 {
+				return
+			}
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	e.t.Fatalf("attachments were not indexed")
+}
+
 // deferredTables are the tables the tools in these scenarios write.
 var deferredTables = []string{"agents", "agent_definitions", "deleted_agents", "threads", "thread_members", "messages", "sections", "sidebar_audit", "mcp_servers", "mcp_bindings", "plugins", "plugin_chats", "attachments", "events", "proactivity"}
 
@@ -257,9 +282,6 @@ type deferredOptions struct {
 	before func(t *testing.T, e *deferredEnv)
 	// emulator lets a test serve more than the chat model (a media provider, say).
 	setup func(t *testing.T, e *deferredEnv)
-	// ignoreIndexer leaves out what the search indexer writes on its own clock (attachment extraction events) and the
-	// event numbers they shift.
-	ignoreIndexer bool
 	// tables overrides deferredTables.
 	tables []string
 	// extra lists more lines to compare after all scenarios.
@@ -283,7 +305,7 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 				mu     sync.Mutex
 				seen   []string
 				intros []string
-				env    = &deferredEnv{t: t, ids: map[string]string{}, runtime: bin.runtime, loose: options.ignoreIndexer}
+				env    = &deferredEnv{t: t, ids: map[string]string{}, runtime: bin.runtime}
 			)
 			note := func(format string, args ...any) {
 				mu.Lock()
@@ -314,15 +336,19 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 						if len(scenario.calls) == 0 {
 							return TextReply("NO_RESPONSE")
 						}
-						return ToolReply(prefix+"0", scenario.calls[0].name, scenario.calls[0].args(env))
+						return scenario.calls[0].reply(env, prefix+"0")
 					case strings.HasPrefix(id, prefix):
 						var k int
 						_, _ = fmt.Sscanf(strings.TrimPrefix(id, prefix), "%d", &k)
 						mu.Lock()
 						seen = append(seen, fmt.Sprintf("%s %s result: %s", scenario.label, scenario.calls[k].name, env.normalise(toolContent(req, id))))
+						if scenario.calls[k].raw != nil {
+							// What the model is told it called with: the history carries the call as the harness stored it.
+							seen = append(seen, fmt.Sprintf("%s %s replay: %s", scenario.label, scenario.calls[k].name, env.normalise(replayedCall(req, id))))
+						}
 						mu.Unlock()
 						if k+1 < len(scenario.calls) {
-							return ToolReply(fmt.Sprintf("%s%d", prefix, k+1), scenario.calls[k+1].name, scenario.calls[k+1].args(env))
+							return scenario.calls[k+1].reply(env, fmt.Sprintf("%s%d", prefix, k+1))
 						}
 						return TextReply("NO_RESPONSE")
 					}
@@ -412,6 +438,7 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 					awaitServeTurn(t, db, id, "completed", "done")
 				}
 				env.settle()
+				env.indexed()
 				note("-- %s", scenario.label)
 				if !scenario.quiet {
 					mu.Lock()
@@ -424,6 +451,21 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 					}
 				}
 			}
+			// The schemas as the model reads them: the order of their members is part of the request.
+			env.schemaMu.Lock()
+			var wired []string
+			for name := range env.schemas {
+				wired = append(wired, name)
+			}
+			sort.Strings(wired)
+			for _, name := range wired {
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, env.schemas[name]); err != nil {
+					t.Fatal(err)
+				}
+				note("wire %s: %s", name, compact.String())
+			}
+			env.schemaMu.Unlock()
 			if options.extra != nil {
 				for _, line := range options.extra(env) {
 					note("extra: %s", env.normalise(line))
@@ -446,4 +488,14 @@ func runDeferredScenarios(t *testing.T, scenarios []deferredScenario, options de
 			return
 		}
 	}
+}
+
+// replayedCall is the assistant tool call the request's history holds for a call ID.
+func replayedCall(req *ChatRequest, id string) string {
+	for _, message := range req.Messages {
+		if message.Role == "assistant" && strings.Contains(string(message.ToolCalls), `"`+id+`"`) {
+			return string(message.ToolCalls)
+		}
+	}
+	return "<none>"
 }

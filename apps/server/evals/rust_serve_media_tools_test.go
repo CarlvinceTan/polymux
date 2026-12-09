@@ -202,6 +202,25 @@ func TestRustServeMediaTools(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{field: map[string]any{"mode": mode, "models": steps}})
 		e.call("PATCH", "/settings", string(body), 200)
 	}
+	// The worker finishes a background job on its own clock and in the order of its random job IDs, so each job gets
+	// a scenario of its own and the scenario waits for it.
+	background := func(label, prompt string, want int) deferredScenario {
+		return deferredScenario{label: label, chat: "direct", quiet: true, calls: []deferredCall{
+			plain("generate_video", map[string]any{"prompt": prompt}),
+		}, after: func(e *deferredEnv) []string {
+			deadline := time.Now().Add(45 * time.Second)
+			for time.Now().Before(deadline) {
+				var count int
+				if err := e.db.QueryRow("SELECT count(*) FROM messages WHERE id LIKE 'media-result:%'").Scan(&count); err == nil && count == want {
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			e.settle()
+			e.indexed()
+			return e.snapshot("messages", "attachments", "events")
+		}}
+	}
 	scenarios := []deferredScenario{
 		{label: "load", chat: "direct", calls: []deferredCall{
 			plain("tool_search", map[string]any{"query": "generate_image generate_video", "limit": 5}),
@@ -263,25 +282,10 @@ func TestRustServeMediaTools(t *testing.T) {
 			plain("generate_video", map[string]any{"prompt": "Group video"}),
 			poll("Group video"),
 		}},
-		{label: "background", chat: "direct", quiet: true, calls: []deferredCall{
-			plain("generate_video", map[string]any{"prompt": "fail video"}),
-			plain("generate_video", map[string]any{"prompt": "Background video"}),
-		}, after: func(e *deferredEnv) []string {
-			// The worker finishes both jobs on its own clock, so the scenario waits for them.
-			deadline := time.Now().Add(45 * time.Second)
-			for time.Now().Before(deadline) {
-				var count int
-				if err := e.db.QueryRow("SELECT count(*) FROM messages WHERE id LIKE 'media-result:%'").Scan(&count); err == nil && count == 2 {
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
-			e.settle()
-			return e.snapshot("messages", "attachments", "events")
-		}},
+		background("background fail", "fail video", 1),
+		background("background", "Background video", 2),
 	}
 	runDeferredScenarios(t, scenarios, deferredOptions{
-		ignoreIndexer: true,
 		before: func(t *testing.T, e *deferredEnv) {
 			fake = &mediaFake{seen: map[string]bool{}}
 			server := httptest.NewServer(http.HandlerFunc(fake.serve))

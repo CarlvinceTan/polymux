@@ -59,6 +59,7 @@ mod core;
 pub(crate) mod external;
 pub(crate) mod fallback;
 mod gate;
+mod jsonerr;
 pub(crate) mod manage;
 mod memory_ctx;
 pub(crate) mod output;
@@ -309,6 +310,9 @@ struct ToolCall<'a> {
     name: String,
     #[serde(borrow)]
     args: &'a RawValue,
+    /// The text of a call whose arguments were not a JSON object, which the worker could not parse.
+    #[serde(default)]
+    arguments_text: Option<String>,
 }
 
 impl ToolCall<'_> {
@@ -2661,6 +2665,15 @@ impl Runtime {
                     }
                     return Err("unsupported Octet fixture event final_result".into());
                 }
+                // The worker refused a call to a tool the turn never offered, as Go's loop does.
+                "tool_unknown" => {
+                    let (Some(id), Some(name)) =
+                        (event.data["call_id"].as_str(), event.data["name"].as_str())
+                    else {
+                        return Err("missing unknown tool call".into());
+                    };
+                    self.record_refusal(state, run, buffer, chat_state, id.to_owned(), name)?;
+                }
                 "prompt_checkpoint" | "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
                     return Err("unsupported Octet fixture event final_result".into());
                 }
@@ -3032,6 +3045,14 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // Go refuses a call whose arguments are not a JSON object, naming what the model sent.
+        if let Some(text) = call.arguments_text.as_deref() {
+            let reason = jsonerr::arguments_error(text).unwrap_or_else(|| {
+                format!("Unexpected token in JSON\n\nReceived arguments:\n{text}")
+            });
+            let message = format!("Invalid arguments for tool \"{}\": {reason}", call.name);
+            return self.refused_tool(state, run, buffer, chat_state, call, message);
+        }
         // Go checks a call's arguments against the tool's schema before anything runs, and runs the tool on the
         // coerced ones.
         let coerced;
@@ -3050,6 +3071,7 @@ impl Runtime {
                     call_id: call.call_id,
                     name: call.name,
                     args: &coerced,
+                    arguments_text: None,
                 }
             }
             _ => call,
@@ -4046,12 +4068,27 @@ impl Runtime {
             // Go's stream ignores the end of a status call: no row and no event.
             return Ok(tool_result(&call.call_id, Err(message.into())));
         }
+        let id = call.call_id.clone();
+        self.record_refusal(state, run, buffer, chat_state, call.call_id, &call.name)?;
+        Ok(tool_result(&id, Err(message.into())))
+    }
+
+    /// The row Go's stream keeps for a call it refused: a failed tool and no start.
+    fn record_refusal(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call_id: String,
+        name: &str,
+    ) -> Result<()> {
         let mut step = std::mem::take(&mut buffer.step);
-        chat_state.end_step(&mut step, &call.name);
+        chat_state.end_step(&mut step, name);
         let done = ToolActivity {
-            id: call.call_id,
+            id: call_id,
             run_id: run.id.clone(),
-            name: call.name.clone(),
+            name: name.to_owned(),
             status: "failed".to_owned(),
             summary: None,
             output: Some(String::new()),
@@ -4064,7 +4101,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .run_tool_event(run, "tool.done", &done)?;
-        Ok(tool_result(&done.id, Err(message.into())))
+        Ok(())
     }
 
     /// Go's `userZone`: the sending device's zone, else the last used device's.
@@ -5081,6 +5118,7 @@ mod tests {
                 name: name.to_owned(),
                 call_id: call_id.to_owned(),
                 args: &serde_json::value::to_raw_value(&args).unwrap(),
+                arguments_text: None,
             };
             assert_eq!(call.allowed(enabled), allowed);
         }
