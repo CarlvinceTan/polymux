@@ -7,6 +7,21 @@ use polymux_store::{Part, ToolActivity, Usage};
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::DirBuilderExt};
 
+/// A stand-in registry for tests: only a literal loopback HTTP address, and only in debug builds (Go's counterpart is
+/// built with the polymux_test_gateway tag), so no production build can redirect the registry.
+fn test_registry() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let url = std::env::var("POLYMUX_TEST_REGISTRY_URL").ok()?;
+    let parsed = url::Url::parse(&url).ok()?;
+    (parsed.scheme() == "http"
+        && parsed.host_str() == Some("127.0.0.1")
+        && parsed.port().is_some()
+        && parsed.query().is_none())
+    .then(|| url.trim_end_matches('/').to_owned())
+}
+
 /// A child turn that runs on an external agent, with the prompt it receives.
 pub(super) struct Delegated {
     pub(super) external: polymux_store::ExternalAgent,
@@ -33,10 +48,56 @@ impl Runtime {
         self.registry.get_or_init(|| {
             SHARED
                 .get_or_init(|| {
-                    acp::Registry::new(self.data.join("external-agents"), acp::REGISTRY_URL)
+                    acp::Registry::new(
+                        self.data.join("external-agents"),
+                        &test_registry().unwrap_or_else(|| acp::REGISTRY_URL.to_owned()),
+                    )
                 })
                 .clone()
         })
+    }
+
+    /// Settles which coding agents this turn's delegate tool names. Go declares its tools when a session opens and a
+    /// turn on an open session keeps them, so a registry that learns of an installed agent between two turns changes
+    /// nothing until the bot's revision, model, MCP scope or devices change, the server restarts, or an
+    /// introduction (which never keeps its session) runs. An isolated turn always opens its own.
+    pub(super) fn decide_installed(
+        &mut self,
+        state: &State,
+        scope: &str,
+        intro: bool,
+        isolated: bool,
+    ) {
+        static OPEN: std::sync::Mutex<
+            Option<std::collections::HashMap<(String, String), (String, Vec<String>)>>,
+        > = std::sync::Mutex::new(None);
+        let Some(agent) = self
+            .definition
+            .as_ref()
+            .map(|definition| definition.agent.id().to_owned())
+        else {
+            self.turn_installed = None;
+            return;
+        };
+        let (fingerprint, _) = self.definition_fingerprint(state, &agent);
+        let key = (agent, scope.to_owned());
+        let mut open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let open = open.get_or_insert_default();
+        if !isolated
+            && !intro
+            && let Some((opened, kept)) = open.get(&key)
+            && *opened == fingerprint
+        {
+            self.turn_installed = Some(kept.clone());
+            return;
+        }
+        let installed = self.installed();
+        if isolated || intro {
+            open.remove(&key);
+        } else {
+            open.insert(key, (fingerprint, installed.clone()));
+        }
+        self.turn_installed = Some(installed);
     }
 
     /// The registry agents installed here, as the description names them.

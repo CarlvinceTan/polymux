@@ -188,6 +188,9 @@ func New(ctx context.Context, s *store.Store, c Config) (*Server, error) {
 		if testing.Testing() {
 			url = ""
 		}
+		if testRegistryURL != "" {
+			url = testRegistryURL
+		}
 		c.Registry = acp.NewRegistry(filepath.Join(c.DataDir, "external-agents"), url)
 	}
 	// Refresh tokens from the removed OneDrive connector must not survive startup.
@@ -708,6 +711,10 @@ func (s *Server) routes() {
 type invalidProfile string
 
 func (e invalidProfile) Error() string { return string(e) }
+
+// testRegistryURL moves the ACP registry to a loopback stand-in. It is empty except in a binary built with the
+// polymux_test_gateway tag (test_registry.go), so no production build can redirect the registry.
+var testRegistryURL string
 
 var errProfile = invalidProfile("Invalid agent profile.")
 

@@ -2157,8 +2157,15 @@ Still differing:
   (a bot's first turn after its intro, fewer tools, more tools). The ledger also remembers what each conversation
   showed the model (instructions, tool names and declarations) and plans the change as Go's `planSections` and
   `planTools` do; the worker anchors the estimate on the last reply and counts that planned entry after it, as Go
-  does. The estimate and the clamp are equal; the request body is not: Go's wire keeps every earlier
-  configuration-change system message and Octet's carries only the current one.
+  does. The estimate, the clamp and the request body are equal: Go keeps every configuration change as its own system
+  message and sends all of them on every later request, and the worker now does the same. It keeps a log beside the
+  session (`<session>.system`): the first request declares everything, and each later turn replays the log and plans
+  the change as `planSections` and `planTools` do (a changed declaration removed and declared again, a reorder removing
+  and declaring every tool), adds it once per host run (`config_run`) and inserts every entry behind the message that
+  was last when it was made. `TestRustServeConfigChangeBodies` compares whole request bodies across a bot's first turn
+  after its intro, a tool change, no change, fewer, more and reordered tools, a provider and model change, a tool step
+  across a change and an instructions change, with the peer roster (random ids, random order) the one thing blanked.
+  The eval no longer drops `manage_projects`, `manage_triggers` or the task description from the bodies it compares.
 - Provider load: Go's per-host in-flight limiter (`providerLoad`) is ported (`octet/load.rs`) as a host-mediated
   slot protocol. A worker that advertises `features.provider_slots` asks the host for a slot (`slot`) before each
   model request, from the `fresh_source` seam, so the wait has no 5 s hook timeout and is inside the 30 s
@@ -2171,9 +2178,16 @@ Still differing:
   arrival profile of Go and Rust (it fails on the previous build).- The task tool's description lists the installed external agents, and the ACP registry fetch decides that list by
   timing: in the conversation-id eval the two servers differed by that text alone (a 47-token cap difference), so the
   eval keeps both offline. Rust now also shares one registry (and its five-minute scan) across the turns of a
-  process, as Go's single registry does; no eval covers that alone. Still differing: Go plans tools by full
-  declaration, so a registry refresh in mid-conversation changes the `task` description and is a configuration
-  entry in Go; the ledger blanks that description and Rust counts none. Fallback notices and requests per request versus per attempt are compared against Go
+  process, as Go's single registry does. Go plans tools by full declaration, so a registry refresh in mid-conversation
+  changes the `task` description and is a configuration entry in Go, and Rust now records it the same way: the ledger no
+  longer blanks the description. Go declares its tools when a session opens and a turn on an open session keeps them,
+  so the new text reaches the model only when the bot's revision, model, MCP scope or devices change, the server
+  restarts, or an introduction runs; Rust keeps the text per open session on the same keys (`decide_installed`).
+  `TestRustServeRegistryRefresh` serves a local registry that answers when the test lets it (debug builds of Rust and
+  `polymux_test_gateway` builds of Go honour `POLYMUX_TEST_REGISTRY_URL` for a loopback address) and a fake agent on
+  PATH, and compares whole bodies before the refresh, with the session still open, after a revision, and after a restart.
+  The other evals point both servers at an unreachable registry (`offlineRegistry`) in place of the earlier
+  `HTTPS_PROXY` workaround. Fallback notices and requests per request versus per attempt are compared against Go
   (`TestRustServeFallbackRequests`: tool steps on a replacement, switches after one or two tool calls, a blip after
   a tool, the next turn) and match; the 30 s first-event timeout is exercised by the Radius outage eval.
 - A resumed run's approval card is compared live against Go (`TestRustServeApprovalResume`: stored answer, closed

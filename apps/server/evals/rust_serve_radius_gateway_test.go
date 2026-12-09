@@ -37,6 +37,10 @@ type gatewayStep struct {
 	drop bool
 }
 
+// offlineRegistry keeps the ACP registry unreachable, so the delegate tool's text (it lists the coding agents installed on
+// the machine) is the same in both servers on every run. TestRustServeConfigChangeBodies serves a registry of its own.
+const offlineRegistry = "POLYMUX_TEST_REGISTRY_URL=http://127.0.0.1:1"
+
 // gatewayEmulator stands in for the Radius gateway (POST /v1/messages) and records every request it gets.
 type gatewayEmulator struct {
 	mu       sync.Mutex
@@ -251,7 +255,7 @@ func compareGateway(t *testing.T, window int64, scenarios []radiusScenario) (res
 		server.Start()
 		t.Cleanup(server.Close)
 		runtime := bin.name
-		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: runtime, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL}}
+		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: runtime, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL, offlineRegistry}}
 		if runtime == "PiG" {
 			serve.flags = []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}
 		} else {
@@ -440,22 +444,6 @@ func scrubGateway(value any) any {
 			if text, ok := sections["instructions"].(string); ok && os.Getenv("POLYMUX_EVAL_RAW") == "" {
 				sections["instructions"] = fmt.Sprint(strings.HasPrefix(text, "<instructions>\n"), strings.HasSuffix(text, "\n</instructions>"))
 			}
-		}
-		// The tool list is the same set in a different order between the servers; order does not change what a gateway reads.
-		// Go defers manage_projects and manage_triggers behind tool_search; Octet has no deferred-tool control, so the Rust server declares them.
-		if tools, ok := out["toolsAdded"].([]any); ok {
-			kept := tools[:0]
-			for _, tool := range tools {
-				// The delegate tool's text lists the coding agents installed on the machine, which a run does not control.
-				if entry, _ := tool.(map[string]any); entry["name"] == "task" && os.Getenv("POLYMUX_EVAL_RAW") == "" {
-					entry["description"] = ""
-				}
-				if name, _ := tool.(map[string]any)["name"].(string); os.Getenv("POLYMUX_EVAL_RAW") != "" || (name != "manage_projects" && name != "manage_triggers") {
-					kept = append(kept, tool)
-				}
-			}
-			tools = kept
-			out["toolsAdded"] = tools
 		}
 		return out
 	case []any:

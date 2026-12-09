@@ -104,6 +104,8 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// The coding agents the delegate tool's text names for this turn, which Go reads only when a session opens.
+    turn_installed: Option<Vec<String>>,
     /// The deferred tools this turn's `tool_search` can still load.
     turn_pool: tool_search::Pool,
     /// The parameters of every tool this turn declared, for Go's argument validation.
@@ -500,6 +502,7 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            turn_installed: None,
             turn_pool: tool_search::Pool::default(),
             turn_schemas: HashMap::new(),
             loaded_path: None,
@@ -786,7 +789,11 @@ impl Runtime {
         })?;
         let mut schemas = tools::chat_schemas(&names);
         schemas.extend(core::declared(&names));
-        schemas.extend(coordinate::schemas(&names, group, false, &self.installed()));
+        let installed = self
+            .turn_installed
+            .clone()
+            .unwrap_or_else(|| self.installed());
+        schemas.extend(coordinate::schemas(&names, group, false, &installed));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
         schemas.extend(tools::device::schemas(&names));
@@ -1181,6 +1188,7 @@ impl Runtime {
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
         let child_scope = (run.trigger == "child").then(|| checkout_scope.clone());
+        self.decide_installed(&state, &checkout_scope, intro, isolated);
         let profile = self.turn_profile(
             scope,
             child_scope.as_deref(),
@@ -1605,6 +1613,7 @@ impl Runtime {
             }
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
+        self.decide_installed(&state, thread, false, false);
         let profile = self.turn_profile(Some(thread), None, false, false, false, &work.trigger)?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
@@ -2500,17 +2509,9 @@ impl Runtime {
         let mut hold = load::Hold::default();
         // PiG counts the conversation's number in the prompt, and the number is the store's counter when the
         // conversation was made.
-        // The delegate tool lists the coding agents found on the machine, which the host learns as it goes.
-        let declared: Vec<Value> = tools
-            .iter()
-            .cloned()
-            .map(|mut tool| {
-                if tool["name"] == "task" {
-                    tool["description"] = json!("");
-                }
-                tool
-            })
-            .collect();
+        // The delegate tool lists the coding agents found on the machine, so a registry refresh between turns changes
+        // its declaration, which Go plans as a configuration change like any other.
+        let declared: Vec<Value> = tools.to_vec();
         let shown = mints::Shown {
             instructions: mints::configuration(&[&profile.prompt]),
             tools: declared
@@ -2544,6 +2545,7 @@ impl Runtime {
         if let Some(change) = change {
             request["config_change"] = json!(change);
         }
+        request["config_run"] = json!(run.id);
         if signed_in.is_none() {
             if let Some(level) = &self.thinking {
                 request["thinking"] = json!(level);

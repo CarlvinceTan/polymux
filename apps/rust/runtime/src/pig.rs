@@ -277,6 +277,88 @@ pub struct Transcript {
     pub results: Vec<Option<u64>>,
     /// The configuration entry the turn added, which no reply has followed yet.
     pub change: Option<Change>,
+    /// Every configuration entry PiG's history keeps, oldest first.
+    pub log: Vec<Entry>,
+    /// Where the log is kept between turns.
+    pub sidecar: Option<std::path::PathBuf>,
+    /// The run whose request is being built, so a resumed or retried run adds its entry once.
+    pub run: String,
+}
+
+/// One system message of PiG's history: a configuration change as the durable store keeps it. PiG sends every one of
+/// them, each before the message that followed it, on every later request, so the log keeps what each declared and said
+/// when it was made, not what the bot is configured with now.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    pub run: String,
+    /// How many messages of the transcript came before it.
+    pub anchor: usize,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub added: Vec<Value>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+impl Entry {
+    fn message(&self) -> Value {
+        let mut message = json!({"role": "system", "content": "", "timestamp": 0});
+        if let Some(text) = &self.instructions {
+            message["sections"] = json!({"instructions": text});
+        }
+        if !self.added.is_empty() {
+            message["toolsAdded"] = Value::Array(self.added.clone());
+        }
+        if !self.removed.is_empty() {
+            message["toolsRemoved"] = self.removed.iter().map(|name| json!({ "name": name })).collect();
+        }
+        message
+    }
+}
+
+/// The log a conversation kept, empty when it has none.
+pub fn load_log(path: &std::path::Path) -> Vec<Entry> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_log(path: &std::path::Path, log: &[Entry]) {
+    let Ok(bytes) = serde_json::to_vec(log) else {
+        return;
+    };
+    let temporary = path.with_extension("system.tmp");
+    if std::fs::write(&temporary, bytes).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
+    }
+}
+
+/// PiG's `planTools`: tools that stay as they are keep their place and new ones follow, a changed declaration is removed
+/// and declared again, and when that would not leave the desired order every offered tool is removed and every desired
+/// one declared again. Returns the declarations to add and the names to remove.
+fn plan_tools(offered: &[&Value], desired: &[Value]) -> (Vec<Value>, Vec<String>) {
+    let kept: Vec<&Value> = offered
+        .iter()
+        .copied()
+        .filter(|tool| desired.iter().any(|want| tool_name(want) == tool_name(tool) && declaration(want) == declaration(tool)))
+        .collect();
+    let added: Vec<&Value> = desired.iter().filter(|tool| !kept.iter().any(|kept| tool_name(kept) == tool_name(tool))).collect();
+    let reordered = kept.iter().chain(added.iter()).zip(desired).any(|(replayed, wanted)| tool_name(replayed) != tool_name(wanted));
+    if reordered {
+        return (desired.to_vec(), offered.iter().map(|tool| tool_name(tool).to_owned()).collect());
+    }
+    let removed = offered
+        .iter()
+        .filter(|tool| !kept.iter().any(|kept| tool_name(kept) == tool_name(tool)))
+        .map(|tool| tool_name(tool).to_owned())
+        .collect();
+    (added.into_iter().cloned().collect(), removed)
+}
+
+fn tool_name(tool: &Value) -> &str {
+    tool.get("function").unwrap_or(tool)["name"].as_str().unwrap_or_default()
 }
 
 /// What a configuration change put into PiG's history: the instructions when they changed, and the tools declared again
@@ -781,8 +863,8 @@ impl PigWire {
         let Some(Value::Object(context)) = map.get_mut("context") else {
             return;
         };
-        let system = context.remove("systemPrompt");
-        let tools = context.remove("tools");
+        context.remove("systemPrompt");
+        context.remove("tools");
         let Some(Value::Array(messages)) = context.get_mut("messages") else {
             return;
         };
@@ -800,18 +882,67 @@ impl PigWire {
             message["provider"] = json!(self.provider);
             message["thinkingLevel"] = json!(self.thinking);
         }
-        let tools = tools.filter(|tools| tools.as_array().is_some_and(|tools| !tools.is_empty()));
-        let instructions = system.filter(|text| text.as_str() != Some(""));
-        if instructions.is_some() || tools.is_some() {
-            // The durable harness keeps a bot's instructions as the "instructions" section of its system message.
-            let mut lead = json!({"role": "system", "content": "", "timestamp": 0});
-            if let Some(text) = instructions {
-                lead["sections"] = json!({"instructions": text});
+        // The durable harness keeps a bot's instructions as the "instructions" section of a system message, and each
+        // change of configuration as another system message where it happened.
+        let log = self.history.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+        for (done, entry) in log.iter().enumerate() {
+            messages.insert((entry.anchor + done).min(messages.len()), entry.message());
+        }
+    }
+
+    /// PiG's `planSystemEntries`: what this run's configuration changes in the history the conversation kept, which the
+    /// log replays. The conversation's first request declares everything; a later one declares the instructions when
+    /// they differ and the tools that were added, removed or changed. A run adds its entry once, however often its
+    /// first request is retried or the worker is started again for it.
+    fn plan(&self, payload: &Value) {
+        let mut seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        let run = seen.run.clone();
+        if seen.log.iter().any(|entry| entry.run == run) {
+            return;
+        }
+        let instructions = payload["context"]["systemPrompt"].as_str().filter(|text| !text.is_empty());
+        let declared: Vec<Value> = payload["context"]["tools"].as_array().cloned().unwrap_or_default();
+        let messages = payload["context"]["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        let entry = if seen.log.is_empty() {
+            (instructions.is_some() || !declared.is_empty()).then(|| Entry {
+                run,
+                anchor: 0,
+                instructions: instructions.map(str::to_owned),
+                added: declared,
+                removed: Vec::new(),
+            })
+        } else {
+            let mut shown: Option<&str> = None;
+            let mut offered: Vec<&Value> = Vec::new();
+            for entry in &seen.log {
+                shown = entry.instructions.as_deref().or(shown);
+                offered.retain(|tool| !entry.removed.iter().any(|name| name == tool_name(tool)));
+                for tool in &entry.added {
+                    offered.retain(|offered| tool_name(offered) != tool_name(tool));
+                    offered.push(tool);
+                }
             }
-            if let Some(tools) = tools {
-                lead["toolsAdded"] = tools;
+            let (added, removed) = plan_tools(&offered, &declared);
+            let instructions = instructions.filter(|text| shown != Some(text));
+            (instructions.is_some() || !added.is_empty() || !removed.is_empty()).then(|| Entry {
+                run,
+                // PiG adds the turn's own message first and plans the change after it.
+                anchor: messages.iter().rposition(|message| message["role"] == "user").map_or(messages.len(), |at| at + 1),
+                instructions: instructions.map(str::to_owned),
+                added,
+                removed,
+            })
+        };
+        seen.change = entry.as_ref().filter(|_| !seen.log.is_empty()).map(|entry| Change {
+            instructions: entry.instructions.is_some(),
+            added: entry.added.iter().map(|tool| tool_name(tool).to_owned()).collect(),
+            removed: entry.removed.clone(),
+        });
+        if let Some(entry) = entry {
+            seen.log.push(entry);
+            if let Some(path) = &seen.sidecar {
+                save_log(path, &seen.log);
             }
-            messages.insert(0, lead);
         }
     }
 
@@ -1063,6 +1194,9 @@ impl ProviderRequestHook for PigWire {
             refresh.renew().await?;
         }
         self.wrap_system(&mut payload);
+        if self.api == "pi-messages" {
+            self.plan(&payload);
+        }
         *self.requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         let (replies, results, change) = {
             let seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
@@ -1210,5 +1344,109 @@ mod tests {
         other["context"]["messages"][1]["usage"]["totalTokens"] = 0.into();
         wire.stamp(&mut other, &[], &[]);
         assert_eq!(other["context"]["messages"][1]["usage"]["totalTokens"], 0);
+    }
+
+    fn tool(name: &str, description: &str) -> Value {
+        json!({"name": name, "description": description, "parameters": {"type": "object"}})
+    }
+
+    fn wire() -> PigWire {
+        PigWire {
+            api: "pi-messages".into(),
+            provider: "radius".into(),
+            oauth: false,
+            facts: Value::Null,
+            has_tools: true,
+            max_output_tokens: 0,
+            thinking: "off".into(),
+            window: 0,
+            refresh: None,
+            history: History::default(),
+            requested: Default::default(),
+            marker_digits: 1,
+        }
+    }
+
+    fn request(system: &str, tools: &[Value], messages: &[Value]) -> Value {
+        json!({"context": {"systemPrompt": system, "tools": tools, "messages": messages}})
+    }
+
+    fn turn(wire: &PigWire, run: &str, payload: &Value) -> Vec<(String, Vec<String>, Vec<String>)> {
+        wire.history.lock().unwrap().run = run.into();
+        wire.plan(payload);
+        let mut payload = payload.clone();
+        wire.pi_messages(&mut payload);
+        payload["context"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "system")
+            .map(|message| {
+                let names = |key: &str| -> Vec<String> {
+                    message[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                        .collect()
+                };
+                (message["sections"]["instructions"].as_str().unwrap_or_default().to_owned(), names("toolsAdded"), names("toolsRemoved"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_configuration_change_stays_in_the_history_where_it_happened() {
+        let wire = wire();
+        let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let answer = json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]});
+        let both = [tool("a", "first"), tool("b", "second")];
+        // The first request declares everything, before the first message.
+        let first = turn(&wire, "r1", &request("one", &both, &[user("hi")]));
+        assert_eq!(first, vec![("one".to_owned(), vec!["a".to_owned(), "b".to_owned()], vec![])]);
+        // The same configuration adds nothing, and asking again for the same run adds nothing either.
+        let history = [user("hi"), answer.clone(), user("again")];
+        assert_eq!(turn(&wire, "r2", &request("one", &both, &history)).len(), 1);
+        assert_eq!(turn(&wire, "r2", &request("one", &both, &history)).len(), 1);
+        // A changed declaration is removed and declared again, behind the turn's own message; the old entry stays.
+        let changed = [tool("a", "first"), tool("b", "reworded")];
+        let history = [user("hi"), answer.clone(), user("again"), answer.clone(), user("third")];
+        let seen = turn(&wire, "r3", &request("two", &changed, &history));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1], ("two".to_owned(), vec!["b".to_owned()], vec!["b".to_owned()]));
+        let positions: Vec<usize> = {
+            let mut payload = request("two", &changed, &history);
+            wire.pi_messages(&mut payload);
+            payload["context"]["messages"].as_array().unwrap().iter().enumerate().filter(|(_, m)| m["role"] == "system").map(|(at, _)| at).collect()
+        };
+        assert_eq!(positions, vec![0, 6]);
+        // Tools that would not keep their order are all removed and declared again.
+        let reordered = [tool("b", "reworded"), tool("a", "first")];
+        let seen = turn(&wire, "r4", &request("two", &reordered, &history));
+        assert_eq!(seen.last().unwrap(), &(String::new(), vec!["b".to_owned(), "a".to_owned()], vec!["a".to_owned(), "b".to_owned()]));
+        // A new tool is appended in place.
+        let more = [tool("b", "reworded"), tool("a", "first"), tool("c", "third")];
+        let seen = turn(&wire, "r5", &request("two", &more, &history));
+        assert_eq!(seen.last().unwrap(), &(String::new(), vec!["c".to_owned()], vec![]));
+        assert_eq!(wire.history.lock().unwrap().change.as_ref().unwrap().added, vec!["c".to_owned()]);
+    }
+
+    #[test]
+    fn a_log_kept_between_turns_is_read_back() {
+        let dir = std::env::temp_dir().join(format!("pig-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.system");
+        let wire = wire();
+        {
+            let mut seen = wire.history.lock().unwrap();
+            seen.sidecar = Some(path.clone());
+            seen.run = "r1".into();
+        }
+        wire.plan(&request("one", &[tool("a", "first")], &[json!({"role": "user", "content": []})]));
+        let log = load_log(&path);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].instructions.as_deref(), Some("one"));
+        assert!(load_log(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

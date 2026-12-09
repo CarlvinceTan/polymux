@@ -123,6 +123,9 @@ struct Turn {
     /// than every earlier reply, so its estimate counts the entry after the last reply's usage.
     #[serde(default)]
     config_change: Option<pig::Change>,
+    /// The host's run, which adds its configuration entry to PiG's history once however often the worker restarts it.
+    #[serde(default)]
+    config_run: String,
 }
 
 /// Octet's effort for one of PiG's thinking levels.
@@ -892,7 +895,7 @@ fn session_replies(session: &Session) -> pig::Transcript {
         }
         before = entry.timestamp_unix_ms;
     }
-    pig::Transcript { replies, results, change: None }
+    pig::Transcript { replies, results, ..Default::default() }
 }
 
 fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
@@ -1571,6 +1574,11 @@ async fn run_turn(
     {
         let mut earlier = session_replies(&session);
         earlier.change = turn.config_change.clone();
+        // PiG's history keeps every configuration change as its own system message; this log keeps them between turns.
+        let sidecar = path.with_extension("system");
+        earlier.log = if turn.create { Vec::new() } else { pig::load_log(&sidecar) };
+        earlier.sidecar = Some(sidecar);
+        earlier.run = turn.config_run.clone();
         *history.lock().unwrap_or_else(|e| e.into_inner()) = earlier;
     }
     if let Some(origin) = &turn.fresh_origin {

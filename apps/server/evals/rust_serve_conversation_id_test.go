@@ -42,10 +42,7 @@ func TestRustServeConversationID(t *testing.T) {
 		server.Config.SetKeepAlivesEnabled(false)
 		server.Start()
 		t.Cleanup(server.Close)
-		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: bin.name, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL,
-			// The task tool's description names the installed external agents, which the ACP registry fetch decides
-			// by timing. Keep both servers offline so the registry stays empty for the whole run.
-			"HTTPS_PROXY=http://127.0.0.1:1", "https_proxy=http://127.0.0.1:1"}}
+		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: bin.name, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL, offlineRegistry}}
 		if bin.name == "PiG" {
 			serve.flags = []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}
 		} else {
