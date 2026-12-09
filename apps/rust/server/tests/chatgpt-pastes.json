@@ -1,0 +1,215 @@
+[
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "  http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid\n",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "﻿http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": " http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid ",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=%20%09cid%0A",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=%EF%BB%BFcid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=%20",
+  "error": "OpenAI OAuth registration callback did not contain an issued client ID"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S",
+  "error": "OpenAI OAuth registration callback did not contain an issued client ID"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?state=S\u0026client_id=cid",
+  "error": "Missing authorization code"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=\u0026state=S\u0026client_id=cid",
+  "error": "Missing authorization code"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026client_id=cid",
+  "error": "Missing OAuth state"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=bad\u0026client_id=cid",
+  "error": "OAuth state mismatch"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?error=access_denied\u0026state=S",
+  "error": "ChatGPT authorization failed: access_denied"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?error=\u0026error=late\u0026code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?error=x\u0026code=c\u0026state=S\u0026client_id=cid",
+  "error": "ChatGPT authorization failed: x"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026code=d\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c%20d\u0026state=S\u0026client_id=cid#frag",
+  "code": "c d",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback/?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/nope?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "https://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1456/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/%61uth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/x/../auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/./auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://user:pw@localhost:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "localhost:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "code=c\u0026state=S",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "just-a-code",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "   ",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "not a url at all",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "http://",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "http://[::1",
+  "error": "Paste the full callback URL from the browser"
+ },
+ {
+  "input": "javascript:alert(1)",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid\u0026error=",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c+d\u0026state=S\u0026client_id=c+id",
+  "code": "c d",
+  "client_id": "c id"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=%zz\u0026state=S\u0026client_id=cid",
+  "code": "%zz",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?co%64e=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://localhost:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "  http://localhost:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid\n",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://LOCALHOST:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid\u0026error=late",
+  "error": "ChatGPT authorization failed: late"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?code=a%2Fb%2Bc\u0026state=S\u0026client_id=%C3%A9",
+  "code": "a/b+c",
+  "client_id": "é"
+ },
+ {
+  "input": "http://127.0.0.1:1455/auth/callback?error=%3Cb%3E\u0026state=S",
+  "error": "ChatGPT authorization failed: \u003cb\u003e"
+ },
+ {
+  "input": "HTTP://127.0.0.1:1455/auth/callback?code=c\u0026state=S\u0026client_id=cid",
+  "code": "c",
+  "client_id": "cid"
+ },
+ {
+  "input": "http://127.0.0.1:1455/AUTH/callback?code=c\u0026state=S\u0026client_id=cid",
+  "error": "The pasted callback URL must start with http://127.0.0.1:1455/auth/callback"
+ }
+]

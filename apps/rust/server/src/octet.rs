@@ -36,6 +36,7 @@ mod coord;
 mod coordinate;
 mod core;
 pub(crate) mod external;
+pub(crate) mod fallback;
 pub(crate) mod manage;
 mod memory_ctx;
 mod output;
@@ -59,8 +60,14 @@ pub(crate) struct Runtime {
     route: Option<crate::model::route::Route>,
     session_header: String,
     context_window: u64,
+    /// The reasoning level a custom endpoint is asked for.
+    thinking: Option<String>,
+    /// Where this bot's requests go when its own model cannot answer.
+    chain: Option<crate::model::Chain>,
     provider_diagnostics: bool,
     provider_https: bool,
+    /// The request about to go out resumes the turn's submission after a failure.
+    resuming: bool,
     provider_ca: Option<String>,
     image_input: bool,
     request: RequestProfile,
@@ -178,6 +185,7 @@ impl ToolCall<'_> {
 }
 
 /// The prompt and tool schemas one roster turn sends.
+#[derive(Clone)]
 struct TurnProfile {
     prompt: String,
     tools: Vec<Value>,
@@ -185,6 +193,7 @@ struct TurnProfile {
     names: Vec<String>,
 }
 
+#[derive(Clone)]
 struct TurnInput {
     path: PathBuf,
     create: bool,
@@ -336,8 +345,11 @@ impl Runtime {
             route: None,
             session_header: String::new(),
             context_window: 131072,
+            thinking: None,
+            chain: None,
             provider_diagnostics: false,
             provider_https: false,
+            resuming: false,
             provider_ca: None,
             image_input: false,
             request,
@@ -383,34 +395,46 @@ impl Runtime {
     pub(crate) fn for_serve(
         db: &Path,
         worker: OsString,
-        mut config: crate::model::Model,
+        config: crate::model::Model,
         definition: &polymux_store::StoredDefinition,
     ) -> Result<Self> {
+        let mut runtime = Self::build(
+            db,
+            worker,
+            "http://127.0.0.1:1".parse()?,
+            String::new(),
+            RequestProfile::default(),
+        )?;
+        runtime.retarget(config)?;
+        runtime.foreground = true;
+        runtime.definition = Some(definition.clone());
+        if let Some(data) = fs::canonicalize(db)?.parent() {
+            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
+                data.join("memory"),
+            )));
+            runtime.installed = skills::install(&data.join("skills"));
+        }
+        Ok(runtime)
+    }
+
+    /// Points the runtime at one model: a signed-in provider, whose endpoint and credential come from the sign-in at
+    /// each request, or a custom endpoint.
+    fn retarget(&mut self, mut config: crate::model::Model) -> Result<()> {
+        self.chain = config.chain.take();
+        self.thinking = config.thinking.take();
+        self.route = None;
+        self.provider_https = false;
+        self.provider_ca = None;
+        self.provider_diagnostics = false;
         if let Some(route) = config.route.take() {
-            // A signed-in provider: the endpoint and credential come from the
-            // sign-in at each request, not from the configuration.
-            let mut runtime = Self::build(
-                db,
-                worker,
-                "http://127.0.0.1:1".parse()?,
-                config.model,
-                RequestProfile::default(),
-            )?;
-            runtime.route = Some(route);
-            runtime.headers = config.headers;
-            runtime.session_header = config.session_header;
-            runtime.image_input = config.image_input;
+            self.route = Some(route);
+            self.model = config.model;
+            self.headers = config.headers;
+            self.session_header = config.session_header;
+            self.image_input = config.image_input;
             // No window in settings: the catalogue's, as in Go.
-            runtime.context_window = config.context_window;
-            runtime.foreground = true;
-            runtime.definition = Some(definition.clone());
-            if let Some(data) = fs::canonicalize(db)?.parent() {
-                runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                    data.join("memory"),
-                )));
-                runtime.installed = skills::install(&data.join("skills"));
-            }
-            return Ok(runtime);
+            self.context_window = config.context_window;
+            return Ok(());
         }
         let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
         // Check the worker's URL grammar before opening the configured key.
@@ -440,32 +464,21 @@ impl Runtime {
         }
         let ca = config.provider_ca()?;
         let key = config.key()?;
-        let mut runtime = Self::build(
-            db,
-            worker,
-            provider,
-            config.model,
-            RequestProfile::default(),
-        )?;
-        runtime.api_key = key;
-        runtime.headers = config.headers;
-        runtime.session_header = config.session_header;
-        runtime.provider_diagnostics = !https && config.provider_diagnostics;
-        runtime.provider_https = https;
-        runtime.provider_ca = ca;
-        runtime.image_input = config.image_input;
-        if config.context_window > 0 {
-            runtime.context_window = config.context_window;
-        }
-        runtime.foreground = true;
-        runtime.definition = Some(definition.clone());
-        if let Some(data) = fs::canonicalize(db)?.parent() {
-            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                data.join("memory"),
-            )));
-            runtime.installed = skills::install(&data.join("skills"));
-        }
-        Ok(runtime)
+        self.provider = provider;
+        self.model = config.model;
+        self.api_key = key;
+        self.headers = config.headers;
+        self.session_header = config.session_header;
+        self.provider_diagnostics = !https && config.provider_diagnostics;
+        self.provider_https = https;
+        self.provider_ca = ca;
+        self.image_input = config.image_input;
+        self.context_window = if config.context_window > 0 {
+            config.context_window
+        } else {
+            131072
+        };
+        Ok(())
     }
 
     /// Builds the prompt and tool schemas one roster turn sends, or the
@@ -562,6 +575,8 @@ impl Runtime {
             }
             names
         };
+        let mut names = names;
+        names.sort_by_key(|name| go_tool_rank(name));
         let worker = child || trigger == "task";
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
@@ -592,6 +607,7 @@ impl Runtime {
         if names.contains(&tool_search::TOOL) {
             schemas.push(tool_search::schema());
         }
+        schemas.sort_by_key(|schema| go_tool_rank(schema["name"].as_str().unwrap_or_default()));
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -996,7 +1012,7 @@ impl Runtime {
             // interrupted attempt and does not reissue an in-flight model request.
             Err(INTERRUPTED_PROVIDER.into())
         } else {
-            self.worker_turn(
+            self.run_chain(
                 &state,
                 &input,
                 &mut run,
@@ -1342,7 +1358,7 @@ impl Runtime {
         } else if self.foreground && input.parts.is_none() {
             Err(INTERRUPTED_PROVIDER.into())
         } else {
-            self.worker_turn(
+            self.run_chain(
                 &state,
                 &input,
                 &mut run,
@@ -2122,6 +2138,15 @@ impl Runtime {
                 request["provider_ca"] = json!(ca);
             }
         }
+        if self.chain.is_some() {
+            request["host_retries"] = json!(true);
+        }
+        request["conversation_digits"] = json!(sessions_made(&self.sessions).to_string().len());
+        if signed_in.is_none() {
+            if let Some(level) = &self.thinking {
+                request["thinking"] = json!(level);
+            }
+        }
         let request_diagnostics = self.provider_diagnostics && hello.data["features"]["provider_http_400"] == true;
         if request_diagnostics {
             request["provider_diagnostics"] = json!(true);
@@ -2141,14 +2166,18 @@ impl Runtime {
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
             }
+            // A resumed request carries the same per-request context the first one did.
             if turn.fresh.is_some() {
                 if hello.data["features"]["fresh_callback"] != true {
                     return Err("Octet worker does not support per-request context".into());
                 }
                 request["fresh_callback"] = json!(true);
             }
-            self.ids += 1;
-            store.save_submission(&run.id, self.ids)?;
+            // A request the host resumes after a failure is the same submission as the one it continues.
+            if !std::mem::take(&mut self.resuming) {
+                self.ids += 1;
+                store.save_submission(&run.id, self.ids)?;
+            }
         }
         deadline = Instant::now() + silence;
         #[cfg(unix)]
@@ -2202,8 +2231,20 @@ impl Runtime {
             seq += 1;
         }
         let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
+        // A model that stays silent this long after a request is given up on, as Go's fallback layer does.
+        let mut quiet = self.chain.is_some().then(|| Instant::now() + fallback::FIRST_EVENT);
         let answer = loop {
-            let line = wire(timeout_at(deadline, output.next_line()).await??)?;
+            let wait = quiet.map_or(deadline, |at| at.min(deadline));
+            let line = match timeout_at(wait, output.next_line()).await {
+                Ok(line) => wire(line?)?,
+                Err(_) if quiet.is_some_and(|at| at <= deadline) => {
+                    return Err(ProviderFailed(
+                        json!({"kind": "unavailable", "status": 0, "started": false, "timeout": true}),
+                    )
+                    .into());
+                }
+                Err(elapsed) => return Err(elapsed.into()),
+            };
             let raw: Value = serde_json::from_str(&line)?;
             if raw["type"] == "fresh_request" {
                 // Go builds this for each model request, so the worker asks before each one.
@@ -2213,6 +2254,9 @@ impl Runtime {
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
                 continue;
+            }
+            if matches!(raw["type"].as_str(), Some("tool_call")) || raw["data"]["channel"].is_string() {
+                quiet = None;
             }
             if prompt_data.is_some() {
                 check_session_frame(&raw, session)?;
@@ -2233,6 +2277,9 @@ impl Runtime {
                 }
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
+                if self.chain.is_some() {
+                    quiet = Some(Instant::now() + fallback::FIRST_EVENT);
+                }
                 continue;
             }
             if raw["type"] == "credential" {
@@ -2265,6 +2312,12 @@ impl Runtime {
                     let delta = event.data["text"].as_str().ok_or("missing text delta")?;
                     deadline = Instant::now() + silence;
                     if run.trigger != "review" {
+                        // Text after a retry or a wait shows the reply is being composed again.
+                        if run.summary != "Composing reply" || run.activity != "generating" {
+                            run.activity = "generating".to_owned();
+                            run.summary = "Composing reply".to_owned();
+                            state.lock().unwrap().run_event(run, "run.update")?;
+                        }
                         buffer.push(state, delta)?;
                     }
                 }
@@ -2283,23 +2336,16 @@ impl Runtime {
                     return Err(IMAGE_INPUT_REQUIRED.into());
                 }
                 "final_result" if event.data["status"] == "error" && event.data["provider_failure"].is_object() => {
-                    let failure = &event.data["provider_failure"];
-                    if failure["kind"] == "unavailable" {
-                        return Err(ModelUnavailable.into());
-                    }
-                    if let Some(detail) = failure["detail"].as_str().filter(|detail| failure["kind"] == "rejected" && sound(detail)) {
-                        return Err(ProviderRejection(format!("the agent did not answer (model_error): {detail}")).into());
-                    }
-                    return Err("unsupported Octet fixture event final_result".into());
+                    return Err(ProviderFailed(event.data["provider_failure"].clone()).into());
                 }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
-                        return Err(ProviderRejection(detail.to_owned()).into());
+                        return Err(ProviderFailed(json!({"kind": "rejected", "status": 400, "verbatim": detail})).into());
                     }
                     return Err("unsupported Octet fixture event final_result".into());
                 }
                 "prompt_checkpoint" | "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
-                    return Err(format!("unsupported Octet fixture event {}", event.kind).into());
+                    return Err("unsupported Octet fixture event final_result".into());
                 }
                 _ => {}
             }
@@ -2314,6 +2360,350 @@ impl Runtime {
             let _ = worker.kill().await;
         }
         result
+    }
+
+    /// Runs one turn on the bot's model, and on the models its policy names when that one cannot answer. A request that
+    /// fails before the reply begins is sent again, switched to the next model or waited out as Go's fallback layer does,
+    /// by resuming the saved conversation on a fresh worker.
+    async fn run_chain(
+        &mut self,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        let Some(mut chain) = self.chain.clone() else {
+            // A model the host does not chain ends the turn on its first failure.
+            return match self
+                .worker_turn(
+                    state,
+                    turn,
+                    run,
+                    buffer,
+                    chat_state,
+                    coord,
+                    #[cfg(unix)]
+                    receipt,
+                )
+                .await
+            {
+                Err(error) => Err(match error.downcast_ref::<ProviderFailed>() {
+                    // A private HTTPS endpoint's failures stay as private as its words.
+                    Some(ProviderFailed(_)) if self.provider_https => {
+                        "unsupported Octet fixture event final_result".into()
+                    }
+                    Some(ProviderFailed(report)) => {
+                        let failure = fallback::Failure::read(report, std::time::SystemTime::now());
+                        if !failure.started && failure.rejected {
+                            rejection(report)
+                        } else {
+                            ModelUnavailable.into()
+                        }
+                    }
+                    None => error,
+                }),
+                ok => ok,
+            };
+        };
+        chain.current = None;
+        let result = self
+            .chain_turn(
+                &mut chain,
+                state,
+                turn,
+                run,
+                buffer,
+                chat_state,
+                coord,
+                #[cfg(unix)]
+                receipt,
+            )
+            .await;
+        // The next turn starts from the bot's own model again.
+        let providers = polymux_settings::Store::open(&self.data.join("settings.json"))
+            .map(|settings| settings.providers())
+            .unwrap_or_default();
+        if let Ok(own) = crate::model::Model::connection(
+            &chain.key_dir,
+            &providers,
+            &chain.own.0,
+            &chain.own.1,
+            &chain.level,
+            false,
+        ) {
+            let _ = self.retarget(own);
+        }
+        self.chain = Some(chain);
+        result
+    }
+
+    async fn chain_turn(
+        &mut self,
+        chain: &mut crate::model::Chain,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        use fallback::{Failure, Retry};
+        use std::time::SystemTime;
+        use tokio::time::Instant as Clock;
+        let health = fallback::health();
+        let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
+        let mut woken = health.subscribe();
+        let profile = self.turn.clone();
+        let mut next = turn.clone();
+        // The first request of the turn is the turn's own submission; those after a failure resume it.
+        let mut resumed = false;
+        let mut rejected: Option<Box<dyn Error + Send + Sync>> = None;
+        let mut waits = 0u32;
+        loop {
+            // Settings are read again at each pass, as Go's chain is.
+            let providers =
+                polymux_settings::Store::open(&self.data.join("settings.json"))?.providers();
+            let epoch = health.providers(&fallback::fingerprint(&providers));
+            let catalogue = fallback::catalogue(&providers);
+            let own = (chain.own.0.as_str(), chain.own.1.as_str());
+            let entries = fallback::stay(
+                catalogue.chain(own, &chain.level, &chain.policy),
+                chain.current.as_deref(),
+            );
+            let ids: Vec<String> = entries.iter().map(fallback::Entry::id).collect();
+            let mut attempts = 0;
+            for entry in &entries {
+                let id = entry.id();
+                let build = || {
+                    crate::model::Model::connection(
+                        &chain.key_dir,
+                        &providers,
+                        &entry.provider,
+                        &entry.model,
+                        &entry.level,
+                        (entry.provider.as_str(), entry.model.as_str()) != own,
+                    )
+                };
+                if build().is_err() {
+                    continue;
+                }
+                if !health.claim(&id, epoch, entries.len() == 1 && waits == 0, Clock::now()) {
+                    continue;
+                }
+                if attempts > 0 {
+                    self.show_retry(state, run, attempts)?;
+                }
+                attempts += 1;
+                if entry.model != chain.own.1 {
+                    let notice = self.switch_notice(
+                        &providers,
+                        chain,
+                        entry,
+                        health.limited(&format!("{}/{}", chain.own.0, chain.own.1)),
+                    );
+                    self.show_notice(state, run, notice)?;
+                }
+                let (mut tries, mut waited) = (0u32, Duration::ZERO);
+                let failure = loop {
+                    self.retarget(build()?)?;
+                    self.chain = Some(chain.clone());
+                    // The worker takes the turn's profile; every attempt sends the same one.
+                    self.turn = profile.clone();
+                    self.resuming = resumed;
+                    let attempt = self.worker_turn(
+                        state,
+                        &next,
+                        run,
+                        buffer,
+                        chat_state,
+                        coord,
+                        #[cfg(unix)]
+                        receipt,
+                    );
+                    let outcome = tokio::select! {
+                        outcome = attempt => outcome,
+                        () = cancel.wait() => return Err("stopped".into()),
+                    };
+                    let error = match outcome {
+                        Ok(done) => {
+                            health.settle(&id, epoch, None, Clock::now());
+                            chain.current = Some(id);
+                            return Ok(done);
+                        }
+                        Err(error) => error,
+                    };
+                    let report = match error.downcast_ref::<ProviderFailed>() {
+                        Some(ProviderFailed(report)) => report.clone(),
+                        None => {
+                            eprintln!("level=WARN msg=\"model attempt failed\" error={error}");
+                            return Err(error);
+                        }
+                    };
+                    // A resumed request continues the saved conversation without another prompt.
+                    resumed = true;
+                    next = TurnInput {
+                        create: false,
+                        parts: None,
+                        ..turn.clone()
+                    };
+                    let failure = Failure::read(&report, SystemTime::now());
+                    if failure.started || failure.context_full {
+                        break (report, failure);
+                    }
+                    let decision = fallback::retry(
+                        &failure,
+                        tries,
+                        waited,
+                        entries.len() > 1,
+                        fallback::random_up_to,
+                    );
+                    let Retry::After(delay) = decision else {
+                        break (report, failure);
+                    };
+                    tries += 1;
+                    if !failure.transport {
+                        waited += fallback::cap(failure.header_delay.max(delay));
+                    }
+                    self.show_retry(state, run, tries as usize)?;
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {}
+                        () = cancel.wait() => return Err("stopped".into()),
+                    }
+                };
+                let (report, failure) = failure;
+                if failure.context_full {
+                    // The transcript fills this model's window: nothing was sent, so it stays available.
+                    health.release(&id, epoch);
+                    continue;
+                }
+                let unused = !failure.started;
+                if unused && failure.rejected {
+                    health.release(&id, epoch);
+                    rejected = Some(rejection(&report));
+                    continue;
+                }
+                health.settle(&id, epoch, Some(&failure), Clock::now());
+                if !unused {
+                    return Err(ModelUnavailable.into());
+                }
+            }
+            // Every model is down for now. Wait for one to come back rather than fail, unless nothing will clear by itself.
+            if let Some(rejection) = rejected {
+                return Err(rejection);
+            }
+            let Some(until) = health.resume_at(&ids, epoch, Clock::now()) else {
+                break;
+            };
+            self.show_waiting(state, run)?;
+            let delay = fallback::hold_delay(until, Clock::now());
+            woken.borrow_and_update();
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                _ = woken.changed() => {}
+                () = cancel.wait() => return Err("stopped".into()),
+            }
+            waits += 1;
+        }
+        if chain.policy.mode == "off" {
+            Err(ModelUnavailable.into())
+        } else {
+            Err(NoProviders.into())
+        }
+    }
+
+    /// Go's `notifyRetry`: the turn shows it is sending the request again.
+    fn show_retry(&self, state: &State, run: &mut Run, attempt: usize) -> Result<()> {
+        let _ = attempt;
+        let mut store = state.lock().unwrap();
+        store.run_note(run, "run.retrying", "Retrying\u{2026}")?;
+        if run.activity != "generating" || run.summary != "Retrying\u{2026}" {
+            run.activity = "generating".to_owned();
+            run.summary = "Retrying\u{2026}".to_owned();
+            store.run_event(run, "run.update")?;
+        }
+        Ok(())
+    }
+
+    fn show_waiting(&self, state: &State, run: &mut Run) -> Result<()> {
+        const WAITING: &str = "Waiting for a model provider to be available";
+        if run.activity == "generating" && run.summary == WAITING {
+            return Ok(());
+        }
+        run.activity = "generating".to_owned();
+        run.summary = WAITING.to_owned();
+        state.lock().unwrap().run_event(run, "run.update")?;
+        Ok(())
+    }
+
+    fn show_notice(&self, state: &State, run: &mut Run, notice: String) -> Result<()> {
+        eprintln!(
+            "level=WARN msg=\"model switched\" run={} notice={notice:?}",
+            run.id
+        );
+        run.notice = Some(notice);
+        state.lock().unwrap().run_event(run, "run.update")?;
+        Ok(())
+    }
+
+    /// What a switch tells the user: who was out and who replied instead.
+    fn switch_notice(
+        &self,
+        providers: &[polymux_settings::Provider],
+        chain: &crate::model::Chain,
+        entry: &fallback::Entry,
+        limited: bool,
+    ) -> String {
+        let label = |connection: &str| {
+            providers
+                .iter()
+                .find(|p| {
+                    polymux_providers::active(p)
+                        .is_some_and(|cs| cs.iter().any(|c| c.id == connection))
+                })
+                .map(|p| {
+                    let name = p.name.trim();
+                    if name.is_empty() {
+                        p.kind.clone()
+                    } else {
+                        name.to_owned()
+                    }
+                })
+                .unwrap_or_else(|| connection.to_owned())
+        };
+        let named = |connection: &str, model: &str| {
+            let kind = providers
+                .iter()
+                .find(|p| {
+                    polymux_providers::active(p)
+                        .is_some_and(|cs| cs.iter().any(|c| c.id == connection))
+                })
+                .map_or("", |p| p.kind.as_str());
+            fallback::model_label(
+                model,
+                polymux_providers::catalogue::model_name(
+                    polymux_providers::catalogue::builtin_id(kind),
+                    model,
+                ),
+            )
+        };
+        let (from, to) = (
+            named(&chain.own.0, &chain.own.1),
+            named(&entry.provider, &entry.model),
+        );
+        let providers_named =
+            (entry.provider != chain.own.0).then(|| (label(&chain.own.0), label(&entry.provider)));
+        fallback::switch_notice(
+            &from,
+            &to,
+            providers_named
+                .as_ref()
+                .map(|(was, now)| (was.as_str(), now.as_str())),
+            limited,
+        )
     }
 
     async fn dispatch_tool(
@@ -3685,6 +4075,77 @@ fn provider_detail(data: &Value) -> Option<&str> {
         .filter(|detail| detail.starts_with(PROVIDER_400) && sound(detail))
 }
 
+/// How many conversations the data directory holds, the number Go's own would have reached.
+fn sessions_made(directory: &Path) -> usize {
+    fn count(directory: &Path, depth: usize) -> usize {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth < 4 => count(&entry.path(), depth + 1),
+                Ok(kind)
+                    if kind.is_file()
+                        && entry.path().extension().is_some_and(|ext| ext == "jsonl") =>
+                {
+                    1
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+    count(directory, 0).max(1)
+}
+
+/// Where Go's `turnTools` puts a tool in the list a request declares: the host tools in its registration order, the
+/// device tools after the secret tools, then `tool_search`, the skill reader and the configured file and shell tools.
+fn go_tool_rank(name: &str) -> usize {
+    const HOST: [&str; 25] = [
+        chat::STATUS,
+        coordinate::MESSAGE,
+        coordinate::HANDOFF,
+        "manage_routines",
+        "manage_triggers",
+        manage::schema::UPDATE_AGENT,
+        chat::SEND,
+        chat::ASK,
+        chat::REACT,
+        coordinate::TASK,
+        manage::schema::SELECT_MODEL,
+        coordinate::CREATE_TASK,
+        "track_work",
+        coordinate::MANAGE_TASKS,
+        "recall_history",
+        coordinate::READ_TASK,
+        coordinate::UPDATE_TASK,
+        "save_memory",
+        "recall_memory",
+        "forget_memory",
+        "manage_projects",
+        manage::schema::SHOW_HTML,
+        manage::schema::ATTACH_FILE,
+        tools::HTTP_REQUEST,
+        tools::REQUEST_SECRET,
+    ];
+    const LAST: [&str; 3] = ["find", "ls", tool_search::TOOL];
+    if let Some(at) = HOST.iter().position(|known| *known == name) {
+        return at;
+    }
+    if let Some(at) = LAST.iter().position(|known| *known == name) {
+        return HOST.len() + 1 + at;
+    }
+    if name == skills::READ_SKILL {
+        return HOST.len() + 1 + LAST.len();
+    }
+    // Device tools follow the secret tools; the file and shell tools come last.
+    if tools::workspace::HANDLED.contains(&name) {
+        HOST.len() + 2 + LAST.len()
+    } else {
+        HOST.len()
+    }
+}
+
 /// A provider's words are shown only when they are short and carry no control or direction-changing characters.
 fn sound(detail: &str) -> bool {
     detail.len() <= 1024
@@ -3705,6 +4166,49 @@ impl std::fmt::Display for ModelUnavailable {
 }
 
 impl Error for ModelUnavailable {}
+
+/// A provider request failed before the bot's reply began; the host decides whether to wait, switch or give up.
+#[derive(Debug)]
+struct ProviderFailed(Value);
+
+impl std::fmt::Display for ProviderFailed {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("provider request failed")
+    }
+}
+
+impl Error for ProviderFailed {}
+
+/// The error a refused request ends a turn with, in the provider's own words.
+fn rejection(report: &Value) -> Box<dyn Error + Send + Sync> {
+    if let Some(verbatim) = report["verbatim"].as_str() {
+        return ProviderRejection(verbatim.to_owned()).into();
+    }
+    // The host's own wording of a refusal is PiG's text as it stands; a pi-messages gateway's is screened.
+    let worded = report["worded"] == true;
+    match report["detail"]
+        .as_str()
+        .filter(|detail| worded || sound(detail))
+    {
+        Some(detail) => ProviderRejection(redacted(&format!(
+            "the agent did not answer (model_error): {detail}"
+        )))
+        .into(),
+        None => "unsupported Octet fixture event final_result".into(),
+    }
+}
+
+/// Every model of a bot's chain is down and none will clear by itself.
+#[derive(Debug)]
+struct NoProviders;
+
+impl std::fmt::Display for NoProviders {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str(fallback::UNAVAILABLE)
+    }
+}
+
+impl Error for NoProviders {}
 
 struct ProviderRejection(String);
 
@@ -3728,6 +4232,7 @@ fn failed_summary(code: &str) -> &'static str {
         "empty" => "Empty reply",
         "workspace" => "Repository unavailable",
         "model_unavailable" => "Model unavailable",
+        "providers_unavailable" => "Providers unavailable",
         "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
@@ -3739,7 +4244,8 @@ fn redacted(detail: &str) -> String {
     static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let secrets = SECRETS.get_or_init(|| {
         regex::Regex::new(
-            r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?|bearer\s+|(?:api_key|apikey|key|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+|sk-[a-z0-9_-]+"#,
+            // Go's `\s` is ASCII white space only.
+            r#"(?i)(authorization["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?(?:bearer[\t\n\x0c\r ]+|basic[\t\n\x0c\r ]+)?|bearer[\t\n\x0c\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?)[^\t\n\x0c\r "',;&}]+|sk-[a-z0-9_-]+"#,
         )
         .unwrap()
     });
@@ -3783,6 +4289,15 @@ fn failure<'a>(
             "provider",
             "The agent could not complete this reply.",
             Cow::Owned(redacted(&failure.to_string())),
+        );
+    }
+    if error.is::<NoProviders>() {
+        return (
+            "providers_unavailable",
+            "No providers are available right now.",
+            Cow::Borrowed(
+                "the agent did not answer (model_error): no providers are available right now",
+            ),
         );
     }
     if error.is::<ModelUnavailable>() {

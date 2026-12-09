@@ -27,7 +27,7 @@ index 144d3e9..b0befb5 100644
 @@ -3,0 +4 @@ members = [
 +    "crates/polymux-runtime",
 diff --git a/crates/octet-agent/src/agent.rs b/crates/octet-agent/src/agent.rs
-index fe7130b..c16872f 100644
+index fe7130b..3a9aed0 100644
 --- a/crates/octet-agent/src/agent.rs
 +++ b/crates/octet-agent/src/agent.rs
 @@ -302,0 +303,7 @@ impl Drop for RunSessionGuard<'_> {
@@ -38,7 +38,7 @@ index fe7130b..c16872f 100644
 +        + Sync,
 +>;
 +
-@@ -361,0 +369,8 @@ pub struct Agent {
+@@ -361,0 +369,10 @@ pub struct Agent {
 +    /// Model-only text placed before the latest prompt in every request and
 +    /// never persisted.
 +    fresh_context: Vec<String>,
@@ -47,11 +47,14 @@ index fe7130b..c16872f 100644
 +    /// The previous run ended because the user stopped it: calls it left
 +    /// unresolved are recorded as aborted, never replayed or called unknown.
 +    abort_pending_tools: bool,
-@@ -678,0 +694,3 @@ impl Agent {
++    /// A run that fails leaves the session as it was, for a host that resumes it on another model.
++    resumable_failure: bool,
+@@ -678,0 +696,4 @@ impl Agent {
 +            fresh_context: Vec::new(),
 +            fresh_source: None,
 +            abort_pending_tools: false,
-@@ -988,0 +1007,17 @@ impl Agent {
++            resumable_failure: false,
+@@ -988,0 +1010,22 @@ impl Agent {
 +    /// Text a host rebuilds for every model request. It precedes the latest
 +    /// prompt in the request only; the session never stores it.
 +    pub fn set_fresh_context(&mut self, texts: Vec<String>) {
@@ -69,10 +72,15 @@ index fe7130b..c16872f 100644
 +        self.abort_pending_tools = abort;
 +    }
 +
-@@ -1439 +1474 @@ impl Agent {
++    /// Keeps a failed run from closing the turn, so a host can resume the same request.
++    pub fn set_resumable_failure(&mut self, resumable: bool) {
++        self.resumable_failure = resumable;
++    }
++
+@@ -1439 +1482 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, false, None)
 +        self.prompt_with_tools(input.into(), true, false, None, true)
-@@ -1442,0 +1478,7 @@ impl Agent {
+@@ -1442,0 +1486,7 @@ impl Agent {
 +    /// Continues the persisted conversation head without appending another
 +    /// user message. A host uses this after it has durably recorded a tool
 +    /// result and needs the model turn that follows it.
@@ -80,11 +88,11 @@ index fe7130b..c16872f 100644
 +        self.prompt_with_tools(UserInput::from(Vec::<crate::InputPart>::new()), true, false, None, false)
 +            .await
 +    }
-@@ -1456 +1498,2 @@ impl Agent {
+@@ -1456 +1506,2 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, true, None).await
 +        self.prompt_with_tools(input.into(), true, true, None, true)
 +            .await
-@@ -1466 +1509 @@ impl Agent {
+@@ -1466 +1517 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), false, false, None)
 +        self.prompt_with_tools(input.into(), false, false, None, true)
 diff --git a/crates/octet-agent/src/agent/prepared_prompt.rs b/crates/octet-agent/src/agent/prepared_prompt.rs
@@ -94,7 +102,7 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..b88f570 100644
+index 7c9a01f..3176446 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
 @@ -73,0 +74 @@ impl Agent {
@@ -139,10 +147,12 @@ index 7c9a01f..b88f570 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
-@@ -946 +969 @@ impl Agent {
+@@ -326,0 +350 @@ impl Agent {
++        let resumable_failure = self.resumable_failure;
+@@ -946 +970 @@ impl Agent {
 -                let messages = match session.context() {
 +                let mut messages = match session.context() {
-@@ -949,0 +973,16 @@ impl Agent {
+@@ -949,0 +974,16 @@ impl Agent {
 +                let fresh_context = match &fresh_source {
 +                    Some(source) => source().await,
 +                    None => fresh_context.clone(),
@@ -159,6 +169,9 @@ index 7c9a01f..b88f570 100644
 +                        user.content = content;
 +                    }
 +                }
+@@ -3637 +3677 @@ impl Agent {
+-            if matches!(reason, FinishReason::Failed(_)) {
++            if matches!(reason, FinishReason::Failed(_)) && !resumable_failure {
 diff --git a/crates/octet-agent/src/lib.rs b/crates/octet-agent/src/lib.rs
 index 55502fa..8730173 100644
 --- a/crates/octet-agent/src/lib.rs
@@ -197,12 +210,19 @@ index 759d434..772f886 100644
 -        && (url.query().is_none() || has_only_api_version)
 +        && (url.query().is_none() || has_only_api_version || is_beta_flag)
 diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
-index 408122e..52c0581 100644
+index 408122e..1382d49 100644
 --- a/crates/octet-ai/src/client.rs
 +++ b/crates/octet-ai/src/client.rs
-@@ -308,0 +309 @@ pub struct AiClient {
+@@ -308,0 +309,2 @@ pub struct AiClient {
 +    polymux_rejection: Option<Arc<StdMutex<Option<String>>>>,
-@@ -318,0 +320,7 @@ impl AiClient {
++    rejection_body: Option<Arc<StdMutex<Option<Vec<u8>>>>>,
+@@ -318,0 +321,13 @@ impl AiClient {
++    /// Captures the raw body of a refused (non-2xx) response for the Polymux host, which words the refusal.
++    pub fn capture_rejection_body(mut self, body: Arc<StdMutex<Option<Vec<u8>>>>) -> Self {
++        self.rejection_body = Some(body);
++        self
++    }
++
 +    /// Captures an approved, redacted HTTP 400 detail for the Polymux host.
 +    /// This separate channel does not change SDK errors, logs, or retry policy.
 +    pub fn capture_polymux_rejection(mut self, detail: Arc<StdMutex<Option<String>>>) -> Self {
@@ -210,12 +230,15 @@ index 408122e..52c0581 100644
 +        self
 +    }
 +
-@@ -413,0 +422 @@ impl AiClient {
+@@ -413,0 +429,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -430,0 +440 @@ impl AiClient {
++            rejection_body: None,
+@@ -430,0 +448,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -1410,0 +1421 @@ impl AiClient {
++            rejection_body: None,
+@@ -1410,0 +1430,2 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
++            rejection_body: self.rejection_body.clone(),
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
 index cf240f9..4b21f61 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
@@ -383,16 +406,26 @@ index cf240f9..4b21f61 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..bfce774 100644
+index e4c8d2d..bb5f5ca 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
-@@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
+@@ -45,0 +46,2 @@ pub(super) struct HttpStreamRequest {
 +    pub(super) polymux_rejection: Option<Arc<std::sync::Mutex<Option<String>>>>,
-@@ -278,0 +280 @@ pub(super) async fn stream_http(
++    pub(super) rejection_body: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
+@@ -278,0 +281,2 @@ pub(super) async fn stream_http(
 +        polymux_rejection,
-@@ -413,0 +416 @@ pub(super) async fn stream_http(
++        rejection_body,
+@@ -413,0 +418 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +436,22 @@ pub(super) async fn stream_http(
+@@ -415 +420,3 @@ pub(super) async fn stream_http(
+-        while body.len() < 4096 {
++        // A host that keeps the refusal reads the whole of it, up to a megabyte.
++        let body_cap = if rejection_body.is_some() { 1 << 20 } else { 4096 };
++        while body.len() < body_cap {
+@@ -428 +435 @@ pub(super) async fn stream_http(
+-                    let remaining = 4096 - body.len();
++                    let remaining = body_cap - body.len();
+@@ -433 +440,15 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
@@ -409,13 +442,19 @@ index e4c8d2d..bfce774 100644
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
-+            }
+@@ -434,0 +456,10 @@ pub(super) async fn stream_http(
 +        } else if matches!(status.as_u16(), 400 | 413 | 422) {
 +            // A signed-in provider's refusal, in the words the provider used.
 +            if let Some(detail) = polymux_rejection {
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::provider_reason(&body, status.as_u16(), &diagnostic_redactor))
 +                    .flatten();
++            }
++        }
++        if let Some(sink) = rejection_body {
++            *sink.lock().unwrap_or_else(|e| e.into_inner()) = complete.then(|| body.clone());
+@@ -435,0 +467 @@ pub(super) async fn stream_http(
++        body.truncate(4096);
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644
 --- a/crates/octet-ai/src/protocol/openai_chat/request.rs

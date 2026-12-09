@@ -14,6 +14,18 @@ use zeroize::Zeroizing;
 
 pub(crate) mod route;
 
+/// A bot's own model and the policy that sends a request elsewhere when it cannot answer.
+#[derive(Clone, Debug)]
+pub(crate) struct Chain {
+    pub key_dir: PathBuf,
+    /// The connection and model the bot is pinned to.
+    pub own: (String, String),
+    pub level: String,
+    pub policy: crate::octet::fallback::Policy,
+    /// The entry this turn stays on until it fails.
+    pub current: Option<String>,
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Default, Deserialize)]
@@ -37,6 +49,12 @@ pub(crate) struct Model {
     /// A signed-in provider, whose endpoint and credential come from the sign-in.
     #[serde(skip)]
     pub route: Option<route::Route>,
+    /// Where requests go when this model cannot answer.
+    #[serde(skip)]
+    pub chain: Option<Chain>,
+    /// The reasoning level a custom endpoint is asked for.
+    #[serde(skip)]
+    pub thinking: Option<String>,
 }
 
 impl Model {
@@ -152,11 +170,46 @@ impl Model {
     ) -> Result<Self> {
         let (provider_id, model_id) = definition
             .chat_model()
-            .filter(|_| definition.fallback_off())
-            .ok_or("serve registry model requires a pinned provider and model with fallback off")?;
-        let mut matching = providers
-            .iter()
-            .filter(|provider| provider.id == provider_id);
+            .ok_or("serve registry model requires a pinned provider and model")?;
+        let mut model = Self::connection(
+            key_dir,
+            providers,
+            provider_id,
+            model_id,
+            definition.reasoning(),
+            false,
+        )?;
+        let (mode, steps) = definition.fallback_policy();
+        model.chain = Some(Chain {
+            key_dir: key_dir.to_owned(),
+            own: (provider_id.to_owned(), model_id.to_owned()),
+            level: definition.reasoning().to_owned(),
+            policy: crate::octet::fallback::Policy {
+                mode: mode.to_owned(),
+                steps: steps
+                    .into_iter()
+                    .map(|(p, m, r)| (p.to_owned(), m.to_owned(), r.to_owned()))
+                    .collect(),
+            },
+            current: None,
+        });
+        Ok(model)
+    }
+
+    /// One model of one connection: Go registers each enabled connection as its own endpoint, and a chat names it by
+    /// that ID. A level of "" or "off" asks for no reasoning.
+    pub(crate) fn connection(
+        key_dir: &Path,
+        providers: &[polymux_settings::Provider],
+        provider_id: &str,
+        model_id: &str,
+        reasoning: &str,
+        fit: bool,
+    ) -> Result<Self> {
+        let mut matching = providers.iter().filter(|provider| {
+            active(provider)
+                .is_some_and(|connections| connections.iter().any(|c| c.id == provider_id))
+        });
         let provider = matching
             .next()
             .filter(|p| p.kind == "custom" || route::KINDS.contains(&p.kind.as_str()))
@@ -164,15 +217,8 @@ impl Model {
                 "serve registry model requires a configured custom OpenAI-compatible provider",
             )?;
         let signed_in = provider.kind != "custom";
-        // A custom endpoint takes no reasoning level here; PiG's own routes do.
-        if !signed_in && !matches!(definition.reasoning(), "" | "off") {
-            return Err("serve registry model requires reasoning off on a custom provider".into());
-        }
-        let connections = active(provider).unwrap_or_default();
-        // Go registers endpoints by connection ID, but the agent names the provider ID.
+        // Go registers each enabled connection as an endpoint, and the agent names that ID.
         if matching.next().is_some()
-            || !matches!(connections.as_slice(), [connection] if connection.id == provider_id)
-            || provider.connections.0.as_ref().is_none_or(Vec::is_empty)
             || providers
                 .iter()
                 .filter_map(active)
@@ -222,7 +268,7 @@ impl Model {
                 context_window,
                 route: Some(
                     route::Route::new(&provider.kind, model_id, provider_id, key_dir)?
-                        .with_reasoning(definition.reasoning()),
+                        .with_reasoning(reasoning),
                 ),
                 ..Self::default()
             });
@@ -233,6 +279,12 @@ impl Model {
             headers,
             session_header: provider.session_header.clone(),
             context_window,
+            thinking: Some(if fit {
+                fit_level(&model.reasoning.0, reasoning)
+            } else {
+                reasoning.to_owned()
+            })
+            .filter(|level| !matches!(level.as_str(), "" | "off")),
             registry_key: Some(RegistryKey {
                 directory: key_dir.into(),
                 id: provider_id.into(),
@@ -456,4 +508,32 @@ impl RegistryKey {
 
 fn nonempty_env(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Go's `ClampThinkingLevel` for a custom endpoint's model: it supports off, minimal, low, medium and high when it
+/// declares a level above off (high when it declares none), and the nearest supported level answers any other.
+fn fit_level(declared: &Option<Vec<String>>, level: &str) -> String {
+    const RANK: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if level.is_empty() {
+        return String::new();
+    }
+    let levels = declared.as_deref().filter(|levels| !levels.is_empty());
+    let reasons = levels.is_none_or(|levels| {
+        levels
+            .iter()
+            .any(|l| RANK.contains(&l.as_str()) && l != "off")
+    });
+    let supported: &[&str] = if reasons { &RANK[..5] } else { &RANK[..1] };
+    if supported.contains(&level) {
+        return level.to_owned();
+    }
+    let Some(requested) = RANK.iter().position(|l| *l == level) else {
+        return supported[0].to_owned();
+    };
+    RANK[requested..]
+        .iter()
+        .chain(RANK[..requested].iter().rev())
+        .find(|candidate| supported.contains(candidate))
+        .unwrap_or(&supported[0])
+        .to_string()
 }

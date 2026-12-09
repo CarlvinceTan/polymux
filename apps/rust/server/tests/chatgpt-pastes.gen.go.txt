@@ -1,0 +1,34 @@
+package ai
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestGoldenPastes(t *testing.T) {
+	var inputs []string
+	raw, _ := os.ReadFile(os.Getenv("PASTE_INPUTS"))
+	if err := json.Unmarshal(raw, &inputs); err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		Input    string `json:"input"`
+		Code     string `json:"code,omitempty"`
+		ClientID string `json:"client_id,omitempty"`
+		Error    string `json:"error,omitempty"`
+	}
+	var rows []row
+	for _, input := range inputs {
+		result, err := chatgptResultFromManualInput(input, "S")
+		r := row{Input: input, Code: result.code, ClientID: result.clientID}
+		if err != nil {
+			r.Error = err.Error()
+		}
+		rows = append(rows, r)
+	}
+	out, _ := json.MarshalIndent(rows, "", " ")
+	if err := os.WriteFile(os.Getenv("GOLDEN_OUT"), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

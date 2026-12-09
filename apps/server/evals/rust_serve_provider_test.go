@@ -152,9 +152,6 @@ func TestRustServeProviderConfig(t *testing.T) {
 			failed := readProviderEvent(t, scan, "run.done")
 			const publicMessage = "The agent could not complete this reply."
 			detail := `the agent did not answer (model_error): 400: {"message":"Fixture provider rejected the request. [redacted] and [redacted] and [redacted]","type":"invalid_request_error","code":"invalid_request"}`
-			if bin.runtime == "Octet-default" || bin.runtime == "Octet-overridden" {
-				detail = "Octet worker failed"
-			}
 			if rejected.Error == nil || rejected.Error.Code != "provider" ||
 				rejected.Error.Message != publicMessage || rejected.Message == nil || rejected.Message.Status != "error" ||
 				rejected.Error.Detail != detail || rejected.Message.Error == nil || rejected.Message.Error.Detail != "" ||

@@ -549,6 +549,22 @@ impl Store {
         self.recovery_event(run, kind)
     }
 
+    /// Records a plain event of a run, such as a retry, which carries only a line of text.
+    pub fn run_note(&mut self, run: &Run, kind: &str, text: &str) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        let event = MessageEvent {
+            conversation_id: run.conversation_id.clone(),
+            kind: kind.to_owned(),
+            agent_id: Some(run.agent_id.clone()),
+            run_id: Some(run.id.clone()),
+            text: Some(text.to_owned()),
+            ..Default::default()
+        };
+        journal::append_waking(&tx, event, None, Some(&tx.wakes.events))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn run_tool_event(
         &mut self,
         run: &mut Run,

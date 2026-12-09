@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -28,9 +29,12 @@ import (
 
 // gatewayStep is one answer of the loopback Radius gateway: an HTTP status and body, or the pi-messages event stream.
 type gatewayStep struct {
-	status int
-	body   string
-	events []map[string]any
+	status  int
+	body    string
+	headers map[string]string
+	events  []map[string]any
+	// drop closes the connection without an answer.
+	drop bool
 }
 
 // gatewayEmulator stands in for the Radius gateway (POST /v1/messages) and records every request it gets.
@@ -59,7 +63,16 @@ func (g *gatewayEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		step = gatewayStep{status: 500, body: "{\"error\":{\"message\":\"no step left\"}}"}
 	}
 	g.mu.Unlock()
+	if step.drop {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
 	if step.events == nil {
+		for name, value := range step.headers {
+			w.Header().Set(name, value)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(step.status)
 		_, _ = io.WriteString(w, step.body)
@@ -137,13 +150,12 @@ type radiusScenario struct {
 	wantRequests int
 }
 
-// failing reports a scenario that ends in a failed run.
-func (s radiusScenario) failing() bool { return strings.HasPrefix(s.id, "gw-4") || s.id == "gw-error" }
-
 // radiusOutcome is what the two servers must agree on for one turn.
 type radiusOutcome struct {
 	run, code, detail, reply string
 	requests                 []string
+	// events is the turn's run notices in order: retries, waits and switches.
+	events []string
 }
 
 // TestRustServeRadiusGateway runs a Radius-pinned bot through both servers against one loopback gateway that speaks
@@ -163,6 +175,28 @@ func TestRustServeRadiusGateway(t *testing.T) {
 		{id: "gw-400", text: "Fail with a refusal.", steps: []gatewayStep{{status: 400, body: "{\"error\":{\"message\":\"gateway refused it\",\"code\":\"refused\"}}"}}, wantRequests: 1},
 		{id: "gw-401", text: "Fail with a bad key.", steps: []gatewayStep{{status: 401, body: "{\"error\":{\"message\":\"bad key\"}}"}}, wantRequests: 1},
 		{id: "gw-error", text: "Fail in band.", steps: []gatewayStep{{events: []map[string]any{{"type": "start"}, {"type": "error", "reason": "error", "errorMessage": "model overloaded", "usage": gatewayUsage(3, 0)}}}}, wantRequests: 1},
+	}
+	compareGateway(t, 0, scenarios)
+}
+
+// TestRustServeRadiusGatewayOutage scripts provider failures before a success: PiG's status retry, its wait for a
+// provider that is down and its give-up on one that never clears by itself. Both servers must send the same requests
+// the same number of times and show the same retries and waits.
+func TestRustServeRadiusGatewayOutage(t *testing.T) {
+	busy := map[string]string{"Retry-After-Ms": "20"}
+	slow := map[string]string{"Retry-After-Ms": "200"}
+	fail := func(status int, headers map[string]string) gatewayStep {
+		return gatewayStep{status: status, headers: headers, body: "{\"error\":{\"message\":\"scripted failure\"}}"}
+	}
+	scenarios := []radiusScenario{
+		{id: "gw-busy", text: "Rate limited twice.", steps: []gatewayStep{fail(429, busy), fail(429, busy), gatewayText("Through the limit.")}, wantRequests: 3},
+		{id: "gw-5xx", text: "Server error twice.", steps: []gatewayStep{fail(500, nil), fail(502, nil), gatewayText("Through the outage.")}, wantRequests: 3},
+		{id: "gw-408", text: "Timeout once.", steps: []gatewayStep{fail(408, nil), gatewayText("After the timeout.")}, wantRequests: 2},
+		{id: "gw-hold", text: "Down past the retries.", steps: []gatewayStep{fail(500, slow), fail(500, slow), fail(500, slow), fail(500, slow), gatewayText("Back after a wait.")}, wantRequests: 5},
+		{id: "gw-quota", text: "Out of quota.", steps: []gatewayStep{{status: 429, body: "{\"error\":{\"type\":\"insufficient_quota\",\"resets_in_seconds\":1}}"}, gatewayText("Quota is back.")}, wantRequests: 2},
+		{id: "gw-drop", text: "Connection dropped.", steps: []gatewayStep{{drop: true}, gatewayText("Reconnected.")}, wantRequests: 2},
+		{id: "gw-tool-retry", text: "Fail after a tool.", steps: []gatewayStep{gatewayTool("call_1", "read", map[string]any{"path": "no-such-file.txt"}), fail(429, busy), gatewayText("Tool answer after a retry.")}, wantRequests: 3},
+		{id: "gw-409", text: "Conflict once.", steps: []gatewayStep{fail(409, nil), gatewayText("After the conflict.")}, wantRequests: 2},
 	}
 	compareGateway(t, 0, scenarios)
 }
@@ -211,7 +245,10 @@ func compareGateway(t *testing.T, window int64, scenarios []radiusScenario) (res
 	}
 	for index, bin := range []struct{ name, file string }{{"PiG", goBin}, {"Octet", rustBin}} {
 		gateway := &gatewayEmulator{}
-		server := httptest.NewServer(gateway)
+		// Keep-alives off, so a dropped connection is a failure of the request and no client quietly replays it.
+		server := httptest.NewUnstartedServer(gateway)
+		server.Config.SetKeepAlivesEnabled(false)
+		server.Start()
 		t.Cleanup(server.Close)
 		runtime := bin.name
 		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: runtime, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL}}
@@ -246,12 +283,12 @@ func compareGateway(t *testing.T, window int64, scenarios []radiusScenario) (res
 				body, _ := json.Marshal(contract.SendRequest{ID: scenario.id, Text: scenario.text})
 				serveRequest(t, client, "POST", process.url+"/threads/"+agentID+"/messages", owner, string(body), http.StatusAccepted).Body.Close()
 				outcome := awaitGatewayRun(t, db, scenario.id)
+				if keep := os.Getenv("POLYMUX_EVAL_KEEP"); keep != "" {
+					_ = exec.Command("cp", "-R", filepath.Join(data, "octet"), filepath.Join(keep, runtime+"-"+scenario.id)).Run()
+				}
+				outcome.events = gatewayEvents(t, db, scenario.id)
 				for _, request := range gateway.take() {
 					described := describeGatewayRequest(request)
-					// A turn after a failed one carries the harness's recovery notes, which are not the gateway's business here.
-					if scenario.failing() {
-						described = stripHistory(described)
-					}
 					outcome.requests = append(outcome.requests, described)
 				}
 				if dump := os.Getenv("POLYMUX_EVAL_DUMP"); dump != "" {
@@ -284,6 +321,9 @@ func diffOutcome(pig, octet radiusOutcome) []string {
 		if pair[0] != pair[1] {
 			out = append(out, fmt.Sprintf("%s: PiG %q Octet %q", name, short(pair[0]), short(pair[1])))
 		}
+	}
+	if fmt.Sprint(pig.events) != fmt.Sprint(octet.events) {
+		out = append(out, fmt.Sprintf("events: PiG %q Octet %q", pig.events, octet.events))
 	}
 	if len(pig.requests) != len(octet.requests) {
 		out = append(out, fmt.Sprintf("requests: PiG %d Octet %d", len(pig.requests), len(octet.requests)))
@@ -374,21 +414,6 @@ var (
 	gatewayDirectory = regexp.MustCompile(`/private/var/folders/[^ ']*/data/`)
 )
 
-// stripHistory drops the transcript from a recorded request, leaving the path, headers and options a failed turn is judged by.
-func stripHistory(request string) string {
-	var value map[string]any
-	if json.Unmarshal([]byte(request), &value) != nil {
-		return request
-	}
-	if body, ok := value["body"].(map[string]any); ok {
-		if context, ok := body["context"].(map[string]any); ok {
-			delete(context, "messages")
-		}
-	}
-	out, _ := json.Marshal(value)
-	return string(out)
-}
-
 func scrubGateway(value any) any {
 	switch v := value.(type) {
 	case string:
@@ -400,11 +425,12 @@ func scrubGateway(value any) any {
 	case map[string]any:
 		out := map[string]any{}
 		for key, item := range v {
-			if key == "timestamp" || key == "sessionId" || key == "durationMs" {
+			if key == "timestamp" || key == "sessionId" {
 				continue
 			}
-			// Octet keeps no usage on a saved reply, so the history it sends carries zeros where PiG's carries the counts.
-			if key == "usage" && v["role"] == "assistant" {
+			// How long a request took is a clock; that the history carries it is not.
+			if key == "durationMs" {
+				out[key] = "<ms>"
 				continue
 			}
 			out[key] = scrubGateway(item)
@@ -430,11 +456,6 @@ func scrubGateway(value any) any {
 			}
 			tools = kept
 			out["toolsAdded"] = tools
-			sort.SliceStable(tools, func(i, j int) bool {
-				a, _ := tools[i].(map[string]any)
-				b, _ := tools[j].(map[string]any)
-				return fmt.Sprint(a["name"]) < fmt.Sprint(b["name"])
-			})
 		}
 		return out
 	case []any:
@@ -497,4 +518,44 @@ func seedGatewayAgent(t *testing.T, data string, window int64) {
 	if _, err := prefs.Update(contract.SettingsPatch{DefaultProvider: &providerID, DefaultModel: &defaultModel}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// gatewayEvents lists what a run showed besides its text: each retry, each wait for a provider and each switch.
+func gatewayEvents(t *testing.T, db *sql.DB, id string) []string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "SELECT e.data FROM events e JOIN runs r ON json_extract(e.data,'$.runID')=r.id WHERE r.job_id=? ORDER BY e.seq", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Run  struct {
+				Activity, Summary, Notice string
+			} `json:"run"`
+		}
+		if json.Unmarshal([]byte(data), &event) != nil {
+			continue
+		}
+		switch event.Type {
+		case "run.retrying":
+			out = append(out, "retrying:"+event.Text)
+		case "run.update":
+			line := "update:" + event.Run.Activity + ":" + event.Run.Summary
+			if event.Run.Notice != "" {
+				line += ":notice:" + event.Run.Notice
+			}
+			if len(out) == 0 || out[len(out)-1] != line {
+				out = append(out, line)
+			}
+		}
+	}
+	return out
 }
