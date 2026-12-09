@@ -176,7 +176,11 @@ pub(crate) async fn post(
         &request.text,
         request.attachments.as_deref(),
         device,
-        shutdown.is_some(),
+        // Go queues only while it is not accepting steers (a drain); a message sent while the
+        // bot works is a steer that its run releases when it ends. The prompt-receipt test mode
+        // keeps queueing: a released run may not start before the stopped turn's receipt is
+        // settled, which the receipt's own Stop handler does only once nothing else runs.
+        std::env::var("POLYMUX_TEST_PROMPT_RECEIPT").as_deref() == Ok("1"),
         reply,
         (&targets, routing, request.mentions.as_deref()),
     );

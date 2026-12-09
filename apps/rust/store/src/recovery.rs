@@ -1388,8 +1388,15 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
             message.status = "error".to_owned();
             // Go's Stop drops what the reply had streamed; only the error remains. A child run
             // an external agent owns keeps its partial reply.
+            // What a tool call had closed stays, as Go saved it when the call began; the words
+            // after the last call, which were still streaming, go.
             if run.summary == "Reply stopped" && run.external.is_none() {
-                message.parts = Some(Vec::new());
+                let parts = message.parts.get_or_insert_default();
+                let kept = parts
+                    .iter()
+                    .rposition(|part| part.kind == "tool")
+                    .map_or(0, |last| last + 1);
+                parts.truncate(kept);
             }
             journal::append_waking(
                 tx,
@@ -2734,6 +2741,31 @@ mod tests {
             store.saved_message("a", reply_id).unwrap().unwrap().status,
             "streaming"
         );
+    }
+
+    #[test]
+    fn a_stop_leaves_the_work_it_releases_for_a_steered_message() {
+        // Go finds the runs to stop in one step, so the run that a steered message gets
+        // when its parent ends is not stopped with the parent, and a stop that withdraws the
+        // queue keeps a steer, which is not queued.
+        for withdraw in [false, true] {
+            let mut store = text_profile();
+            first_run(&store);
+            store
+                .admit_text("a", "next", "Next", None, None, false, (None, None))
+                .unwrap();
+            assert_eq!(job_state(&store, "next"), "steer");
+            assert!(store.stop_direct("a", withdraw).unwrap());
+            assert_eq!(first_run(&store).status, "cancelled");
+            assert_eq!(job_state(&store, "next"), "queued");
+            let status: String = store
+                .0
+                .query_row("SELECT status FROM runs WHERE job_id='next'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(status, "queued");
+        }
     }
 
     #[test]

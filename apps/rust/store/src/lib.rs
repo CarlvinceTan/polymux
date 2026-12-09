@@ -45,6 +45,7 @@ pub use agents::{
 
 pub use open_work::{WorkError, WorkItem};
 
+pub use agents::session_revision;
 pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};
 pub use memory::{Document, MemoryError, MemoryStore, NOTE_FADE_SECONDS, tier_rank};
 pub use plugins::PluginRecord;

@@ -1180,6 +1180,60 @@ fn fill_secret_refs(
     Some(out)
 }
 
+/// Go's `effectiveMCP`: the connections a turn sees. The bot's own definitions
+/// come first, a binding that is hidden or off removes one, an enabled binding
+/// takes the shared setup, and an enabled binding naming nothing is Go's
+/// `ErrMCPUnknown`. The result is sorted by name.
+pub(crate) fn effective_mcp(state: &State, id: &str) -> Option<Vec<McpServer>> {
+    let local = local_servers(state, id).ok()?;
+    let bindings = state.lock().unwrap().mcp_bindings(id).ok()?;
+    let shared = shared_map(state)?;
+    let mut selected: std::collections::BTreeMap<String, McpServer> = local
+        .into_iter()
+        .map(|server| (server.name.clone(), server))
+        .collect();
+    for (name, enabled, hidden) in bindings {
+        if hidden || !enabled {
+            selected.remove(&name);
+        } else if let Some(server) = shared.iter().find(|server| server.name == name) {
+            selected.insert(name, server.clone());
+        } else if !selected.contains_key(&name) {
+            return None;
+        }
+    }
+    Some(selected.into_values().collect())
+}
+
+/// Go's `connectMCP` as a session open sees it: every connection must answer its
+/// handshake and tool listing, or the session is degraded and is not reused.
+pub(crate) async fn mcp_reachable(
+    state: &State,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
+    id: &str,
+    servers: &[McpServer],
+    workdir: &std::path::Path,
+) -> bool {
+    for config in servers {
+        // A header that cannot be filled is left out, and the server decides whether it
+        // still answers, as in Go.
+        let mut headers = std::collections::BTreeMap::new();
+        for (name, value) in config.headers.iter().flatten() {
+            let one = Some(std::collections::BTreeMap::from([(
+                name.clone(),
+                value.clone(),
+            )]));
+            if let Some(filled) = resolve_headers(state, secrets, vault, id, &config.url, &one) {
+                headers.extend(filled);
+            }
+        }
+        if probe_server(config, &headers, workdir).await.is_none() {
+            return false;
+        }
+    }
+    true
+}
+
 // Go's agentruntime.ProbeMCP: session handshake + tool listing over stdio or Streamable HTTP.
 async fn probe_server(
     config: &McpServer,

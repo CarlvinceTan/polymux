@@ -957,7 +957,15 @@ impl Runtime {
         #[cfg(unix)]
         let mut receipt = None;
         let prepared = self
-            .prepare_worktree(thread, &checkout_scope, thread, &run.id, intro, isolated)
+            .prepare_worktree(
+                &state,
+                thread,
+                &checkout_scope,
+                thread,
+                &run.id,
+                intro,
+                isolated,
+            )
             .await;
         let result = if let Err(error) = prepared {
             Err(error)
@@ -1315,7 +1323,7 @@ impl Runtime {
         #[cfg(unix)]
         let mut receipt = None;
         let prepared = self
-            .prepare_worktree(agent, thread, thread, &run.id, false, false)
+            .prepare_worktree(&state, agent, thread, thread, &run.id, false, false)
             .await;
         let result = if let Err(error) = prepared {
             Err(error)
@@ -2751,6 +2759,7 @@ impl Runtime {
     /// turn or an introduction never keeps one.
     async fn prepare_worktree(
         &mut self,
+        state: &State,
         agent: &str,
         scope: &str,
         stop: &str,
@@ -2771,7 +2780,7 @@ impl Runtime {
             return Ok(());
         }
         let keep = !isolated;
-        let fingerprint = self.definition_fingerprint();
+        let (fingerprint, servers) = self.definition_fingerprint(state, agent);
         if keep && let Some(checkout) = worktree::open_session(agent, scope, &fingerprint) {
             self.worktree = Some(checkout);
             return Ok(());
@@ -2787,28 +2796,57 @@ impl Runtime {
             &cancel,
         )
         .await?;
-        if keep {
-            worktree::opened(agent, scope, &fingerprint, &checkout);
-        }
         self.worktree = Some(checkout);
+        // Go's session health check: connections that did not answer leave a degraded
+        // session that the next turn reopens, so it is not kept.
+        if keep && self.mcp_reachable(state, agent, &servers).await {
+            if let Some(checkout) = &self.worktree {
+                worktree::opened(agent, scope, &fingerprint, checkout);
+            }
+        }
         Ok(())
     }
 
     /// What Go compares to decide an open session is still current: the bot's
-    /// stored definition and the model it runs on.
-    fn definition_fingerprint(&self) -> String {
+    /// revision, the model it runs on, the MCP scope the bot sees and the
+    /// connections the devices allow. The connections come back with it, for the
+    /// health check of a session that opens.
+    fn definition_fingerprint(
+        &self,
+        state: &State,
+        agent: &str,
+    ) -> (String, Vec<polymux_store::McpServer>) {
         let Some(definition) = &self.definition else {
-            return String::new();
+            return (String::new(), Vec::new());
         };
-        format!(
-            "{}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{}\u{0}{}",
-            serde_json::to_string(&definition.agent).unwrap_or_default(),
-            definition.prompt,
-            definition.tools,
-            definition.skills,
-            definition.workspace,
+        let servers = crate::serve::agents_api::effective_mcp(state, agent);
+        let scope = serde_json::to_string(&servers).unwrap_or_default();
+        let fingerprint = format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}",
+            polymux_store::session_revision(agent),
             self.model,
-        )
+            scope,
+            self.clients.allowed().join(","),
+        );
+        (fingerprint, servers.unwrap_or_default())
+    }
+
+    /// Whether every connection of the scope answers, as Go's `connectMCP` finds when a
+    /// session opens. Without a connection there is nothing to ask.
+    async fn mcp_reachable(
+        &self,
+        state: &State,
+        agent: &str,
+        servers: &[polymux_store::McpServer],
+    ) -> bool {
+        let Some((_, secrets, vault)) = self.tools.parts() else {
+            return true;
+        };
+        if servers.is_empty() {
+            return true;
+        }
+        let dir = self.workspace_dir().unwrap_or_default();
+        crate::serve::agents_api::mcp_reachable(state, secrets, vault, agent, servers, &dir).await
     }
 
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.

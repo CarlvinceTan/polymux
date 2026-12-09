@@ -162,24 +162,57 @@ impl Turns {
     }
 
     pub(crate) fn halt(&self, thread: &str) {
+        self.snapshot(thread).halt();
+    }
+
+    /// What a Stop of this thread reaches right now. Go reads the cancel of the work in
+    /// progress before it marks the runs stopped, so a run that starts afterwards, such as
+    /// a message steered into the stopped run, is not cancelled with it.
+    pub(crate) fn snapshot(&self, thread: &str) -> Stopping {
         let active = self.0.lock().unwrap();
-        for (id, cancel) in &active.cancels {
-            if id == thread {
-                cancel.trip();
-            }
+        Stopping {
+            cancels: active
+                .cancels
+                .iter()
+                .filter(|(id, _)| id == thread)
+                .map(|(_, cancel)| cancel.clone())
+                .collect(),
+            shells: active
+                .shells
+                .iter()
+                .filter(|(id, agent, _)| id == thread || agent == thread)
+                .map(|(_, _, pid)| *pid)
+                .collect(),
+            workers: active
+                .pids
+                .iter()
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, _, pid)| *pid)
+                .collect(),
+        }
+    }
+}
+
+/// The signals, shells and workers a Stop was aimed at when it arrived.
+pub(crate) struct Stopping {
+    cancels: Vec<Arc<Cancel>>,
+    shells: Vec<u32>,
+    workers: Vec<u32>,
+}
+
+impl Stopping {
+    pub(crate) fn halt(&self) {
+        for cancel in &self.cancels {
+            cancel.trip();
         }
         // A shell leads its own process group, so the signal reaches the whole
         // command, including anything it started.
-        for (id, agent, pid) in &active.shells {
-            if id == thread || agent == thread {
-                unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
-            }
+        for pid in &self.shells {
+            unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
         }
-        for (id, agent, _, pid) in &active.pids {
-            if id == thread || agent == thread {
-                // The owning task reaps this child; the kernel releases its writer lock at death.
-                unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
-            }
+        for pid in &self.workers {
+            // The owning task reaps this child; the kernel releases its writer lock at death.
+            unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
         }
     }
 }
@@ -217,9 +250,13 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
-    let direct = {
+    let (stopping, direct) = {
         let mut store = state.lock().unwrap();
-        match store.has_thread(&target) {
+        // Taken under the store lock, so no run can start between what is stopped in the
+        // journal and what is signalled: the work a stop releases, such as a message
+        // steered into the stopped run, is not signalled with it.
+        let stopping = turns.snapshot(&target);
+        let direct = match store.has_thread(&target) {
             Ok(false) => return missing(),
             Err(_) => return server_error(),
             Ok(true) => match store.has_direct_thread(&target) {
@@ -239,9 +276,10 @@ pub(crate) async fn post(
                 }
                 Err(_) => return server_error(),
             },
-        }
+        };
+        (stopping, direct)
     };
-    turns.halt(&target);
+    stopping.halt();
     if direct {
         settle_journal(settle).await;
     }
