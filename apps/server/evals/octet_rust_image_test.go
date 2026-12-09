@@ -106,7 +106,7 @@ func TestRustServerOctetImage(t *testing.T) {
 					cursor, start := octetCursor(t, db), time.Now()
 					postOctetText(t, base, contract.SendRequest{ID: firstJob, Text: freshInput}, http.StatusAccepted)
 					run := RunID(firstJob, agentID)
-					card := "approval:" + run + ":call-0"
+					card := "approval:" + run + ":"+scriptedCall
 					waitImageCard(t, db, card, "pending", "")
 					checkImageReceipt(t, db, run, "")
 					checkImageCount(t, effect, 0)
@@ -264,10 +264,10 @@ func imageService(t *testing.T, db *store.Store, effect string, posted chan<- st
 				return
 			}
 			run := RunID(firstJob, agentID)
-			card, err := db.ApprovalCard(r.Context(), agentID, "approval:"+run+":call-0")
+			card, err := db.ApprovalCard(r.Context(), agentID, "approval:"+run+":"+scriptedCall)
 			var receipt string
 			receiptErr := db.DB.QueryRowContext(r.Context(),
-				"SELECT status FROM effects WHERE run_id=? AND call_id='call-0'", run).Scan(&receipt)
+				"SELECT status FROM effects WHERE run_id=? AND call_id='scripted-call'", run).Scan(&receipt)
 			files, _ := filepath.Glob(filepath.Join(filepath.Dir(effect), "media-jobs", "*.json"))
 			var intent []byte
 			if len(files) == 1 {
@@ -483,7 +483,7 @@ func answerImage(t *testing.T, base, id, option string) {
 func checkImageReceipt(t *testing.T, db *store.Store, run, state string) {
 	t.Helper()
 	var got, name, digest string
-	err := db.DB.QueryRow("SELECT status,name,digest FROM effects WHERE run_id=? AND call_id='call-0'", run).Scan(&got, &name, &digest)
+	err := db.DB.QueryRow("SELECT status,name,digest FROM effects WHERE run_id=? AND call_id='scripted-call'", run).Scan(&got, &name, &digest)
 	if state == "" {
 		var n int
 		if err := db.DB.QueryRow("SELECT count(*) FROM effects WHERE run_id=?", run).Scan(&n); err != nil || n != 0 {

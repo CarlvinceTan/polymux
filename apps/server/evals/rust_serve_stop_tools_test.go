@@ -13,17 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
-
-// sendID is the message ID a send_to_user call posts, which Go derives from the model's call
-// ID and Octet from its own call counter.
-var sendID = regexp.MustCompile(`send_to_user:run:[^"]*`)
 
 // lastUserText is the text of the newest user message of a provider request.
 func lastUserText(req *ChatRequest) string {
@@ -139,7 +134,7 @@ func TestRustServeStopTools(t *testing.T) {
 					return ToolReply("p-sleep", "bash", map[string]any{"command": "sleep " + parentSleep + ""})
 				case "":
 				default:
-					note("%s history:\n%s", newest, sendID.ReplaceAllString(stopHistory(req), "send_to_user:<run>:<call>"))
+					note("%s history:\n%s", newest, stopHistory(req))
 					return TextReply("Next ok.")
 				}
 				return TextReply("NO_RESPONSE")

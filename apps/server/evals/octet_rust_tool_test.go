@@ -350,7 +350,7 @@ func checkToolRun(t *testing.T, db *store.Store, status string, ledger bool) {
 		t.Fatalf("unexpected tool run: %+v (%v)", run, err)
 	}
 	tool := run.Tools[0]
-	if tool.Name != "side_effect" || tool.ID != "call-0" || tool.RunID != id || tool.Status != "completed" ||
+	if tool.Name != "side_effect" || tool.ID != scriptedCall || tool.RunID != id || tool.Status != "completed" ||
 		tool.Summary == nil || *tool.Summary != "" || tool.Output == nil || *tool.Output != "" {
 		t.Fatalf("unexpected tool history: %+v", tool)
 	}
@@ -371,7 +371,7 @@ func checkEffectLedger(t *testing.T, db *store.Store, id, status string) {
 	err := db.DB.QueryRow(`SELECT (SELECT count(*) FROM effects),call_id,name,digest,status FROM effects WHERE run_id=?`, id).
 		Scan(&count, &call, &name, &digest, &got)
 	want := fmt.Sprintf("%x", sha256.Sum256([]byte("{}")))
-	if err != nil || count != 1 || call != "call-0" || name != "side_effect" || digest != want || got != status {
+	if err != nil || count != 1 || call != scriptedCall || name != "side_effect" || digest != want || got != status {
 		t.Fatalf("ledger: count=%d call=%q name=%q hash=%q status=%q; want one %s (%v)", count, call, name, digest, got, status, err)
 	}
 }

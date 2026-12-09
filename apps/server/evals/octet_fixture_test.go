@@ -371,7 +371,7 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 	}
 	if os.Getenv("POLYMUX_OCTET_EFFECT_LEDGER") == "1" {
 		var args map[string]json.RawMessage
-		if call.Name != "side_effect" || call.CallID != "call-0" ||
+		if call.Name != "side_effect" || call.CallID != scriptedCall ||
 			json.Unmarshal(call.Args, &args) != nil || args == nil || len(args) != 0 {
 			return errors.New("unsupported ledger fixture tool call")
 		}

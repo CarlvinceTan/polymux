@@ -16,7 +16,7 @@ const DESCRIPTION: &str = "# Tool discovery\n\nSearches over deferred tool metad
 const DEFAULT_LIMIT: usize = 8;
 
 /// The tools Go defers behind `tool_search` and this slice declares directly.
-const DEFERRED: [&str; 18] = [
+pub(super) const DEFERRED: [&str; 18] = [
     manage::schema::CREATE_AGENT,
     manage::schema::DELETE_AGENT,
     manage::schema::CREATE_GROUP_CHAT,

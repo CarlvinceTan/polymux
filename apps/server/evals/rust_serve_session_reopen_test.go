@@ -135,9 +135,9 @@ func TestRustServeSessionReopen(t *testing.T) {
 				call("message", "POST", "/threads/"+thread+"/messages", fmt.Sprintf(`{"id":%q,"text":%q}`, id, text), 202)
 				// A session that reopens prepares the checkout again; one that stays open
 				// never looks at it.
-				var status, code string
+				var status, code, message string
 				for end := time.Now().Add(12 * time.Second); ; time.Sleep(40 * time.Millisecond) {
-					err := db.QueryRowContext(t.Context(), `SELECT r.status,COALESCE(json_extract(r.data,'$.error.code'),'') FROM jobs j JOIN runs r ON r.job_id=j.id WHERE j.id=? AND j.state='done'`, id).Scan(&status, &code)
+					err := db.QueryRowContext(t.Context(), `SELECT r.status,COALESCE(json_extract(r.data,'$.error.code'),''),COALESCE(json_extract(r.data,'$.error.message'),'') FROM jobs j JOIN runs r ON r.job_id=j.id WHERE j.id=? AND j.state='done'`, id).Scan(&status, &code, &message)
 					if err == nil && status != "running" && status != "" {
 						break
 					}
@@ -146,7 +146,7 @@ func TestRustServeSessionReopen(t *testing.T) {
 					}
 				}
 				_, statErr := os.Stat(checkouts[chat])
-				seen = append(seen, fmt.Sprintf("%s %s: %s %s reopened=%t", chat, label, status, code, statErr == nil))
+				seen = append(seen, fmt.Sprintf("%s %s: %s %s %q reopened=%t", chat, label, status, code, message, statErr == nil))
 			}
 			both := func(label string) {
 				turn("direct", label)
@@ -198,6 +198,24 @@ func TestRustServeSessionReopen(t *testing.T) {
 			both("reachable again")
 			call("other bound", "PATCH", "/agents/"+other.ID+"/mcp/notes", `{"enabled":true}`, 200)
 			both("another bot's binding")
+
+			// A binding that names a connection nobody shares (a shared connection can be
+			// bound only while it exists, so the row is written directly) fails the turn
+			// and opens nothing, and the next turn after it is cleared opens a session.
+			writer, err := sql.Open("sqlite3", filepath.Join(data, "polymux.db")+"?_busy_timeout=5000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			if _, err := writer.Exec(`INSERT INTO mcp_bindings(agent_id,name,enabled,hidden) VALUES(?,?,1,0)`, bot.ID, "ghost"); err != nil {
+				t.Fatal(err)
+			}
+			both("unknown binding")
+			both("unknown binding again")
+			if _, err := writer.Exec(`DELETE FROM mcp_bindings WHERE agent_id=? AND name=?`, bot.ID, "ghost"); err != nil {
+				t.Fatal(err)
+			}
+			both("unknown binding cleared")
 
 			// The connections devices allow.
 			call("device", "PUT", "/client", `{"platform":"ios","timezone":"Europe/London","capabilities":["location"]}`, 200)

@@ -1185,7 +1185,20 @@ fn fill_secret_refs(
 /// takes the shared setup, and an enabled binding naming nothing is Go's
 /// `ErrMCPUnknown`. The result is sorted by name.
 pub(crate) fn effective_mcp(state: &State, id: &str) -> Option<Vec<McpServer>> {
+    scope(state, id)?.ok()
+}
+
+/// The bot's own connections when an enabled binding names nothing, which is
+/// when Go's `effectiveMCP` fails the turn with `ErrMCPUnknown`.
+pub(crate) fn unknown_binding(state: &State, id: &str) -> Option<Vec<McpServer>> {
+    scope(state, id)?.err()
+}
+
+/// The scope, or the local connections when a binding is unknown; `None` when the
+/// stored rows cannot be read.
+fn scope(state: &State, id: &str) -> Option<Result<Vec<McpServer>, Vec<McpServer>>> {
     let local = local_servers(state, id).ok()?;
+    let own = local.clone();
     let bindings = state.lock().unwrap().mcp_bindings(id).ok()?;
     let shared = shared_map(state)?;
     let mut selected: std::collections::BTreeMap<String, McpServer> = local
@@ -1198,10 +1211,10 @@ pub(crate) fn effective_mcp(state: &State, id: &str) -> Option<Vec<McpServer>> {
         } else if let Some(server) = shared.iter().find(|server| server.name == name) {
             selected.insert(name, server.clone());
         } else if !selected.contains_key(&name) {
-            return None;
+            return Some(Err(own));
         }
     }
-    Some(selected.into_values().collect())
+    Some(Ok(selected.into_values().collect()))
 }
 
 /// Go's `connectMCP` as a session open sees it: every connection must answer its

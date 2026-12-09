@@ -77,6 +77,8 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// Where the conversation's loaded tools are kept.
+    loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -160,6 +162,101 @@ const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
+/// The tool names a `tool_search` result lists.
+fn loaded_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// The tools a conversation's searches have loaded, in the order they were loaded.
+fn read_loaded(path: &Path) -> Vec<String> {
+    fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_loaded(path: &Path, loaded: &[String]) -> Result<()> {
+    Ok(fs::write(path, serde_json::to_vec(loaded)?)?)
+}
+
+/// Marks the tools Go defers as deferred unless the conversation loaded them, and moves the
+/// loaded ones to the end of the list in the order they were loaded.
+fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut deferred = Vec::new();
+    let mut late = Vec::new();
+    for mut tool in tools {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        if !tool_search::DEFERRED.contains(&name.as_str()) {
+            kept.push(tool);
+        } else if loaded.contains(&name) {
+            late.push(tool);
+        } else {
+            tool["deferred"] = json!(true);
+            deferred.push(name);
+            kept.push(tool);
+        }
+    }
+    late.sort_by_key(|tool| loaded.iter().position(|name| tool["name"] == *name));
+    kept.extend(late);
+    (kept, deferred)
+}
+
+/// The order Go registers a turn's own tools in: the tools it lists, then the file and shell
+/// tools. A tool left out of its list stays where it was added (the device tools).
+const GO_HEAD: &[&str] = &[
+    "set_status",
+    "organize_chats",
+    "message_agent",
+    "handoff_agent",
+    "create_group_chat",
+    "manage_routines",
+    "manage_triggers",
+    "create_agent",
+    "update_agent",
+    "delete_agent",
+    "update_group_chat",
+    "send_to_user",
+    "ask_user",
+    "react_to_message",
+    "task",
+    "select_model",
+    "manage_integrations",
+    "install_plugin",
+    "create_task",
+    "track_work",
+    "manage_tasks",
+    "recall_history",
+    "read_task",
+    "update_task",
+    "save_memory",
+    "recall_memory",
+    "forget_memory",
+    "manage_projects",
+    "finish_review",
+    "show_html",
+    "attach_file",
+    "generate_image",
+    "generate_video",
+    "http_request",
+    "request_secret",
+    "list_secrets",
+    "forget_secret",
+    "write_secret",
+    "vault_list",
+    "vault_manage",
+    "vault_import",
+    "vault_reveal",
+    "vault_request",
+    "vault_write",
+    "vault_fill",
+    "vault_passkey",
+];
+const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const SESSION_COMMIT_UNSUPPORTED: &str =
     "foreground Octet worker does not support durable session creation";
@@ -178,7 +275,7 @@ impl ToolCall<'_> {
     fn allowed(&self, enabled: bool) -> bool {
         enabled
             && self.name == EFFECT_TOOL
-            && self.call_id == "call-0"
+            && self.call_id == "scripted-call"
             && serde_json::from_str::<serde_json::Map<String, Value>>(self.args.get())
                 .is_ok_and(|args| args.is_empty())
     }
@@ -357,6 +454,7 @@ impl Runtime {
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -574,6 +672,12 @@ impl Runtime {
                     names.push(name);
                 }
             }
+            names.sort_by_key(|name| {
+                GO_HEAD
+                    .iter()
+                    .position(|head| head == name)
+                    .unwrap_or(GO_HEAD.len())
+            });
             names
         };
         let mut names = names;
@@ -586,7 +690,12 @@ impl Runtime {
                 role: definition.agent.role(),
                 prompt: &definition.prompt,
             },
-            tools: &names,
+            // Go's prompt never sees the tools it defers behind tool_search.
+            tools: &names
+                .iter()
+                .copied()
+                .filter(|name| !tool_search::DEFERRED.contains(name))
+                .collect::<Vec<_>>(),
             scope,
             intro,
             automatic,
@@ -608,7 +717,13 @@ impl Runtime {
         if names.contains(&tool_search::TOOL) {
             schemas.push(tool_search::schema());
         }
-        schemas.sort_by_key(|schema| go_tool_rank(schema["name"].as_str().unwrap_or_default()));
+        // Go declares its tools in the order it registers them, which is the order of the names.
+        schemas.sort_by_key(|schema| {
+            names
+                .iter()
+                .position(|name| schema["name"] == *name)
+                .unwrap_or(usize::MAX)
+        });
         if review {
             schemas = vec![review_tool_schema()];
         }
@@ -2025,7 +2140,7 @@ impl Runtime {
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
-            || self.request.fixture_steering && hello.data["features"]["fixture_steer_batch"] != true
+            || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
         }
@@ -2068,11 +2183,23 @@ impl Runtime {
                     .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
                     .collect(),
             });
+        let sidecar = turn.path.with_extension("tools");
+        // A roster turn defers what Go defers; a fixture turn sends the tools it was given.
+        let (tools, unloaded) = if self.definition.is_some() {
+            defer_tools(profile.tools, &read_loaded(&sidecar))
+        } else {
+            (profile.tools, Vec::new())
+        };
+        if !unloaded.is_empty() && hello.data["features"]["deferred_tools"] != true {
+            return Err(WRONG_WORKER.into());
+        }
+        self.turn_names = unloaded;
+        self.loaded_path = Some(sidecar);
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
-            "display_text":"","system_prompt":profile.prompt,"tools":profile.tools,
+            "display_text":"","system_prompt":profile.prompt,"tools":tools,
         });
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
@@ -2080,7 +2207,10 @@ impl Runtime {
             }
             request["headers"] = json!(headers);
         }
-        if self.request.fixture_steering {
+        // A message sent while a roster turn works reaches the run before its next request,
+        // as Go gives it; the prompt-receipt mode keeps queueing.
+        let steering = self.request.fixture_steering || self.definition.is_some() && prompt_data.is_none();
+        if steering {
             request["steer_before_request"] = json!(true);
         }
         if session_commit {
@@ -2161,9 +2291,7 @@ impl Runtime {
         {
             let store = state.lock().unwrap();
             if let Some(parts) = &turn.parts {
-                let (utc, day) = store.utc_second()?;
-                let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
-                let clock = format!("Current UTC time: {utc} ({weekday})");
+                let clock = clock_text(&store)?;
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
             }
@@ -2290,9 +2418,9 @@ impl Runtime {
                 timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
                 continue;
             }
-            if raw["type"] == "steer_ready" && self.request.fixture_steering {
+            if raw["type"] == "steer_ready" && steering {
                 let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
-                let (jobs, parts) = steer_parts(state, &run.id)?;
+                let (jobs, parts) = steer_parts(state, &run.id, self.definition.is_some())?;
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
                 if !jobs.is_empty() {
@@ -2752,13 +2880,13 @@ impl Runtime {
             && call.name == tool_search::TOOL;
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
-            && call.call_id == "call-0"
+            && call.call_id == "scripted-call"
             && run.status == "running"
             && run.trigger == "message"
             && run.agent_id == run.conversation_id;
         let image = self.approval.as_ref().filter(|_| {
             call.name == approval::TOOL
-                && call.call_id == "call-0"
+                && call.call_id == "scripted-call"
                 && run.status == "running"
                 && run.trigger == "message"
                 && run.agent_id == run.conversation_id
@@ -3264,6 +3392,22 @@ impl Runtime {
         isolated: bool,
     ) -> Result<()> {
         self.worktree = None;
+        // Go resolves the MCP scope before it looks at the session: an enabled binding that
+        // names nothing fails the turn, and opens nothing. A session whose own connections
+        // are unchanged stays open; one that differs, and an introduction's, is closed.
+        if let Some(local) = crate::serve::agents_api::unknown_binding(state, agent) {
+            if intro || isolated {
+                if intro {
+                    worktree::closed(agent, scope);
+                }
+            } else {
+                let (fingerprint, _) = self.definition_fingerprint_for(state, agent, Some(local));
+                if worktree::open_session(agent, scope, &fingerprint).is_none() {
+                    worktree::closed(agent, scope);
+                }
+            }
+            return Err(MCP_UNKNOWN.into());
+        }
         let workspace = self
             .definition
             .as_ref()
@@ -3312,10 +3456,22 @@ impl Runtime {
         state: &State,
         agent: &str,
     ) -> (String, Vec<polymux_store::McpServer>) {
+        self.definition_fingerprint_for(
+            state,
+            agent,
+            crate::serve::agents_api::effective_mcp(state, agent),
+        )
+    }
+
+    fn definition_fingerprint_for(
+        &self,
+        _state: &State,
+        agent: &str,
+        servers: Option<Vec<polymux_store::McpServer>>,
+    ) -> (String, Vec<polymux_store::McpServer>) {
         let Some(definition) = &self.definition else {
             return (String::new(), Vec::new());
         };
-        let servers = crate::serve::agents_api::effective_mcp(state, agent);
         let scope = serde_json::to_string(&servers).unwrap_or_default();
         let fingerprint = format!(
             "{}\u{0}{}\u{0}{}\u{0}{}",
@@ -3617,13 +3773,33 @@ impl Runtime {
         call: ToolCall<'_>,
     ) -> Result<Value> {
         let declared = self.turn_names();
-        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
-            tool_search::execute(args, &declared)
-        })
-        .await
+        let mut found = Vec::new();
+        let mut reply = self
+            .lookup_tool(state, run, buffer, chat_state, call, |args| {
+                let text = tool_search::execute(args, &declared)?;
+                found = loaded_names(&text);
+                Ok(text)
+            })
+            .await?;
+        if !found.is_empty() {
+            // What a search finds stays on the conversation's list, as in Go, and the
+            // worker offers it from the next request.
+            if let Some(path) = &self.loaded_path {
+                let mut loaded = read_loaded(path);
+                for name in &found {
+                    if !loaded.contains(name) {
+                        loaded.push(name.clone());
+                    }
+                }
+                write_loaded(path, &loaded)?;
+            }
+            self.turn_names.retain(|name| !found.contains(name));
+            reply["add_tools"] = json!(found);
+        }
+        Ok(reply)
     }
 
-    /// The tool names this turn declared, for `tool_search`.
+    /// The tool names this turn defers and the conversation has not loaded, for `tool_search`.
     fn turn_names(&self) -> Vec<String> {
         self.turn_names.clone()
     }
@@ -3914,22 +4090,44 @@ fn react(state: &State, run: &Run, args: &RawValue) -> Result<String> {
 
 type SteerBatch = (Vec<String>, Vec<Vec<String>>);
 
-fn steer_parts(state: &State, run: &str) -> Result<SteerBatch> {
+/// The time line that opens every message Go sends the model.
+fn clock_text(store: &Store) -> Result<String> {
+    let (utc, day) = store.utc_second()?;
+    let weekday = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ][usize::from(day)];
+    Ok(format!("Current UTC time: {utc} ({weekday})"))
+}
+
+fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
     let pending = state.lock().unwrap().pending_steers(run)?;
+    let clock = if clocked {
+        Some(clock_text(&state.lock().unwrap())?)
+    } else {
+        None
+    };
     if pending.len() > 8 {
         return Err("oversized fixture steer batch".into());
     }
     let mut jobs = Vec::new();
     let mut messages = Vec::new();
     for work in pending {
-        let mut parts = vec![STEER_NOTE.to_owned()];
+        let mut parts: Vec<String> = clock.iter().cloned().collect();
+        let own = parts.len();
+        parts.push(STEER_NOTE.to_owned());
         for part in work.message.parts.into_iter().flatten() {
             match part.text {
                 Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
                 _ => return Err("fixture supports text-only steering".into()),
             }
         }
-        if parts.len() == 1 {
+        if parts.len() == own + 1 {
             return Err("fixture steer has no user text".into());
         }
         jobs.push(work.message.id);
@@ -4451,18 +4649,18 @@ mod tests {
     #[test]
     fn tool_declaration_does_not_authorize_execution() {
         for (enabled, name, call_id, args, allowed) in [
-            (true, EFFECT_TOOL, "call-0", json!({}), true),
-            (false, EFFECT_TOOL, "call-0", json!({}), false),
-            (true, "other", "call-0", json!({}), false),
-            (true, EFFECT_TOOL, "call-1", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call", json!({}), true),
+            (false, EFFECT_TOOL, "scripted-call", json!({}), false),
+            (true, "other", "scripted-call", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call-1", json!({}), false),
             (
                 true,
                 EFFECT_TOOL,
-                "call-0",
+                "scripted-call",
                 json!({"path": "elsewhere"}),
                 false,
             ),
-            (true, EFFECT_TOOL, "call-0", json!([]), false),
+            (true, EFFECT_TOOL, "scripted-call", json!([]), false),
         ] {
             let call = ToolCall {
                 name: name.to_owned(),
