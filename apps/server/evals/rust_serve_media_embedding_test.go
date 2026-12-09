@@ -21,7 +21,9 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -39,6 +41,7 @@ func TestFakeLlama(t *testing.T) {
 		}
 	}
 	logFile, blind := os.Getenv("POLYMUX_FAKE_LLAMA_LOG"), os.Getenv("POLYMUX_FAKE_LLAMA_BLIND") == "1"
+	_ = os.WriteFile(logFile+".pid", []byte(strconv.Itoa(os.Getpid())), 0600)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +208,7 @@ func TestRustServeMediaEmbedding(t *testing.T) {
 				home := absoluteOctetPath(t, t.TempDir())
 				data := filepath.Join(home, "data")
 				logFile := filepath.Join(home, "llama.log")
+				t.Cleanup(func() { awaitLlamaStopped(t, logFile+".pid") })
 				llama := filepath.Join(home, "llama-server")
 				script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run '^TestFakeLlama$' -test.timeout 0 -- \"$@\"\n", self)
 				if err := os.WriteFile(llama, []byte(script), 0700); err != nil {
@@ -382,6 +386,28 @@ func TestRustServeMediaEmbedding(t *testing.T) {
 			}
 		}
 	}
+}
+
+// awaitLlamaStopped fails when the llama-server a stopped server spawned is
+// still running: Go terminates it on shutdown, so the port must as well. It
+// runs as a cleanup, after the test has stopped the server.
+func awaitLlamaStopped(t *testing.T, pidFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 1 {
+		return
+	}
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if syscall.Kill(pid, 0) == syscall.ESRCH {
+			return
+		}
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Errorf("the spawned llama-server (pid %d) outlived its server", pid)
 }
 
 func preview(text string, limit int) string {

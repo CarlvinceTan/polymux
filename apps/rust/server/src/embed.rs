@@ -6,7 +6,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const MODEL: &str = "google/embeddinggemma-2";
@@ -24,8 +24,6 @@ const DOCUMENT_PREFIX: &str = "title: none | text: ";
 pub(crate) struct Backend {
     embedder: Option<Arc<Embedder>>,
     extractor: Option<Extractor>,
-    // Owns the embedding server so shutdown stops it; never read afterwards.
-    _llama: Option<Llama>,
 }
 
 impl Backend {
@@ -49,6 +47,27 @@ pub(crate) struct Asset {
 /// The embedder spawned on this server, Go's `Backend.LocalEmbedder`: never a
 /// configured remote URL, so a bot's recall queries stay on this machine.
 static LOCAL: OnceLock<Arc<Embedder>> = OnceLock::new();
+
+/// The embedding server this process spawned. The shared server state is never
+/// dropped when the process exits, so [`stop`] ends the child by hand.
+static LLAMA: Mutex<Option<Llama>> = Mutex::new(None);
+
+/// Stops the spawned llama-server the way Go's `Close` does: SIGTERM, then
+/// SIGKILL if it has not exited within five seconds.
+pub(crate) async fn stop() {
+    let Some(mut llama) = LLAMA.lock().ok().and_then(|mut slot| slot.take()) else {
+        return;
+    };
+    if let Some(pid) = llama.child.id() {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    if tokio::time::timeout(Duration::from_secs(5), llama.child.wait())
+        .await
+        .is_err()
+    {
+        let _ = llama.child.kill().await;
+    }
+}
 
 pub(crate) fn local() -> Option<Arc<Embedder>> {
     LOCAL.get().cloned()
@@ -429,7 +448,6 @@ pub(crate) async fn start() -> Result<Backend, String> {
     let mut backend = Backend {
         embedder: None,
         extractor: None,
-        _llama: None,
     };
     let llama = std::env::var("POLYMUX_LLAMA").unwrap_or_default();
     let url = std::env::var("POLYMUX_EMBED_URL").unwrap_or_default();
@@ -459,7 +477,9 @@ pub(crate) async fn start() -> Result<Backend, String> {
         let embedder = Arc::new(embedder);
         let _ = LOCAL.set(embedder.clone());
         backend.embedder = Some(embedder);
-        backend._llama = Some(process);
+        if let Ok(mut slot) = LLAMA.lock() {
+            *slot = Some(process);
+        }
     } else if !url.is_empty() {
         let client = reqwest::Client::builder()
             .timeout(REQUEST)

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,7 @@ func TestRealLlamaProxy(t *testing.T) {
 	}
 	upstream := strings.TrimRight(os.Getenv("POLYMUX_REAL_LLAMA_URL"), "/")
 	logFile := os.Getenv("POLYMUX_REAL_LLAMA_LOG")
+	_ = os.WriteFile(logFile+".pid", []byte(strconv.Itoa(os.Getpid())), 0600)
 	var logMu sync.Mutex
 	appendLine := func(file string, line []byte) {
 		logMu.Lock()
@@ -273,6 +275,7 @@ func TestRustServeMediaEmbeddingReal(t *testing.T) {
 			home := absoluteOctetPath(t, t.TempDir())
 			data := filepath.Join(home, "data")
 			logFile := filepath.Join(home, "llama.log")
+			t.Cleanup(func() { awaitLlamaStopped(t, logFile+".pid") })
 			llama := filepath.Join(home, "llama-server")
 			script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run '^TestRealLlamaProxy$' -test.timeout 0 -- \"$@\"\n", self)
 			if err := os.WriteFile(llama, []byte(script), 0700); err != nil {
