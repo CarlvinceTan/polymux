@@ -205,6 +205,7 @@ struct TurnInput {
 }
 
 /// What the host needs to rebuild a turn's model-only text for each request.
+#[derive(Clone)]
 struct Fresh {
     query: String,
     voiced: bool,
