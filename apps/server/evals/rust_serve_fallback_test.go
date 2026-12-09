@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,8 +27,14 @@ import (
 )
 
 // completionStep is one answer of a loopback OpenAI-compatible endpoint: text, or a failure.
+var calls atomic.Int64
+
+var openedPath = regexp.MustCompile("open '[^']*'")
+
 type completionStep struct {
-	text    string
+	// tool answers with a call to the named tool, whose arguments are args.
+	tool, args string
+	text       string
 	status  int
 	body    string
 	headers map[string]string
@@ -64,8 +72,15 @@ func (e *completionEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		history += " " + message.Role
+		content := string(message.Content)
+		if content == "null" || content == "" {
+			content = `""`
+		}
 		if message.Role == "assistant" {
-			history += ":" + string(message.Content)
+			history += ":" + content
+		}
+		if message.Role == "tool" {
+			history += ":" + openedPath.ReplaceAllString(content, "open 'PATH'")
 		}
 	}
 	*e.trace = append(*e.trace, e.name+" "+body.Model+" "+body.Effort+history)
@@ -78,7 +93,7 @@ func (e *completionEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	e.mu.Unlock()
-	if step.text == "" {
+	if step.text == "" && step.tool == "" {
 		for name, value := range step.headers {
 			w.Header().Set(name, value)
 		}
@@ -96,6 +111,12 @@ func (e *completionEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.Flush()
 		}
 	}
+	if step.tool != "" {
+		chunk(map[string]any{"role": "assistant", "tool_calls": []map[string]any{{"index": 0, "id": fmt.Sprintf("call_%s_%d", step.tool, calls.Add(1)), "type": "function", "function": map[string]any{"name": step.tool, "arguments": step.args}}}}, nil, nil)
+		chunk(map[string]any{}, "tool_calls", map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		return
+	}
 	chunk(map[string]any{"role": "assistant", "content": step.text}, nil, nil)
 	chunk(map[string]any{}, "stop", map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18})
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -110,7 +131,9 @@ func refusedStep(message string) completionStep {
 // fallbackSetup is one bot and the providers it can reach.
 type fallbackSetup struct {
 	reasoning string
-	fallback  *contract.AgentFallback
+	// tools are the bot's tools; none when empty.
+	tools    []string
+	fallback *contract.AgentFallback
 	// providers lists each provider's models, in order; the first is the bot's own.
 	models [][]string
 }
@@ -164,6 +187,40 @@ func TestRustServeFallbackChain(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			compareFallback(t, names, c.setup, c.turns)
+		})
+	}
+}
+
+// TestRustServeFallbackRequests follows turns that make several provider requests through a fallback chain. Go's
+// fallback layer runs for every request, so a turn that is answered by a replacement model shows its switch notice
+// with each request, and a turn whose own model fails after a tool call switches in the middle; the Rust host works on
+// whole worker attempts. The two must show the same notices and send the same requests to the same providers.
+func TestRustServeFallbackRequests(t *testing.T) {
+	names := []string{"own", "plain", "twin"}
+	models := [][]string{{"chosen", "other"}, {"smaller", "favourite"}, {"chosen"}}
+	ok := func(text string) completionStep { return completionStep{text: text} }
+	call := completionStep{tool: "read", args: "{\"path\":\"no-such-file.txt\"}"}
+	setup := fallbackSetup{reasoning: "off", models: models, tools: []string{"read"}}
+	steps := func(own, twin []completionStep) map[string]map[string][]completionStep {
+		return map[string]map[string][]completionStep{"own": {"chosen": own}, "twin": {"chosen": twin}}
+	}
+	cases := []struct {
+		name  string
+		turns []fallbackTurn
+	}{
+		{"tool-on-replacement", []fallbackTurn{{id: "fr-tool", text: "Own is spent.", steps: steps([]completionStep{quotaStep}, []completionStep{call, ok("twin answer")})}}},
+		{"two-tools-on-replacement", []fallbackTurn{{id: "fr-two", text: "Own is spent.", steps: steps([]completionStep{quotaStep}, []completionStep{call, call, ok("twin answer")})}}},
+		{"fails-after-a-tool", []fallbackTurn{{id: "fr-mid", text: "Own fails midway.", steps: steps([]completionStep{call, quotaStep}, []completionStep{ok("twin finished")})}}},
+		{"fails-after-two-tools", []fallbackTurn{{id: "fr-mid2", text: "Own fails late.", steps: steps([]completionStep{call, call, quotaStep}, []completionStep{ok("twin finished")})}}},
+		{"blip-after-a-tool", []fallbackTurn{{id: "fr-blip", text: "Own blips.", steps: steps([]completionStep{call, {status: 500, body: "{}"}, ok("own recovered")}, []completionStep{ok("twin never")})}}},
+		{"next-turn-after-a-switch", []fallbackTurn{
+			{id: "fr-first", text: "Own is spent.", steps: steps([]completionStep{quotaStep}, []completionStep{call, ok("twin answer")})},
+			{id: "fr-next", text: "And again.", steps: steps([]completionStep{quotaStep}, []completionStep{call, ok("twin again")})},
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			compareFallback(t, names, setup, c.turns)
 		})
 	}
 }
@@ -267,7 +324,7 @@ func seedFallbackAgent(t *testing.T, data string, names []string, urls map[strin
 	}
 	defer db.Close()
 	agent := contract.Agent{ID: agentID, Name: "Fallback probe", Model: setup.models[0][0], Provider: names[0], Reasoning: setup.reasoning, Fallback: setup.fallback}
-	body, err := json.Marshal(agentruntime.Definition{Agent: agent, Tools: []string{}})
+	body, err := json.Marshal(agentruntime.Definition{Agent: agent, Tools: append([]string{}, setup.tools...)})
 	if err != nil {
 		t.Fatal(err)
 	}
