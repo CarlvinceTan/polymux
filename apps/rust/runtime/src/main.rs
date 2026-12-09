@@ -1,3 +1,5 @@
+mod pig;
+
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -97,6 +99,12 @@ struct Turn {
     /// The wire protocol and credential presentation of a signed-in provider.
     #[serde(default)]
     shape: Option<Shape>,
+    /// The model's own output cap, where the host knows it.
+    #[serde(default)]
+    output_cap: Option<u64>,
+    /// Ask the host for the current sign-in before every provider request.
+    #[serde(default)]
+    refresh_credentials: bool,
 }
 
 /// How a signed-in provider is reached: the host resolves the credential and
@@ -106,6 +114,24 @@ struct Turn {
 struct Shape {
     api: String,
     auth: String,
+    #[serde(default)]
+    provider: String,
+    /// The catalogue's facts about the model: what its request may carry.
+    #[serde(default)]
+    facts: Value,
+}
+
+/// Binds PiG's request shaping to each run of a signed-in route.
+struct PigFactory(pig::PigWire);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for PigFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(self.0.clone())))
+    }
 }
 
 fn fixture_key() -> String {
@@ -154,6 +180,10 @@ enum HostFrame {
     FreshResult {
         call_id: String,
         parts: Vec<String>,
+    },
+    /// The host's answer to a credential request: the sign-in to present now.
+    Credential {
+        api_key: String,
     },
 }
 
@@ -393,14 +423,48 @@ impl Turn {
         Ok(octet_ai::AiClient::with_http_client(client.build()?))
     }
 
+    /// What the catalogue says shapes this model's requests, in Octet's own terms.
+    fn preset(&self) -> octet_ai::ModelPreset {
+        let mut preset = octet_ai::ModelPreset::default();
+        let Some(shape) = &self.shape else {
+            return preset;
+        };
+        let compat = &shape.facts["compat"];
+        if shape.api == "anthropic-messages" {
+            preset.anthropic_compat = serde_json::from_value(compat.clone()).ok();
+        } else {
+            // The catalogue's compat record names the knobs Octet's preset keeps under the same names.
+            preset.supports_strict_mode = compat["supportsStrictMode"].as_bool();
+            preset.supports_openai_grammar_tools = compat["supportsOpenAIGrammarTools"].as_bool();
+        }
+        preset
+    }
+
+    #[cfg(test)]
     fn model(&self) -> Result<Model> {
+        self.model_with(&Token::new(if self.api_key.is_empty() {
+            "fixture"
+        } else {
+            &self.api_key
+        }))
+    }
+
+    fn model_with(&self, token: &Token) -> Result<Model> {
         let mut catalog = ModelCatalog::default();
         let endpoint = EndpointId("polymux-fixture".into());
         let model = ModelId(self.model.clone());
-        let url = Url::parse(&format!(
+        let mut url = Url::parse(&format!(
             "{}/",
             self.base_url.as_str().trim_end_matches('/')
         ))?;
+        // PiG's Anthropic client posts to /v1/messages?beta=true on every route.
+        if self
+            .shape
+            .as_ref()
+            .is_some_and(|shape| shape.api == "anthropic-messages")
+        {
+            url.set_query(Some("beta=true"));
+        }
         let key = if self.api_key.is_empty() {
             "fixture"
         } else {
@@ -418,7 +482,11 @@ impl Turn {
             Some(shape) => {
                 let mut runtime = RequestRuntime::default();
                 let protocol = match shape.api.as_str() {
-                    "openai-chat" => Protocol::OpenAiChat,
+                    "openai-chat" => {
+                        // The PiG-embedded profile keeps a user message's text parts apart.
+                        runtime.openai_chat_profile = OpenAiChatRuntimeProfile::Polymux;
+                        Protocol::OpenAiChat
+                    }
                     "openai-responses" => Protocol::OpenAiResponses,
                     "anthropic-messages" => Protocol::AnthropicMessages,
                     _ => {
@@ -428,7 +496,11 @@ impl Turn {
                     }
                 };
                 let auth = match shape.auth.as_str() {
-                    "x-api-key" => Auth::header(http::HeaderName::from_static("x-api-key"), key),
+                    "x-api-key" => Auth::request_signer(Arc::new(TokenSigner {
+                        token: token.clone(),
+                        header: http::HeaderName::from_static("x-api-key"),
+                        bearer: false,
+                    })),
                     // Octet sends Anthropic's subscription betas when the route's
                     // bearer comes from this variable.
                     "anthropic-oauth" => {
@@ -436,9 +508,13 @@ impl Turn {
                         Auth::bearer_env("ANTHROPIC_OAUTH_TOKEN")
                     }
                     "copilot" => Auth::request_signer(Arc::new(CopilotSigner {
-                        token: key.to_owned(),
+                        token: token.clone(),
                     })),
-                    _ => Auth::bearer(key),
+                    _ => Auth::request_signer(Arc::new(TokenSigner {
+                        token: token.clone(),
+                        header: http::header::AUTHORIZATION,
+                        bearer: true,
+                    })),
                 };
                 (protocol, auth, runtime)
             }
@@ -476,12 +552,15 @@ impl Turn {
             },
             limits: ModelLimits {
                 context_window: self.context_window_tokens,
-                max_output_tokens: 16384.min(self.context_window_tokens),
+                max_output_tokens: self
+                    .output_cap
+                    .unwrap_or(16384)
+                    .min(self.context_window_tokens),
             },
             context_window_options: None,
             pricing: None,
             cache: Default::default(),
-            preset: Default::default(),
+            preset: self.preset(),
         })?;
         Ok(catalog.resolve(&model)?)
     }
@@ -490,7 +569,46 @@ impl Turn {
 /// GitHub Copilot's bearer and the per-request headers PiG derives from the
 /// transcript: who started the request and whether it carries an image.
 struct CopilotSigner {
-    token: String,
+    token: Token,
+}
+
+/// The sign-in a run presents, replaced when the host sends a refreshed one.
+#[derive(Clone)]
+struct Token(Arc<std::sync::Mutex<String>>);
+
+impl Token {
+    fn new(value: &str) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(value.to_owned())))
+    }
+
+    fn get(&self) -> String {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+    }
+
+    fn set(&self, value: String) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = value;
+    }
+}
+
+/// A bearer or API-key header carrying the run's current sign-in.
+struct TokenSigner {
+    token: Token,
+    header: http::HeaderName,
+    bearer: bool,
+}
+
+#[async_trait::async_trait]
+impl RequestSigner for TokenSigner {
+    async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
+        let token = self.token.get();
+        let text = if self.bearer { format!("Bearer {token}") } else { token.clone() };
+        let mut headers = request.headers().clone();
+        headers.insert(
+            self.header.clone(),
+            http::HeaderValue::from_str(&text).map_err(|_| AuthError::Resolve)?,
+        );
+        Ok(SignedRequestHeaders::new(headers, vec![octet_ai::Secret::from(token.as_str())]))
+    }
 }
 
 fn copilot_initiator(body: &Value) -> &'static str {
@@ -533,7 +651,7 @@ impl RequestSigner for CopilotSigner {
         let value = |text: &str| http::HeaderValue::from_str(text).map_err(|_| AuthError::Resolve);
         headers.insert(
             http::header::AUTHORIZATION,
-            value(&format!("Bearer {}", self.token))?,
+            value(&format!("Bearer {}", self.token.get()))?,
         );
         headers.insert("x-initiator", value(copilot_initiator(&body))?);
         headers.insert("openai-intent", value("conversation-edits")?);
@@ -542,7 +660,7 @@ impl RequestSigner for CopilotSigner {
         }
         Ok(SignedRequestHeaders::new(
             headers,
-            vec![octet_ai::Secret::from(self.token.as_str())],
+            vec![octet_ai::Secret::from(self.token.get().as_str())],
         ))
     }
 }
@@ -1111,6 +1229,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     let (send, receive) = mpsc::unbounded_channel();
     let (steer, steers) = mpsc::unbounded_channel();
     let (fresh_send, fresh_receive) = mpsc::unbounded_channel();
+    let (credentials, credential_replies) = mpsc::unbounded_channel();
     let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
         // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
@@ -1128,6 +1247,11 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                         return;
                     }
                 }
+                Ok(HostFrame::Credential { api_key }) => {
+                    if credentials.send(api_key).is_err() {
+                        return;
+                    }
+                }
                 Ok(frame) => {
                     if steer.send(frame).is_err() {
                         return;
@@ -1137,7 +1261,15 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
             }
         }
     });
-    let running = run_turn(turn, events, dir, receive, steers, fresh_receive);
+    let running = run_turn(
+        turn,
+        events,
+        dir,
+        receive,
+        steers,
+        fresh_receive,
+        credential_replies,
+    );
     if !turn.stop_on_host_eof {
         return running.await;
     }
@@ -1155,6 +1287,7 @@ async fn run_turn(
     receive: mpsc::UnboundedReceiver<ToolResult>,
     mut steers: mpsc::UnboundedReceiver<HostFrame>,
     fresh_receive: mpsc::UnboundedReceiver<(String, Vec<String>)>,
+    credential_replies: mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     // Keep the descriptor until the turn (including its last journal append) drops.
@@ -1165,6 +1298,23 @@ async fn run_turn(
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
+    let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
+    if let Some(shape) = &turn.shape {
+        extensions.provider_request_hook(PigFactory(pig::PigWire {
+            refresh: turn.refresh_credentials.then(|| pig::Refresh {
+                token: token.clone(),
+                replies: Arc::new(AsyncMutex::new(credential_replies)),
+                anthropic_oauth: shape.auth == "anthropic-oauth",
+                started: Arc::default(),
+            }),
+            api: shape.api.clone(),
+            provider: shape.provider.clone(),
+            oauth: shape.auth == "anthropic-oauth",
+            facts: shape.facts.clone(),
+            has_tools: !turn.tools.is_empty(),
+            max_output_tokens: turn.output_cap.unwrap_or_default(),
+        }));
+    }
     for spec in &turn.tools {
         extensions.tool(HostTool {
             spec: spec.clone(),
@@ -1213,7 +1363,7 @@ async fn run_turn(
     sandbox.max_output_bytes = 64 * 1024;
     let mut agent = Agent::new(AgentConfig {
         client,
-        model: turn.model()?,
+        model: turn.model_with(&token)?,
         session,
         system: turn.system_prompt.clone(),
         sandbox,
@@ -1222,8 +1372,13 @@ async fn run_turn(
         max_turns: None,
         reasoning: ReasoningConfig::Off,
         reasoning_mode: ReasoningMode::Standard,
-        cache_retention: CacheRetention::None,
-        session_id: None,
+        // PiG keys a provider's prompt cache on the session of a signed-in route.
+        cache_retention: if turn.shape.is_some() {
+            CacheRetention::Short
+        } else {
+            CacheRetention::None
+        },
+        session_id: turn.shape.is_some().then(|| turn.session_id.clone()),
     })?;
     agent.set_cache_warming_mode(CacheWarmMode::Off)?;
     agent.set_max_network_wait(Some(Duration::ZERO));
@@ -1457,7 +1612,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "provider_shapes": true,
+                "provider_shapes": true, "credential_refresh": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}

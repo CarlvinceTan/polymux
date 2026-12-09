@@ -11,14 +11,18 @@
 //! The recorded PiG requests in tests/oauth-requests.json pin the result.
 
 use crate::serve::provider::oauth::{self, Hosts, Source};
+use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
 use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// PiG's providers that sign in with OAuth and that chat can use. Radius signs
-/// in but has no chat route, in Go as here.
+/// PiG's providers that sign in with OAuth and that chat can use. Radius is not
+/// here: PiG streams it over its own pi-messages wire to the Radius gateway, which
+/// Octet has no codec for (a Radius-pinned bot fails in the worker here, while Go
+/// reaches the gateway). Its sign-in ends at once in both servers, and a key saves
+/// the same; `TestRustServeRadius` pins those and logs the turn.
 pub(crate) const KINDS: [&str; 8] = [
     "anthropic",
     "openai-codex",
@@ -30,8 +34,9 @@ pub(crate) const KINDS: [&str; 8] = [
     "openrouter",
 ];
 
-/// PiG's wire API and endpoint for every model of every signed-in provider,
-/// recorded from the pinned catalogue.
+/// PiG's wire API, endpoint, headers and capabilities for every model of every
+/// signed-in provider, recorded from the pinned catalogue: a row is the API,
+/// the base URL, the model's own headers (or null) and what the model can do.
 static MODELS: LazyLock<BTreeMap<String, BTreeMap<String, Vec<Value>>>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../tests/oauth-models.json"))
         .expect("invalid embedded provider models")
@@ -45,10 +50,14 @@ const CLAUDE_CODE: &str = "claude-cli/2.1.280";
 const SESSION_LIMIT: usize = 64;
 
 /// What the worker is told about the wire.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Shape {
     pub api: &'static str,
     pub auth: &'static str,
+    /// The catalogue's provider the route belongs to (the worker keys PiG's per-provider wire rules on it).
+    pub provider: String,
+    /// What the model can do and how its catalogue entry shapes a request.
+    pub facts: Value,
 }
 
 /// Where and how to send one turn's requests.
@@ -57,6 +66,9 @@ pub(crate) struct Resolved {
     pub base_url: String,
     pub headers: BTreeMap<String, String>,
     pub shape: Shape,
+    /// The model's own output cap, as PiG's fallback layer asks for it.
+    pub max_output_tokens: u64,
+    pub window: u64,
 }
 
 /// A signed-in provider a bot is pinned to.
@@ -69,6 +81,7 @@ pub(crate) struct Route {
     api: String,
     base: String,
     model_headers: BTreeMap<String, String>,
+    facts: Value,
     source: Source,
     hosts: Hosts,
     /// A loopback server standing in for the provider (debug builds only).
@@ -105,6 +118,7 @@ impl Route {
             api: text(0).to_owned(),
             base: text(1).trim_end_matches('/').to_owned(),
             model_headers,
+            facts: row.get(3).cloned().unwrap_or(Value::Null),
             source: Source::keychain(key_dir.to_owned()),
             hosts: Hosts::live(),
             base_override: test_url(),
@@ -123,16 +137,31 @@ impl Route {
             crate::serve::provider::scope::copilot_model_known,
         )
         .await
-        .filter(|credential| credential.is_oauth())
         .ok_or("the provider sign-in could not be resolved")?;
-        let access = String::from_utf8_lossy(&credential.access).into_owned();
-        let domain = oauth::normalize_domain(&String::from_utf8_lossy(&credential.enterprise_url));
-        self.shape(&access, &domain, session)
+        if credential.is_oauth() {
+            let access = String::from_utf8_lossy(&credential.access).into_owned();
+            let domain =
+                oauth::normalize_domain(&String::from_utf8_lossy(&credential.enterprise_url));
+            return self.shape(&access, &domain, session, true);
+        }
+        // A stored API key is PiG's own credential for a built-in provider too.
+        let key = String::from_utf8_lossy(&credential.key).into_owned();
+        self.shape(&key, "", session, false)
     }
 
     /// The request PiG shapes for a token: pure, so tests can pin it.
-    pub(crate) fn shape(&self, access: &str, domain: &str, session: &str) -> Result<Resolved> {
+    pub(crate) fn shape(
+        &self,
+        access: &str,
+        domain: &str,
+        session: &str,
+        oauth: bool,
+    ) -> Result<Resolved> {
         let kind = self.kind.as_str();
+        // ChatGPT's Codex backend has only a sign-in: a stored key leaves it unconfigured.
+        if kind == "openai-codex" && !oauth {
+            return Err("Provider is not configured".into());
+        }
         let mut headers = BTreeMap::new();
         headers.insert("accept".to_owned(), "application/json".to_owned());
         let mut base = if kind == "github-copilot" {
@@ -147,15 +176,15 @@ impl Route {
                     "anthropic-dangerous-direct-browser-access".to_owned(),
                     "true".to_owned(),
                 );
-                // PiG reaches /v1/messages?beta=true; Octet takes no such query, and the
-                // beta features it needs travel in the anthropic-beta header.
+                // The worker adds PiG's `?beta=true` to the messages path.
                 base = format!("{base}/v1");
                 match kind {
-                    "anthropic" => {
+                    "anthropic" if oauth => {
                         headers.insert("user-agent".to_owned(), CLAUDE_CODE.to_owned());
                         headers.insert("x-app".to_owned(), "cli".to_owned());
                         ("anthropic-messages", "anthropic-oauth")
                     }
+                    "anthropic" => ("anthropic-messages", "x-api-key"),
                     "openrouter" => ("anthropic-messages", "x-api-key"),
                     _ => ("anthropic-messages", "copilot"),
                 }
@@ -231,7 +260,14 @@ impl Route {
             api_key: Zeroizing::new(access.to_owned()),
             base_url: base,
             headers,
-            shape: Shape { api, auth },
+            shape: Shape {
+                api,
+                auth,
+                provider: kind.to_owned(),
+                facts: self.facts.clone(),
+            },
+            max_output_tokens: self.facts["max"].as_u64().unwrap_or_default(),
+            window: self.facts["window"].as_u64().unwrap_or_default(),
         })
     }
 }

@@ -178,7 +178,7 @@ index 6f9a401..7cb26e8 100644
 +        }).collect()
 +    }
 diff --git a/crates/octet-ai/src/catalog.rs b/crates/octet-ai/src/catalog.rs
-index 759d434..8d02756 100644
+index 759d434..772f886 100644
 --- a/crates/octet-ai/src/catalog.rs
 +++ b/crates/octet-ai/src/catalog.rs
 @@ -143,0 +144,6 @@ pub fn effective_output_token_cap(model: &Model, requested: Option<u64>) -> Opti
@@ -188,6 +188,14 @@ index 759d434..8d02756 100644
 +        {
 +            None
 +        }
+@@ -624,0 +631,4 @@ fn validate_base_url(url: &url::Url) -> Result<(), ConfigError> {
++    // Anthropic's own SDK posts /v1/messages?beta=true; the flag carries no secret.
++    let is_beta_flag = allowed_version_query.len() == 1
++        && allowed_version_query[0].0 == "beta"
++        && allowed_version_query[0].1 == "true";
+@@ -629 +639 @@ fn validate_base_url(url: &url::Url) -> Result<(), ConfigError> {
+-        && (url.query().is_none() || has_only_api_version)
++        && (url.query().is_none() || has_only_api_version || is_beta_flag)
 diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
 index 408122e..52c0581 100644
 --- a/crates/octet-ai/src/client.rs

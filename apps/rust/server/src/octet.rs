@@ -108,6 +108,7 @@ pub(crate) struct Runtime {
 
 /// One request's resolved route to a signed-in provider.
 struct SignedIn {
+    max_output_tokens: u64,
     base_url: String,
     https: bool,
     api_key: zeroize::Zeroizing<String>,
@@ -1654,6 +1655,8 @@ impl Runtime {
             if let Some(signed_in) = &signed_in {
                 request["headers"] = json!(signed_in.headers);
                 request["shape"] = signed_in.shape.clone();
+                request["output_cap"] = json!(signed_in.max_output_tokens);
+                request["refresh_credentials"] = json!(true);
                 if signed_in.https {
                     request["provider_https"] = json!(true);
                 }
@@ -1673,6 +1676,11 @@ impl Runtime {
             let answer = loop {
                 let line = wire(timeout_at(deadline, output.next_line()).await??)?;
                 let raw: Value = serde_json::from_str(&line)?;
+                if raw["type"] == "credential" {
+                    let fresh = self.signed_in(&session, &hello).await?.ok_or("the provider sign-in is gone")?;
+                    timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                    continue;
+                }
                 let event = frame(raw, "run", seq)?;
                 seq += 1;
                 match event.kind.as_str() {
@@ -1906,7 +1914,9 @@ impl Runtime {
         let Some(route) = &self.route else {
             return Ok(None);
         };
-        if hello.data["features"]["provider_shapes"] != true {
+        if hello.data["features"]["provider_shapes"] != true
+            || hello.data["features"]["credential_refresh"] != true
+        {
             return Err("Octet worker does not support signed-in providers".into());
         }
         let resolved = route.resolve(session).await?;
@@ -1921,7 +1931,8 @@ impl Runtime {
             base_url: resolved.base_url,
             api_key: resolved.api_key,
             headers,
-            shape: json!({"api": resolved.shape.api, "auth": resolved.shape.auth}),
+            shape: json!(resolved.shape),
+            max_output_tokens: resolved.max_output_tokens,
         }))
     }
 
@@ -2078,6 +2089,8 @@ impl Runtime {
         }
         if let Some(signed_in) = &signed_in {
             request["shape"] = signed_in.shape.clone();
+            request["output_cap"] = json!(signed_in.max_output_tokens);
+            request["refresh_credentials"] = json!(true);
             if signed_in.https {
                 if hello.data["features"]["provider_https"] != true {
                     return Err("Octet worker does not support HTTPS providers".into());
@@ -2204,6 +2217,13 @@ impl Runtime {
                 }
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
+                continue;
+            }
+            if raw["type"] == "credential" {
+                // PiG resolves the sign-in at every stream call, refreshing one inside its five-minute margin.
+                let fresh = self.signed_in(session, &hello).await?.ok_or("the provider sign-in is gone")?;
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
                 continue;
             }
             if raw["type"] == "steer_ready" && self.request.fixture_steering {

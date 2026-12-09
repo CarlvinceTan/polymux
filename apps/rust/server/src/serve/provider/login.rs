@@ -5,7 +5,7 @@ use super::scope::{
     GUARD, INVALID_LOGIN, LOGIN_ENDED, connection_missing, decode_fields, discovery_client,
     projection, save,
 };
-use super::{CATALOGUE, Http, json_reply, scalar};
+use super::{CATALOGUE, Http, json_reply, oauth_page, scalar};
 use crate::serve::settings::INVALID_JSON;
 use crate::{Body, fail, full};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -763,22 +763,82 @@ fn generate_pkce() -> Result<(String, String), LoginErr> {
     Ok((verifier, challenge))
 }
 
-async fn bind_callback(
-    preferred_port: u16,
+/// Finishes a sign-in with the code a browser callback carried, before the page is sent.
+type Complete = std::sync::Arc<
+    dyn Fn(
+            String,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// How a browser callback ended: the code (or, with a `Complete`, its result) and whether it was completed.
+type Delivered = Result<(String, bool), String>;
+
+/// What PiG's loopback server takes: where it listens and what it expects.
+struct CallbackSpec {
+    provider: &'static str,
+    port: u16,
+    /// Anthropic's sign-in takes any loopback port when its own is busy; the others fail without one.
+    free_port_fallback: bool,
     path: String,
     expected_state: Option<String>,
-) -> Option<(String, oneshot::Receiver<String>, watch::Sender<bool>)> {
-    let listener = match TcpListener::bind(("127.0.0.1", preferred_port)).await {
+    /// The host the redirect URI names (the server itself listens on the IPv4 loopback).
+    redirect_host: &'static str,
+    complete: Option<Complete>,
+}
+
+/// One response of PiG's callback server: its page, with the headers it sets.
+fn page_reply(status: &str, html: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{html}",
+        html.len()
+    )
+    .into_bytes()
+}
+
+/// A request's method, pathname and query, read as Node's `new URL(request.url, base)` does.
+fn request_target(request: &str, base: &str) -> Option<(String, String, Vec<(String, String)>)> {
+    let line = request.lines().next()?;
+    let mut words = line.split_whitespace();
+    let method = words.next()?.to_owned();
+    let target = words.next()?;
+    let Some(resolved) = url::Url::parse(base)
+        .ok()
+        .and_then(|base| base.join(target).ok())
+    else {
+        return Some((method, String::new(), Vec::new()));
+    };
+    let query = resolved
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    Some((method, resolved.path().to_owned(), query))
+}
+
+fn first<'a>(query: &'a [(String, String)], name: &str) -> &'a str {
+    query
+        .iter()
+        .find(|(key, _)| key == name)
+        .map_or("", |(_, value)| value.as_str())
+}
+
+async fn bind_callback(
+    spec: CallbackSpec,
+) -> Option<(String, oneshot::Receiver<Delivered>, watch::Sender<bool>)> {
+    let listener = match TcpListener::bind(("127.0.0.1", spec.port)).await {
         Ok(l) => l,
-        Err(_) if preferred_port != 0 => TcpListener::bind(("127.0.0.1", 0)).await.ok()?,
+        Err(_) if spec.free_port_fallback => TcpListener::bind(("127.0.0.1", 0)).await.ok()?,
         Err(_) => return None,
     };
     let port = listener.local_addr().ok()?.port();
-    let redirect = format!("http://localhost:{port}{path}");
-    let (code_tx, code_rx) = oneshot::channel();
+    let redirect = format!("http://{}:{port}{}", spec.redirect_host, spec.path);
+    let (done_tx, done_rx) = oneshot::channel();
     let (stop_tx, mut stop_rx) = watch::channel(false);
     tokio::spawn(async move {
-        let mut code_tx = Some(code_tx);
+        let mut done = Some(done_tx);
+        let mut claimed = false;
         loop {
             let accepted = tokio::select! {
                 _ = stop_rx.wait_for(|s| *s) => break,
@@ -791,46 +851,94 @@ async fn bind_callback(
             let Ok(n) = socket.read(&mut buf).await else {
                 continue;
             };
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let Some(target) = req.lines().next().and_then(|l| l.split_whitespace().nth(1)) else {
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let Some((method, pathname, query)) = request_target(&request, "http://localhost")
+            else {
                 continue;
             };
-            let (req_path, query) = target.split_once('?').unwrap_or((target, ""));
-            if req_path != path {
-                let _ = socket
-                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                    .await;
-                continue;
-            }
-            let mut code = String::new();
-            let mut state = String::new();
-            for (k, v) in form_urlencoded::parse(query.as_bytes()) {
-                if k == "code" {
-                    code = v.into_owned();
-                } else if k == "state" {
-                    state = v.into_owned();
+            let settled = done.is_none();
+            let reply = if method != "GET" || pathname != spec.path {
+                page_reply(
+                    "404 Not Found",
+                    &oauth_page::failure("Callback route not found.", ""),
+                )
+            } else if spec
+                .expected_state
+                .as_deref()
+                .is_some_and(|expected| first(&query, "state") != expected)
+            {
+                page_reply(
+                    "400 Bad Request",
+                    &oauth_page::failure("State mismatch.", ""),
+                )
+            } else if claimed || settled {
+                page_reply(
+                    "409 Conflict",
+                    &oauth_page::failure("This sign-in has already been handled.", ""),
+                )
+            } else if !first(&query, "error").is_empty() {
+                let failure = first(&query, "error");
+                let description = query
+                    .iter()
+                    .find(|(key, _)| key == "error_description")
+                    .map_or(failure, |(_, value)| value.as_str());
+                if let Some(tx) = done.take() {
+                    let _ = tx.send(Err(format!(
+                        "{} authorization failed: {description}",
+                        spec.provider
+                    )));
                 }
-            }
-            let state_ok = expected_state.as_deref().is_none_or(|exp| exp == state);
-            if !code.is_empty() && state_ok {
-                let body = "<html><body><h1>Sign-in complete</h1><p>You can close this tab and return to Polymux.</p></body></html>";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                if let Some(tx) = code_tx.take() {
-                    let _ = tx.send(code);
-                }
-                break;
+                page_reply(
+                    "400 Bad Request",
+                    &oauth_page::failure(
+                        &format!("{} authorization failed.", spec.provider),
+                        description,
+                    ),
+                )
+            } else if first(&query, "code").is_empty() {
+                page_reply(
+                    "400 Bad Request",
+                    &oauth_page::failure("Missing authorization code.", ""),
+                )
             } else {
-                let _ = socket
-                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-                    .await;
-            }
+                claimed = true;
+                let code = first(&query, "code").to_owned();
+                let outcome = match &spec.complete {
+                    Some(complete) => complete(code).await.map(|value| (value, true)),
+                    None => Ok((code, false)),
+                };
+                match outcome {
+                    Err(error) => {
+                        let reply = page_reply(
+                            "502 Bad Gateway",
+                            &oauth_page::failure(
+                                &format!("{} sign-in failed.", spec.provider),
+                                &error,
+                            ),
+                        );
+                        if let Some(tx) = done.take() {
+                            let _ = tx.send(Err(error));
+                        }
+                        reply
+                    }
+                    Ok(value) => {
+                        if let Some(tx) = done.take() {
+                            let _ = tx.send(Ok(value));
+                        }
+                        page_reply(
+                            "200 OK",
+                            &oauth_page::success(&format!(
+                                "Signed in to {}. You may now close this page.",
+                                spec.provider
+                            )),
+                        )
+                    }
+                }
+            };
+            let _ = socket.write_all(&reply).await;
         }
     });
-    Some((redirect, code_rx, stop_tx))
+    Some((redirect, done_rx, stop_tx))
 }
 
 fn parse_code_and_state(input: &str) -> (String, Option<String>) {
@@ -890,8 +998,16 @@ async fn oauth_anthropic(
             None,
             None,
         )
-    } else if let Some((uri, rx, stop)) =
-        bind_callback(53692, "/callback".into(), Some(verifier.clone())).await
+    } else if let Some((uri, rx, stop)) = bind_callback(CallbackSpec {
+        provider: "Anthropic",
+        port: 53692,
+        free_port_fallback: true,
+        path: "/callback".into(),
+        expected_state: Some(verifier.clone()),
+        redirect_host: "localhost",
+        complete: None,
+    })
+    .await
     {
         (uri, Some(rx), Some(stop))
     } else {
@@ -926,7 +1042,8 @@ async fn oauth_anthropic(
         "Complete login in your browser, or paste the authorization code / redirect URL here:",
         placeholder,
     )
-    .await?;
+    .await?
+    .0;
     let (code, pasted_state) = parse_code_and_state(&raw_input);
     let state = pasted_state.unwrap_or_else(|| verifier.clone());
     let body = serde_json::json!({
@@ -977,40 +1094,8 @@ async fn oauth_anthropic(
     ))
 }
 
-async fn oauth_openrouter(
-    session: &LoginSession,
-    cancel: watch::Receiver<bool>,
-) -> Result<Credential, LoginErr> {
-    let (verifier, challenge) = generate_pkce()?;
-    let mut suffix = [0u8; 16];
-    if !random::fill(&mut suffix) {
-        return Err(LoginErr::Failed);
-    }
-    let path = format!("/oauth/callback/{}", hex(&suffix));
-    let (redirect_uri, callback_rx, callback_stop) = bind_callback(0, path, None)
-        .await
-        .map(|(u, r, s)| (u, Some(r), Some(s)))
-        .ok_or(LoginErr::Failed)?;
-    let query = form_urlencoded::Serializer::new(String::new())
-        .append_pair("callback_url", &redirect_uri)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .finish();
-    session.notify(LoginEvent {
-        kind: "auth_url".into(),
-        url: format!("https://openrouter.ai/auth?{query}"),
-        ..Default::default()
-    });
-    let raw_input = race_callback_or_manual(
-        session,
-        cancel,
-        callback_rx,
-        callback_stop,
-        "Complete sign-in in your browser, or paste the authorization code / redirect URL here:",
-        &redirect_uri,
-    )
-    .await?;
-    let (code, _) = parse_code_and_state(&raw_input);
+/// PiG's `exchangeOpenRouterCode`: the code for the API key a sign-in stores.
+async fn openrouter_exchange(code: &str, verifier: &str) -> Result<String, ()> {
     let body = serde_json::json!({
         "code": code,
         "code_verifier": verifier,
@@ -1024,21 +1109,83 @@ async fn oauth_openrouter(
         .body(body)
         .send()
         .await
-        .map_err(|_| LoginErr::Failed)?;
+        .map_err(|_| ())?;
     if !resp.status().is_success() {
-        return Err(LoginErr::Failed);
+        return Err(());
     }
     let doc: Value = resp
         .bytes()
         .await
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or(LoginErr::Failed)?;
+        .ok_or(())?;
     let key = doc.get("key").and_then(Value::as_str).unwrap_or("");
     if key.is_empty() {
+        return Err(());
+    }
+    Ok(key.to_owned())
+}
+
+async fn oauth_openrouter(
+    session: &LoginSession,
+    cancel: watch::Receiver<bool>,
+) -> Result<Credential, LoginErr> {
+    let (verifier, challenge) = generate_pkce()?;
+    let mut suffix = [0u8; 16];
+    if !random::fill(&mut suffix) {
         return Err(LoginErr::Failed);
     }
-    Ok(oauth_credential(key, "", (1i64 << 53) - 1))
+    let path = format!("/oauth/callback/{}", hex(&suffix));
+    // The browser's page waits for the exchange, so a failure shows on it, as in PiG.
+    let exchange_verifier = verifier.clone();
+    let complete: Complete = std::sync::Arc::new(move |code| {
+        let verifier = exchange_verifier.clone();
+        Box::pin(async move {
+            openrouter_exchange(&code, &verifier)
+                .await
+                .map_err(|()| "OpenRouter code exchange failed".to_owned())
+        })
+    });
+    let (redirect_uri, callback_rx, callback_stop) = bind_callback(CallbackSpec {
+        provider: "OpenRouter",
+        port: 0,
+        free_port_fallback: false,
+        path,
+        expected_state: None,
+        redirect_host: "127.0.0.1",
+        complete: Some(complete),
+    })
+    .await
+    .map(|(u, r, s)| (u, Some(r), Some(s)))
+    .ok_or(LoginErr::Failed)?;
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("callback_url", &redirect_uri)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    session.notify(LoginEvent {
+        kind: "auth_url".into(),
+        url: format!("https://openrouter.ai/auth?{query}"),
+        ..Default::default()
+    });
+    let (value, completed) = race_callback_or_manual(
+        session,
+        cancel,
+        callback_rx,
+        callback_stop,
+        "Complete sign-in in your browser, or paste the authorization code / redirect URL here:",
+        &redirect_uri,
+    )
+    .await?;
+    let key = if completed {
+        value
+    } else {
+        let (code, _) = parse_code_and_state(&value);
+        openrouter_exchange(&code, &verifier)
+            .await
+            .map_err(|()| LoginErr::Failed)?
+    };
+    Ok(oauth_credential(&key, "", (1i64 << 53) - 1))
 }
 
 async fn oauth_openai(
@@ -1066,11 +1213,20 @@ async fn oauth_openai(
         return Err(LoginErr::Failed);
     }
     let state = hex(&state_bytes);
-    let (redirect_uri, callback_rx, callback_stop) =
-        match bind_callback(1455, "/auth/callback".into(), Some(state.clone())).await {
-            Some((u, r, s)) => (u, Some(r), Some(s)),
-            None => ("http://localhost:1455/auth/callback".to_owned(), None, None),
-        };
+    let (redirect_uri, callback_rx, callback_stop) = match bind_callback(CallbackSpec {
+        provider: "OpenAI",
+        port: 1455,
+        free_port_fallback: false,
+        path: "/auth/callback".into(),
+        expected_state: Some(state.clone()),
+        redirect_host: "localhost",
+        complete: None,
+    })
+    .await
+    {
+        Some((u, r, s)) => (u, Some(r), Some(s)),
+        None => ("http://localhost:1455/auth/callback".to_owned(), None, None),
+    };
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("response_type", "code")
         .append_pair("client_id", OPENAI_CLIENT_ID)
@@ -1094,7 +1250,8 @@ async fn oauth_openai(
         "Complete login in your browser, or paste the authorization code / redirect URL here:",
         &redirect_uri,
     )
-    .await?;
+    .await?
+    .0;
     let (code, _) = parse_code_and_state(&raw_input);
     let form = form_fields(&[
         ("grant_type", "authorization_code"),
@@ -1140,19 +1297,27 @@ fn chatgpt_host_id(device_id: &str) -> Option<String> {
 
 /// What a ChatGPT callback must carry: the code, the state this sign-in issued
 /// and the client ID OpenAI registered for it.
-fn chatgpt_callback(query: &[(String, String)], state: &str) -> Result<(String, String), ()> {
-    let get = |name: &str| {
-        query
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or("")
-    };
-    let client = get("client_id").trim();
-    if get("code").is_empty() || get("state") != state || client.is_empty() {
-        return Err(());
+fn chatgpt_callback(
+    query: &[(String, String)],
+    state: &str,
+) -> Result<(String, String), &'static str> {
+    let code = first(query, "code");
+    if code.is_empty() {
+        return Err("Missing authorization code");
     }
-    Ok((get("code").to_owned(), client.to_owned()))
+    let given = first(query, "state");
+    if given.is_empty() {
+        return Err("Missing OAuth state");
+    }
+    if given != state {
+        return Err("OAuth state mismatch");
+    }
+    let client =
+        first(query, "client_id").trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if client.is_empty() {
+        return Err("OpenAI OAuth registration callback did not contain an issued client ID");
+    }
+    Ok((code.to_owned(), client.to_owned()))
 }
 
 /// PiG's `LoginOpenAIChatGPT`: Sign in with ChatGPT registers a client per
@@ -1182,6 +1347,7 @@ async fn chatgpt_flow(
     let (found_tx, found_rx) = oneshot::channel::<Result<(String, String), ()>>();
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let expected = state.clone();
+    let redirect_base = redirect.clone();
     tokio::spawn(async move {
         let mut found = Some(found_tx);
         loop {
@@ -1195,35 +1361,30 @@ async fn chatgpt_flow(
                 continue;
             };
             let request = String::from_utf8_lossy(&buffer[..read]);
-            let Some(target) = request
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-            else {
+            // PiG's ChatGPT server reads the target against its own redirect URI and sets no
+            // cache header; any method reaches the route.
+            let Some((_, route, query)) = request_target(&request, &redirect_base) else {
                 continue;
             };
-            let (route, raw) = target.split_once('?').unwrap_or((target, ""));
-            let query: Vec<(String, String)> = form_urlencoded::parse(raw.as_bytes())
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect();
-            let reply = |status: &str, body: &str| {
+            let reply = |status: &str, html: &str| {
                 format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
                 )
             };
             if route != "/auth/callback" {
+                let page = oauth_page::failure("Callback route not found.", "");
                 let _ = socket
-                    .write_all(reply("404 Not Found", "Callback route not found.").as_bytes())
+                    .write_all(reply("404 Not Found", &page).as_bytes())
                     .await;
                 continue;
             }
-            if query
-                .iter()
-                .any(|(key, value)| key == "error" && !value.is_empty())
-            {
+            let failure = first(&query, "error");
+            if !failure.is_empty() {
+                let page =
+                    oauth_page::failure("ChatGPT was not connected.", &format!("Error: {failure}"));
                 let _ = socket
-                    .write_all(reply("400 Bad Request", "ChatGPT was not connected.").as_bytes())
+                    .write_all(reply("400 Bad Request", &page).as_bytes())
                     .await;
                 if let Some(tx) = found.take() {
                     let _ = tx.send(Err(()));
@@ -1232,25 +1393,19 @@ async fn chatgpt_flow(
             }
             match chatgpt_callback(&query, &expected) {
                 Ok(result) => {
-                    let _ = socket
-                        .write_all(
-                            reply(
-                                "200 OK",
-                                "ChatGPT authentication completed. You can close this window.",
-                            )
-                            .as_bytes(),
-                        )
-                        .await;
+                    let page = oauth_page::success(
+                        "ChatGPT authentication completed. You can close this window.",
+                    );
+                    let _ = socket.write_all(reply("200 OK", &page).as_bytes()).await;
                     if let Some(tx) = found.take() {
                         let _ = tx.send(Ok(result));
                     }
                     break;
                 }
-                Err(()) => {
+                Err(message) => {
+                    let page = oauth_page::failure(message, "");
                     let _ = socket
-                        .write_all(
-                            reply("400 Bad Request", "The callback was not valid.").as_bytes(),
-                        )
+                        .write_all(reply("400 Bad Request", &page).as_bytes())
                         .await;
                 }
             }
@@ -1334,7 +1489,7 @@ fn chatgpt_pasted(input: &str, redirect: &str, state: &str) -> Result<(String, S
     {
         return Err(LoginErr::Failed);
     }
-    chatgpt_callback(&query, state).map_err(|()| LoginErr::Failed)
+    chatgpt_callback(&query, state).map_err(|_| LoginErr::Failed)
 }
 
 /// Exchanges an OpenAI authorization code for the credential a sign-in stores.
@@ -1548,20 +1703,20 @@ fn copilot_step(status: u16, value: &Value) -> DeviceStep<String> {
 async fn race_callback_or_manual(
     session: &LoginSession,
     cancel: watch::Receiver<bool>,
-    callback_rx: Option<oneshot::Receiver<String>>,
+    callback_rx: Option<oneshot::Receiver<Delivered>>,
     callback_stop: Option<watch::Sender<bool>>,
     message: &str,
     placeholder: &str,
-) -> Result<String, LoginErr> {
+) -> Result<(String, bool), LoginErr> {
     let manual = session.ask(cancel, "manual_code", message, placeholder, Vec::new());
     let result = match callback_rx {
         Some(rx) => {
             tokio::select! {
-                Ok(code) = rx => Ok(code),
-                res = manual => res,
+                Ok(delivered) = rx => delivered.map_err(|_| LoginErr::Failed),
+                res = manual => res.map(|input| (input, false)),
             }
         }
-        None => manual.await,
+        None => manual.await.map(|input| (input, false)),
     };
     if let Some(stop) = callback_stop {
         stop.send_replace(true);
@@ -2401,6 +2556,105 @@ mod tests {
             }
         });
         url
+    }
+
+    /// What PiG's callback server answers a browser, replayed request by request: each recorded
+    /// conversation against a fresh server, comparing status, headers, page and how the wait ended.
+    #[tokio::test]
+    async fn the_callback_server_answers_a_browser_as_pigs_does() {
+        let recorded: Vec<Value> =
+            serde_json::from_str(include_str!("../../../tests/oauth-callbacks.json")).unwrap();
+        assert!(recorded.len() >= 20);
+        for case in recorded {
+            let name = case["name"].as_str().unwrap();
+            let provider: &'static str = match case["provider"].as_str().unwrap() {
+                "Anthropic" => "Anthropic",
+                "OpenAI" => "OpenAI",
+                _ => "OpenRouter",
+            };
+            let complete: Option<Complete> = (case["complete"] == "exchange").then(|| {
+                std::sync::Arc::new(|code: String| {
+                    Box::pin(async move {
+                        if code == "bad" {
+                            Err("exchange refused".to_owned())
+                        } else {
+                            Ok(format!("key-{code}"))
+                        }
+                    })
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+                }) as Complete
+            });
+            let (redirect, rx, stop) = bind_callback(CallbackSpec {
+                provider,
+                port: 0,
+                free_port_fallback: false,
+                path: "/callback".into(),
+                expected_state: case["state"].as_str().map(str::to_owned),
+                redirect_host: "localhost",
+                complete,
+            })
+            .await
+            .unwrap();
+            let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+            for (request, want) in case["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(case["replies"].as_array().unwrap())
+            {
+                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                socket
+                    .write_all(
+                        format!(
+                            "{} {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                            request["method"].as_str().unwrap(),
+                            request["target"].as_str().unwrap()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                let mut raw = Vec::new();
+                socket.read_to_end(&mut raw).await.unwrap();
+                let raw = String::from_utf8(raw).unwrap();
+                let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                let header = |wanted: &str| {
+                    head.lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(key, _)| key.eq_ignore_ascii_case(wanted))
+                        .map(|(_, value)| value.trim().to_owned())
+                        .unwrap_or_default()
+                };
+                assert_eq!(status, want["status"], "{name}: status");
+                assert_eq!(
+                    header("content-type"),
+                    want["contentType"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    header("cache-control"),
+                    want["cacheControl"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(header("content-length"), body.len().to_string(), "{name}");
+                assert_eq!(body, want["body"].as_str().unwrap(), "{name}: page");
+            }
+            let outcome =
+                match tokio::time::timeout(std::time::Duration::from_millis(100), rx).await {
+                    Ok(Ok(Ok((value, _)))) => format!("code:{value}"),
+                    Ok(Ok(Err(error))) => format!("error:{error}"),
+                    _ => "pending".to_owned(),
+                };
+            assert_eq!(
+                outcome,
+                case["outcome"].as_str().unwrap(),
+                "{name}: outcome"
+            );
+            stop.send_replace(true);
+        }
     }
 
     /// A cancellation channel nobody fires; the sender stays alive so the wait
