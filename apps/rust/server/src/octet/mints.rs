@@ -54,8 +54,70 @@ struct Conversation {
     mark: u64,
     /// The run whose end was counted.
     ended: Option<String>,
-    /// The run's start changed the configuration of a conversation that had replied before.
-    reconfigured: bool,
+    /// What the instructions and tools were when the conversation was last configured, to tell what a change is.
+    #[serde(default)]
+    shown: Option<Shown>,
+    /// The entry the run's start added to the history, which PiG's window estimate counts after the last reply.
+    #[serde(default)]
+    change: Option<Change>,
+}
+
+/// The instructions and tools of a configuration, each as a short digest, in the order the tools are declared.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub(crate) struct Shown {
+    pub instructions: String,
+    pub tools: Vec<(String, String)>,
+}
+
+/// What a configuration change puts in the history, as PiG's durable store plans it: the new instructions when they
+/// differ, and the tools declared again or removed (a changed tool is removed and declared again).
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub(crate) struct Change {
+    pub instructions: bool,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+impl Shown {
+    /// PiG's `planTools`: tools that stay as they are are kept in place and new ones follow, and when that would not
+    /// leave the desired order every offered tool is removed and every desired one declared again.
+    fn change_to(&self, now: &Shown) -> Option<Change> {
+        let kept: Vec<&(String, String)> = self
+            .tools
+            .iter()
+            .filter(|tool| now.tools.contains(tool))
+            .collect();
+        let added: Vec<&(String, String)> = now
+            .tools
+            .iter()
+            .filter(|tool| !kept.contains(tool))
+            .collect();
+        let replayed = kept.iter().chain(added.iter());
+        let reordered = replayed
+            .zip(&now.tools)
+            .any(|(kept, wanted)| kept.0 != wanted.0);
+        let (added, removed): (Vec<String>, Vec<String>) = if reordered {
+            (
+                now.tools.iter().map(|tool| tool.0.clone()).collect(),
+                self.tools.iter().map(|tool| tool.0.clone()).collect(),
+            )
+        } else {
+            (
+                added.iter().map(|tool| tool.0.clone()).collect(),
+                self.tools
+                    .iter()
+                    .filter(|tool| !kept.contains(tool))
+                    .map(|tool| tool.0.clone())
+                    .collect(),
+            )
+        };
+        let instructions = self.instructions != now.instructions;
+        (instructions || !added.is_empty() || !removed.is_empty()).then_some(Change {
+            instructions,
+            added,
+            removed,
+        })
+    }
 }
 
 impl Ledger {
@@ -123,16 +185,17 @@ pub(crate) fn configuration(parts: &[&str]) -> String {
 
 /// A turn starts: its conversation takes a number if it has none (a new one, or one the ledger does not know), the
 /// configuration change and the turn's own records are counted once for the run, and the number is returned.
-/// The second value is whether the turn reconfigured a conversation that had a configuration already: the entry that
-/// records it is newer than every earlier reply, so PiG's window estimate no longer starts from their usage.
+/// The second value is what the turn changed in a conversation that had a configuration already: the entry that records
+/// it is newer than every earlier reply, so PiG's window estimate counts it after the last reply's usage.
 pub(crate) fn begin(
     data: &Path,
     key: &str,
     run: &str,
     create: bool,
     config: &str,
+    shown: &Shown,
     transcript: u64,
-) -> (u64, bool) {
+) -> (u64, Option<Change>) {
     with(data, |ledger| {
         let known = ledger
             .conversations
@@ -157,14 +220,18 @@ pub(crate) fn begin(
                 Some(_) => (1, true),
                 None => (1, false),
             };
-            conversation.reconfigured = replaced;
+            conversation.change = match (&conversation.shown, replaced) {
+                (Some(before), true) => before.change_to(shown),
+                _ => None,
+            };
+            conversation.shown = Some(shown.clone());
             conversation.config = Some(config.to_owned());
             conversation.run = Some(run.to_owned());
             conversation.mark = transcript;
             ledger.next += changed + START;
         }
         let conversation = &ledger.conversations[key];
-        (conversation.id, conversation.reconfigured)
+        (conversation.id, conversation.change.clone())
     })
 }
 
@@ -254,6 +321,66 @@ mod tests {
         path
     }
 
+    fn shown(instructions: &str, tools: &[(&str, &str)]) -> Shown {
+        Shown {
+            instructions: instructions.into(),
+            tools: tools
+                .iter()
+                .map(|(name, digest)| (name.to_string(), digest.to_string()))
+                .collect(),
+        }
+    }
+
+    fn change(instructions: bool, added: &[&str], removed: &[&str]) -> Option<Change> {
+        Some(Change {
+            instructions,
+            added: added.iter().map(|name| name.to_string()).collect(),
+            removed: removed.iter().map(|name| name.to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_change_of_configuration_is_planned_as_pig_plans_it() {
+        let before = shown("a", &[("read", "1"), ("bash", "2"), ("ls", "3")]);
+        assert_eq!(before.change_to(&before), None);
+        // Instructions alone.
+        assert_eq!(
+            before.change_to(&shown(
+                "b",
+                &before
+                    .tools
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), d.as_str()))
+                    .collect::<Vec<_>>()
+            )),
+            change(true, &[], &[])
+        );
+        // Tools that go are removed, in the order they were offered.
+        assert_eq!(
+            before.change_to(&shown("a", &[("read", "1")])),
+            change(false, &[], &["bash", "ls"])
+        );
+        // New tools follow the kept ones.
+        assert_eq!(
+            before.change_to(&shown(
+                "a",
+                &[("read", "1"), ("bash", "2"), ("ls", "3"), ("find", "4")]
+            )),
+            change(false, &["find"], &[])
+        );
+        // A changed tool is removed and declared again, which moves it to the end: the order is not the desired one,
+        // so every tool is removed and declared again.
+        assert_eq!(
+            before.change_to(&shown("a", &[("read", "1"), ("bash", "9"), ("ls", "3")])),
+            change(false, &["read", "bash", "ls"], &["read", "bash", "ls"])
+        );
+        // The changed tool last is already in order.
+        assert_eq!(
+            before.change_to(&shown("a", &[("read", "1"), ("bash", "2"), ("ls", "9")])),
+            change(false, &["ls"], &["ls"])
+        );
+    }
+
     fn transcript(path: &Path, steps: &[usize]) {
         let mut text = String::from("{\"type\":\"head\"}\n");
         for calls in steps {
@@ -273,32 +400,79 @@ mod tests {
         let data = directory("flow");
         let file = data.join("a.jsonl");
         // The first turn of a new conversation: the conversation (6), its configuration (1), the turn (4) = 11.
-        assert_eq!(begin(&data, "a", "run1", true, "x", 0).0, 2);
+        assert_eq!(
+            begin(&data, "a", "run1", true, "x", &Shown::default(), 0).0,
+            2
+        );
         end(&data, "a", "run1", &file);
         // A second conversation starts at 2 + 11.
-        assert_eq!(begin(&data, "b", "run2", true, "x", 0).0, 13);
+        assert_eq!(
+            begin(&data, "b", "run2", true, "x", &Shown::default(), 0).0,
+            13
+        );
         // The same run again (a retry) counts nothing more.
-        assert_eq!(begin(&data, "b", "run2", true, "x", 0).0, 13);
+        assert_eq!(
+            begin(&data, "b", "run2", true, "x", &Shown::default(), 0).0,
+            13
+        );
         end(&data, "b", "run2", &file);
         end(&data, "b", "run2", &file);
         // A later turn, same configuration, one step with two calls: 4 + 2 + 4 = 10.
         transcript(&file, &[]);
-        assert_eq!(begin(&data, "a", "run3", false, "x", length(&file)).0, 2);
+        assert_eq!(
+            begin(
+                &data,
+                "a",
+                "run3",
+                false,
+                "x",
+                &Shown::default(),
+                length(&file)
+            )
+            .0,
+            2
+        );
         transcript(&file, &[2]);
         end(&data, "a", "run3", &file);
         // Next: 24 after 13 + 11, then the turn of a, then a changed configuration costs one more.
-        assert_eq!(begin(&data, "c", "run4", true, "x", 0).0, 24 + 10);
+        assert_eq!(
+            begin(&data, "c", "run4", true, "x", &Shown::default(), 0).0,
+            24 + 10
+        );
         let ledger = Ledger::load(&data);
         assert_eq!(ledger.next, 24 + 10 + 6 + 1 + 3);
         // (b's run7 below changes b's configuration too.)
         // A changed configuration is flagged for the turn and for every attempt of it, and not for the next turn.
-        assert_eq!(begin(&data, "a", "run5", false, "y", 0), (2, true));
-        assert_eq!(begin(&data, "a", "run5", false, "y", 0), (2, true));
-        assert_eq!(begin(&data, "a", "run6", false, "y", 0), (2, false));
-        assert_eq!(begin(&data, "b", "run7", false, "z", 0).1, true);
+        let edited = Some(Change {
+            instructions: true,
+            added: vec![],
+            removed: vec![],
+        });
+        assert_eq!(
+            begin(&data, "a", "run5", false, "y", &shown("y", &[]), 0),
+            (2, edited.clone())
+        );
+        assert_eq!(
+            begin(&data, "a", "run5", false, "y", &shown("y", &[]), 0),
+            (2, edited)
+        );
+        assert_eq!(
+            begin(&data, "a", "run6", false, "y", &shown("y", &[]), 0),
+            (2, None)
+        );
+        assert!(
+            begin(&data, "b", "run7", false, "z", &shown("z", &[]), 0)
+                .1
+                .is_some()
+        );
+        // A model or thinking change alone leaves the history as it was.
+        assert_eq!(
+            begin(&data, "b", "run8", false, "zz", &shown("z", &[]), 0).1,
+            None
+        );
         assert_eq!(
             Ledger::load(&data).next,
-            24 + 10 + 6 + 1 + 3 + 1 + 3 + 3 + 1 + 3
+            24 + 10 + 6 + 1 + 3 + 1 + 3 + 3 + 1 + 3 + 1 + 3
         );
         let _ = fs::remove_dir_all(&data);
     }
@@ -306,15 +480,27 @@ mod tests {
     #[test]
     fn the_counter_survives_a_restart_and_a_go_store_sets_its_start() {
         let data = directory("restart");
-        assert_eq!(begin(&data, "a", "r1", true, "x", 0).0, 2);
+        assert_eq!(
+            begin(&data, "a", "r1", true, "x", &Shown::default(), 0).0,
+            2
+        );
         // A restart is a new load of the same file.
-        assert_eq!(begin(&data, "b", "r2", true, "x", 0).0, 2 + 6 + 1 + 3);
+        assert_eq!(
+            begin(&data, "b", "r2", true, "x", &Shown::default(), 0).0,
+            2 + 6 + 1 + 3
+        );
         let fresh = directory("adopt");
         adopt(&fresh, "imported", 99);
-        assert_eq!(begin(&fresh, "imported", "r1", false, "x", 0).0, 99);
+        assert_eq!(
+            begin(&fresh, "imported", "r1", false, "x", &Shown::default(), 0).0,
+            99
+        );
         // The imported conversation's first configuration is not counted; the next conversation follows its number.
         assert_eq!(Ledger::load(&fresh).next, 100 + 3);
-        assert_eq!(begin(&fresh, "other", "r2", true, "x", 0).0, 103);
+        assert_eq!(
+            begin(&fresh, "other", "r2", true, "x", &Shown::default(), 0).0,
+            103
+        );
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&fresh);
     }

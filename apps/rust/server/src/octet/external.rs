@@ -26,10 +26,16 @@ pub(super) struct Prepared {
 }
 
 impl Runtime {
-    /// The ACP registry, read from its cache on first use.
+    /// The ACP registry, read from its cache on first use. Go keeps one for the whole server, which remembers what it
+    /// scanned for five minutes and refreshes in the background, so every turn of this process shares one.
     pub(super) fn registry(&self) -> &acp::Registry {
+        static SHARED: std::sync::OnceLock<acp::Registry> = std::sync::OnceLock::new();
         self.registry.get_or_init(|| {
-            acp::Registry::new(self.data.join("external-agents"), acp::REGISTRY_URL)
+            SHARED
+                .get_or_init(|| {
+                    acp::Registry::new(self.data.join("external-agents"), acp::REGISTRY_URL)
+                })
+                .clone()
         })
     }
 

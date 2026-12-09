@@ -42,7 +42,10 @@ func TestRustServeConversationID(t *testing.T) {
 		server.Config.SetKeepAlivesEnabled(false)
 		server.Start()
 		t.Cleanup(server.Close)
-		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: bin.name, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL}}
+		serve := serveBinary{file: absoluteOctetPath(t, bin.file), runtime: bin.name, env: []string{"POLYMUX_TEST_PROVIDER_URL=" + server.URL,
+			// The task tool's description names the installed external agents, which the ACP registry fetch decides
+			// by timing. Keep both servers offline so the registry stays empty for the whole run.
+			"HTTPS_PROXY=http://127.0.0.1:1", "https_proxy=http://127.0.0.1:1"}}
 		if bin.name == "PiG" {
 			serve.flags = []string{"--device-listen", "127.0.0.1:0", "--public-listen", "127.0.0.1:0"}
 		} else {
@@ -122,6 +125,15 @@ func TestRustServeConversationID(t *testing.T) {
 					turn("tools-2", "Once more.", gatewayText("Sure."))
 					record("bot 1 after tools change again")
 				}
+				if i%7 == 3 {
+					// Tools taken away, then new ones declared and an existing one kept in place.
+					serveRequest(t, client, "PATCH", process.url+"/agents/"+bot.ID+"/configuration", owner, `{"tools":["read"]}`, 200).Body.Close()
+					turn(fmt.Sprintf("fewer-%d", i), "With fewer tools.", gatewayText("Sure."))
+					record(fmt.Sprintf("bot %d fewer tools", i))
+					serveRequest(t, client, "PATCH", process.url+"/agents/"+bot.ID+"/configuration", owner, `{"tools":["read","write","edit","bash"]}`, 200).Body.Close()
+					turn(fmt.Sprintf("more-%d", i), "With more tools.", gatewayText("Sure."))
+					record(fmt.Sprintf("bot %d more tools", i))
+				}
 				if i%2 == 0 {
 					turn(fmt.Sprintf("read-%d", i), "Look something up.", gatewayTool("call_1", "read", map[string]any{"path": "no-such-file.txt"}), gatewayText("Done."))
 					record(fmt.Sprintf("bot %d tool", i))
@@ -131,17 +143,11 @@ func TestRustServeConversationID(t *testing.T) {
 			numbers[index] = conversationNumbers(t, bin.name, data)
 		})
 	}
-	// The first request after a reconfiguration (a bot's first turn after its intro, a change of tools) is left out of
-	// the comparison: Go's history carries each configuration change as a system message of its own, and Octet's sends
-	// the current one, so the estimates differ by the size of the earlier ones.
-	compared := func(line string) bool {
-		return !strings.Contains(line, " text request 0") && !strings.Contains(line, "after tools change request 0")
-	}
 	if len(caps[0]) == 0 || len(caps[0]) != len(caps[1]) {
 		t.Fatalf("PiG made %d requests, Octet %d", len(caps[0]), len(caps[1]))
 	}
 	for i := range caps[0] {
-		if compared(caps[0][i]) && caps[0][i] != caps[1][i] {
+		if caps[0][i] != caps[1][i] {
 			t.Errorf("PiG %q, Octet %q", caps[0][i], caps[1][i])
 		}
 	}

@@ -216,6 +216,8 @@ impl PigWire {
 
 /// Records the reply a turn just ended with.
 pub fn note_reply(history: &History, requested: &std::sync::Mutex<Option<std::time::Instant>>, usage: &octet_ai::Usage, counts: bool) {
+    // The entry now comes before a reply, which is what the estimate starts from.
+    history.lock().unwrap_or_else(|e| e.into_inner()).change = None;
     let millis = requested
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -273,6 +275,49 @@ impl Reply {
 pub struct Transcript {
     pub replies: Vec<Reply>,
     pub results: Vec<Option<u64>>,
+    /// The configuration entry the turn added, which no reply has followed yet.
+    pub change: Option<Change>,
+}
+
+/// What a configuration change put into PiG's history: the instructions when they changed, and the tools declared again
+/// or removed. PiG sizes the entry as a system message: its text and each list of tools.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    #[serde(default)]
+    pub instructions: bool,
+    #[serde(default)]
+    pub added: Vec<String>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+impl Change {
+    /// The tokens of the entry, from the instructions and the tool declarations the request carries.
+    fn tokens(&self, system: &str, tools: &[Value]) -> u64 {
+        let mut total = 0;
+        if self.instructions {
+            total += tokens(units(system));
+        }
+        let declared: Vec<Value> = self
+            .added
+            .iter()
+            .filter_map(|name| {
+                tools
+                    .iter()
+                    .find(|tool| tool.get("function").unwrap_or(tool)["name"].as_str() == Some(name))
+            })
+            .map(declaration)
+            .collect();
+        if !declared.is_empty() {
+            total += tokens(json_units(&Value::Array(declared)));
+        }
+        if !self.removed.is_empty() {
+            let named: Vec<Value> = self.removed.iter().map(|name| json!({ "name": name })).collect();
+            total += tokens(json_units(&Value::Array(named)));
+        }
+        total
+    }
 }
 
 pub type History = std::sync::Arc<std::sync::Mutex<Transcript>>;
@@ -326,7 +371,7 @@ fn declaration(tool: &Value) -> Value {
 
 /// PiG's estimate of the request before it is reshaped: the system text, each message, and the tool declarations.
 /// It has no earlier reply's usage to start from (Octet keeps none on the wire), so it sizes the whole transcript.
-fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize) -> u64 {
+fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: Option<&Change>) -> u64 {
     let mut base = 0u64;
     // Each message of the transcript with its size, and which reply of the bot it is when it is one.
     let mut items: Vec<(u64, Option<usize>)> = Vec::new();
@@ -443,7 +488,8 @@ fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize) -> u64 {
         });
         if let Some(at) = anchor {
             let used = replies[items[at].1.unwrap_or_default()].tokens();
-            return used + items[at + 1..].iter().map(|(size, _)| size).sum::<u64>();
+            let entry = change.map_or(0, |change| change.tokens(&system, &tools));
+            return used + entry + items[at + 1..].iter().map(|(size, _)| size).sum::<u64>();
         }
     }
     base + items.iter().map(|(size, _)| size).sum::<u64>()
@@ -1018,13 +1064,13 @@ impl ProviderRequestHook for PigWire {
         }
         self.wrap_system(&mut payload);
         *self.requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        let (replies, results) = {
+        let (replies, results, change) = {
             let seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
-            (seen.replies.clone(), seen.results.clone())
+            (seen.replies.clone(), seen.results.clone(), seen.change.clone())
         };
         self.stamp(&mut payload, &replies, &results);
         // PiG's fallback layer sizes the reply by what the transcript leaves of the window, per request.
-        let used = estimate(&self.api, &payload, &replies, self.marker_digits);
+        let used = estimate(&self.api, &payload, &replies, self.marker_digits, change.as_ref());
         let room = self.window as i64 - used as i64 - 1024;
         if self.window > 0 && room <= 0 {
             return Err(AiError::Config(octet_ai::ConfigError::ExtensionHook(CONTEXT_FULL.into())));
@@ -1088,24 +1134,44 @@ mod tests {
     #[test]
     fn a_reply_with_usage_anchors_the_estimate() {
         let body = body(2);
-        let unanchored = estimate("pi-messages", &body, &[], 1);
+        let unanchored = estimate("pi-messages", &body, &[], 1, None);
         let known = |total| Reply { total, counts: true, ..Reply::default() };
         // The last reply's usage stands for everything before it; only the question after it is estimated.
         let after = tokens(units("and the next question"));
-        assert_eq!(estimate("pi-messages", &body, &[known(10), known(5000)], 1), 5000 + after);
+        assert_eq!(estimate("pi-messages", &body, &[known(10), known(5000)], 1, None), 5000 + after);
         // A reply that reports nothing, or ended badly, is skipped for the one before it.
         let spent = Reply { counts: false, total: 9000, ..Reply::default() };
         let between = tokens(units("question 1 with some words in it")) + tokens(units("an answer of a few words")) + after;
-        assert_eq!(estimate("pi-messages", &body, &[known(700), spent], 1), 700 + between);
+        assert_eq!(estimate("pi-messages", &body, &[known(700), spent], 1, None), 700 + between);
         // Replies the transcript cannot be matched to are not trusted.
-        assert_eq!(estimate("pi-messages", &body, &[known(5000)], 1), unanchored);
+        assert_eq!(estimate("pi-messages", &body, &[known(5000)], 1, None), unanchored);
+    }
+
+    #[test]
+    fn a_configuration_entry_after_the_last_reply_is_counted_with_it() {
+        let mut body = body(1);
+        let read = json!({"name": "read", "description": "Read a file.", "parameters": {"type": "object"}});
+        body["context"]["tools"] = json!([read, {"name": "bash", "description": "Run.", "parameters": {"type": "object"}}]);
+        let known = Reply { total: 5000, counts: true, ..Reply::default() };
+        let plain = estimate("pi-messages", &body, &[known.clone()], 1, None);
+        let change = Change { instructions: true, added: vec!["read".into()], removed: vec!["bash".into()] };
+        let entry = tokens(units("You are a bot."))
+            + tokens(json_units(&json!([read])))
+            + tokens(json_units(&json!([{"name": "bash"}])));
+        assert_eq!(estimate("pi-messages", &body, &[known.clone()], 1, Some(&change)), plain + entry);
+        // A change of tools alone counts no instructions.
+        let tools = Change { instructions: false, added: vec![], removed: vec!["bash".into()] };
+        assert_eq!(
+            estimate("pi-messages", &body, &[known], 1, Some(&tools)),
+            plain + tokens(json_units(&json!([{"name": "bash"}])))
+        );
     }
 
     #[test]
     fn the_conversation_id_is_counted_by_its_digits() {
         let body = body(0);
-        let one = estimate("pi-messages", &body, &[], 1);
-        let many = estimate("pi-messages", &body, &[], 12);
+        let one = estimate("pi-messages", &body, &[], 1, None);
+        let many = estimate("pi-messages", &body, &[], 12, None);
         assert!(many >= one);
         assert_eq!(marker(12) - marker(1), 11);
         assert_eq!(marker(0), marker(1));

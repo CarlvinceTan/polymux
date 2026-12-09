@@ -2117,6 +2117,14 @@ steer, as in Go (`TestRustReleaseDrain` and the handback gates); the shell-detac
 before the turn ended and raced the provider request; the provider-key refusal eval listed providers without
 connections, which startup migration (as in Go) rewrites. Rebuild the worker after any patch change.
 
+One-off failures traced: `TestRustServeStopTools` (the "child finished its command: false" note is only the last line
+of the failure output) flakes on the c15 base too, under CPU load (4 of 26 runs), because Go's own `http_request`
+tool reports a stopped call as "API request failed" instead of "Tool http_request was aborted" when the transport
+sees the cancel first; the eval now compares the two spellings as one. `TestRustServeHTTPS` takes about 20 s (three
+refusal subtests retry six TLS connections at about 6.6 s each) and `TestRustServeGateAsk` about 11 s; neither
+hung in 12 loaded runs each and 20 quiet runs of GateAsk, so the two earlier looking-hung attempts have no cause
+beyond load and the retry schedule.
+
 Cannot be verified here (input needed):
 
 - Developer ID signed release, launchd and app gates and notarization: need the owner's direct approval to use the
@@ -2127,22 +2135,37 @@ Cannot be verified here (input needed):
   ChatGPT paste; a real provider outage (the Radius gateway fixture stands in).
 - A real llama-server with an mmproj; real image and video generation provider keys.
 - Live Iroh (`POLYMUX_DUMBPIPE`) and the Swift wire probe (`POLYMUX_SWIFT_PROBE`).
-- Invalid-UTF-8 file names in `ls`: `ls` now decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
-  unit-tested with raw bytes), but a name of raw invalid bytes cannot be created on APFS, so the live `ls-bytes`
-  case of `TestRustServeAgentTools` lists only the U+FFFD-named file here; the raw-byte names need a Linux run
-  (not done: no disposable Linux VM was run for this tree).
+- Invalid-UTF-8 file names in `ls`: `ls` decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
+  unit-tested with raw bytes). APFS cannot hold a raw invalid-byte name, so on macOS the live `ls-bytes` cases of
+  `TestRustServeAgentTools` list only the valid names. They ran on Linux (a disposable colima VM, Debian arm64,
+  everything built there from this tree: the Rust server, the Octet host from `octet.patch`, the Go server and
+  the evals) with the raw-byte files created, and Go and Rust agree, so no further fallback was needed. The six
+  `linux` evals, `TestRustServeProviderLoad` and `TestRustServeConversationID` pass there too. The evals
+  package needs two constants (`voiceReminder`, `scriptedCall`) that only darwin-tagged files define; the VM run
+  supplied them from a scratch file.
 
 Still differing:
 
-- Conversation-id digits: Rust now keeps a ledger of Go's shared record counter (`mints.rs`), and
+- Conversation-id digits: Rust keeps a ledger of Go's shared record counter (`mints.rs`), and
   `TestRustServeConversationID` compares every conversation number against Go's durable store across 10, 100, 1000
-  and a restart, plus the output caps of anchored requests. Not equal: the window estimate of the first request after
-  a reconfiguration (a bot's first turn after its intro, a change of tools), because Go's history carries each
-  configuration change as its own system message and Octet sends the current one; those requests are left out of the
-  comparison.
-- Rust has no per-host in-flight limiter for provider loads (Go halves its limit when a host answers busy and holds
-  the slot until the stream ends); the worker makes its own HTTP calls, so it needs a host-mediated slot protocol,
-  not built. Fallback notices and requests per request versus per attempt are compared against Go
+  and a restart, plus the output cap of every request, now including the first request after a reconfiguration
+  (a bot's first turn after its intro, fewer tools, more tools). The ledger also remembers what each conversation
+  showed the model (instructions, tool names and declarations) and plans the change as Go's `planSections` and
+  `planTools` do; the worker anchors the estimate on the last reply and counts that planned entry after it, as Go
+  does. The estimate and the clamp are equal; the request body is not: Go's wire keeps every earlier
+  configuration-change system message and Octet's carries only the current one.
+- Provider load: Go's per-host in-flight limiter (`providerLoad`) is ported (`octet/load.rs`) as a host-mediated
+  slot protocol. A worker that advertises `features.provider_slots` asks the host for a slot (`slot`) before each
+  model request, from the `fresh_source` seam, so the wait has no 5 s hook timeout and is inside the 30 s
+  first-event timer as in Go; the host replies `{"type":"slot"}` once admitted. The worker reports the response
+  status (`slot_status`) and the end of the stream or run (`slot_end`). The host applies Go's arithmetic: no limit
+  until a host answers 429, 503 or 529, then `max(1, inflight/2)`, each success while limited adds one and 64
+  lifts it, a 2xx holds its slot until the stream ends, a non-2xx or no response leaves at once, waiters wake
+  together. The map is process wide, keyed by the URL's host and port. `TestRustServeProviderLoad` drives twelve
+  bots through a loopback provider that holds streams and answers 503 past five, and compares the per-step
+  arrival profile of Go and Rust (it fails on the previous build).- The task tool's description lists the installed external agents; Rust now shares one registry (and its
+  five-minute scan) across turns as Go's single registry does, and the conversation-id eval keeps both servers
+  offline so the registry fetch timing cannot decide the description. Fallback notices and requests per request versus per attempt are compared against Go
   (`TestRustServeFallbackRequests`: tool steps on a replacement, switches after one or two tool calls, a blip after
   a tool, the next turn) and match; the 30 s first-event timeout is exercised by the Radius outage eval.
 - A resumed run's approval card is compared live against Go (`TestRustServeApprovalResume`: stored answer, closed

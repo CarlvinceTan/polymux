@@ -1,5 +1,6 @@
 mod errtext;
 mod pig;
+mod slot;
 
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
@@ -115,10 +116,13 @@ struct Turn {
     /// How many digits the conversation's number has, which PiG's estimate counts in the id it keeps in the prompt.
     #[serde(default)]
     conversation_digits: usize,
-    /// The turn changed how the conversation is configured, which puts an entry newer than every earlier reply into the
-    /// history: PiG's estimate then skips their usage and sizes the whole transcript.
+    /// The host limits calls to each provider: ask it for a slot before every model request.
     #[serde(default)]
-    reconfigured: bool,
+    provider_slots: bool,
+    /// What the turn changed in how the conversation is configured: PiG's history gets an entry for it that is newer
+    /// than every earlier reply, so its estimate counts the entry after the last reply's usage.
+    #[serde(default)]
+    config_change: Option<pig::Change>,
 }
 
 /// Octet's effort for one of PiG's thinking levels.
@@ -159,6 +163,19 @@ impl octet_agent::extension_provider::ProviderRequestHookFactory for ObserveFact
         _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
     ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
         Ok(Some(Arc::new(self.0.clone())))
+    }
+}
+
+/// Tells the host how each provider response of a run went, for its per-provider limit.
+struct SlotFactory(slot::Slot);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for SlotFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(slot::SlotHook(self.0.clone()))))
     }
 }
 
@@ -254,6 +271,8 @@ enum HostFrame {
     Credential {
         api_key: String,
     },
+    /// The host's grant of a provider slot.
+    Slot,
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
@@ -873,7 +892,7 @@ fn session_replies(session: &Session) -> pig::Transcript {
         }
         before = entry.timestamp_unix_ms;
     }
-    pig::Transcript { replies, results }
+    pig::Transcript { replies, results, change: None }
 }
 
 fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
@@ -1421,6 +1440,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     let (steer, steers) = mpsc::unbounded_channel();
     let (fresh_send, fresh_receive) = mpsc::unbounded_channel();
     let (credentials, credential_replies) = mpsc::unbounded_channel();
+    let (grants, slot_grants) = mpsc::unbounded_channel();
     let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
         // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
@@ -1443,6 +1463,11 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                         return;
                     }
                 }
+                Ok(HostFrame::Slot) => {
+                    if grants.send(()).is_err() {
+                        return;
+                    }
+                }
                 Ok(frame) => {
                     if steer.send(frame).is_err() {
                         return;
@@ -1460,6 +1485,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
         steers,
         fresh_receive,
         credential_replies,
+        slot_grants,
     );
     if !turn.stop_on_host_eof {
         return running.await;
@@ -1479,6 +1505,7 @@ async fn run_turn(
     mut steers: mpsc::UnboundedReceiver<HostFrame>,
     fresh_receive: mpsc::UnboundedReceiver<(String, Vec<String>)>,
     credential_replies: mpsc::UnboundedReceiver<String>,
+    slot_grants: mpsc::UnboundedReceiver<()>,
 ) -> Result<()> {
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     // Keep the descriptor until the turn (including its last journal append) drops.
@@ -1493,6 +1520,10 @@ async fn run_turn(
     let history = pig::History::default();
     let requested = Arc::new(std::sync::Mutex::new(None));
     extensions.provider_request_hook(ObserveFactory(observed.clone()));
+    let slot = turn.provider_slots.then(|| slot::Slot::new(slot_grants));
+    if let Some(slot) = &slot {
+        extensions.provider_request_hook(SlotFactory(slot.clone()));
+    }
     let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
     if let Some(shape) = &turn.shape {
         extensions.provider_request_hook(PigFactory(pig::PigWire {
@@ -1539,9 +1570,7 @@ async fn run_turn(
     let mut session = open_session(&path, turn)?;
     {
         let mut earlier = session_replies(&session);
-        if turn.reconfigured {
-            earlier.replies.iter_mut().for_each(|reply| reply.counts = false);
-        }
+        earlier.change = turn.config_change.clone();
         *history.lock().unwrap_or_else(|e| e.into_inner()) = earlier;
     }
     if let Some(origin) = &turn.fresh_origin {
@@ -1601,23 +1630,38 @@ async fn run_turn(
     agent.set_resumable_failure(turn.host_retries);
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
     agent.set_fresh_context(turn.fresh_parts.clone());
-    if turn.fresh_callback {
+    // Each model request first asks the host for its context (when the host builds it) and then for a provider slot:
+    // this runs before the request is built, outside the hooks' short deadline, so a request queued behind the
+    // provider's limit waits as long as it must.
+    if turn.fresh_callback || slot.is_some() {
         let fresh: Fresh = Arc::new(AsyncMutex::new(fresh_receive));
         let counter = Arc::new(AtomicU64::new(0));
+        let callback = turn.fresh_callback;
+        let fixed = turn.fresh_parts.clone();
+        let slot = slot.clone();
         agent.set_fresh_source(Arc::new(move || {
             let fresh = fresh.clone();
             let call = format!("fresh-{}", counter.fetch_add(1, Ordering::Relaxed));
+            let slot = slot.clone();
+            let fixed = fixed.clone();
             Box::pin(async move {
-                if write(&json!({"type": "fresh_request", "call_id": call})).is_err() {
-                    return Vec::new();
-                }
-                let mut fresh = fresh.lock().await;
-                while let Some((id, parts)) = fresh.recv().await {
-                    if id == call {
-                        return parts;
+                let mut parts = fixed;
+                if callback {
+                    parts = Vec::new();
+                    if write(&json!({"type": "fresh_request", "call_id": call})).is_ok() {
+                        let mut fresh = fresh.lock().await;
+                        while let Some((id, answer)) = fresh.recv().await {
+                            if id == call {
+                                parts = answer;
+                                break;
+                            }
+                        }
                     }
                 }
-                Vec::new()
+                if let Some(slot) = &slot {
+                    slot.enter().await;
+                }
+                parts
             })
         }));
     }
@@ -1666,6 +1710,9 @@ async fn run_turn(
     let known: std::collections::HashSet<&str> = turn.tools.iter().map(|tool| tool.name.as_str()).collect();
     let mut unknown = std::collections::HashMap::new();
     while let Some(event) = active.next().await {
+        if let (Some(slot), AgentEvent::TurnFinished { .. } | AgentEvent::RunFinished { .. }) = (&slot, &event) {
+            slot.end();
+        }
         if let AgentEvent::ToolFinished { duration, .. } = &event {
             history
                 .lock()
@@ -1872,7 +1919,7 @@ async fn main() -> Result<()> {
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "provider_shapes": true, "credential_refresh": true, "provider_failures": true,
+                "provider_shapes": true, "credential_refresh": true, "provider_slots": true, "provider_failures": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}

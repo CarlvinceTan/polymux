@@ -60,6 +60,7 @@ pub(crate) mod external;
 pub(crate) mod fallback;
 mod gate;
 mod jsonerr;
+mod load;
 pub(crate) mod manage;
 mod memory_ctx;
 mod mints;
@@ -1983,11 +1984,32 @@ impl Runtime {
                     }
                 }
             }
+            if hello.data["features"]["provider_slots"] == true {
+                request["provider_slots"] = json!(true);
+            }
+            let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
+            let mut hold = load::Hold::default();
             timeout_at(deadline, send(&mut input, request)).await??;
             let mut seq = 1;
             let answer = loop {
                 let line = wire(timeout_at(deadline, output.next_line()).await??)?;
                 let raw: Value = serde_json::from_str(&line)?;
+                match raw["type"].as_str() {
+                    Some("slot") => {
+                        timeout_at(deadline, hold.take(&provider_url)).await?;
+                        timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                        continue;
+                    }
+                    Some("slot_status") => {
+                        hold.response(raw["status"].as_u64().unwrap_or_default() as u16);
+                        continue;
+                    }
+                    Some("slot_end") => {
+                        hold.end();
+                        continue;
+                    }
+                    _ => {}
+                }
                 if raw["type"] == "credential" {
                     let fresh = self.signed_in(&session, &hello).await?.ok_or("the provider sign-in is gone")?;
                     timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
@@ -2470,38 +2492,57 @@ impl Runtime {
         if self.chain.is_some() {
             request["host_retries"] = json!(true);
         }
+        // The worker asks for a slot of the provider's limit before each request, which the whole server shares.
+        if hello.data["features"]["provider_slots"] == true {
+            request["provider_slots"] = json!(true);
+        }
+        let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
+        let mut hold = load::Hold::default();
         // PiG counts the conversation's number in the prompt, and the number is the store's counter when the
         // conversation was made.
-        let (conversation, reconfigured) = mints::begin(
+        // The delegate tool lists the coding agents found on the machine, which the host learns as it goes.
+        let declared: Vec<Value> = tools
+            .iter()
+            .cloned()
+            .map(|mut tool| {
+                if tool["name"] == "task" {
+                    tool["description"] = json!("");
+                }
+                tool
+            })
+            .collect();
+        let shown = mints::Shown {
+            instructions: mints::configuration(&[&profile.prompt]),
+            tools: declared
+                .iter()
+                .map(|tool| {
+                    (
+                        tool["name"].as_str().unwrap_or_default().to_owned(),
+                        mints::configuration(&[&serde_json::to_string(tool).unwrap_or_default()]),
+                    )
+                })
+                .collect(),
+        };
+        let (conversation, change) = mints::begin(
             &self.data,
             session,
             &run.id,
             create,
             &mints::configuration(&[
                 &profile.prompt,
-                // The delegate tool lists the coding agents found on the machine, which the host learns as it goes.
-                &serde_json::to_string(
-                    &tools
-                        .iter()
-                        .cloned()
-                        .map(|mut tool| {
-                            if tool["name"] == "task" {
-                                tool["description"] = json!("");
-                            }
-                            tool
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .unwrap_or_default(),
+                &serde_json::to_string(&declared).unwrap_or_default(),
                 &self.turn_names.join(","),
                 &self.model,
                 self.thinking.as_deref().unwrap_or_default(),
             ]),
+            &shown,
             mints::length(&turn.path),
         );
         request["conversation_digits"] = json!(conversation.to_string().len());
-        if reconfigured {
-            request["reconfigured"] = json!(true);
+        // PiG's history carries a configuration change as an entry newer than every earlier reply, which the window
+        // estimate counts after the last reply's usage.
+        if let Some(change) = change {
+            request["config_change"] = json!(change);
         }
         if signed_in.is_none() {
             if let Some(level) = &self.thinking {
@@ -2613,6 +2654,40 @@ impl Runtime {
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
                 continue;
+            }
+            match raw["type"].as_str() {
+                Some("slot") => {
+                    // Go's first-event timer runs while a request waits for its slot.
+                    let late = async {
+                        match quiet {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        () = cancel.wait() => return Err("stopped".into()),
+                        () = late => {
+                            return Err(ProviderFailed(
+                                json!({"kind": "unavailable", "status": 0, "started": false, "timeout": true}),
+                            )
+                            .into());
+                        }
+                        () = hold.take(&provider_url) => {}
+                    }
+                    deadline = Instant::now() + silence;
+                    timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                    continue;
+                }
+                Some("slot_status") => {
+                    hold.response(raw["status"].as_u64().unwrap_or_default() as u16);
+                    continue;
+                }
+                Some("slot_end") => {
+                    hold.end();
+                    continue;
+                }
+                _ => {}
             }
             if matches!(raw["type"].as_str(), Some("tool_call")) || raw["data"]["channel"].is_string() {
                 quiet = None;

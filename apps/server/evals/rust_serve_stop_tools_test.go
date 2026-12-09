@@ -360,6 +360,11 @@ func TestRustServeStopTools(t *testing.T) {
 			mu.Unlock()
 			for i := range got {
 				got[i] = strings.ReplaceAll(got[i], slow.URL, "SLOW")
+				// Go's http_request tool (internal/server/credential.go) races a stop: the cancelled request is
+				// reported as "Tool http_request was aborted" or, when the transport sees the cancel first,
+				// "API request failed". Under load the Go server picks the second often enough to flake, so the
+				// two spellings of the same aborted call compare as one.
+				got[i] = strings.ReplaceAll(got[i], "[error] API request failed", "[error] Tool http_request was aborted")
 			}
 			if reference == nil {
 				reference = got
