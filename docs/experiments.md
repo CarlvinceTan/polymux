@@ -2080,6 +2080,11 @@ Gate results (this branch):
 
 Closed per closer (from their commits and evals):
 
+- c16: Go's per-host provider limiter (`TestRustServeProviderLoad`); equal window estimate and clamp after a
+  reconfiguration (`TestRustServeConversationID` compares every cap); the Linux-only evals and the raw-byte
+  `ls-bytes` cases run on Linux. Gate on the final tree: the full `^TestRust` three times (run 1 passed with no
+  counts kept; runs 2 and 3: 152 passing, 14 skipped, 0 failed), the server crate's 249 unit tests and the worker's 11.
+
 - c1: session revisions counted like Go; steer-aware stop; slow host tools stopped like Go (pipe read refused,
   tool chips kept on a stopped reply, only what was running is stopped); a session reopens on the same keys as
   Go (revision, model, MCP scope, device set, connection health).
@@ -2137,8 +2142,8 @@ Cannot be verified here (input needed):
 - Live Iroh (`POLYMUX_DUMBPIPE`) and the Swift wire probe (`POLYMUX_SWIFT_PROBE`).
 - Invalid-UTF-8 file names in `ls`: `ls` decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
   unit-tested with raw bytes). APFS cannot hold a raw invalid-byte name, so on macOS the live `ls-bytes` cases of
-  `TestRustServeAgentTools` list only the valid names. They ran on Linux (a disposable colima VM, Debian arm64,
-  everything built there from this tree: the Rust server, the Octet host from `octet.patch`, the Go server and
+  `TestRustServeAgentTools` list only the valid names. They ran on Linux (a disposable colima VM, whose Docker
+  runs a `golang:1.27-bookworm` Debian arm64 container; everything was built in the container from this tree: the Rust server, the Octet host from `octet.patch`, the Go server and
   the evals) with the raw-byte files created, and Go and Rust agree, so no further fallback was needed. The six
   `linux` evals, `TestRustServeProviderLoad` and `TestRustServeConversationID` pass there too. The evals
   package needs two constants (`voiceReminder`, `scriptedCall`) that only darwin-tagged files define; the VM run
@@ -2163,9 +2168,12 @@ Still differing:
   lifts it, a 2xx holds its slot until the stream ends, a non-2xx or no response leaves at once, waiters wake
   together. The map is process wide, keyed by the URL's host and port. `TestRustServeProviderLoad` drives twelve
   bots through a loopback provider that holds streams and answers 503 past five, and compares the per-step
-  arrival profile of Go and Rust (it fails on the previous build).- The task tool's description lists the installed external agents; Rust now shares one registry (and its
-  five-minute scan) across turns as Go's single registry does, and the conversation-id eval keeps both servers
-  offline so the registry fetch timing cannot decide the description. Fallback notices and requests per request versus per attempt are compared against Go
+  arrival profile of Go and Rust (it fails on the previous build).- The task tool's description lists the installed external agents, and the ACP registry fetch decides that list by
+  timing: in the conversation-id eval the two servers differed by that text alone (a 47-token cap difference), so the
+  eval keeps both offline. Rust now also shares one registry (and its five-minute scan) across the turns of a
+  process, as Go's single registry does; no eval covers that alone. Still differing: Go plans tools by full
+  declaration, so a registry refresh in mid-conversation changes the `task` description and is a configuration
+  entry in Go; the ledger blanks that description and Rust counts none. Fallback notices and requests per request versus per attempt are compared against Go
   (`TestRustServeFallbackRequests`: tool steps on a replacement, switches after one or two tool calls, a blip after
   a tool, the next turn) and match; the 30 s first-event timeout is exercised by the Radius outage eval.
 - A resumed run's approval card is compared live against Go (`TestRustServeApprovalResume`: stored answer, closed
