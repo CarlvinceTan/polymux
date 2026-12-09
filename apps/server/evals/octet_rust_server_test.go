@@ -477,7 +477,8 @@ func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
 // the part from Rust's request, and the stored transcript must never hold it.
 const voiceReminder = "Reminder: the user sees only what you send with send_to_user, never plain text. Call it now for your reply, once per short message. End the turn with NO_RESPONSE only once the work is done."
 
-var voiceReminderPart = regexp.MustCompile(`\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\},|,\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}`)
+// The part is a text object whose keys appear in either order: Go's marshalled form sorts them, Octet writes the type first.
+var voiceReminderPart = regexp.MustCompile(`(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\}),|,(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\})`)
 
 func stripVoiceReminder(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(voiceReminderPart.ReplaceAllString(string(raw), ""))
