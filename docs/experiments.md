@@ -2138,7 +2138,13 @@ Cannot be verified here (input needed):
   `security` command.
 - Live OAuth sign-in and refresh on Copilot, Kimi, Meta, xAI and other hosts (an account for each); a real
   ChatGPT paste; a real provider outage (the Radius gateway fixture stands in).
-- A real llama-server with an mmproj; real image and video generation provider keys.
+- A real llama-server with a working media path; real image and video generation provider keys. `TestRustServeMediaEmbeddingReal`
+  (opt-in, `POLYMUX_REAL_LLAMA_URL`) ran both servers against a real llama-server with a Qwen-VL projector (a Prism
+  llama.cpp fork on aorus, CPU only, `--embeddings --pooling mean`). That server answers HTTP 500 to the
+  `[{"content":[typed parts]}]` input Go and Rust both send for media (it only takes
+  `{"prompt_string":"... <media marker>","multimodal_data":[base64]}`, the marker coming from `/props`), so both fall back
+  to text, the red/blue probe sees identical vectors and media stays off in both. Requests, stored vectors (bit-exact),
+  probe verdict and `recall_history` (semantic and keyword) agree between Go and Rust.
 - Live Iroh (`POLYMUX_DUMBPIPE`) and the Swift wire probe (`POLYMUX_SWIFT_PROBE`).
 - Invalid-UTF-8 file names in `ls`: `ls` decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
   unit-tested with raw bytes). APFS cannot hold a raw invalid-byte name, so on macOS the live `ls-bytes` cases of
