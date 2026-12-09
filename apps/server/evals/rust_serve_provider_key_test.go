@@ -226,7 +226,8 @@ func TestRustServeProviderKey(t *testing.T) {
 			{"duplicate provider", target + "," + target, "connection_conflict", 409},
 			{"duplicate connection", strings.Replace(target, `}]`, `},{"id":"`+id+`"}]`, 1), "connection_conflict", 409},
 			{"shared disabled connection", target + `,{"id":"other","connections":[{"id":"` + id + `"}]}`, "connection_conflict", 409},
-			{"shared manifest account", target + `,{"id":"` + id + `#auth"}`, "connection_conflict", 409},
+			// Each entry lists its connections: a provider without any is migrated at startup, as in Go.
+			{"shared manifest account", target + `,{"id":"` + id + `#auth","connections":[{"id":"` + id + `#auth"}]}`, "connection_conflict", 409},
 			{"multiple connections", strings.Replace(target, `}]`, `},{"id":"second"}]`, 1), "unsupported_connection", 422},
 			{"linked key file", target, "key_store", 500},
 		}
