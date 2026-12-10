@@ -105,14 +105,249 @@ impl ServiceHandle {
     }
 }
 
+static HOST: OnceLock<Arc<PluginHost>> = OnceLock::new();
+
+/// A plugin tool's answer, which goes back to the model.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct ToolResult {
+    pub(crate) text: String,
+    pub(crate) images: Vec<ToolImage>,
+    #[serde(rename = "isError")]
+    pub(crate) is_error: bool,
+    pub(crate) structured: Option<Box<serde_json::value::RawValue>>,
+}
+
+/// A gate plugin's answer to POST /gate: anything short of an allow blocks the call.
+#[derive(Default)]
+pub(crate) struct GateAnswer {
+    pub(crate) allow: bool,
+    pub(crate) reason: String,
+    pub(crate) ask: Option<GateAsk>,
+}
+
+#[derive(Default)]
+pub(crate) struct GateAsk {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(crate) options: Vec<GateOption>,
+}
+
+#[derive(Default)]
+pub(crate) struct GateOption {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) outcome: String,
+}
+
+/// A member of a JSON object the way Go's decoder finds a struct field: by its exact name, else ignoring case.
+fn member<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    object.get(name).or_else(|| {
+        object
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    })
+}
+
+/// Go's decoding of a string field: absent and null leave it empty, any other type is an error.
+fn text(object: &serde_json::Map<String, serde_json::Value>, name: &str) -> Option<String> {
+    match member(object, name) {
+        None | Some(serde_json::Value::Null) => Some(String::new()),
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(_) => None,
+    }
+}
+
+/// Go's decoding of a struct: null is a zero value, an object fills what it names, anything else is an error.
+fn object(
+    value: &serde_json::Value,
+) -> Option<std::borrow::Cow<'_, serde_json::Map<String, serde_json::Value>>> {
+    match value {
+        serde_json::Value::Null => Some(std::borrow::Cow::Owned(Default::default())),
+        serde_json::Value::Object(map) => Some(std::borrow::Cow::Borrowed(map)),
+        _ => None,
+    }
+}
+
+/// `bytes` as text the way Go's JSON decoder reads strings: every byte that is not valid UTF-8 becomes U+FFFD on its
+/// own, where `String::from_utf8_lossy` folds a truncated sequence into one.
+fn go_lossy(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                return text;
+            }
+            Err(error) => {
+                let (valid, bad) = rest.split_at(error.valid_up_to());
+                text.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                text.push('\u{FFFD}');
+                rest = &bad[1..];
+            }
+        }
+    }
+}
+
+impl GateAnswer {
+    /// Go's `json.Unmarshal` into `plugins.Decision`: fields match without regard to case, null leaves a field
+    /// empty, and a field of the wrong type fails the whole answer.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        // Go's decoder reads each byte of invalid UTF-8 inside a string as U+FFFD, one for each byte.
+        let value: serde_json::Value = serde_json::from_str(&go_lossy(bytes)).ok()?;
+        let top = object(&value)?;
+        let allow = match member(&top, "allow") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(allow)) => *allow,
+            Some(_) => return None,
+        };
+        let reason = text(&top, "reason")?;
+        let ask = match member(&top, "ask") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(ask) => {
+                let ask = object(ask)?;
+                let options = match member(&ask, "options") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(serde_json::Value::Array(items)) => items
+                        .iter()
+                        .map(|item| {
+                            let item = object(item)?;
+                            Some(GateOption {
+                                id: text(&item, "id")?,
+                                label: text(&item, "label")?,
+                                outcome: text(&item, "outcome")?,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                    Some(_) => return None,
+                };
+                Some(GateAsk {
+                    title: text(&ask, "title")?,
+                    detail: text(&ask, "detail")?,
+                    options,
+                })
+            }
+        };
+        Some(Self { allow, reason, ask })
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct ToolImage {
+    pub(crate) data: String,
+    #[serde(rename = "mimeType")]
+    pub(crate) mime: String,
+}
+
+/// How many pictures one call can add to the context, and how large its structured output may be.
+const MAX_TOOL_IMAGES: usize = 4;
+const MAX_STRUCTURED: usize = 1 << 20;
+
 impl PluginHost {
+    /// The host the running server owns, for the turns that call plugin tools.
+    pub(crate) fn current() -> Option<Arc<PluginHost>> {
+        HOST.get().cloned()
+    }
+
+    /// Go's CallTool: POST /tools/{tool} on the plugin's service, with the bounds its API version gets.
+    pub(crate) async fn call_tool(
+        &self,
+        plugin: &str,
+        tool: &str,
+        api: i64,
+        chat: &str,
+        agent: &str,
+        args: &str,
+    ) -> Result<ToolResult, String> {
+        let unit = self
+            .services
+            .lock()
+            .unwrap()
+            .get(plugin)
+            .cloned()
+            .ok_or("this plugin isn't running")?;
+        let (address, token) = unit.current().ok_or("service isn't running")?;
+        let (wait, limit) = if api >= 7 {
+            (Duration::from_secs(600), 16usize << 20)
+        } else {
+            (QUICK_WAIT, QUICK_LIMIT)
+        };
+        let client = reqwest::Client::builder()
+            .timeout(wait)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| error.to_string())?;
+        let body = format!(
+            "{{\"chat\":{},\"agent\":{},\"args\":{}}}",
+            serde_json::to_string(chat).unwrap_or_default(),
+            serde_json::to_string(agent).unwrap_or_default(),
+            if args.trim().is_empty() { "null" } else { args }
+        );
+        let response = client
+            .post(format!("http://{address}/tools/{tool}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!("service answered {}", response.status().as_u16()));
+        }
+        let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+        let bytes = &bytes[..bytes.len().min(limit)];
+        let mut result: ToolResult =
+            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        result
+            .images
+            .retain(|image| !image.data.is_empty() && image.mime.starts_with("image/"));
+        result.images.truncate(MAX_TOOL_IMAGES);
+        if let Some(structured) = &result.structured
+            && (structured.get().len() > MAX_STRUCTURED || structured.get() == "null")
+        {
+            result.structured = None;
+        }
+        Ok(result)
+    }
+
+    /// Go's `service.post(ctx, "/gate", call, &decision, quick)`: a gate plugin's answer, or nothing when its service
+    /// isn't running or answers badly.
+    pub(crate) async fn post_gate(&self, plugin: &str, body: String) -> Option<GateAnswer> {
+        let unit = self.services.lock().unwrap().get(plugin).cloned()?;
+        let (address, token) = unit.current()?;
+        let client = reqwest::Client::builder()
+            .timeout(QUICK_WAIT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let response = client
+            .post(format!("http://{address}/gate"))
+            .header("Authorization", format!("Bearer {token}"))
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        if response.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        GateAnswer::decode(&bytes[..bytes.len().min(QUICK_LIMIT)])
+    }
+
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
-        Arc::new(Self {
+        let host = Arc::new(Self {
             state,
             dir: data.join("plugins"),
             publish,
             services: Mutex::new(HashMap::new()),
-        })
+        });
+        let _ = HOST.set(host.clone());
+        host
     }
 
     pub(crate) fn launch(self: &Arc<Self>, name: &str, service_rel: &str, provides: &[String]) {
@@ -548,4 +783,57 @@ fn random_hex() -> Option<String> {
         let _ = write!(out, "{b:02x}");
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod gate_answer_tests {
+    use super::GateAnswer;
+
+    #[test]
+    fn reads_a_decision_like_go() {
+        let decode = |text: &str| GateAnswer::decode(text.as_bytes());
+        // Fields match without regard to case; null and unknown members are ignored.
+        let answer = decode(r#"{"Allow":true,"REASON":null,"extra":[1]}"#).unwrap();
+        assert!(answer.allow && answer.reason.is_empty() && answer.ask.is_none());
+        // A null document is the empty decision.
+        assert!(!decode("null").unwrap().allow);
+        // A field of the wrong type, or a document that is not an object, fails.
+        assert!(decode(r#"{"allow":"yes"}"#).is_none());
+        assert!(decode("[]").is_none());
+        assert!(decode(r#"{"ask":{"title":5}}"#).is_none());
+        assert!(decode(r#"{"ask":{"options":{"id":"a"}}}"#).is_none());
+        let ask = decode(r#"{"Ask":{"TITLE":"Run?","detail":null,"Options":[null,{"ID":"a","outcome":"allow"}]}}"#)
+            .unwrap()
+            .ask
+            .unwrap();
+        assert_eq!(
+            (ask.title.as_str(), ask.detail.as_str(), ask.options.len()),
+            ("Run?", "", 2)
+        );
+        assert_eq!(ask.options[1].id, "a");
+    }
+}
+
+#[cfg(test)]
+mod lossy_tests {
+    use super::{GateAnswer, go_lossy};
+
+    #[test]
+    fn each_invalid_byte_is_its_own_replacement_character() {
+        // A lone continuation byte, a truncated three-byte sequence and an encoded surrogate, as Go decodes them.
+        let bytes = b"a\xffb\xe2\x82c\xed\xa0\x80d";
+        assert_eq!(
+            go_lossy(bytes),
+            "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}\u{FFFD}\u{FFFD}d"
+        );
+        assert_eq!(go_lossy("héllo".as_bytes()), "héllo");
+    }
+
+    #[test]
+    fn a_gate_answer_with_bad_bytes_in_its_reason_still_decodes() {
+        let answer = GateAnswer::decode(b"{\"allow\": false, \"reason\": \"Off \xff end\"}")
+            .expect("decodes");
+        assert!(!answer.allow);
+        assert_eq!(answer.reason, "Off \u{FFFD} end");
+    }
 }

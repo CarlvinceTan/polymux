@@ -18,7 +18,10 @@ use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
 pub(super) mod discovery;
 pub(crate) mod login;
-pub(super) mod scope;
+pub(crate) mod migrate;
+pub(crate) mod oauth;
+mod oauth_page;
+pub(crate) mod scope;
 
 // Recorded from the same pinned PiG catalogue as the provider parity corpus.
 pub(super) static CATALOGUE: LazyLock<Meta> = LazyLock::new(|| {

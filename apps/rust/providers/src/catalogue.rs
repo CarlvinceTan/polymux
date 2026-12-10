@@ -236,3 +236,29 @@ mod tests {
         );
     }
 }
+
+static NAMES: std::sync::LazyLock<
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../tests/model-names.json")).unwrap_or_default()
+});
+
+/// The catalogue's display name for a built-in provider's model (PiG's `DisplayName`), or empty.
+pub fn model_name(builtin: &str, model: &str) -> &'static str {
+    NAMES
+        .get(builtin)
+        .and_then(|models| models.get(model))
+        .map_or("", String::as_str)
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::model_name;
+
+    #[test]
+    fn names_come_from_pigs_catalogue() {
+        assert_eq!(model_name("openai", "gpt-6.1-sol"), "GPT-6.1 Sol");
+        assert_eq!(model_name("openai", "nothing-like-it"), "");
+        assert_eq!(model_name("custom", "gpt-6.1-sol"), "");
+    }
+}

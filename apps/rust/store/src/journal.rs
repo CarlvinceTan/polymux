@@ -282,7 +282,6 @@ impl Store {
         let event = MessageEvent {
             conversation_id: message.thread_id.clone(),
             kind: "message.start".to_owned(),
-            message_id: Some(message.id.clone()),
             agent_id: message.agent_id.clone(),
             run_id: message.run_id.clone(),
             ..Default::default()
@@ -290,6 +289,82 @@ impl Store {
         let event = append_waking(&tx, event, Some(message), Some(&self.2.events))?;
         tx.commit()?;
         Ok(event.message.unwrap_or_default())
+    }
+
+    /// Go's `Store.SettleApproval`: closes a pending gate approval card as allowed, denied or expired, with the
+    /// option a person chose, and shows it in every client. A card already closed the same way comes back as it is;
+    /// any other settled card, or a message that is no card, is refused.
+    pub fn settle_approval(
+        &mut self,
+        thread: &str,
+        id: &str,
+        status: &str,
+        answer: &str,
+    ) -> Result<Message, JournalError> {
+        if !matches!(status, "allowed" | "denied" | "expired") {
+            return Err(JournalError::Conflict(id.to_owned()));
+        }
+        let tx = self.0.transaction()?;
+        let data = tx
+            .query_row(
+                "SELECT data FROM messages WHERE id=? AND thread_id=? AND role='assistant'",
+                params![id, thread],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| JournalError::Conflict(id.to_owned()))?;
+        let mut card: Message = serde_json::from_str(&data).map_err(JournalError::Decode)?;
+        let shaped = card.agent_id.is_some()
+            && card.parts.as_ref().is_some_and(|parts| {
+                parts.len() == 1 && parts[0].kind == "approval" && parts[0].approval.is_some()
+            });
+        if !shaped {
+            return Err(JournalError::Conflict(id.to_owned()));
+        }
+        let approval = card.parts.as_mut().unwrap()[0].approval.as_mut().unwrap();
+        if approval.status != "pending" {
+            if approval.status == status {
+                return Ok(card);
+            }
+            return Err(JournalError::Conflict(id.to_owned()));
+        }
+        approval.status = status.to_owned();
+        if !answer.is_empty() {
+            approval.answer_id = Some(answer.to_owned());
+        }
+        let event = MessageEvent {
+            conversation_id: thread.to_owned(),
+            kind: "message.done".to_owned(),
+            agent_id: card.agent_id.clone(),
+            ..Default::default()
+        };
+        let event = append_waking(&tx, event, Some(card), Some(&self.2.events))?;
+        tx.commit()?;
+        Ok(event.message.unwrap_or_default())
+    }
+
+    /// Go's `Store.ApprovalNotice`: tells the person a gate is waiting, devices that are not in the chat included.
+    pub fn approval_notice(&mut self, card: &Message) -> Result<(), JournalError> {
+        let tx = self.0.transaction()?;
+        let agent = card.agent_id.clone().unwrap_or_default();
+        let notice = Notice {
+            body: "Needs your approval",
+            outcome: "waiting_input",
+            seq: 0,
+            conversation_id: &card.thread_id,
+            message_id: &card.id,
+            agent_id: &agent,
+            title: notice_title(&tx, card.agent_id.as_deref()),
+            created_at: clock::utc(&tx)?,
+        };
+        persist_notice(
+            &tx,
+            notice,
+            Some(&card.id),
+            &format!("approval:{}", card.id),
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Go's `Store.Text`: every text part and attachment name joined, one per line.
@@ -620,4 +695,88 @@ fn text_parts(message: &Message) -> Vec<&str> {
         }
     }
     pieces
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn card(status: &str) -> Message {
+        Message {
+            id: "approval:run:call".to_owned(),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "done".to_owned(),
+            agent_id: Some("a".to_owned()),
+            parts: Some(vec![Part {
+                kind: "approval".to_owned(),
+                approval: Some(Approval {
+                    title: "Run it?".to_owned(),
+                    status: status.to_owned(),
+                    options: Some(vec![ApprovalOption {
+                        id: "yes".to_owned(),
+                        label: "Yes".to_owned(),
+                        outcome: "allow".to_owned(),
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn settles_a_card_once_like_go() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{\"name\":\"Orchard\"}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a');
+             INSERT INTO thread_members(thread_id,agent_id,position) VALUES('a','a',0);",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        let stored = store.post_message(card("pending")).unwrap();
+        // A resumed run finds its card again rather than posting a second.
+        assert_eq!(store.post_message(card("pending")).unwrap().id, stored.id);
+        store.approval_notice(&stored).unwrap();
+        store.approval_notice(&stored).unwrap();
+        let notices: i64 = store
+            .0
+            .query_row(
+                "SELECT count(*) FROM notices WHERE notice_key='approval:approval:run:call'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(notices, 1);
+        assert!(
+            store
+                .settle_approval("a", &stored.id, "pending", "")
+                .is_err()
+        );
+        let settled = store
+            .settle_approval("a", &stored.id, "allowed", "yes")
+            .unwrap();
+        let approval = settled.parts.unwrap()[0].approval.clone().unwrap();
+        assert_eq!(
+            (approval.status.as_str(), approval.answer_id.as_deref()),
+            ("allowed", Some("yes"))
+        );
+        // The same close again changes nothing; a different one is refused.
+        store
+            .settle_approval("a", &stored.id, "allowed", "yes")
+            .unwrap();
+        assert!(
+            store
+                .settle_approval("a", &stored.id, "expired", "")
+                .is_err()
+        );
+        assert!(
+            store
+                .settle_approval("b", &stored.id, "allowed", "")
+                .is_err()
+        );
+    }
 }

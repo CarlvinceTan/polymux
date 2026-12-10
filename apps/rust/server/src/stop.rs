@@ -16,7 +16,32 @@ struct Active {
     pids: Vec<(String, String, Option<String>, u32)>,
     cancels: Vec<(String, Arc<Cancel>)>,
     /// Shell process groups a turn started, by thread and agent.
-    shells: Vec<(String, String, u32)>,
+    shells: Vec<(String, String, u32, Arc<AtomicBool>)>,
+    /// Background calls that left their turn, by thread and agent.
+    jobs: Vec<(String, String, Arc<AtomicBool>, Abort)>,
+}
+
+type Abort = Arc<dyn Fn() + Send + Sync>;
+
+/// A background call a Stop ends without a note (Go's `shellJob`).
+pub(crate) struct JobGuard {
+    turns: Arc<Turns>,
+    quiet: Arc<AtomicBool>,
+}
+
+impl JobGuard {
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        let mut active = self.turns.0.lock().unwrap();
+        active
+            .jobs
+            .retain(|(_, _, quiet, _)| !Arc::ptr_eq(quiet, &self.quiet));
+    }
 }
 
 /// Abort signal for a multi-step group turn.
@@ -45,7 +70,7 @@ impl Cancel {
     }
 }
 
-/// Removes a registered group-turn cancel signal when the turn exits.
+/// Removes a registered turn cancel signal when the turn exits.
 pub(crate) struct CancelGuard {
     turns: Arc<Turns>,
     cancel: Arc<Cancel>,
@@ -64,12 +89,20 @@ impl Drop for CancelGuard {
 pub(crate) struct ShellGuard {
     turns: Arc<Turns>,
     pid: u32,
+    /// Set by a Stop, so a command it ends leaves no note (Go's `shellJob.quiet`).
+    quiet: Arc<AtomicBool>,
+}
+
+impl ShellGuard {
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for ShellGuard {
     fn drop(&mut self) {
         let mut active = self.turns.0.lock().unwrap();
-        active.shells.retain(|(_, _, pid)| *pid != self.pid);
+        active.shells.retain(|(_, _, pid, _)| *pid != self.pid);
     }
 }
 
@@ -112,8 +145,34 @@ impl Turns {
         )
     }
 
+    /// Registers a run's cancel signal under its thread and its own ID, so a thread Stop
+    /// and a run cancel both reach the host tool the run is waiting on.
+    pub(crate) fn track_run(
+        self: &Arc<Self>,
+        thread: &str,
+        run: &str,
+    ) -> (Arc<Cancel>, CancelGuard) {
+        let cancel = Arc::new(Cancel::default());
+        let mut active = self.0.lock().unwrap();
+        active.cancels.push((thread.to_owned(), cancel.clone()));
+        active.cancels.push((run.to_owned(), cancel.clone()));
+        drop(active);
+        (
+            cancel.clone(),
+            CancelGuard {
+                turns: self.clone(),
+                cancel,
+            },
+        )
+    }
+
     pub(crate) fn halt_run(&self, run_id: &str) {
         let active = self.0.lock().unwrap();
+        for (id, cancel) in &active.cancels {
+            if id == run_id {
+                cancel.trip();
+            }
+        }
         for (_, _, run, pid) in &active.pids {
             if run.as_deref() == Some(run_id) {
                 unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
@@ -124,36 +183,99 @@ impl Turns {
     /// Go's `Detach`: a command that outlives its turn stays stoppable by the
     /// thread or agent that started it.
     pub(crate) fn began_shell(self: &Arc<Self>, thread: &str, agent: &str, pid: u32) -> ShellGuard {
-        self.0
-            .lock()
-            .unwrap()
-            .shells
-            .push((thread.to_owned(), agent.to_owned(), pid));
+        let quiet = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap().shells.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            pid,
+            quiet.clone(),
+        ));
         ShellGuard {
             turns: self.clone(),
             pid,
+            quiet,
+        }
+    }
+
+    /// Registers a call that left its turn, so a Stop of its thread or agent can end it.
+    pub(crate) fn began_job(self: &Arc<Self>, thread: &str, agent: &str, abort: Abort) -> JobGuard {
+        let quiet = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap().jobs.push((
+            thread.to_owned(),
+            agent.to_owned(),
+            quiet.clone(),
+            abort,
+        ));
+        JobGuard {
+            turns: self.clone(),
+            quiet,
         }
     }
 
     pub(crate) fn halt(&self, thread: &str) {
+        self.snapshot(thread).halt();
+    }
+
+    /// What a Stop of this thread reaches right now. Go reads the cancel of the work in
+    /// progress before it marks the runs stopped, so a run that starts afterwards, such as
+    /// a message steered into the stopped run, is not cancelled with it.
+    pub(crate) fn snapshot(&self, thread: &str) -> Stopping {
         let active = self.0.lock().unwrap();
-        for (id, cancel) in &active.cancels {
-            if id == thread {
-                cancel.trip();
-            }
+        Stopping {
+            cancels: active
+                .cancels
+                .iter()
+                .filter(|(id, _)| id == thread)
+                .map(|(_, cancel)| cancel.clone())
+                .collect(),
+            shells: active
+                .shells
+                .iter()
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, pid, quiet)| (*pid, quiet.clone()))
+                .collect(),
+            jobs: active
+                .jobs
+                .iter()
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, quiet, abort)| (quiet.clone(), abort.clone()))
+                .collect(),
+            workers: active
+                .pids
+                .iter()
+                .filter(|(id, agent, _, _)| id == thread || agent == thread)
+                .map(|(_, _, _, pid)| *pid)
+                .collect(),
+        }
+    }
+}
+
+/// The signals, shells and workers a Stop was aimed at when it arrived.
+pub(crate) struct Stopping {
+    cancels: Vec<Arc<Cancel>>,
+    shells: Vec<(u32, Arc<AtomicBool>)>,
+    jobs: Vec<(Arc<AtomicBool>, Abort)>,
+    workers: Vec<u32>,
+}
+
+impl Stopping {
+    pub(crate) fn halt(&self) {
+        for cancel in &self.cancels {
+            cancel.trip();
         }
         // A shell leads its own process group, so the signal reaches the whole
         // command, including anything it started.
-        for (id, agent, pid) in &active.shells {
-            if id == thread || agent == thread {
-                unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
-            }
+        for (pid, quiet) in &self.shells {
+            quiet.store(true, Ordering::Release);
+            unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
         }
-        for (id, agent, _, pid) in &active.pids {
-            if id == thread || agent == thread {
-                // The owning task reaps this child; the kernel releases its writer lock at death.
-                unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
-            }
+        for (quiet, abort) in &self.jobs {
+            quiet.store(true, Ordering::Release);
+            abort();
+        }
+        for pid in &self.workers {
+            // The owning task reaps this child; the kernel releases its writer lock at death.
+            unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
         }
     }
 }
@@ -181,7 +303,6 @@ pub(crate) async fn post(
     state: State,
     turns: &Turns,
     settle: Option<&Path>,
-    dynamic: bool,
     req: Request<Incoming>,
 ) -> Response<Body> {
     let Some(target) = target(req.uri().path()) else {
@@ -192,9 +313,13 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
-    let direct = {
+    let (stopping, direct) = {
         let mut store = state.lock().unwrap();
-        match store.has_thread(&target) {
+        // Taken under the store lock, so no run can start between what is stopped in the
+        // journal and what is signalled: the work a stop releases, such as a message
+        // steered into the stopped run, is not signalled with it.
+        let stopping = turns.snapshot(&target);
+        let direct = match store.has_thread(&target) {
             Ok(false) => return missing(),
             Err(_) => return server_error(),
             Ok(true) => match store.has_direct_thread(&target) {
@@ -205,25 +330,19 @@ pub(crate) async fn post(
                     }
                     true
                 }
-                Ok(false) if dynamic => {
+                Ok(false) => {
                     if let Err(error) = store.stop_group(&target, withdraw) {
                         eprintln!("group stop failed for {target}: {error}");
                         return server_error();
                     }
                     false
                 }
-                Ok(false) => {
-                    return fail(
-                        StatusCode::CONFLICT,
-                        "groups_unsupported",
-                        "Rust serve cannot stop a group conversation.",
-                    );
-                }
                 Err(_) => return server_error(),
             },
-        }
+        };
+        (stopping, direct)
     };
-    turns.halt(&target);
+    stopping.halt();
     if direct {
         settle_journal(settle).await;
     }
@@ -276,4 +395,37 @@ fn server_error() -> Response<Body> {
         "server",
         "The server could not complete this request.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_and_run_cancel_trip_a_registered_run_until_it_exits() {
+        let turns = Arc::new(Turns::default());
+        let (by_thread, thread_guard) = turns.track_run("thread", "run:1");
+        let (by_run, run_guard) = turns.track_run("other", "run:2");
+        turns.halt("thread");
+        assert!(by_thread.is_stopped());
+        assert!(!by_run.is_stopped());
+        turns.halt_run("run:2");
+        assert!(by_run.is_stopped());
+        drop((thread_guard, run_guard));
+        assert!(turns.0.lock().unwrap().cancels.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_signal_wakes_a_waiter_and_stays_set() {
+        let turns = Arc::new(Turns::default());
+        let (cancel, _guard) = turns.track_run("thread", "run:1");
+        let waiting = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { cancel.wait().await }
+        });
+        tokio::task::yield_now().await;
+        turns.halt("thread");
+        waiting.await.unwrap();
+        cancel.wait().await;
+    }
 }

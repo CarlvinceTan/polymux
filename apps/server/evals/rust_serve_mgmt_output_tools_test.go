@@ -227,6 +227,22 @@ func reportContext(t *testing.T, db *sql.DB, run string) string {
 // stored file's kind, size and first bytes.
 func recordAttachments(t *testing.T, db *sql.DB, data, agent string, seen *[]string) {
 	t.Helper()
+	// Both servers extract text from a plain file after the turn ends and then rewrite the
+	// message part, so a snapshot taken at once races the indexer. Images stay pending, so only
+	// the extractable kinds are awaited.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var pending int
+		if err := db.QueryRow(`SELECT count(*) FROM messages m, json_each(m.data,'$.parts') p
+			WHERE m.thread_id=? AND json_extract(p.value,'$.attachment.kind') IN ('file','html')
+			AND json_extract(p.value,'$.attachment.indexingState')='pending'`, agent).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	rows, err := db.Query(`SELECT a.id,a.data,a.path FROM attachments a
 		WHERE EXISTS(SELECT 1 FROM messages m, json_each(m.data,'$.parts') p
 			WHERE m.thread_id=? AND json_extract(p.value,'$.attachment.id')=a.id)

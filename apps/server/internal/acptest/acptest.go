@@ -24,11 +24,19 @@ const Crash = "fake-agent-crash"
 // Wait in a prompt makes the fake stream one chunk, then hold the turn until session/cancel.
 const Wait = "fake-agent-wait"
 
+// SelfCancel in a prompt makes the fake end its turn as cancelled without being asked.
+const SelfCancel = "fake-agent-self-cancel"
+
+// Echo in a prompt makes the fake answer with the working directory its session was opened in
+// and the prompt's text blocks, one per line.
+const Echo = "fake-agent-echo"
+
 // Serve answers ACP requests on stdin until the parent closes it.
 func Serve() {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	out := json.NewEncoder(os.Stdout)
+	cwd := ""
 	for in.Scan() {
 		var msg struct {
 			ID     *int64          `json:"id"`
@@ -45,6 +53,11 @@ func Serve() {
 				"agentCapabilities": map[string]any{"loadSession": true},
 			})
 		case "session/new":
+			var params struct {
+				Cwd string `json:"cwd"`
+			}
+			_ = json.Unmarshal(msg.Params, &params)
+			cwd = params.Cwd
 			respond(out, msg.ID, map[string]any{"sessionId": Created})
 		case "session/load":
 			var params struct {
@@ -63,14 +76,24 @@ func Serve() {
 				} `json:"prompt"`
 			}
 			_ = json.Unmarshal(msg.Params, &params)
-			wait := false
+			wait, selfCancel, echo := false, false, false
+			var texts []string
 			for _, block := range params.Prompt {
 				if strings.Contains(block.Text, Crash) {
 					os.Exit(1)
 				}
 				wait = wait || strings.Contains(block.Text, Wait)
+				selfCancel = selfCancel || strings.Contains(block.Text, SelfCancel)
+				echo = echo || strings.Contains(block.Text, Echo)
+				texts = append(texts, block.Text)
 			}
-			if wait {
+			if selfCancel {
+				respond(out, msg.ID, map[string]any{"stopReason": "cancelled"})
+			} else if echo {
+				update(out, map[string]any{"sessionUpdate": "agent_message_chunk",
+					"content": map[string]any{"type": "text", "text": "cwd=" + cwd + "\n" + strings.Join(texts, "\n")}})
+				respond(out, msg.ID, map[string]any{"stopReason": "end_turn"})
+			} else if wait {
 				hold(out, in, msg.ID)
 			} else {
 				prompt(out, in, msg.ID)

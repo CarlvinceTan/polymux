@@ -1,12 +1,14 @@
 package settings_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/settings"
@@ -34,6 +36,16 @@ func TestGoGoldenForRust(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.json")
 		if testCase.File != nil {
 			if err := os.WriteFile(path, []byte(*testCase.File), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if testCase.FileB64 != nil {
+			// Raw bytes, for files that are not valid UTF-8.
+			data, err := base64.StdEncoding.DecodeString(*testCase.FileB64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0644); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -127,10 +139,14 @@ func TestGoGoldenForRust(t *testing.T) {
 }
 
 type goldCase struct {
-	Name  string            `json:"name"`
-	File  *string           `json:"file"`
-	Steps []json.RawMessage `json:"steps"`
+	Name    string            `json:"name"`
+	File    *string           `json:"file"`
+	FileB64 *string           `json:"fileB64"`
+	Steps   []json.RawMessage `json:"steps"`
 }
+
+// goldBinary starts a file that is not valid UTF-8, which the golden keeps as base64.
+const goldBinary = "b64:"
 
 // goldSame marks a value identical to the previous record's.
 const goldSame = "="
@@ -173,6 +189,10 @@ func goldFile(path string) (*string, int) {
 		return nil, 0
 	}
 	text := string(data)
+	if !utf8.Valid(data) {
+		// JSON cannot carry these bytes, so the golden spells them out.
+		text = goldBinary + base64.StdEncoding.EncodeToString(data)
+	}
 	return &text, int(info.Mode().Perm())
 }
 
@@ -181,6 +201,10 @@ func goldJSON(value any) string {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return ""
+	}
+	if !utf8.Valid(data) {
+		// A capability choice is a json.RawMessage, which keeps bytes JSON text cannot hold.
+		return goldBinary + base64.StdEncoding.EncodeToString(data)
 	}
 	return string(data)
 }

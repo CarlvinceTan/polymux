@@ -1,0 +1,5 @@
+# Tests and `cargo run` keep provider and vault secrets in owner-only files, so
+# nothing run from this tree reaches the macOS login Keychain. A packaged build
+# does not read this file.
+[env]
+POLYMUX_KEYCHAIN_BACKEND = "file"

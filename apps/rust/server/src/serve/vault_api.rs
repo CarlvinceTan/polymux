@@ -1,5 +1,5 @@
 // Go's vaultRoutes: management of the KeePass vault, import, private cards and
-// device fill. Sync changes and browser use are not ported.
+// device fill. Browser use is not ported.
 use super::{Http, attachment::upload::multipart::Form, body, provider::native_denial};
 use crate::{Body, fail, full, read, response};
 use http_body_util::{BodyExt, Limited};
@@ -12,7 +12,7 @@ use polymux_store::Fill;
 use polymux_store::VaultCard;
 use polymux_vault::{
     Code, Error, FileKeys, IMPORT_LIMIT, ImportError, Imported, Item, KDBX_LIMIT, KEY_FILE_LIMIT,
-    Keys, MacKeys, Store,
+    Keys, MacKeys, Store, SyncError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,7 +32,10 @@ pub(super) fn open(data: &Path, key_root: &Path) -> Mutex<Store> {
             dir: dir.into(),
             protection,
         }),
-        None if cfg!(target_os = "macos") => Box::new(MacKeys { dir }),
+        None if cfg!(target_os = "macos") && !polymux_vault::file_backend() => Box::new(MacKeys {
+            dir,
+            keychain: None,
+        }),
         None => Box::new(FileKeys { dir, protection }),
     };
     Mutex::new(Store::new(data.join("vault"), keys))
@@ -47,6 +50,7 @@ pub(super) enum Route {
     Browser,
     SetBrowser,
     Sync,
+    SetSync,
     Fill(String),
     Import,
     CardSave(String),
@@ -69,6 +73,7 @@ pub(super) fn parse(method: &Method, path: &str) -> Option<Route> {
         ["", "vault", "browser"] if read => Route::Browser,
         ["", "vault", "browser"] if method == Method::PUT => Route::SetBrowser,
         ["", "vault", "sync"] if read => Route::Sync,
+        ["", "vault", "sync"] if method == Method::PUT => Route::SetSync,
         ["", "vault", "import"] if method == Method::POST => Route::Import,
         ["", "vault", "cards", id, "save"] if method == Method::POST => {
             Route::CardSave(decoded(id)?)
@@ -310,10 +315,39 @@ async fn handle(
             }
             json(&Browser { endpoint })
         }
-        // A vault with a sync location is refused above, so a readable one has none.
-        Route::Sync => with(http, Store::browser).map_or_else(failed, |_| {
-            json(&serde_json::json!({"location": "", "state": "off", "syncedAt": 0}))
-        }),
+        Route::Sync => with(http, Store::sync).map_or_else(failed, |status| json(&status)),
+        Route::SetSync => {
+            let input = match body::object_limited::<SyncInput>(request, LIMIT).await {
+                Ok(input) => input,
+                Err(reply) => return reply,
+            };
+            let location = input.location.unwrap_or_default();
+            let password = input.password.unwrap_or_default();
+            match with(http, |vault| vault.set_sync(&location, &password)) {
+                Ok(status) => json(&status),
+                Err(SyncError::Password) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "vault_sync_password",
+                    "That password doesn’t open the vault file there.",
+                ),
+                Err(SyncError::Weak) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "vault_sync_password",
+                    "Choose a password of at least 8 characters for the synced vault.",
+                ),
+                Err(SyncError::Location) => fail(
+                    StatusCode::BAD_REQUEST,
+                    "vault_sync_location",
+                    "Enter the full path of a folder or a .kdbx file.",
+                ),
+                Err(SyncError::Unavailable) => fail(
+                    StatusCode::CONFLICT,
+                    "vault_sync_unavailable",
+                    "Couldn’t reach that folder. Check that it exists on the server.",
+                ),
+                Err(SyncError::Vault(err)) => failed(err),
+            }
+        }
         Route::Fill(id) => fill(http, device, &id, request).await,
         Route::Import => match items(request, &VaultCard::default()).await {
             Ok(items) => with(http, |vault| vault.import(items, || Ok(())))
@@ -517,6 +551,14 @@ struct Browser {
 #[serde(default, deny_unknown_fields)]
 struct BrowserInput {
     endpoint: Option<String>,
+}
+
+// contract.VaultSyncChange.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SyncInput {
+    location: Option<String>,
+    password: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

@@ -20,6 +20,7 @@ pub(super) struct FirstBot {
     ready: watch::Sender<bool>,
     /// The proxy and SSH environment a command runs with, once the server's are running.
     shell: Mutex<crate::octet::tools::workspace::ShellEnv>,
+    admission: Mutex<Option<watch::Receiver<crate::maintenance::Phase>>>,
 }
 
 type Prepared = (Runtime, Arc<str>);
@@ -62,6 +63,7 @@ impl FirstBot {
             slot: Mutex::new(Slot::default()),
             ready: watch::Sender::new(false),
             shell: Mutex::new(crate::octet::tools::workspace::ShellEnv::default()),
+            admission: Mutex::new(None),
         };
         if let Some(id) = store
             .first_bot()
@@ -92,6 +94,11 @@ impl FirstBot {
     /// Supplies the environment a turn's commands run with, once it exists.
     pub(super) fn set_shell(&self, shell: crate::octet::tools::workspace::ShellEnv) {
         *self.shell.lock().unwrap() = shell;
+    }
+
+    /// Supplies the maintenance phase a turn's per-request context reads.
+    pub(super) fn set_admission(&self, phase: watch::Receiver<crate::maintenance::Phase>) {
+        *self.admission.lock().unwrap() = Some(phase);
     }
 
     pub(super) fn stop(&self, shutdown: &watch::Sender<bool>) {
@@ -260,6 +267,7 @@ impl FirstBot {
             definition,
         )?;
         runtime.shell = self.shell.lock().unwrap().clone();
+        runtime.admission = self.admission.lock().unwrap().clone();
         Ok(runtime)
     }
 }

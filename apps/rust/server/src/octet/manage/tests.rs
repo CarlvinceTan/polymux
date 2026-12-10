@@ -33,6 +33,7 @@ fn bot(store: &mut Store, id: &str, name: &str) {
                 model: String::new(),
                 reasoning: String::new(),
                 avatar: default_avatar(),
+                creator: None,
             },
             None,
             None,
@@ -94,6 +95,8 @@ fn call_from(
         cwd: data,
         removals,
         group_allowed: true,
+        reload: &mut false,
+        posted: &mut 0,
     };
     manage.execute("call-0", name, &to_raw_value(&args).unwrap())
 }

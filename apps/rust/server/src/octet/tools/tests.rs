@@ -35,6 +35,7 @@ fn bot(store: &mut Store, id: &str) {
                 model: String::new(),
                 reasoning: String::new(),
                 avatar: default_avatar(),
+                creator: None,
             },
             None,
             None,
@@ -87,6 +88,8 @@ async fn call(
         state: state.clone(),
         run,
         access,
+        cwd: std::path::PathBuf::new(),
+        posted: 0,
     };
     caller.execute("call-0", name, &raw).await
 }

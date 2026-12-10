@@ -185,7 +185,13 @@ pub(super) fn listed(paths: &[String], can_read: bool, out: &mut Vec<Skill>, pro
 pub(super) fn prompt(installed: &[Skill], paths: &[String], can_read: bool, prompt: &mut String) {
     let mut listed_skills = Vec::new();
     let how = if can_read {
-        listed_skills.extend_from_slice(installed);
+        // Go's splitCards: the card reference is announced with show_html, not listed.
+        listed_skills.extend(
+            installed
+                .iter()
+                .filter(|skill| skill.name != CARDS_NAME)
+                .cloned(),
+        );
         "read its file"
     } else {
         for file in LOADABLE {
@@ -338,9 +344,10 @@ mod tests {
         assert!(prompt.contains(
             "Skills: when a task matches one's description, read its file before acting."
         ));
-        for name in NAMES {
+        for name in NAMES.iter().filter(|name| **name != CARDS_NAME) {
             assert!(prompt.contains(&format!("<skill name=\"{name}\"")));
         }
+        assert!(!prompt.contains(&format!("<skill name=\"{CARDS_NAME}\"")));
         assert!(!prompt.contains("location=\"\""));
 
         let mut view = String::new();

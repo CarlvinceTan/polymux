@@ -69,6 +69,8 @@ func TestRustServeACP(t *testing.T) {
 					"Delegate to a crashing agent.",
 					"Both external fields.",
 					"Bad external command.",
+					"Delegate to a self-cancelling agent.",
+					"Delegate to an echo agent.",
 				} {
 					if index := strings.LastIndex(text, marker); index > at {
 						latest, at = marker, index
@@ -81,6 +83,10 @@ func TestRustServeACP(t *testing.T) {
 					return ToolReply("call-task", "task", delegate(acptest.Wait, fake))
 				case "Delegate to a crashing agent.":
 					return ToolReply("call-task", "task", delegate(acptest.Crash, fake))
+				case "Delegate to a self-cancelling agent.":
+					return ToolReply("call-task", "task", delegate(acptest.SelfCancel, fake))
+				case "Delegate to an echo agent.":
+					return ToolReply("call-task", "task", delegate("Say "+acptest.Echo, fake))
 				case "Both external fields.":
 					return ToolReply("call-task", "task", delegate("Say hello", map[string]any{
 						"agent": "stand-in", "command": agent, "args": []string{"-test.run=^$"},
@@ -147,12 +153,12 @@ func TestRustServeACP(t *testing.T) {
 					}
 					time.Sleep(25 * time.Millisecond)
 				}
-				var summary, outcome, code, name, command, tools string
+				var summary, outcome, code, detail, name, command, tools string
 				if err := db.QueryRow(`SELECT COALESCE(json_extract(data,'$.summary'),''),
-					COALESCE(json_extract(data,'$.outcome'),''),COALESCE(json_extract(data,'$.error.code'),''),
+					COALESCE(json_extract(data,'$.outcome'),''),COALESCE(json_extract(data,'$.error.code'),''),COALESCE(json_extract(data,'$.error.detail'),''),
 					COALESCE(json_extract(data,'$.external.name'),''),COALESCE(json_extract(data,'$.external.command'),''),
 					COALESCE(json_extract(data,'$.tools'),'[]')
-					FROM runs WHERE id=?`, id).Scan(&summary, &outcome, &code, &name, &command, &tools); err != nil {
+					FROM runs WHERE id=?`, id).Scan(&summary, &outcome, &code, &detail, &name, &command, &tools); err != nil {
 					t.Fatalf("%s: child run: %v\nseen:\n%s", label, err, strings.Join(seen, "\n"))
 				}
 				var replyStatus, reply string
@@ -160,7 +166,7 @@ func TestRustServeACP(t *testing.T) {
 					WHERE json_extract(data,'$.runID')=? ORDER BY rowid DESC LIMIT 1`, id).Scan(&replyStatus, &reply); err != nil {
 					replyStatus, reply = "none", ""
 				}
-				seen = append(seen, fmt.Sprintf("%s child: %s %s %s %s %q %t %s %s", label, status, summary, outcome, code,
+				seen = append(seen, fmt.Sprintf("%s child: %s %s %s %s %q %q %t %s %s", label, status, summary, outcome, code, detail,
 					masked(name), command != "", masked(toolNames(t, tools)), partSummary(t, replyStatus, reply)))
 			}
 			createBot := func(label, name string) string {
@@ -210,9 +216,23 @@ func TestRustServeACP(t *testing.T) {
 			call("stop", "POST", "/threads/"+orchard+"/stop", "", 200)
 			child("stop")
 
+			// 5. An agent that ends its own turn as cancelled is a stopped child.
+			call("self-cancel", "POST", "/threads/"+orchard+"/messages", `{"id":"c-self","text":"Delegate to a self-cancelling agent."}`, 202)
+			awaitJob("self-cancel", "c-self")
+			child("self-cancel")
+
+			// 6. With a workspace, the agent's session opens in the child's own checkout.
+			call("workspace", "PATCH", "/agents/"+orchard+"/configuration", fmt.Sprintf(`{"workspace":%q}`, workspaceRepo(t, home)), 200)
+			call("echo", "POST", "/threads/"+orchard+"/messages", `{"id":"c-echo","text":"Delegate to an echo agent."}`, 202)
+			awaitJob("echo", "c-echo")
+			child("echo")
+
 			process.stop(t)
 			if err := emulator.DoneAllowExtra(); err != nil {
 				t.Fatalf("%v\nseen:\n%s", err, strings.Join(seen, "\n"))
+			}
+			for i := range seen {
+				seen[i] = strings.ReplaceAll(seen[i], home, "HOME")
 			}
 			if reference == nil {
 				reference = seen

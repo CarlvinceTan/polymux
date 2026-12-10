@@ -8,7 +8,7 @@ mod install;
 mod registry;
 mod types;
 
-pub(crate) use client::{Config, Delta, Session};
+pub(crate) use client::{Config, Delta, Failure, Session};
 pub(crate) use registry::{Agent, Launch, REGISTRY_URL, Registry};
 
 use std::time::Duration;

@@ -1,14 +1,15 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index d0f03d7..7cdb319 100644
+index d0f03d7..ad76915 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1496,0 +1497,16 @@ dependencies = [
+@@ -1496,0 +1497,17 @@ dependencies = [
 +[[package]]
 +name = "polymux-runtime"
 +version = "0.1.0"
 +dependencies = [
 + "anyhow",
 + "async-trait",
++ "http",
 + "libc",
 + "octet-agent",
 + "octet-ai",
@@ -26,13 +27,60 @@ index 144d3e9..b0befb5 100644
 @@ -3,0 +4 @@ members = [
 +    "crates/polymux-runtime",
 diff --git a/crates/octet-agent/src/agent.rs b/crates/octet-agent/src/agent.rs
-index fe7130b..e4d0e2f 100644
+index fe7130b..3a9aed0 100644
 --- a/crates/octet-agent/src/agent.rs
 +++ b/crates/octet-agent/src/agent.rs
-@@ -1439 +1439 @@ impl Agent {
+@@ -302,0 +303,7 @@ impl Drop for RunSessionGuard<'_> {
++/// Builds the model-only text for one request.
++pub type FreshSource = std::sync::Arc<
++    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send>>
++        + Send
++        + Sync,
++>;
++
+@@ -361,0 +369,10 @@ pub struct Agent {
++    /// Model-only text placed before the latest prompt in every request and
++    /// never persisted.
++    fresh_context: Vec<String>,
++    /// Rebuilds the model-only text for every request when the host owns it.
++    fresh_source: Option<FreshSource>,
++    /// The previous run ended because the user stopped it: calls it left
++    /// unresolved are recorded as aborted, never replayed or called unknown.
++    abort_pending_tools: bool,
++    /// A run that fails leaves the session as it was, for a host that resumes it on another model.
++    resumable_failure: bool,
+@@ -678,0 +696,4 @@ impl Agent {
++            fresh_context: Vec::new(),
++            fresh_source: None,
++            abort_pending_tools: false,
++            resumable_failure: false,
+@@ -988,0 +1010,22 @@ impl Agent {
++    /// Text a host rebuilds for every model request. It precedes the latest
++    /// prompt in the request only; the session never stores it.
++    pub fn set_fresh_context(&mut self, texts: Vec<String>) {
++        self.fresh_context = texts;
++    }
++
++    /// Asks the host for the fresh text again before every model request.
++    pub fn set_fresh_source(&mut self, source: FreshSource) {
++        self.fresh_source = Some(source);
++    }
++
++    /// Records tool calls a stopped run left unresolved as aborted when the
++    /// next prompt repairs the session.
++    pub fn set_abort_pending_tools(&mut self, abort: bool) {
++        self.abort_pending_tools = abort;
++    }
++
++    /// Keeps a failed run from closing the turn, so a host can resume the same request.
++    pub fn set_resumable_failure(&mut self, resumable: bool) {
++        self.resumable_failure = resumable;
++    }
++
+@@ -1439 +1482 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, false, None)
 +        self.prompt_with_tools(input.into(), true, false, None, true)
-@@ -1442,0 +1443,7 @@ impl Agent {
+@@ -1442,0 +1486,7 @@ impl Agent {
 +    /// Continues the persisted conversation head without appending another
 +    /// user message. A host uses this after it has durably recorded a tool
 +    /// result and needs the model turn that follows it.
@@ -40,11 +88,11 @@ index fe7130b..e4d0e2f 100644
 +        self.prompt_with_tools(UserInput::from(Vec::<crate::InputPart>::new()), true, false, None, false)
 +            .await
 +    }
-@@ -1456 +1463,2 @@ impl Agent {
+@@ -1456 +1506,2 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), true, true, None).await
 +        self.prompt_with_tools(input.into(), true, true, None, true)
 +            .await
-@@ -1466 +1474 @@ impl Agent {
+@@ -1466 +1517 @@ impl Agent {
 -        self.prompt_with_tools(input.into(), false, false, None)
 +        self.prompt_with_tools(input.into(), false, false, None, true)
 diff --git a/crates/octet-agent/src/agent/prepared_prompt.rs b/crates/octet-agent/src/agent/prepared_prompt.rs
@@ -54,12 +102,22 @@ index a6f32a2..72018c0 100644
 @@ -101,0 +102 @@ impl Agent {
 +            true,
 diff --git a/crates/octet-agent/src/agent/turn_loop.rs b/crates/octet-agent/src/agent/turn_loop.rs
-index 7c9a01f..33d5740 100644
+index 7c9a01f..1a4e79c 100644
 --- a/crates/octet-agent/src/agent/turn_loop.rs
 +++ b/crates/octet-agent/src/agent/turn_loop.rs
-@@ -156,0 +157 @@ impl Agent {
+@@ -73,0 +74 @@ impl Agent {
++        let abort_pending = self.abort_pending_tools;
+@@ -84 +85,6 @@ impl Agent {
+-            let result = if let Some(argument_error) = call.argument_error {
++            let result = if abort_pending {
++                Err(ToolError::new(format!(
++                    "<harness>\n[error] Tool {} was aborted\n</harness>",
++                    call.name
++                )))
++            } else if let Some(argument_error) = call.argument_error {
+@@ -156,0 +163 @@ impl Agent {
 +        append_input: bool,
-@@ -203,3 +204,10 @@ impl Agent {
+@@ -203,3 +210,10 @@ impl Agent {
 -        let mut terminal_gate_evidence =
 -            TerminalGateEvidence::for_run(completion_policy, &self.session, &input)?;
 -        let input = prepare_user_images(input, &self.model, None).await?;
@@ -73,11 +131,14 @@ index 7c9a01f..33d5740 100644
 +        } else {
 +            input
 +        };
-@@ -214 +222,2 @@ impl Agent {
+@@ -206,0 +221,2 @@ impl Agent {
++        let fresh_context = self.fresh_context.clone();
++        let fresh_source = self.fresh_source.clone();
+@@ -214 +230,2 @@ impl Agent {
 -        let observer_input = (!self.extensions.observers.is_empty()).then(|| input.clone());
 +        let observer_input =
 +            (append_input && !self.extensions.observers.is_empty()).then(|| input.clone());
-@@ -219 +228,7 @@ impl Agent {
+@@ -219 +236,7 @@ impl Agent {
 -        let first_entry = input.append_to(&mut self.session, Some(prompt_metadata.clone()))?;
 +        let first_entry = if append_input {
 +            input.append_to(&mut self.session, Some(prompt_metadata.clone()))?
@@ -86,6 +147,142 @@ index 7c9a01f..33d5740 100644
 +                .head()
 +                .ok_or_else(|| crate::SessionError::Limit("no persisted head to resume".into()))?
 +        };
+@@ -326,0 +350 @@ impl Agent {
++        let resumable_failure = self.resumable_failure;
+@@ -436,0 +461,10 @@ impl Agent {
++            // A deferred tool is never offered, but a call to it still runs.
++            if tools_enabled {
++                for tool in &callable_tools {
++                    if tool.exposure() == crate::tool::ToolExposure::Deferred {
++                        tool_map
++                            .entry(tool.definition().name)
++                            .or_insert_with(|| Arc::clone(tool));
++                    }
++                }
++            }
+@@ -835,0 +870,7 @@ impl Agent {
++                        for tool in &callable_tools {
++                            if tool.exposure() == crate::tool::ToolExposure::Deferred {
++                                tool_map
++                                    .entry(tool.definition().name)
++                                    .or_insert_with(|| Arc::clone(tool));
++                            }
++                        }
+@@ -946 +987 @@ impl Agent {
+-                let messages = match session.context() {
++                let mut messages = match session.context() {
+@@ -949,0 +991,16 @@ impl Agent {
++                let fresh_context = match &fresh_source {
++                    Some(source) => source().await,
++                    None => fresh_context.clone(),
++                };
++                if !fresh_context.is_empty() {
++                    // The latest prompt is the last user message that carries no tool result.
++                    if let Some(Message::User(user)) = messages.iter_mut().rev().find(|message| {
++                        matches!(message, Message::User(user)
++                            if !user.content.iter().any(|part| matches!(part, UserPart::ToolResult(_))))
++                    }) {
++                        let mut content: Vec<UserPart> =
++                            fresh_context.iter().cloned().map(UserPart::Text).collect();
++                        content.append(&mut user.content);
++                        user.content = content;
++                    }
++                }
+@@ -1704,3 +1761 @@ impl Agent {
+-                            call.argument_error = if matches!(octet_ai::validate_tool_arguments(&call.name, &arguments, &request_tool_defs), Ok(octet_ai::ToolArgumentValidation::Valid)) {
+-                                None
+-                            } else { Some(ToolCallArgumentError::SchemaMismatch) };
++                            call.argument_error = None;
+@@ -2709 +2764,5 @@ impl Agent {
+-                    let argument_error = call.argument_error;
++                    // A malformed call still reaches its tool, with empty arguments: the host names what the model
++                    // sent, as Go's harness does, and a tool nobody offered is refused as unavailable.
++                    let argument_error = call
++                        .argument_error
++                        .filter(|error| *error != ToolCallArgumentError::Malformed);
+@@ -2711 +2770 @@ impl Agent {
+-                    let call_fingerprint = if argument_error.is_none() {
++                    let call_fingerprint = if call.argument_error.is_none() {
+@@ -2726,0 +2786 @@ impl Agent {
++                    // Go's harness never annotates a repeated call.
+@@ -2728 +2788 @@ impl Agent {
+-                        repeated_recently >= REPEATED_TOOL_CALL_THRESHOLD;
++                        repeated_recently >= REPEATED_TOOL_CALL_THRESHOLD && false;
+@@ -2842 +2902,4 @@ impl Agent {
+-                                Err(ToolError::new(format!("unknown tool: {}", call.name)))
++                                Err(ToolError::new(format!(
++                                    "<harness>\n[error] Tool {} is not available\n</harness>",
++                                    call.name
++                                )))
+@@ -3637 +3700 @@ impl Agent {
+-            if matches!(reason, FinishReason::Failed(_)) {
++            if matches!(reason, FinishReason::Failed(_)) && !resumable_failure {
+diff --git a/crates/octet-agent/src/extension.rs b/crates/octet-agent/src/extension.rs
+index 8a9fa20..58d7ee9 100644
+--- a/crates/octet-agent/src/extension.rs
++++ b/crates/octet-agent/src/extension.rs
+@@ -739,0 +740,3 @@ pub(crate) struct DynamicToolRegistry {
++    /// Tools loaded after the run began, in the order they were loaded; they follow
++    /// every other tool in the model's list.
++    loaded_order: Vec<String>,
+@@ -1767,0 +1771,30 @@ impl ExtensionHost {
++    /// Offers registered tools to the model from its next request, after every other tool
++    /// and in the order given, as a search that finds deferred tools does.
++    pub fn load_tools(&self, names: &[String]) -> Result<(), String> {
++        let mut dynamic = self
++            .dynamic_tools
++            .write()
++            .unwrap_or_else(|poisoned| poisoned.into_inner());
++        dynamic.retire_closed_groups();
++        let policed = self.policed_tool_names_locked(&dynamic);
++        if let Some(name) = names.iter().find(|name| !policed.contains(*name)) {
++            return Err(format!("tool {name} is not registered after host policy"));
++        }
++        let mut active = dynamic.active_names.clone().unwrap_or_else(|| {
++            self.policed_tools(&dynamic)
++                .filter(|tool| tool.default_active() && tool.exposure().activated_on_registration())
++                .map(|tool| tool.definition().name)
++                .collect()
++        });
++        for name in names {
++            active.insert(name.clone());
++            if !dynamic.loaded_order.contains(name) {
++                dynamic.loaded_order.push(name.clone());
++            }
++        }
++        dynamic.active_names = Some(active);
++        dynamic.revision = dynamic.revision.saturating_add(1);
++        dynamic.catalog_policy_epoch = dynamic.catalog_policy_epoch.saturating_add(1);
++        Ok(())
++    }
++
+@@ -1956 +1989,10 @@ impl ExtensionHost {
+-                .collect();
++                .collect::<Vec<_>>();
++            let mut tools = tools;
++            tools.sort_by_key(|tool| {
++                let name = tool.definition().name;
++                dynamic
++                    .loaded_order
++                    .iter()
++                    .position(|loaded| *loaded == name)
++                    .map_or(0, |at| at + 1)
++            });
+diff --git a/crates/octet-agent/src/lib.rs b/crates/octet-agent/src/lib.rs
+index 55502fa..8730173 100644
+--- a/crates/octet-agent/src/lib.rs
++++ b/crates/octet-agent/src/lib.rs
+@@ -136 +136 @@ pub use agent::{
+-    PreparedHostPrompt, PreparedPromptMode, PreparedSteering, RequestContextEstimate, Run,
++    FreshSource, PreparedHostPrompt, PreparedPromptMode, PreparedSteering, RequestContextEstimate, Run,
+diff --git a/crates/octet-agent/src/tool.rs b/crates/octet-agent/src/tool.rs
+index 6d5d22a..0e6446e 100644
+--- a/crates/octet-agent/src/tool.rs
++++ b/crates/octet-agent/src/tool.rs
+@@ -692 +692,2 @@ impl ToolProgressSink {
+-    pub(crate) fn tool_call_identity(&self) -> (Option<&str>, Option<&str>) {
++    /// The provider's ID of the call this sink serves, and of its parent call.
++    pub fn tool_call_identity(&self) -> (Option<&str>, Option<&str>) {
 diff --git a/crates/octet-ai/src/auth.rs b/crates/octet-ai/src/auth.rs
 index 6f9a401..7cb26e8 100644
 --- a/crates/octet-ai/src/auth.rs
@@ -98,7 +295,7 @@ index 6f9a401..7cb26e8 100644
 +        }).collect()
 +    }
 diff --git a/crates/octet-ai/src/catalog.rs b/crates/octet-ai/src/catalog.rs
-index 759d434..8d02756 100644
+index 759d434..772f886 100644
 --- a/crates/octet-ai/src/catalog.rs
 +++ b/crates/octet-ai/src/catalog.rs
 @@ -143,0 +144,6 @@ pub fn effective_output_token_cap(model: &Model, requested: Option<u64>) -> Opti
@@ -108,13 +305,28 @@ index 759d434..8d02756 100644
 +        {
 +            None
 +        }
+@@ -624,0 +631,4 @@ fn validate_base_url(url: &url::Url) -> Result<(), ConfigError> {
++    // Anthropic's own SDK posts /v1/messages?beta=true; the flag carries no secret.
++    let is_beta_flag = allowed_version_query.len() == 1
++        && allowed_version_query[0].0 == "beta"
++        && allowed_version_query[0].1 == "true";
+@@ -629 +639 @@ fn validate_base_url(url: &url::Url) -> Result<(), ConfigError> {
+-        && (url.query().is_none() || has_only_api_version)
++        && (url.query().is_none() || has_only_api_version || is_beta_flag)
 diff --git a/crates/octet-ai/src/client.rs b/crates/octet-ai/src/client.rs
-index 408122e..52c0581 100644
+index 408122e..8bb7610 100644
 --- a/crates/octet-ai/src/client.rs
 +++ b/crates/octet-ai/src/client.rs
-@@ -308,0 +309 @@ pub struct AiClient {
+@@ -308,0 +309,2 @@ pub struct AiClient {
 +    polymux_rejection: Option<Arc<StdMutex<Option<String>>>>,
-@@ -318,0 +320,7 @@ impl AiClient {
++    rejection_body: Option<Arc<StdMutex<Option<Vec<u8>>>>>,
+@@ -318,0 +321,13 @@ impl AiClient {
++    /// Captures the raw body of a refused (non-2xx) response for the Polymux host, which words the refusal.
++    pub fn capture_rejection_body(mut self, body: Arc<StdMutex<Option<Vec<u8>>>>) -> Self {
++        self.rejection_body = Some(body);
++        self
++    }
++
 +    /// Captures an approved, redacted HTTP 400 detail for the Polymux host.
 +    /// This separate channel does not change SDK errors, logs, or retry policy.
 +    pub fn capture_polymux_rejection(mut self, detail: Arc<StdMutex<Option<String>>>) -> Self {
@@ -122,17 +334,82 @@ index 408122e..52c0581 100644
 +        self
 +    }
 +
-@@ -413,0 +422 @@ impl AiClient {
+@@ -413,0 +429,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -430,0 +440 @@ impl AiClient {
++            rejection_body: None,
+@@ -430,0 +448,2 @@ impl AiClient {
 +            polymux_rejection: None,
-@@ -1410,0 +1421 @@ impl AiClient {
++            rejection_body: None,
+@@ -1410,0 +1430,2 @@ impl AiClient {
 +            polymux_rejection: self.polymux_rejection.clone(),
++            rejection_body: self.rejection_body.clone(),
+@@ -1627,2 +1648,4 @@ impl AiClient {
+-        let body = serde_json::to_vec(&request)
+-            .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?;
++        let body = crate::json_repair::restore_lone_surrogates(
++            serde_json::to_vec(&request)
++                .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?,
++        );
+@@ -1712,2 +1735,4 @@ impl AiClient {
+-        let body = serde_json::to_vec(&request)
+-            .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?;
++        let body = crate::json_repair::restore_lone_surrogates(
++            serde_json::to_vec(&request)
++                .map_err(|error| AiError::Decode(DecodeError::Json(error.to_string())))?,
++        );
 diff --git a/crates/octet-ai/src/client/diagnostics.rs b/crates/octet-ai/src/client/diagnostics.rs
-index cf240f9..9b86000 100644
+index cf240f9..4b21f61 100644
 --- a/crates/octet-ai/src/client/diagnostics.rs
 +++ b/crates/octet-ai/src/client/diagnostics.rs
-@@ -159,0 +160,113 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
+@@ -159,0 +160,161 @@ fn sanitize_batch_error(redactor: &CredentialRedactor, error: &mut crate::batch:
++/// A refused request's reason as a provider's error body gives it: `400 Bad Request: <message> (<code>)`, with
++/// credentials masked. The whole body stands in for a message the provider did not give.
++pub(super) fn provider_reason(body: &[u8], status: u16, redactor: &CredentialRedactor) -> Option<String> {
++    static SECRETS: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
++        fancy_regex::Regex::new(r#"(?i)(authorization["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?(?:bearer[\t\n\f\r ]+|basic[\t\n\f\r ]+)?|bearer[\t\n\f\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\f\r ]*[:=][\t\n\f\r ]*["']?)[^\t\n\f\r "',;&}]+|sk-[a-z0-9_-]+"#).unwrap()
++    });
++    let reason = match status {
++        400 => "Bad Request",
++        413 => "Request Entity Too Large",
++        422 => "Unprocessable Entity",
++        _ => return None,
++    };
++    let text = std::str::from_utf8(body).ok()?;
++    let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
++    let fields = parsed.get("error").filter(|field| field.is_object());
++    let message = fields.and_then(|field| field["message"].as_str()).unwrap_or(text);
++    let mut detail = format!("{status} {reason}: {message}");
++    if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
++        detail.push_str(&format!(" ({code})"));
++    }
++    if detail.chars().any(|c| c.is_control() || matches!(c,
++        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
++    )) {
++        return None;
++    }
++    let mut spans = redactor.redaction_ranges(&detail);
++    for span in SECRETS.find_iter(&detail) {
++        spans.push(span.ok()?.range());
++    }
++    spans.sort_unstable_by_key(|span| (span.start, span.end));
++    let mut safe = String::with_capacity(detail.len());
++    let mut end = 0;
++    for span in spans {
++        if span.start >= end {
++            safe.push_str(&detail[end..span.start]);
++            safe.push_str("[redacted]");
++        }
++        end = end.max(span.end);
++    }
++    safe.push_str(&detail[end..]);
++    let mut end = safe.len().min(1024);
++    while !safe.is_char_boundary(end) {
++        end -= 1;
++    }
++    safe.truncate(end);
++    Some(safe)
++}
++
 +pub(super) fn polymux_rejection(body: &[u8], redactor: &CredentialRedactor) -> Option<String> {
 +    use serde::de::{MapAccess, Visitor};
 +    use serde::{Deserialize, Deserializer};
@@ -247,16 +524,34 @@ index cf240f9..9b86000 100644
 +}
 +
 diff --git a/crates/octet-ai/src/client/stream.rs b/crates/octet-ai/src/client/stream.rs
-index e4c8d2d..52e8e4b 100644
+index e4c8d2d..f427086 100644
 --- a/crates/octet-ai/src/client/stream.rs
 +++ b/crates/octet-ai/src/client/stream.rs
-@@ -45,0 +46 @@ pub(super) struct HttpStreamRequest {
+@@ -45,0 +46,2 @@ pub(super) struct HttpStreamRequest {
 +    pub(super) polymux_rejection: Option<Arc<std::sync::Mutex<Option<String>>>>,
-@@ -278,0 +280 @@ pub(super) async fn stream_http(
++    pub(super) rejection_body: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
+@@ -278,0 +281,2 @@ pub(super) async fn stream_http(
 +        polymux_rejection,
-@@ -413,0 +416 @@ pub(super) async fn stream_http(
++        rejection_body,
+@@ -302 +306,6 @@ pub(super) async fn stream_http(
+-        prepare_request_body(model.endpoint.runtime, &mut headers, parts.body.clone()).await;
++        prepare_request_body(
++            model.endpoint.runtime,
++            &mut headers,
++            bytes::Bytes::from(crate::json_repair::restore_lone_surrogates(parts.body.to_vec())),
++        )
++        .await;
+@@ -413,0 +423 @@ pub(super) async fn stream_http(
 +        let mut complete = false;
-@@ -433 +436,15 @@ pub(super) async fn stream_http(
+@@ -415 +425,3 @@ pub(super) async fn stream_http(
+-        while body.len() < 4096 {
++        // A host that keeps the refusal reads the whole of it, up to a megabyte.
++        let body_cap = if rejection_body.is_some() { 1 << 20 } else { 4096 };
++        while body.len() < body_cap {
+@@ -428 +440 @@ pub(super) async fn stream_http(
+-                    let remaining = 4096 - body.len();
++                    let remaining = body_cap - body.len();
+@@ -433 +445,22 @@ pub(super) async fn stream_http(
 -                Ok(None) | Err(_) => break,
 +                Ok(None) => {
 +                    complete = true;
@@ -273,6 +568,330 @@ index e4c8d2d..52e8e4b 100644
 +                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
 +                    .then(|| super::diagnostics::polymux_rejection(&body, &diagnostic_redactor))
 +                    .flatten();
++            }
++        } else if matches!(status.as_u16(), 400 | 413 | 422) {
++            // A signed-in provider's refusal, in the words the provider used.
++            if let Some(detail) = polymux_rejection {
++                *detail.lock().unwrap_or_else(|e| e.into_inner()) = complete
++                    .then(|| super::diagnostics::provider_reason(&body, status.as_u16(), &diagnostic_redactor))
++                    .flatten();
+@@ -435,0 +469,4 @@ pub(super) async fn stream_http(
++        if let Some(sink) = rejection_body {
++            *sink.lock().unwrap_or_else(|e| e.into_inner()) = complete.then(|| body.clone());
++        }
++        body.truncate(4096);
+diff --git a/crates/octet-ai/src/json_repair.rs b/crates/octet-ai/src/json_repair.rs
+index f3bc588..779c27a 100644
+--- a/crates/octet-ai/src/json_repair.rs
++++ b/crates/octet-ai/src/json_repair.rs
+@@ -45,0 +46,294 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
++/// Polymux's tool-argument parse, the one Go's server applies to a finished call: empty text is an empty object,
++/// text that parses as a JSON object is taken as sent, and otherwise the string repair (raw control characters
++/// and backslashes before a non-escape) is tried once. Nothing else is repaired: a trailing comma, a single
++/// quote or a code fence leaves the call malformed.
++pub(crate) fn go_tool_arguments(text: &str) -> Result<String, ()> {
++    let is_space = |c: char| {
++        matches!(
++            c,
++            '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
++                | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
++        )
++    };
++    if text.chars().all(is_space) {
++        return Ok("{}".to_owned());
++    }
++    let object = |candidate: &str| -> Option<Result<String, ()>> {
++        let value = serde_json::from_str::<serde_json::Value>(candidate).ok()?;
++        Some(if value.is_object() {
++            Ok(js_json(&value))
++        } else {
++            Err(())
++        })
++    };
++    if let Some(parsed) = object(text) {
++        return parsed;
++    }
++    let repaired = repair_strings(text);
++    if repaired != text {
++        if let Some(parsed) = object(&repaired) {
++            return parsed;
++        }
++    }
++    // JSON.parse keeps a lone surrogate escape and reads a number past the double range as Infinity, which
++    // JSON.stringify writes as null. A Rust string holds neither, so the first becomes a private character that
++    // [`js_json`] and the request body write back as the escape, and the second becomes null.
++    let lenient = lenient_text(&repaired);
++    if lenient != repaired {
++        if let Some(parsed) = object(&lenient) {
++            return parsed;
++        }
++    }
++    Err(())
++}
++
++/// The value as JSON.stringify writes it: members in the order held, every number through a double, so 1.5e3
++/// is 1500 and -0 is 0.
++pub(crate) fn js_json(value: &serde_json::Value) -> String {
++    let mut out = String::new();
++    write_js_json(value, &mut out);
++    out
++}
++
++fn write_js_json(value: &serde_json::Value, out: &mut String) {
++    use serde_json::Value;
++    match value {
++        Value::Number(number) => {
++            let double = number.as_f64().unwrap_or(0.0);
++            if double == 0.0 {
++                out.push('0');
++            } else if double.abs() >= 1e21 || double.abs() < 1e-6 {
++                let text = format!("{double:e}");
++                match text.split_once('e') {
++                    Some((digits, exponent)) if !exponent.starts_with('-') => {
++                        out.push_str(&format!("{digits}e+{exponent}"));
++                    }
++                    _ => out.push_str(&text),
++                }
++            } else {
++                out.push_str(&double.to_string());
++            }
++        }
++        Value::Array(items) => {
++            out.push('[');
++            for (index, item) in items.iter().enumerate() {
++                if index > 0 {
++                    out.push(',');
++                }
++                write_js_json(item, out);
++            }
++            out.push(']');
++        }
++        Value::String(text) => write_js_string(text, out),
++        Value::Object(members) => {
++            out.push('{');
++            for (index, (name, item)) in members.iter().enumerate() {
++                if index > 0 {
++                    out.push(',');
++                }
++                write_js_string(name, out);
++                out.push(':');
++                write_js_json(item, out);
++            }
++            out.push('}');
++        }
++        other => out.push_str(&serde_json::to_string(other).unwrap_or_default()),
++    }
++}
++
++/// A string as JSON.stringify writes it; a lone surrogate keeps its private character until the request body.
++fn write_js_string(text: &str, out: &mut String) {
++    out.push_str(&serde_json::to_string(text).unwrap_or_default());
++}
++
++/// A request body with each private character that stands for a lone surrogate written as the escape text the
++/// model sent. The character only lives in call arguments, which the body holds as a string, so the backslash is
++/// itself escaped.
++pub fn restore_lone_surrogates(body: Vec<u8>) -> Vec<u8> {
++    if !body.windows(2).any(|pair| pair == [0xf4, 0x8d]) {
++        return body;
++    }
++    let mut out = Vec::with_capacity(body.len());
++    let mut index = 0;
++    while index < body.len() {
++        if body[index] == 0xf4 && body.get(index + 1) == Some(&0x8d) && index + 3 < body.len() {
++            let scalar = (u32::from(body[index] & 0x07) << 18)
++                | (u32::from(body[index + 1] & 0x3f) << 12)
++                | (u32::from(body[index + 2] & 0x3f) << 6)
++                | u32::from(body[index + 3] & 0x3f);
++            if let Some(offset) = scalar
++                .checked_sub(LONE_SURROGATE_BASE)
++                .filter(|offset| *offset < 0x800)
++            {
++                out.extend_from_slice(format!("\\\\u{:04x}", 0xd800 + offset).as_bytes());
++                index += 4;
++                continue;
++            }
++        }
++        out.push(body[index]);
++        index += 1;
++    }
++    out
++}
++
++/// The first private character that stands for a lone surrogate: U+10D800 for U+D800 up to U+10DFFF for U+DFFF.
++pub const LONE_SURROGATE_BASE: u32 = 0x10_d800;
++
++/// Rewrites what a Rust string cannot hold: a surrogate escape that is not half of a pair becomes its private
++/// character, and a number that overflows a double becomes null.
++fn lenient_text(text: &str) -> String {
++    let bytes = text.as_bytes();
++    let unit = |at: usize| -> Option<u16> {
++        if bytes.get(at) != Some(&b'\\') || bytes.get(at + 1) != Some(&b'u') {
++            return None;
++        }
++        u16::from_str_radix(std::str::from_utf8(bytes.get(at + 2..at + 6)?).ok()?, 16).ok()
++    };
++    let next_boundary = |from: usize| {
++        (from..=bytes.len())
++            .find(|at| text.is_char_boundary(*at))
++            .unwrap_or(bytes.len())
++    };
++    let mut out = String::with_capacity(text.len());
++    let mut index = 0;
++    let mut in_string = false;
++    while index < bytes.len() {
++        let byte = bytes[index];
++        if !in_string {
++            if byte == b'"' {
++                in_string = true;
++            } else if byte == b'-' || byte.is_ascii_digit() {
++                let end = (index..bytes.len())
++                    .find(|at| !matches!(bytes[*at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
++                    .unwrap_or(bytes.len());
++                let token = &text[index..end];
++                if token.parse::<f64>().is_ok_and(f64::is_infinite) {
++                    out.push_str("null");
++                } else {
++                    out.push_str(token);
++                }
++                index = end;
++                continue;
++            }
++            let end = next_boundary(index + 1);
++            out.push_str(&text[index..end]);
++            index = end;
++            continue;
++        }
++        if byte == b'"' {
++            in_string = false;
++        }
++        if byte != b'\\' {
++            let end = next_boundary(index + 1);
++            out.push_str(&text[index..end]);
++            index = end;
++            continue;
++        }
++        let Some(code) = unit(index) else {
++            // Any other escape keeps its second character out of the scan.
++            let end = next_boundary(index + 2);
++            out.push_str(&text[index..end]);
++            index = end;
++            continue;
++        };
++        let paired = (0xd800..0xdc00).contains(&code)
++            && unit(index + 6).is_some_and(|low| (0xdc00..0xe000).contains(&low));
++        if paired {
++            out.push_str(&text[index..index + 12]);
++            index += 12;
++        } else if (0xd800..0xe000).contains(&code) {
++            out.push(char::from_u32(LONE_SURROGATE_BASE + u32::from(code - 0xd800)).unwrap_or('\u{fffd}'));
++            index += 6;
++        } else {
++            out.push_str(&text[index..index + 6]);
++            index += 6;
++        }
++    }
++    out
++}
++
++/// Go's repairJSON: inside a string, a raw control character becomes its escape, and a backslash that starts no
++/// valid escape is doubled.
++fn repair_strings(data: &str) -> String {
++    let bytes = data.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut in_string = false;
++    let mut index = 0;
++    while index < bytes.len() {
++        let byte = bytes[index];
++        if !in_string {
++            out.push(byte);
++            in_string = byte == b'"';
++            index += 1;
++            continue;
++        }
++        match byte {
++            b'"' => {
++                out.push(byte);
++                in_string = false;
++            }
++            b'\\' => {
++                if index + 1 >= bytes.len() {
++                    out.extend_from_slice(b"\\\\");
++                } else {
++                    let next = bytes[index + 1];
++                    if next == b'u'
++                        && index + 5 < bytes.len()
++                        && bytes[index + 2..index + 6].iter().all(u8::is_ascii_hexdigit)
++                    {
++                        out.extend_from_slice(&bytes[index..index + 6]);
++                        index += 6;
++                        continue;
++                    }
++                    if b"\"\\/bfnrt".contains(&next) {
++                        out.push(byte);
++                        out.push(next);
++                        index += 2;
++                        continue;
++                    }
++                    out.extend_from_slice(b"\\\\");
++                }
++            }
++            0x08 => out.extend_from_slice(b"\\b"),
++            0x0c => out.extend_from_slice(b"\\f"),
++            b'\n' => out.extend_from_slice(b"\\n"),
++            b'\r' => out.extend_from_slice(b"\\r"),
++            b'\t' => out.extend_from_slice(b"\\t"),
++            0..=0x1f => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
++            _ => out.push(byte),
++        }
++        index += 1;
++    }
++    String::from_utf8(out).unwrap_or_else(|_| data.to_owned())
++}
++
++static MALFORMED_ARGUMENTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
++    std::sync::Mutex::new(None);
++
++/// Keeps the text of a call whose arguments were malformed, so the host can say what it received.
++pub(crate) fn remember_malformed_arguments(call_id: &str, text: &str) {
++    MALFORMED_ARGUMENTS
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .get_or_insert_with(Default::default)
++        .insert(call_id.to_owned(), text.to_owned());
++}
++
++/// Whether the text of a malformed call is kept, for the host to be told what the model sent.
++pub fn has_malformed_arguments(call_id: &str) -> bool {
++    MALFORMED_ARGUMENTS
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .as_ref()
++        .is_some_and(|kept| kept.contains_key(call_id))
++}
++
++/// The arguments text a malformed call carried, once.
++pub fn take_malformed_arguments(call_id: &str) -> Option<String> {
++    MALFORMED_ARGUMENTS
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .as_mut()?
++        .remove(call_id)
++}
++
+@@ -63 +357 @@ pub(crate) fn normalize_completed_tool_arguments(
+-    match normalize_json_object(raw_arguments) {
++    match go_tool_arguments(raw_arguments) {
+diff --git a/crates/octet-ai/src/lib.rs b/crates/octet-ai/src/lib.rs
+index da02384..2921964 100644
+--- a/crates/octet-ai/src/lib.rs
++++ b/crates/octet-ai/src/lib.rs
+@@ -52 +52,4 @@ mod json_repair;
+-pub use json_repair::{validate_json_schema_definition, validate_json_schema_value};
++pub use json_repair::{
++    has_malformed_arguments, restore_lone_surrogates, take_malformed_arguments,
++    validate_json_schema_definition, validate_json_schema_value,
++};
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644
 --- a/crates/octet-ai/src/protocol/openai_chat/request.rs
@@ -300,6 +919,51 @@ index 2c01c49..42ae415 100644
 +fn user_content(parts: Vec<ChatContentPart>, preserve_parts: bool) -> ChatInstructionContent {
 +    if !preserve_parts
 +        && !parts.is_empty()
+diff --git a/crates/octet-ai/src/protocol/openai_chat/response.rs b/crates/octet-ai/src/protocol/openai_chat/response.rs
+index c52d737..f9f8e1d 100644
+--- a/crates/octet-ai/src/protocol/openai_chat/response.rs
++++ b/crates/octet-ai/src/protocol/openai_chat/response.rs
+@@ -460 +460 @@ fn decode_response_inner(
+-                arguments_json = arguments.to_string();
++                arguments_json = crate::json_repair::js_json(&arguments);
+@@ -465,4 +465,4 @@ fn decode_response_inner(
+-                        ToolArgumentValidation::SchemaMismatch => {
+-                            Some(ToolCallArgumentError::SchemaMismatch)
+-                        }
+-                        ToolArgumentValidation::Valid | ToolArgumentValidation::UnknownTool => None,
++                        // The host validates, coerces and reports a mismatch as Pi does.
++                        ToolArgumentValidation::SchemaMismatch
++                        | ToolArgumentValidation::Valid
++                        | ToolArgumentValidation::UnknownTool => None,
+@@ -471,0 +472 @@ fn decode_response_inner(
++                crate::json_repair::remember_malformed_arguments(&tc.id, &raw_arguments);
+diff --git a/crates/octet-ai/src/stream.rs b/crates/octet-ai/src/stream.rs
+index a25618c..450e52c 100644
+--- a/crates/octet-ai/src/stream.rs
++++ b/crates/octet-ai/src/stream.rs
+@@ -719 +719 @@ impl ResponseBuilder {
+-            arguments_json = arguments.to_string();
++            arguments_json = crate::json_repair::js_json(&arguments);
+@@ -727,4 +727,4 @@ impl ResponseBuilder {
+-                ToolArgumentValidation::SchemaMismatch => {
+-                    Some(ToolCallArgumentError::SchemaMismatch)
+-                }
+-                ToolArgumentValidation::Valid | ToolArgumentValidation::UnknownTool => None,
++                // The host validates, coerces and reports a mismatch as Pi does.
++                ToolArgumentValidation::SchemaMismatch
++                | ToolArgumentValidation::Valid
++                | ToolArgumentValidation::UnknownTool => None,
+@@ -762 +762 @@ impl ResponseBuilder {
+-            match crate::json_repair::normalize_json_object(raw_arguments) {
++            match crate::json_repair::go_tool_arguments(raw_arguments) {
+@@ -764 +764 @@ impl ResponseBuilder {
+-                Err(_) => return Ok(()),
++                Err(()) => return Ok(()),
+@@ -848,0 +849,4 @@ impl ResponseBuilder {
++                    crate::json_repair::remember_malformed_arguments(
++                        &builder.id.0,
++                        &builder.arguments_json,
++                    );
 diff --git a/crates/octet-ai/src/types.rs b/crates/octet-ai/src/types.rs
 index 030d3a7..23c276f 100644
 --- a/crates/octet-ai/src/types.rs

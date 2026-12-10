@@ -8,10 +8,13 @@ mod client;
 mod drain;
 #[cfg(unix)]
 mod embed;
+mod generate;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(unix)]
 mod indexer;
+#[cfg(unix)]
+mod lan;
 #[cfg(unix)]
 mod maintenance;
 mod media;
@@ -36,6 +39,7 @@ mod sweep;
 mod tls;
 #[cfg(unix)]
 mod tunnel;
+mod video;
 
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -101,6 +105,15 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("version") => {
             println!("{}", serve::BUILD);
             return Ok(());
+        }
+        // Go's `move` hands the copy to a `move-worker` process once the server has sealed
+        // itself. Rust copies in-process (serve/mover.rs, covered by TestRustServeMover), so the
+        // worker has no job; `handback-fixture` only mints a Go PiG transcript for Go-side tests.
+        Some(name @ ("move-worker" | "handback-fixture")) => {
+            return Err(format!(
+                "{name} is not part of the Rust server: the move runs inside the server process"
+            )
+            .into());
         }
         Some("--fixture") => {}
         Some(other) => return Err(format!("unknown command {other:?}").into()),
@@ -273,6 +286,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                             device.as_deref(),
                             &clients,
                             None,
+                            false,
                             false,
                         )
                         .await

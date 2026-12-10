@@ -26,19 +26,41 @@ pub enum Backend {
 pub struct Keychain {
     dir: PathBuf,
     backend: Backend,
+    /// The command that talks to the Keychain; `/usr/bin/security` except in tests.
+    command: PathBuf,
+}
+
+/// Set to `file` to keep every secret in owner-only files and never call the macOS
+/// `security` tool, so tests and disposable servers cannot reach the login Keychain.
+/// Go reads the same variable.
+pub const BACKEND_ENV: &str = "POLYMUX_KEYCHAIN_BACKEND";
+
+/// A stand-in for `security`, honoured only with the file backend: a call to it
+/// means a Keychain call slipped past the switch.
+pub const SECURITY_ENV: &str = "POLYMUX_SECURITY_BIN";
+
+/// Whether secrets stay out of the Keychain: asked for by the environment, and
+/// always inside this crate's own unit tests.
+pub fn file_backend() -> bool {
+    cfg!(test) || std::env::var_os(BACKEND_ENV).is_some_and(|value| value == "file")
+}
+
+/// The tool that reads and writes Keychain items.
+pub fn security_bin() -> PathBuf {
+    match std::env::var_os(SECURITY_ENV) {
+        Some(bin) if !bin.is_empty() && file_backend() => bin.into(),
+        _ => PathBuf::from("/usr/bin/security"),
+    }
 }
 
 impl Keychain {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let backend = if cfg!(target_os = "macos") {
+        let backend = if cfg!(target_os = "macos") && !file_backend() {
             Backend::Security
         } else {
             Backend::File
         };
-        Keychain {
-            dir: dir.into(),
-            backend,
-        }
+        Self::with_backend(dir, backend)
     }
 
     /// A keychain that uses one backend whatever the host offers, for tests.
@@ -46,6 +68,16 @@ impl Keychain {
         Keychain {
             dir: dir.into(),
             backend,
+            command: security_bin(),
+        }
+    }
+
+    /// A `Security` keychain that runs `command` in place of `/usr/bin/security`, so
+    /// the Keychain logic can be tested without touching the real one.
+    pub fn with_command(dir: impl Into<PathBuf>, command: impl Into<PathBuf>) -> Self {
+        Keychain {
+            command: command.into(),
+            ..Self::with_backend(dir, Backend::Security)
         }
     }
 
@@ -86,7 +118,7 @@ impl Keychain {
     }
 
     fn security(&self, input: &str, args: &[&str]) -> Result<String, String> {
-        let mut child = Command::new("/usr/bin/security")
+        let mut child = Command::new(&self.command)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -213,6 +245,7 @@ impl Keychain {
         let mut scoped = Keychain {
             dir: self.dir.clone(),
             backend: self.backend,
+            command: self.command.clone(),
         };
         scoped.set(id, &data)?;
         let _ = self.security("", &["delete-generic-password", "-s", SERVICE, "-a", id]);
@@ -285,6 +318,13 @@ mod tests {
     }
 
     #[test]
+    fn unit_tests_never_use_the_keychain() {
+        // `new` picks the file backend under test, so no test calls `security`.
+        assert!(file_backend());
+        assert_eq!(Keychain::new(temp("backend")).backend, Backend::File);
+    }
+
+    #[test]
     fn the_file_fallback_is_owner_only() {
         let dir = temp("fallback");
         let mut store = Keychain::with_backend(&dir, Backend::File);
@@ -303,6 +343,130 @@ mod tests {
         SecretStore::delete(&mut store, "p1").unwrap();
         assert!(SecretStore::get(&mut store, "p1").is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A stand-in for `/usr/bin/security` that keeps items in a folder, with a
+    /// `fail-add` marker that makes every add fail.
+    #[cfg(unix)]
+    fn fake_security(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(root.join("items")).unwrap();
+        let script = root.join("security");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/bash
+items="{items}"
+name() {{ printf '%s' "$1" | tr '/' '_'; }}
+if [ "$1" = "-i" ]; then
+  read -r line
+  [ -e "{root}/fail-add" ] && exit 1
+  eval "set -- $line"
+  # add-generic-password -U -s SERVICE -a ACCOUNT -w VALUE
+  printf '%s' "$8" > "$items/$(name "$6")"
+  exit 0
+fi
+cmd="$1"; shift
+account=""
+while [ $# -gt 0 ]; do
+  [ "$1" = "-a" ] && account="$2"
+  shift
+done
+file="$items/$(name "$account")"
+case "$cmd" in
+  find-generic-password) [ -e "$file" ] || exit 44; cat "$file"; echo ;;
+  delete-generic-password) [ -e "$file" ] || exit 44; rm "$file" ;;
+  *) exit 2 ;;
+esac
+"#,
+                items = root.join("items").display(),
+                root = root.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn item(root: &Path, account: &str) -> PathBuf {
+        root.join("items").join(account.replace('/', "_"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_item_moves_to_the_scoped_account_on_first_read() {
+        let root = temp("legacy");
+        let mut store = Keychain::with_command(root.join("data"), fake_security(&root));
+        // An item saved before keys were scoped by data directory.
+        std::fs::write(item(&root, "p1"), hex(b"old-key")).unwrap();
+        assert_eq!(SecretStore::get(&mut store, "p1").unwrap(), b"old-key");
+        assert!(
+            !item(&root, "p1").exists(),
+            "the legacy item must be deleted"
+        );
+        let scoped = item(&root, &store.account("p1"));
+        assert_eq!(std::fs::read_to_string(&scoped).unwrap(), hex(b"old-key"));
+        // The next read comes from the scoped item and does not touch a legacy one.
+        assert_eq!(store.get_scoped("p1").unwrap(), b"old-key");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_with_no_item_at_all_fails_without_creating_one() {
+        let root = temp("missing");
+        let mut store = Keychain::with_command(root.join("data"), fake_security(&root));
+        assert!(SecretStore::get(&mut store, "p1").is_err());
+        assert!(std::fs::read_dir(root.join("items"))
+            .unwrap()
+            .next()
+            .is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_item_that_is_not_hex_is_refused_and_kept() {
+        let root = temp("badhex");
+        let mut store = Keychain::with_command(root.join("data"), fake_security(&root));
+        std::fs::write(item(&root, "p1"), "not hex").unwrap();
+        assert!(SecretStore::get(&mut store, "p1").is_err());
+        assert!(item(&root, "p1").exists());
+        assert!(!item(&root, &store.account("p1")).exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_move_keeps_the_legacy_item() {
+        let root = temp("failedmove");
+        let mut store = Keychain::with_command(root.join("data"), fake_security(&root));
+        std::fs::write(item(&root, "p1"), hex(b"old-key")).unwrap();
+        std::fs::write(root.join("fail-add"), "").unwrap();
+        assert!(SecretStore::get(&mut store, "p1").is_err());
+        assert!(item(&root, "p1").exists(), "the only copy must survive");
+        std::fs::remove_file(root.join("fail-add")).unwrap();
+        assert_eq!(SecretStore::get(&mut store, "p1").unwrap(), b"old-key");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scoped_item_wins_over_a_legacy_one_and_delete_removes_both() {
+        let root = temp("delete");
+        let mut store = Keychain::with_command(root.join("data"), fake_security(&root));
+        SecretStore::set(&mut store, "p1", b"new-key").unwrap();
+        std::fs::write(item(&root, "p1"), hex(b"old-key")).unwrap();
+        assert_eq!(SecretStore::get(&mut store, "p1").unwrap(), b"new-key");
+        assert!(item(&root, "p1").exists(), "a hit does not migrate");
+        SecretStore::delete(&mut store, "p1").unwrap();
+        assert!(
+            !item(&root, "p1").exists(),
+            "a deleted key must not return through migrate"
+        );
+        assert!(SecretStore::get(&mut store, "p1").is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

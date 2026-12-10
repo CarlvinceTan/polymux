@@ -152,9 +152,6 @@ func TestPiGServeStopQueue(t *testing.T) {
 }
 
 func TestRustServeImportStoppedPiG(t *testing.T) {
-	if os.Getenv("POLYMUX_PIG_STOP_IMPORT") != "1" {
-		t.Skip("set POLYMUX_PIG_STOP_IMPORT=1 to test forward import of stopped PiG replies")
-	}
 	goBin := os.Getenv("POLYMUX_GO_SERVER")
 	rustBin := os.Getenv("POLYMUX_RUST_SERVER")
 	worker := os.Getenv("POLYMUX_OCTET_HOST")

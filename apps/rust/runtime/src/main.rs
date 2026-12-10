@@ -1,3 +1,7 @@
+mod errtext;
+mod pig;
+mod slot;
+
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -15,9 +19,10 @@ use octet_agent::{
     UserInput,
 };
 use octet_ai::{
-    Auth, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
+    Auth, AuthError, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
     Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
-    ReasoningConfig, ReasoningMode, RequestRuntime, ToolDef,
+    ReasoningConfig, ReasoningMode, RequestBodyEncoding, RequestRuntime, RequestSigner,
+    ResponsesRuntimeProfile, SignedRequestHeaders, SigningRequest, ToolDef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,6 +69,15 @@ struct Turn {
     context_window_tokens: u64,
     #[serde(default)]
     input_parts: Vec<String>,
+    /// Model-only text placed before the latest prompt in every request; never stored.
+    #[serde(default)]
+    fresh_parts: Vec<String>,
+    /// The host rebuilds the model-only text before every request.
+    #[serde(default)]
+    fresh_callback: bool,
+    /// The session's previous run was stopped by the user.
+    #[serde(default)]
+    abort_pending_tools: bool,
     display_text: String,
     system_prompt: String,
     #[serde(default)]
@@ -84,10 +98,127 @@ struct Turn {
     provider_ca: Option<String>,
     #[serde(default)]
     image_input: bool,
+    /// The wire protocol and credential presentation of a signed-in provider.
+    #[serde(default)]
+    shape: Option<Shape>,
+    /// The model's own output cap, where the host knows it.
+    #[serde(default)]
+    output_cap: Option<u64>,
+    /// Ask the host for the current sign-in before every provider request.
+    #[serde(default)]
+    refresh_credentials: bool,
+    /// The reasoning level the agent asked for, already held to what the model offers; absent for none.
+    #[serde(default)]
+    thinking: Option<String>,
+    /// The host retries, switches and waits on failed requests, so the worker makes none of its own.
+    #[serde(default)]
+    host_retries: bool,
+    /// How many digits the conversation's number has, which PiG's estimate counts in the id it keeps in the prompt.
+    #[serde(default)]
+    conversation_digits: usize,
+    /// The host limits calls to each provider: ask it for a slot before every model request.
+    #[serde(default)]
+    provider_slots: bool,
+    /// What the turn changed in how the conversation is configured: PiG's history gets an entry for it that is newer
+    /// than every earlier reply, so its estimate counts the entry after the last reply's usage.
+    #[serde(default)]
+    config_change: Option<pig::Change>,
+    /// The host's run, which adds its configuration entry to PiG's history once however often the worker restarts it.
+    #[serde(default)]
+    config_run: String,
+}
+
+/// Octet's effort for one of PiG's thinking levels.
+fn effort(level: &str) -> Option<octet_ai::ReasoningEffort> {
+    use octet_ai::ReasoningEffort::{High, Low, Max, Medium, Minimal, Xhigh};
+    Some(match level {
+        "minimal" => Minimal,
+        "low" => Low,
+        "medium" => Medium,
+        "high" => High,
+        "xhigh" => Xhigh,
+        "max" => Max,
+        _ => return None,
+    })
+}
+
+/// How a signed-in provider is reached: the host resolves the credential and
+/// the URL, the worker speaks the protocol and presents the credential.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shape {
+    api: String,
+    auth: String,
+    #[serde(default)]
+    provider: String,
+    /// The catalogue's facts about the model: what its request may carry.
+    #[serde(default)]
+    facts: Value,
+}
+
+/// Watches each provider response of a run for the host.
+struct ObserveFactory(pig::Observe);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for ObserveFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(self.0.clone())))
+    }
+}
+
+/// Tells the host how each provider response of a run went, for its per-provider limit.
+struct SlotFactory(slot::Slot);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for SlotFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(slot::SlotHook(self.0.clone()))))
+    }
+}
+
+/// Binds PiG's request shaping to each run of a signed-in route.
+struct PigFactory(pig::PigWire);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for PigFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(self.0.clone())))
+    }
 }
 
 fn fixture_key() -> String {
     "fixture".into()
+}
+
+/// The tools whose schema Go sends with its members in the order their author wrote them; Go marshals every other
+/// schema from a map, so its members come sorted by name.
+const AUTHORED: [&str; 7] = ["bash", "edit", "find", "ls", "read", "tool_search", "write"];
+
+/// The value with the members of every object sorted by name.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut names: Vec<&String> = members.keys().collect();
+            names.sort();
+            Value::Object(
+                names
+                    .into_iter()
+                    .map(|name| (name.clone(), sorted(&members[name])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -95,6 +226,9 @@ struct ToolSpec {
     name: String,
     description: String,
     parameters: Value,
+    /// Callable, but left out of the model's tool list until a tool result loads it.
+    #[serde(default)]
+    deferred: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +239,18 @@ struct ToolResult {
     is_error: bool,
     #[serde(default)]
     terminate: bool,
+    /// Deferred tools this result loads, which the model is offered from its next request.
+    #[serde(default)]
+    add_tools: Vec<String>,
+    /// Images a tool returns beside its text, as base64 of the file's bytes.
+    #[serde(default)]
+    images: Vec<ResultImage>,
+}
+
+#[derive(Deserialize)]
+struct ResultImage {
+    mime_type: String,
+    data: String,
 }
 
 #[derive(Deserialize)]
@@ -120,27 +266,52 @@ enum HostFrame {
     SteerCommit {
         call_id: String,
     },
+    FreshResult {
+        call_id: String,
+        parts: Vec<String>,
+    },
+    /// The host's answer to a credential request: the sign-in to present now.
+    Credential {
+        api_key: String,
+    },
+    /// The host's grant of a provider slot.
+    Slot,
 }
 
 type Results = Arc<AsyncMutex<mpsc::UnboundedReceiver<ToolResult>>>;
+type Fresh = Arc<AsyncMutex<mpsc::UnboundedReceiver<(String, Vec<String>)>>>;
 
 struct HostTool {
     spec: ToolSpec,
     next: Arc<AtomicU64>,
     results: Results,
+    /// The registry the agent runs on, set once every tool is registered.
+    host: Arc<std::sync::OnceLock<ExtensionHost>>,
 }
 
 /// A host tool parks on the parent's result for this exact call. It is never
 /// replayed automatically; the parent decides what an unresolved call means.
 #[async_trait::async_trait]
 impl Tool for HostTool {
+    fn exposure(&self) -> octet_agent::tool::ToolExposure {
+        if self.spec.deferred {
+            octet_agent::tool::ToolExposure::Deferred
+        } else {
+            octet_agent::tool::ToolExposure::Direct
+        }
+    }
+
     fn definition(&self) -> ToolDef {
         ToolDef {
             async_execution: false,
             constrained_sampling: None,
             name: self.spec.name.clone(),
             description: self.spec.description.clone(),
-            parameters: self.spec.parameters.clone(),
+            parameters: if AUTHORED.contains(&self.spec.name.as_str()) {
+                self.spec.parameters.clone()
+            } else {
+                sorted(&self.spec.parameters)
+            },
         }
     }
 
@@ -152,10 +323,24 @@ impl Tool for HostTool {
         ReplaySafety::Unsafe
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
-        let call = format!("call-{}", self.next.fetch_add(1, Ordering::Relaxed));
-        write(&json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": args}))
-            .map_err(|error| ToolError::new(error.to_string()))?;
+    async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
+        // The model's own call ID names the call, as Go's tool IDs do; the counter stands in
+        // only when a call arrives without one.
+        let ordinal = self.next.fetch_add(1, Ordering::Relaxed);
+        let call = match ctx.progress.tool_call_identity().0 {
+            Some(id) if valid_id(id) => id.to_owned(),
+            _ => format!("call-{ordinal}"),
+        };
+        let mut frame = json!({"type": "tool_call", "call_id": call, "name": self.spec.name, "args": scrub_surrogates(args)});
+        if let Some(text) = ctx
+            .progress
+            .tool_call_identity()
+            .0
+            .and_then(octet_ai::take_malformed_arguments)
+        {
+            frame["arguments_text"] = Value::String(text);
+        }
+        write(&frame).map_err(|error| ToolError::new(error.to_string()))?;
         let result = {
             let mut results = self.results.lock().await;
             loop {
@@ -169,9 +354,36 @@ impl Tool for HostTool {
             }
         };
         if result.is_error {
-            return Err(ToolError::new(result.content));
+            // A refused call that also ends the turn keeps its termination request on the error result, so a batch
+            // of results all asking for it ends the run as Go's parked stage does.
+            let error = ToolError::new(result.content.clone());
+            return Err(if result.terminate {
+                error.with_output(ToolOutput::new(result.content).requesting_termination())
+            } else {
+                error
+            });
         }
-        let output = ToolOutput::new(result.content);
+        if !result.add_tools.is_empty() {
+            self.host
+                .get()
+                .context("tool host missing")
+                .and_then(|host| host.load_tools(&result.add_tools).map_err(anyhow::Error::msg))
+                .map_err(|error| ToolError::new(error.to_string()))?;
+        }
+        let mut output = ToolOutput::new(result.content);
+        for image in result.images {
+            let octet_ai::ImageSource::Inline(bytes) =
+                serde_json::from_value(json!({"Inline": image.data}))
+                    .map_err(|error| ToolError::new(error.to_string()))?
+            else {
+                return Err(ToolError::new("expected inline image bytes"));
+            };
+            let mime = image
+                .mime_type
+                .parse()
+                .map_err(|_| ToolError::new("unsupported image type"))?;
+            output = output.with_media(octet_ai::Media::image_bytes(bytes, mime));
+        }
         Ok(if result.terminate {
             output.requesting_termination()
         } else {
@@ -197,6 +409,18 @@ fn write(frame: &Value) -> Result<()> {
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
+}
+
+/// A lone surrogate in the arguments reaches the tool as U+FFFD, as Go's decoder gives it; the private character
+/// that carries it back to the model is for the request body only.
+fn scrub_surrogates(args: Value) -> Value {
+    let text = args.to_string();
+    let lone = |c: char| (0x10_d800..0x10_e000).contains(&u32::from(c));
+    if !text.chars().any(lone) {
+        return args;
+    }
+    let scrubbed: String = text.chars().map(|c| if lone(c) { '\u{fffd}' } else { c }).collect();
+    serde_json::from_str(&scrubbed).unwrap_or(args)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -258,6 +482,10 @@ impl Turn {
             "empty text part"
         );
         ensure!(
+            self.fresh_parts.iter().all(|part| !part.is_empty()),
+            "empty fresh text part"
+        );
+        ensure!(
             !self
                 .system_prompt
                 .chars()
@@ -276,6 +504,15 @@ impl Turn {
                     && tool.parameters.is_object()
                     && names.insert(tool.name.as_str()),
                 "invalid or duplicate tool"
+            );
+        }
+        if let Some(shape) = &self.shape {
+            ensure!(
+                ["openai-chat", "openai-responses", "anthropic-messages", "codex-responses", "pi-messages"]
+                    .contains(&shape.api.as_str())
+                    && ["bearer", "x-api-key", "anthropic-oauth", "copilot"]
+                        .contains(&shape.auth.as_str()),
+                "unsupported provider shape"
             );
         }
         let local_http = self.base_url.scheme() == "http"
@@ -331,28 +568,126 @@ impl Turn {
         Ok(octet_ai::AiClient::with_http_client(client.build()?))
     }
 
+    /// What the catalogue says shapes this model's requests, in Octet's own terms.
+    fn preset(&self) -> octet_ai::ModelPreset {
+        let mut preset = octet_ai::ModelPreset::default();
+        let Some(shape) = &self.shape else {
+            return preset;
+        };
+        let compat = &shape.facts["compat"];
+        if shape.api == "anthropic-messages" {
+            preset.anthropic_compat = serde_json::from_value(compat.clone()).ok();
+        } else {
+            // The catalogue's compat record names the knobs Octet's preset keeps under the same names.
+            preset.supports_strict_mode = compat["supportsStrictMode"].as_bool();
+            preset.supports_openai_grammar_tools = compat["supportsOpenAIGrammarTools"].as_bool();
+        }
+        preset
+    }
+
+    /// What a model that reasons offers, when the agent asked for a level.
+    fn reasoning_capability(&self) -> Option<octet_ai::ReasoningCapability> {
+        // The host held the level to what the model offers already.
+        self.thinking.as_deref().and_then(effort)?;
+        Some(octet_ai::ReasoningCapability {
+            options: None,
+            control: octet_ai::ReasoningControl::Effort,
+            exposes_text: true,
+            preserves_state: true,
+            effort_budgets: None,
+            openai_chat_mode: Default::default(),
+            min_effort: octet_ai::ReasoningEffort::Minimal,
+            max_effort: octet_ai::ReasoningEffort::Max,
+        })
+    }
+
+    #[cfg(test)]
     fn model(&self) -> Result<Model> {
+        self.model_with(&Token::new(if self.api_key.is_empty() {
+            "fixture"
+        } else {
+            &self.api_key
+        }))
+    }
+
+    fn model_with(&self, token: &Token) -> Result<Model> {
         let mut catalog = ModelCatalog::default();
         let endpoint = EndpointId("polymux-fixture".into());
         let model = ModelId(self.model.clone());
-        let url = Url::parse(&format!(
+        let mut url = Url::parse(&format!(
             "{}/",
             self.base_url.as_str().trim_end_matches('/')
         ))?;
+        // PiG's Anthropic client posts to /v1/messages?beta=true on every route.
+        if self
+            .shape
+            .as_ref()
+            .is_some_and(|shape| shape.api == "anthropic-messages")
+        {
+            url.set_query(Some("beta=true"));
+        }
+        let key = if self.api_key.is_empty() {
+            "fixture"
+        } else {
+            &self.api_key
+        };
+        let (protocol, auth, runtime) = match &self.shape {
+            None => (
+                Protocol::OpenAiChat,
+                Auth::bearer(key),
+                RequestRuntime {
+                    openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
+                    ..Default::default()
+                },
+            ),
+            Some(shape) => {
+                let mut runtime = RequestRuntime::default();
+                let protocol = match shape.api.as_str() {
+                    "openai-chat" => {
+                        // The PiG-embedded profile keeps a user message's text parts apart.
+                        runtime.openai_chat_profile = OpenAiChatRuntimeProfile::Polymux;
+                        Protocol::OpenAiChat
+                    }
+                    "openai-responses" => Protocol::OpenAiResponses,
+                    "anthropic-messages" => Protocol::AnthropicMessages,
+                    "pi-messages" => Protocol::PiMessages,
+                    _ => {
+                        runtime.responses_profile = ResponsesRuntimeProfile::Codex;
+                        runtime.body_encoding = RequestBodyEncoding::Zstd;
+                        Protocol::OpenAiResponses
+                    }
+                };
+                let auth = match shape.auth.as_str() {
+                    "x-api-key" => Auth::request_signer(Arc::new(TokenSigner {
+                        token: token.clone(),
+                        header: http::HeaderName::from_static("x-api-key"),
+                        bearer: false,
+                    })),
+                    // Octet sends Anthropic's subscription betas when the route's
+                    // bearer comes from this variable.
+                    "anthropic-oauth" => {
+                        std::env::set_var("ANTHROPIC_OAUTH_TOKEN", key);
+                        Auth::bearer_env("ANTHROPIC_OAUTH_TOKEN")
+                    }
+                    "copilot" => Auth::request_signer(Arc::new(CopilotSigner {
+                        token: token.clone(),
+                    })),
+                    _ => Auth::request_signer(Arc::new(TokenSigner {
+                        token: token.clone(),
+                        header: http::header::AUTHORIZATION,
+                        bearer: true,
+                    })),
+                };
+                (protocol, auth, runtime)
+            }
+        };
         catalog.register_endpoint(Endpoint {
             id: endpoint.clone(),
             base_url: url,
-            auth: Auth::bearer(if self.api_key.is_empty() {
-                "fixture"
-            } else {
-                &self.api_key
-            }),
+            auth,
             default_headers: (&self.headers).try_into()?,
             transport: EndpointTransport::Http,
-            runtime: RequestRuntime {
-                openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
-                ..Default::default()
-            },
+            runtime,
             timeout: Duration::from_secs(30),
         })?;
         catalog.register_model(ModelSpec {
@@ -360,7 +695,7 @@ impl Turn {
             endpoint,
             api_name: self.model.clone(),
             display_name: None,
-            protocol: Protocol::OpenAiChat,
+            protocol,
             capabilities: Capabilities {
                 responses_features: Default::default(),
                 input_modalities: if self.image_input {
@@ -371,7 +706,7 @@ impl Turn {
                 output_modalities: ModalitySet::none(),
                 tools: !self.tools.is_empty(),
                 parallel_tool_calls: false,
-                reasoning: None,
+                reasoning: self.reasoning_capability(),
                 responses_lite: false,
                 agent_delegation: None,
                 structured_output: false,
@@ -379,14 +714,120 @@ impl Turn {
             },
             limits: ModelLimits {
                 context_window: self.context_window_tokens,
-                max_output_tokens: 16384.min(self.context_window_tokens),
+                // A signed-in route's cap is PiG's, set per request on the wire (pig.rs); Octet's own ceiling would
+                // take room out of the window that PiG leaves to the transcript.
+                max_output_tokens: if self.shape.is_some() {
+                    1024
+                } else {
+                    self.output_cap.unwrap_or(16384)
+                }
+                .min(self.context_window_tokens),
             },
             context_window_options: None,
             pricing: None,
             cache: Default::default(),
-            preset: Default::default(),
+            preset: self.preset(),
         })?;
         Ok(catalog.resolve(&model)?)
+    }
+}
+
+/// GitHub Copilot's bearer and the per-request headers PiG derives from the
+/// transcript: who started the request and whether it carries an image.
+struct CopilotSigner {
+    token: Token,
+}
+
+/// The sign-in a run presents, replaced when the host sends a refreshed one.
+#[derive(Clone)]
+struct Token(Arc<std::sync::Mutex<String>>);
+
+impl Token {
+    fn new(value: &str) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(value.to_owned())))
+    }
+
+    fn get(&self) -> String {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+    }
+
+    fn set(&self, value: String) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = value;
+    }
+}
+
+/// A bearer or API-key header carrying the run's current sign-in.
+struct TokenSigner {
+    token: Token,
+    header: http::HeaderName,
+    bearer: bool,
+}
+
+#[async_trait::async_trait]
+impl RequestSigner for TokenSigner {
+    async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
+        let token = self.token.get();
+        let text = if self.bearer { format!("Bearer {token}") } else { token.clone() };
+        let mut headers = request.headers().clone();
+        headers.insert(
+            self.header.clone(),
+            http::HeaderValue::from_str(&text).map_err(|_| AuthError::Resolve)?,
+        );
+        Ok(SignedRequestHeaders::new(headers, vec![octet_ai::Secret::from(token.as_str())]))
+    }
+}
+
+fn copilot_initiator(body: &Value) -> &'static str {
+    // PiG looks at the last transcript message: a user message starts the
+    // request, an assistant message or tool result continues it.
+    let last = body
+        .get("messages")
+        .or_else(|| body.get("input"))
+        .and_then(Value::as_array)
+        .and_then(|items| items.last());
+    let Some(last) = last else { return "user" };
+    let tool_result = last["type"] == "function_call_output"
+        || last["role"] == "tool"
+        || last["content"].as_array().is_some_and(|blocks| {
+            !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+        });
+    if last["role"] == "user" && !tool_result {
+        "user"
+    } else {
+        "agent"
+    }
+}
+
+fn copilot_vision(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            matches!(map.get("type").and_then(Value::as_str), Some("image" | "image_url" | "input_image"))
+                || map.values().any(copilot_vision)
+        }
+        Value::Array(items) => items.iter().any(copilot_vision),
+        _ => false,
+    }
+}
+
+#[async_trait::async_trait]
+impl RequestSigner for CopilotSigner {
+    async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
+        let body: Value = serde_json::from_slice(request.body()).map_err(|_| AuthError::Resolve)?;
+        let mut headers = request.headers().clone();
+        let value = |text: &str| http::HeaderValue::from_str(text).map_err(|_| AuthError::Resolve);
+        headers.insert(
+            http::header::AUTHORIZATION,
+            value(&format!("Bearer {}", self.token.get()))?,
+        );
+        headers.insert("x-initiator", value(copilot_initiator(&body))?);
+        headers.insert("openai-intent", value("conversation-edits")?);
+        if copilot_vision(&body) {
+            headers.insert("copilot-vision-request", value("true")?);
+        }
+        Ok(SignedRequestHeaders::new(
+            headers,
+            vec![octet_ai::Secret::from(self.token.get().as_str())],
+        ))
     }
 }
 
@@ -408,6 +849,53 @@ impl Events<'_> {
             "data": data,
         }))
     }
+}
+
+/// The bot's earlier replies on the active branch, oldest first, with the usage the provider reported and how long
+/// each took (the time since the message before it was saved, which is what a later process can know).
+fn session_replies(session: &Session) -> pig::Transcript {
+    let usage = session.assistant_usage_index();
+    let mut path = Vec::new();
+    let mut at = session.head();
+    while let Some(id) = at {
+        let Some(entry) = session.entry(&id) else { break };
+        at = entry.parent.clone();
+        path.push(entry);
+    }
+    path.reverse();
+    let mut replies = Vec::new();
+    let mut results = Vec::new();
+    let mut before = None;
+    for entry in path {
+        if !matches!(entry.value, EntryValue::Message(_)) {
+            continue;
+        }
+        if let EntryValue::Message(octet_ai::Message::User(user)) = &entry.value {
+            let took = entry.metadata.as_ref().and_then(|metadata| metadata.tool_duration_us).map(|micros| micros / 1000);
+            for part in &user.content {
+                if matches!(part, octet_ai::UserPart::ToolResult(_)) {
+                    results.push(took);
+                }
+            }
+        }
+        if matches!(entry.value, EntryValue::Message(octet_ai::Message::Assistant(_))) {
+            let synthetic = entry.metadata.as_ref().is_some_and(|metadata| metadata.local_synthetic_assistant);
+            match usage.get(&entry.id).filter(|_| !synthetic) {
+                Some(record) => replies.push(pig::Reply {
+                    input: record.usage.input_tokens,
+                    output: record.usage.output_tokens,
+                    cache_read: record.usage.cache_read_tokens,
+                    cache_write: record.usage.cache_write_tokens,
+                    total: record.usage.total_tokens,
+                    millis: entry.timestamp_unix_ms.zip(before).map(|(end, start): (u64, u64)| end.saturating_sub(start)),
+                    counts: true,
+                }),
+                None => replies.push(pig::Reply::default()),
+            }
+        }
+        before = entry.timestamp_unix_ms;
+    }
+    pig::Transcript { replies, results, ..Default::default() }
 }
 
 fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
@@ -652,6 +1140,8 @@ fn import_pig(path: &Path, source: String, agent: String) -> Result<()> {
     }
     let imported = messages.len();
     let mut session = Session::create(&path)?;
+    // A log kept for an earlier journal at this path describes another transcript.
+    let _ = fs::remove_file(path.with_extension("system"));
     session.append_extension_entry(
         PIG_HANDOFF,
         None,
@@ -953,6 +1443,9 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     );
     let (send, receive) = mpsc::unbounded_channel();
     let (steer, steers) = mpsc::unbounded_channel();
+    let (fresh_send, fresh_receive) = mpsc::unbounded_channel();
+    let (credentials, credential_replies) = mpsc::unbounded_channel();
+    let (grants, slot_grants) = mpsc::unbounded_channel();
     let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
         // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
@@ -965,6 +1458,21 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
                         return;
                     }
                 }
+                Ok(HostFrame::FreshResult { call_id, parts }) => {
+                    if fresh_send.send((call_id, parts)).is_err() {
+                        return;
+                    }
+                }
+                Ok(HostFrame::Credential { api_key }) => {
+                    if credentials.send(api_key).is_err() {
+                        return;
+                    }
+                }
+                Ok(HostFrame::Slot) => {
+                    if grants.send(()).is_err() {
+                        return;
+                    }
+                }
                 Ok(frame) => {
                     if steer.send(frame).is_err() {
                         return;
@@ -974,7 +1482,16 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
             }
         }
     });
-    let running = run_turn(turn, events, dir, receive, steers);
+    let running = run_turn(
+        turn,
+        events,
+        dir,
+        receive,
+        steers,
+        fresh_receive,
+        credential_replies,
+        slot_grants,
+    );
     if !turn.stop_on_host_eof {
         return running.await;
     }
@@ -991,6 +1508,9 @@ async fn run_turn(
     dir: PathBuf,
     receive: mpsc::UnboundedReceiver<ToolResult>,
     mut steers: mpsc::UnboundedReceiver<HostFrame>,
+    fresh_receive: mpsc::UnboundedReceiver<(String, Vec<String>)>,
+    credential_replies: mpsc::UnboundedReceiver<String>,
+    slot_grants: mpsc::UnboundedReceiver<()>,
 ) -> Result<()> {
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     // Keep the descriptor until the turn (including its last journal append) drops.
@@ -1001,24 +1521,72 @@ async fn run_turn(
     let results: Results = Arc::new(AsyncMutex::new(receive));
     let next = Arc::new(AtomicU64::new(0));
     let mut extensions = ExtensionHost::new();
+    let observed = pig::Observe::default();
+    let history = pig::History::default();
+    let requested = Arc::new(std::sync::Mutex::new(None));
+    extensions.provider_request_hook(ObserveFactory(observed.clone()));
+    let slot = turn.provider_slots.then(|| slot::Slot::new(slot_grants));
+    if let Some(slot) = &slot {
+        extensions.provider_request_hook(SlotFactory(slot.clone()));
+    }
+    let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
+    if let Some(shape) = &turn.shape {
+        extensions.provider_request_hook(PigFactory(pig::PigWire {
+            refresh: turn.refresh_credentials.then(|| pig::Refresh {
+                token: token.clone(),
+                replies: Arc::new(AsyncMutex::new(credential_replies)),
+                anthropic_oauth: shape.auth == "anthropic-oauth",
+                started: Arc::default(),
+            }),
+            api: shape.api.clone(),
+            provider: shape.provider.clone(),
+            oauth: shape.auth == "anthropic-oauth",
+            facts: shape.facts.clone(),
+            has_tools: !turn.tools.is_empty(),
+            max_output_tokens: turn.output_cap.unwrap_or_default(),
+            window: turn.context_window_tokens,
+            thinking: turn.thinking.clone().unwrap_or_else(|| "off".into()),
+            history: history.clone(),
+            requested: requested.clone(),
+            marker_digits: turn.conversation_digits,
+        }));
+    }
+    let host = Arc::new(std::sync::OnceLock::new());
     for spec in &turn.tools {
         extensions.tool(HostTool {
             spec: spec.clone(),
             next: next.clone(),
             results: results.clone(),
+            host: host.clone(),
         });
     }
+    let _ = host.set(extensions.clone());
     let policy = if turn.tools.is_empty() {
         EffectPolicy::Controlled
     } else {
         EffectPolicy::UnsafeHost
     };
     let rejection = Arc::new(std::sync::Mutex::new(None));
-    let mut client = turn.http_client()?;
-    if turn.provider_diagnostics {
+    let refused_body = Arc::new(std::sync::Mutex::new(None));
+    let mut client = turn.http_client()?.capture_rejection_body(refused_body.clone());
+    if turn.provider_diagnostics || turn.shape.is_some() {
         client = client.capture_polymux_rejection(rejection.clone());
     }
     let mut session = open_session(&path, turn)?;
+    {
+        let mut earlier = session_replies(&session);
+        earlier.change = turn.config_change.clone();
+        // PiG's history keeps every configuration change as its own system message; this log keeps them between turns.
+        // A turn that names no run (an isolated one, a routing or voice call) keeps nothing, as its journal is removed.
+        let sidecar = (!turn.config_run.is_empty()).then(|| path.with_extension("system"));
+        earlier.log = match &sidecar {
+            Some(sidecar) if !turn.create => pig::load_log(sidecar),
+            _ => Vec::new(),
+        };
+        earlier.sidecar = sidecar;
+        earlier.run = turn.config_run.clone();
+        *history.lock().unwrap_or_else(|e| e.into_inner()) = earlier;
+    }
     if let Some(origin) = &turn.fresh_origin {
         session.append_extension_entry(
             PIG_HANDOFF,
@@ -1042,23 +1610,76 @@ async fn run_turn(
             json!({"status":"error","code":"image_input_required"}),
         );
     }
+    // Go's file and shell tools bound their own text to 50 KB plus the notes
+    // that follow it, so the worker's default 50 KiB cap would cut a full tail
+    // in the middle.
+    let mut sandbox = SandboxConfig::new(dir);
+    sandbox.max_output_bytes = 64 * 1024;
     let mut agent = Agent::new(AgentConfig {
         client,
-        model: turn.model()?,
+        model: turn.model_with(&token)?,
         session,
         system: turn.system_prompt.clone(),
-        sandbox: SandboxConfig::new(dir),
+        sandbox,
         effect_broker: EffectBroker::new(policy),
         extensions,
         max_turns: None,
-        reasoning: ReasoningConfig::Off,
+        reasoning: turn
+            .thinking
+            .as_deref()
+            .and_then(effort)
+            .map_or(ReasoningConfig::Off, ReasoningConfig::Effort),
         reasoning_mode: ReasoningMode::Standard,
-        cache_retention: CacheRetention::None,
-        session_id: None,
+        // PiG keys a provider's prompt cache on the session of a signed-in route.
+        cache_retention: if turn.shape.is_some() {
+            CacheRetention::Short
+        } else {
+            CacheRetention::None
+        },
+        session_id: turn.shape.is_some().then(|| turn.session_id.clone()),
     })?;
     agent.set_cache_warming_mode(CacheWarmMode::Off)?;
     agent.set_max_network_wait(Some(Duration::ZERO));
+    agent.set_provider_retries_enabled(!turn.host_retries);
+    agent.set_resumable_failure(turn.host_retries);
     agent.set_prompt_display_text(Some(turn.display_text.clone()));
+    agent.set_fresh_context(turn.fresh_parts.clone());
+    // Each model request first asks the host for its context (when the host builds it) and then for a provider slot:
+    // this runs before the request is built, outside the hooks' short deadline, so a request queued behind the
+    // provider's limit waits as long as it must.
+    if turn.fresh_callback || slot.is_some() {
+        let fresh: Fresh = Arc::new(AsyncMutex::new(fresh_receive));
+        let counter = Arc::new(AtomicU64::new(0));
+        let callback = turn.fresh_callback;
+        let fixed = turn.fresh_parts.clone();
+        let slot = slot.clone();
+        agent.set_fresh_source(Arc::new(move || {
+            let fresh = fresh.clone();
+            let call = format!("fresh-{}", counter.fetch_add(1, Ordering::Relaxed));
+            let slot = slot.clone();
+            let fixed = fixed.clone();
+            Box::pin(async move {
+                let mut parts = fixed;
+                if callback {
+                    parts = Vec::new();
+                    if write(&json!({"type": "fresh_request", "call_id": call})).is_ok() {
+                        let mut fresh = fresh.lock().await;
+                        while let Some((id, answer)) = fresh.recv().await {
+                            if id == call {
+                                parts = answer;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = &slot {
+                    slot.enter().await;
+                }
+                parts
+            })
+        }));
+    }
+    agent.set_abort_pending_tools(turn.abort_pending_tools);
     let input = UserInput::from(
         turn.input_parts
             .iter()
@@ -1099,17 +1720,43 @@ async fn run_turn(
     }
     let mut output = String::new();
     let mut pending = None;
-    let mut boundary_seen = false;
+    let mut started = false;
+    let known: std::collections::HashSet<&str> = turn.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let mut unknown = std::collections::HashMap::new();
     while let Some(event) = active.next().await {
+        if let (Some(slot), AgentEvent::TurnFinished { .. } | AgentEvent::RunFinished { .. }) = (&slot, &event) {
+            slot.end();
+        }
+        if let AgentEvent::ToolFinished { duration, .. } = &event {
+            history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .results
+                .push(Some(duration.as_millis() as u64));
+        }
+        // A call to a tool the host never offered is refused here; the host keeps its row, as Go does.
+        match &event {
+            AgentEvent::ToolStarted { id, name, .. } if !known.contains(name.as_str()) => {
+                unknown.insert(id.0.clone(), name.clone());
+            }
+            AgentEvent::ToolFinished { id, .. } => {
+                if let Some(name) = unknown.remove(&id.0) {
+                    events.emit("tool_unknown", json!({"call_id": id.0, "name": name}))?;
+                }
+            }
+            _ => {}
+        }
         match event {
             AgentEvent::OutputDelta { channel, text } => {
+                started = true;
                 let channel = match channel {
                     OutputChannel::Text => "text",
                     OutputChannel::Reasoning => "reasoning",
                 };
                 events.emit("model_delta", json!({"channel": channel, "text": text}))?;
             }
-            AgentEvent::TurnFinished { message, usage, .. } => {
+            AgentEvent::TurnFinished { message, usage, turn_usage, .. } => {
+                pig::note_reply(&history, &requested, &turn_usage, true);
                 output = message
                     .content
                     .into_iter()
@@ -1125,15 +1772,8 @@ async fn run_turn(
             }
             AgentEvent::ToolFinished { id, result, .. }
                 if turn.steer_before_request
-                    && result
-                        .as_ref()
-                        .is_ok_and(|result| !result.is_error() && !result.terminates_run()) =>
+                    && !result.as_ref().is_ok_and(|result| result.terminates_run()) =>
             {
-                ensure!(
-                    !boundary_seen,
-                    "fixture supports one successful tool boundary"
-                );
-                boundary_seen = true;
                 write(&json!({"type": "steer_ready", "call_id": id.0}))?;
                 let Some(HostFrame::SteerBatch { call_id, messages }) = steers.recv().await else {
                     anyhow::bail!("missing fixture steer batch");
@@ -1167,7 +1807,7 @@ async fn run_turn(
                 if let FinishReason::Failed(AgentError::Ai(octet_ai::AiError::Http(error))) =
                     &reason
                 {
-                    if error.status.as_u16() == 400 {
+                    if error.status.as_u16() == 400 && turn.shape.is_none() {
                         if let Some(detail) =
                             rejection.lock().unwrap_or_else(|e| e.into_inner()).take()
                         {
@@ -1179,6 +1819,33 @@ async fn run_turn(
                             );
                         }
                     }
+                }
+                // The transcript fills the window: PiG's fallback layer sends no request and leaves the model unavailable.
+                if let FinishReason::Failed(AgentError::ContextExceeded { .. }) = &reason {
+                    return events.emit(
+                        "final_result",
+                        json!({"status": "error", "provider_failure": {"kind": "unavailable", "context_full": true, "started": started}}),
+                    );
+                }
+                if let FinishReason::Failed(AgentError::Ai(error)) = &reason {
+                    let seen = observed.0.lock().unwrap_or_else(|e| e.into_inner());
+                    return events.emit(
+                        "final_result",
+                        json!({
+                            "status": "error",
+                            "provider_failure": pig::provider_failure(
+                                error,
+                                rejection.lock().unwrap_or_else(|e| e.into_inner()).take(),
+                                &seen,
+                                started,
+                                (
+                                    turn.shape.as_ref().map_or("openai-completions", |shape| shape.api.as_str()),
+                                    turn.shape.as_ref().map_or("custom", |shape| shape.provider.as_str()),
+                                ),
+                                refused_body.lock().unwrap_or_else(|e| e.into_inner()).take(),
+                            ),
+                        }),
+                    );
                 }
                 ensure!(matches!(reason, FinishReason::Completed), "{reason:?}");
                 drop(active);
@@ -1263,10 +1930,11 @@ async fn main() -> Result<()> {
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
             "data": {"sdk_version": "0.10.7", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
-                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true,
+                "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
                 "historical_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
-                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true,
+                "provider_shapes": true, "credential_refresh": true, "provider_slots": true, "provider_failures": true,
+                "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,
                 "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
             }}
         }))?;
@@ -1290,6 +1958,42 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PiG's transcripts as the three wire APIs carry them (recorded from PiG v0.7.0).
+    #[test]
+    fn copilot_headers_follow_the_last_message_as_pig_does() {
+        let user = json!([{"content":"hi","role":"user"}]);
+        let responses_user = json!([{"content":[{"text":"hi","type":"input_text"}],"role":"user"}]);
+        let anthropic_tool = json!([
+            {"content":"hi","role":"user"},
+            {"content":[{"id":"call_1","input":{"q":"x"},"name":"lookup","type":"tool_use"}],"role":"assistant"},
+            {"content":[{"content":"done","is_error":false,"tool_use_id":"call_1","type":"tool_result"}],"role":"user"}
+        ]);
+        let chat_tool = json!([
+            {"content":"hi","role":"user"},
+            {"content":null,"role":"assistant","tool_calls":[{"function":{"arguments":"{}","name":"lookup"},"id":"call_1","type":"function"}]},
+            {"content":"done","role":"tool","tool_call_id":"call_1"}
+        ]);
+        let responses_tool = json!([
+            {"content":[{"text":"hi","type":"input_text"}],"role":"user"},
+            {"arguments":"{}","call_id":"call_1","name":"lookup","type":"function_call"},
+            {"call_id":"call_1","output":"done","type":"function_call_output"}
+        ]);
+        assert_eq!(copilot_initiator(&json!({"messages": user})), "user");
+        assert_eq!(copilot_initiator(&json!({"input": responses_user})), "user");
+        assert_eq!(copilot_initiator(&json!({"messages": anthropic_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"messages": chat_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"input": responses_tool})), "agent");
+        assert_eq!(copilot_initiator(&json!({"messages": []})), "user");
+        assert!(!copilot_vision(&json!({"messages": chat_tool})));
+        for image in [
+            json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:"}}]}]}),
+            json!({"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{}}]}]}]}),
+            json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:"}]}]}),
+        ] {
+            assert!(copilot_vision(&image));
+        }
+    }
 
     #[test]
     fn validates_entire_steer_batch_before_filling_run_control() {

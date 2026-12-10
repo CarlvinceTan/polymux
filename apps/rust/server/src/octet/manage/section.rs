@@ -1,6 +1,6 @@
 //! Go's `organize_chats`: sections, pins and chat placement.
 use super::{Manage, Result};
-use polymux_store::{PlacementRequest, SidebarError, SidebarOrder, Store};
+use polymux_store::{PlacementRequest, SidebarActor, SidebarError, SidebarOrder, Store};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
@@ -15,20 +15,22 @@ const ACTIONS: [&str; 8] = [
     "reorder",
 ];
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Input {
+    action: String,
+    name: String,
+    #[serde(deserialize_with = "present")]
+    section_id: Option<Value>,
+    after_section_id: Option<String>,
+    chat_id: String,
+    kind: String,
+    id: String,
+    before_id: Option<String>,
+    after_id: Option<String>,
+}
+
 pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String> {
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Input {
-        action: String,
-        name: String,
-        section_id: Option<Value>,
-        after_section_id: Option<String>,
-        chat_id: String,
-        kind: String,
-        id: String,
-        before_id: Option<String>,
-        after_id: Option<String>,
-    }
     let input: Input = serde_json::from_str(args.get())?;
     let section_id = match &input.section_id {
         None => None,
@@ -48,6 +50,16 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
         return Err("invalid group members".into());
     }
     let store = &mut *manage.store;
+    store.sidebar_actor(Some(SidebarActor {
+        agent: manage.run.agent_id.clone(),
+        run: manage.run.id.clone(),
+    }));
+    let outcome = act(store, &input, section_id);
+    store.sidebar_actor(None);
+    outcome
+}
+
+fn act(store: &mut Store, input: &Input, section_id: Option<Option<String>>) -> Result<String> {
     // Go records a sidebar change when an action actually moves something; the
     // event cursor before and after tells whether it did.
     let before = sidebar_cursor(store);
@@ -65,24 +77,28 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
                     })
                 })
                 .collect();
-            return super::emit(&out);
+            return super::emit(&super::sorted(Value::Array(out)));
         }
         "create_section" => {
             if input.name.is_empty() {
                 return failure("invalid_name", "Give the section a name.");
             }
-            let (section, created) = store.create_section(
-                &polymux_store::new_id(),
-                &input.name,
-                input.after_section_id.as_deref(),
-            )?;
+            let (section, created) = store
+                .create_section(
+                    &polymux_store::new_id(),
+                    &input.name,
+                    input.after_section_id.as_deref(),
+                )
+                .map_err(sidebar_error)?;
             json!({"section_id": section.id(), "name": section.name(), "created": created})
         }
         "rename_section" => {
             let Some(Some(section)) = section_id else {
                 return failure("not_found", "Choose a section ID.");
             };
-            let renamed = store.update_section(&section, Some(&input.name), None)?;
+            let renamed = store
+                .update_section(&section, Some(&input.name), None)
+                .map_err(sidebar_error)?;
             json!({"section_id": renamed.id(), "name": renamed.name()})
         }
         "delete_section" => {
@@ -92,11 +108,11 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
             match store.delete_section(&section) {
                 Ok(ids) => json!({"deleted": section, "returned_chat_ids": ids}),
                 Err(SidebarError::Missing) => {
-                    return super::emit(
-                        &json!({"deleted": section, "already_deleted": true, "changed": false}),
-                    );
+                    return super::emit(&super::sorted(
+                        json!({"deleted": section, "already_deleted": true, "changed": false}),
+                    ));
                 }
-                Err(error) => Err(error)?,
+                Err(error) => Err(sidebar_error(error))?,
             }
         }
         "pin_chat" | "unpin_chat" => {
@@ -164,7 +180,12 @@ pub(super) fn execute(manage: &mut Manage<'_>, args: &RawValue) -> Result<String
         let moved = sidebar_cursor(store) != before;
         map.entry("changed").or_insert(Value::Bool(moved));
     }
-    super::emit(&result)
+    super::emit(&super::sorted(result))
+}
+
+/// A field that was sent at all, null included.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// The newest sidebar event sequence, used to tell whether an action changed it.
@@ -180,18 +201,28 @@ fn failure(code: &str, message: &str) -> Result<String> {
     super::failure(code, message)
 }
 
-/// The failed lookup errors the section actions map to their sidebar codes.
+/// Go's mapping from the store's sidebar errors to saved codes and messages.
 fn sidebar_error(error: SidebarError) -> Box<dyn std::error::Error + Send + Sync> {
-    match error {
-        SidebarError::Missing => "not_found".into(),
-        SidebarError::SectionMissing => "section_not_found".into(),
-        SidebarError::ChatPinned => "chat_pinned".into(),
-        SidebarError::Fixed => "fixed_section".into(),
-        SidebarError::Name => "invalid_name".into(),
-        SidebarError::Taken => "name_taken".into(),
-        SidebarError::Limit => "limit_reached".into(),
-        SidebarError::PinLimit => "pin_limit".into(),
-        SidebarError::Anchor | SidebarError::Placement => "bad_anchor".into(),
-        other => other.to_string().into(),
+    let (code, message) = match error {
+        SidebarError::Missing => ("not_found", "The sidebar item could not be found."),
+        SidebarError::SectionMissing => ("section_not_found", "The section could not be found."),
+        SidebarError::ChatPinned => ("chat_pinned", "Unpin the chat before moving it."),
+        SidebarError::Fixed => ("fixed_section", "Unassigned cannot be renamed or removed."),
+        SidebarError::Name => (
+            "invalid_name",
+            "Use a section name within forty characters.",
+        ),
+        SidebarError::Taken => ("name_taken", "A section already uses this name."),
+        SidebarError::Limit => ("limit_reached", "You can create up to thirty sections."),
+        SidebarError::PinLimit => ("pin_limit", "You can pin up to twelve chats."),
+        SidebarError::Rate => ("rate_limit", "Try again in a minute."),
+        SidebarError::Anchor | SidebarError::Placement => {
+            ("bad_anchor", "Choose an item in the same sidebar list.")
+        }
+        other => return other.to_string().into(),
+    };
+    match super::failure(code, message) {
+        Err(error) => error,
+        Ok(_) => unreachable!(),
     }
 }

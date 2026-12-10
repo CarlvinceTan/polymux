@@ -39,6 +39,13 @@ func TestRustServeLaunchd(t *testing.T) {
 	} {
 		t.Run(bin.runtime, func(t *testing.T) {
 			bin.file = absoluteOctetPath(t, bin.file)
+			// Go's serve loop gives open connections a five second grace before it closes them, and
+			// net/http counts a connection that never sent a request as open until it is that old (the
+			// client's speculative extra dial), so the PiG job may take that long to leave. Rust closes at once.
+			bound := 3 * time.Second
+			if bin.runtime == "PiG" {
+				bound = 8 * time.Second
+			}
 			home := t.TempDir()
 			data, logs := filepath.Join(home, "data"), filepath.Join(home, "logs")
 			seedServeAgent(t, data)
@@ -58,7 +65,7 @@ func TestRustServeLaunchd(t *testing.T) {
 			start := time.Now()
 			launchctl(t, "kill", "SIGTERM", target)
 			awaitJobStreamEnd(t, stream)
-			awaitJobExit(t, pid, start.Add(3*time.Second))
+			awaitJobExit(t, pid, start.Add(bound))
 			elapsed := time.Since(start)
 			restarted, newEndpoint := awaitServeJob(t, target, log, pid, 2)
 			if serveOwner(t, data) != owner {
@@ -71,7 +78,7 @@ func TestRustServeLaunchd(t *testing.T) {
 			start = time.Now()
 			removeServeJob(t, target)
 			awaitJobStreamEnd(t, stream)
-			awaitJobExit(t, restarted, start.Add(3*time.Second))
+			awaitJobExit(t, restarted, start.Add(bound))
 			host := strings.TrimPrefix(newEndpoint, "http://")
 			for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 				conn, err := net.DialTimeout("tcp", host, 200*time.Millisecond)
@@ -103,6 +110,10 @@ func startServeJob(t *testing.T, domain, label string, bin serveBinary, home, da
 		"POLYMUX_HOST_DIR": home, "POLYMUX_HOST_LABEL": label, "POLYMUX_DEV": "1",
 		"POLYMUX_LISTEN": "127.0.0.1:0", "POLYMUX_NO_MDNS": "1", "POLYMUX_TUNNEL": "0",
 		"POLYMUX_MODEL_URL": provider, "POLYMUX_MODEL": evalModel, "POLYMUX_MODEL_KEY": evalKey,
+	}
+	for _, entry := range guardEnv() {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
 	}
 	if bin.runtime == "PiG" {
 		env["POLYMUX_AGENTS"] = filepath.Join(data, "agents.json")

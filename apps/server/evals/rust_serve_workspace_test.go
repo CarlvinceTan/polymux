@@ -3,6 +3,7 @@
 package evals
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -274,15 +275,12 @@ func fileSchemaJSON(t *testing.T, req *ChatRequest, wanted map[string]bool) stri
 		if !wanted[tool.Function.Name] {
 			continue
 		}
-		var parameters any
-		if err := json.Unmarshal(tool.Function.Parameters, &parameters); err != nil {
+		// Compacted, not decoded and written again: the order of the members is part of the request.
+		var flat bytes.Buffer
+		if err := json.Compact(&flat, tool.Function.Parameters); err != nil {
 			t.Fatalf("%s parameters: %v", tool.Function.Name, err)
 		}
-		flat, err := json.Marshal(parameters)
-		if err != nil {
-			t.Fatal(err)
-		}
-		kept = append(kept, fmt.Sprintf("%s|%s|%s", tool.Function.Name, tool.Function.Description, flat))
+		kept = append(kept, fmt.Sprintf("%s|%s|%s", tool.Function.Name, tool.Function.Description, flat.String()))
 	}
 	sort.Strings(kept)
 	return strings.Join(kept, "\n")

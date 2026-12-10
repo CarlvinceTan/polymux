@@ -34,7 +34,9 @@ fi
 
 mkdir -p "$source/crates/polymux-runtime/src"
 cp "$here/Cargo.toml" "$source/crates/polymux-runtime/Cargo.toml"
-cp "$here/src/main.rs" "$source/crates/polymux-runtime/src/main.rs"
+cp "$here"/src/*.rs "$source/crates/polymux-runtime/src/"
+mkdir -p "$source/crates/polymux-runtime/tests"
+cp "$here"/tests/*.json "$source/crates/polymux-runtime/tests/"
 export CARGO_TARGET_DIR="$build/target"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --locked --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2

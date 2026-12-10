@@ -235,25 +235,17 @@ func TestRustServeSettingsPatch(t *testing.T) {
 				home, data, file := profile(t)
 				process := startServe(t, bin, home, data)
 				owner := serveOwner(t, data)
-				const body = `{"transport":"iroh","appearance":"system"}`
-				if bin.runtime == legacy.runtime {
-					got, _ := patchSettings(t, client, process.url, owner, body, "", 200, "")
-					var v contract.Settings
-					if err := json.Unmarshal([]byte(got.body), &v); err != nil || v.Transport != "iroh" {
-						t.Fatalf("Go did not accept pairing transport: %+v (%v)", v, err)
-					}
-				} else {
-					before := settingsFile(t, file)
-					patchSettings(t, client, process.url, owner, body, "", 422, "unsupported_settings")
-					if got := settingsFile(t, file); !bytes.Equal(got, before) {
-						t.Fatal("unsupported transport update changed persisted bytes")
-					}
-					got, _ := patchSettings(t, client, process.url, owner, `{"appearance":"light"}`, "", 200, "")
-					var v contract.Settings
-					if err := json.Unmarshal([]byte(got.body), &v); err != nil || v.Appearance != "light" || v.Transport == "iroh" {
-						t.Fatalf("independent edit did not save after transport refusal: %+v (%v)", v, err)
-					}
+				// The invite route applies the stored preference (TestRustServePluginService),
+				// so Rust takes the same patch as Go.
+				got, _ := patchSettings(t, client, process.url, owner, `{"transport":"iroh","appearance":"system"}`, "", 200, "")
+				var v contract.Settings
+				if err := json.Unmarshal([]byte(got.body), &v); err != nil || v.Transport != "iroh" {
+					t.Fatalf("%s did not accept pairing transport: %+v (%v)", bin.runtime, v, err)
 				}
+				if saved := settingsFile(t, file); !bytes.Contains(saved, []byte(`"transport":"iroh"`)) {
+					t.Fatalf("%s did not persist the transport: %s", bin.runtime, saved)
+				}
+				patchSettings(t, client, process.url, owner, `{"transport":"bad name"}`, "", 400, "invalid_settings")
 				process.stop(t)
 			})
 		}

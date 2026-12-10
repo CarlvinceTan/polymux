@@ -3,6 +3,8 @@
 //! mirrors `apps/server/internal/server`.
 mod group;
 mod html;
+mod integrations;
+mod plugin;
 pub(super) mod schema;
 mod section;
 pub(super) mod team;
@@ -26,14 +28,47 @@ pub(super) fn emit<T: serde::Serialize>(value: &T) -> Result<String> {
     polymorph_settings_to_json(value)
 }
 
+/// Sorts only the top-level keys, for a result whose nested values keep their struct order.
+pub(super) fn emit_top_sorted(value: serde_json::Value) -> Result<String> {
+    let serde_json::Value::Object(map) = value else {
+        return emit(&value);
+    };
+    let mut entries: Vec<_> = map.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    emit(&serde_json::Value::Object(entries.into_iter().collect()))
+}
+
+/// What Go queues for a bot whose setup changed while it was running.
+pub(crate) const RELOAD_NOTE: &str =
+    "Your tools and skills were updated and are now loaded. Carry on with what you were doing.";
+
+/// Encodes a built result with its keys sorted, as Go marshals a map.
+pub(super) fn emit_sorted(value: serde_json::Value) -> Result<String> {
+    emit(&sorted(value))
+}
+
+/// Go marshals maps with sorted keys; this puts a built object in the same order.
+pub(super) fn sorted(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 /// Go's `sidebarFailure`: an error tool result carrying the saved error code.
 pub(super) fn failure(code: &str, message: &str) -> Result<String> {
-    let value = emit(&serde_json::json!({
+    let value = emit(&sorted(serde_json::json!({
         "error": code,
         "message": message,
         "changed": false,
-    }))?;
-    Err(value.into())
+    })))?;
+    Err(crate::octet::tools::output::Rendered(value).into())
 }
 
 fn polymorph_settings_to_json<T: serde::Serialize>(value: &T) -> Result<String> {
@@ -69,6 +104,10 @@ pub(super) struct Manage<'a> {
     pub(super) removals: &'a mut Vec<String>,
     /// Whether this turn can start a group, i.e. not an introduction, handoff or checkpoint.
     pub(super) group_allowed: bool,
+    /// Set when a setup change should continue the bot's turn once it ends.
+    pub(super) reload: &'a mut bool,
+    /// The cards this call posted, which count as the bot having spoken.
+    pub(super) posted: &'a mut usize,
 }
 
 impl Manage<'_> {
@@ -82,6 +121,8 @@ impl Manage<'_> {
             schema::CREATE_GROUP_CHAT => self.create_group(args),
             schema::UPDATE_GROUP_CHAT => group::update(self, args),
             schema::ORGANIZE_CHATS => section::execute(self, args),
+            schema::MANAGE_INTEGRATIONS => integrations::execute(self, args),
+            schema::INSTALL_PLUGIN => plugin::execute(self, call_id, args),
             schema::SELECT_MODEL => team::select(self, args),
             schema::SHOW_HTML => html::execute(self, call_id, args),
             schema::ATTACH_FILE => super::output::execute(self, call_id, args),

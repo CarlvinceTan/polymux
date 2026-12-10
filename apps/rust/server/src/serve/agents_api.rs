@@ -267,6 +267,7 @@ pub(super) async fn write(
     secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
     vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     data: &std::path::Path,
+    shell: &crate::octet::tools::workspace::ShellEnv,
     target: Write,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -380,11 +381,12 @@ pub(super) async fn write(
         }
         Write::Avatar(id) => avatar(state, &id, request).await,
         // Go probes from the agent's session directory, falling back to its
-        // own folder under the data directory; the Rust serve opens no
-        // sessions, so it always uses that folder, existing or not.
+        // own folder under the data directory, which every session creates;
+        // a turn here creates it the same way (`open_dir`).
         Write::Status(id) => {
             let workdir = data.join("agents").join(&id);
-            let mut reply = mcp_status(state, secrets, vault, &id, &workdir).await;
+            let shell = shell.values(&id);
+            let mut reply = mcp_status(state, secrets, vault, &id, &workdir, &shell).await;
             no_store(&mut reply);
             reply
         }
@@ -1038,6 +1040,7 @@ async fn mcp_status(
     vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
     id: &str,
     workdir: &std::path::Path,
+    shell: &[(String, String)],
 ) -> Response<Body> {
     let entries = match inventory(state, id, false) {
         Ok(entries) => entries,
@@ -1068,7 +1071,7 @@ async fn mcp_status(
         let tools = match config {
             Some(config) => {
                 match resolve_headers(state, secrets, vault, id, &config.url, &config.headers) {
-                    Some(headers) => probe_server(config, &headers, workdir).await,
+                    Some(headers) => probe_server(config, &headers, workdir, shell).await,
                     None => None,
                 }
             }
@@ -1180,11 +1183,70 @@ fn fill_secret_refs(
     Some(out)
 }
 
-// Go's agentruntime.ProbeMCP: session handshake + tool listing over stdio or Streamable HTTP.
+/// Go's `effectiveMCP`: the connections a turn sees. The bot's own definitions
+/// come first, a binding that is hidden or off removes one, an enabled binding
+/// takes the shared setup, and an enabled binding naming nothing is Go's
+/// `ErrMCPUnknown`. The result is sorted by name.
+pub(crate) fn effective_mcp(state: &State, id: &str) -> Option<Vec<McpServer>> {
+    scope(state, id)?.ok()
+}
+
+/// The bot's own connections when an enabled binding names nothing, which is
+/// when Go's `effectiveMCP` fails the turn with `ErrMCPUnknown`.
+pub(crate) fn unknown_binding(state: &State, id: &str) -> Option<Vec<McpServer>> {
+    scope(state, id)?.err()
+}
+
+/// The scope, or the local connections when a binding is unknown; `None` when the
+/// stored rows cannot be read.
+fn scope(state: &State, id: &str) -> Option<Result<Vec<McpServer>, Vec<McpServer>>> {
+    let local = local_servers(state, id).ok()?;
+    let own = local.clone();
+    let bindings = state.lock().unwrap().mcp_bindings(id).ok()?;
+    let shared = shared_map(state)?;
+    let mut selected: std::collections::BTreeMap<String, McpServer> = local
+        .into_iter()
+        .map(|server| (server.name.clone(), server))
+        .collect();
+    for (name, enabled, hidden) in bindings {
+        if hidden || !enabled {
+            selected.remove(&name);
+        } else if let Some(server) = shared.iter().find(|server| server.name == name) {
+            selected.insert(name, server.clone());
+        } else if !selected.contains_key(&name) {
+            return Some(Err(own));
+        }
+    }
+    Some(Ok(selected.into_values().collect()))
+}
+
+/// The headers a connection sends, filled one by one: a header that cannot be filled is left out, and the server
+/// decides whether it still answers, as in Go.
+pub(crate) fn filled_headers(
+    state: &State,
+    secrets: &std::sync::Arc<std::sync::Mutex<CredentialStore>>,
+    vault: &std::sync::Arc<std::sync::Mutex<polymux_vault::Store>>,
+    id: &str,
+    config: &McpServer,
+) -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    for (name, value) in config.headers.iter().flatten() {
+        let one = Some(std::collections::BTreeMap::from([(
+            name.clone(),
+            value.clone(),
+        )]));
+        if let Some(filled) = resolve_headers(state, secrets, vault, id, &config.url, &one) {
+            headers.extend(filled);
+        }
+    }
+    headers
+}
+
 async fn probe_server(
     config: &McpServer,
     headers: &std::collections::BTreeMap<String, String>,
     workdir: &std::path::Path,
+    shell: &[(String, String)],
 ) -> Option<Vec<String>> {
     if !config.url.is_empty() {
         return tokio::time::timeout(
@@ -1199,7 +1261,7 @@ async fn probe_server(
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        probe_stdio(config, workdir),
+        probe_stdio(config, workdir, shell),
     )
     .await
     .ok()?
@@ -1421,13 +1483,18 @@ async fn send(
     stdin.flush().await
 }
 
-async fn probe_stdio(config: &McpServer, workdir: &std::path::Path) -> Option<Vec<String>> {
+/// Go's mcpTransport: the shell environment is layered under the server's own variables.
+async fn probe_stdio(
+    config: &McpServer,
+    workdir: &std::path::Path,
+    shell: &[(String, String)],
+) -> Option<Vec<String>> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
     let mut child = Command::new(&config.command)
         .args(config.args.iter())
         .current_dir(workdir)
-        .env_clear()
+        .envs(shell.iter().map(|(name, value)| (name, value)))
         .envs(config.env.iter().flatten())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1717,7 +1784,7 @@ fn mcp_failure(error: polymux_store::McpWriteError) -> Response<Body> {
 }
 
 // validateMCP: the name, one endpoint or executable, and every size limit.
-fn valid_mcp(config: &McpServer) -> bool {
+pub(crate) fn valid_mcp(config: &McpServer) -> bool {
     let bounded = |text: &str, limit: usize| text.len() <= limit;
     if !valid_mcp_name(&config.name) || (config.url.is_empty() == config.command.is_empty()) {
         return false;
@@ -2473,6 +2540,7 @@ async fn create(
                 model,
                 reasoning,
                 avatar,
+                creator: None,
             },
             patch.initial_task.as_deref(),
             patch.section_id.as_deref(),
@@ -2511,7 +2579,7 @@ fn default_model(settings: &super::settings::Settings) -> (String, String, Strin
 }
 
 // server.randomName: the friendly pool a nameless bot draws from.
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     const NAMES: [&str; 86] = [
         "Adam", "Aidan", "Alex", "Alice", "Alma", "Amir", "Anika", "Arlo", "Asher", "Avery",
         "Beau", "Blake", "Cora", "Daisy", "Dana", "Daria", "Eden", "Elena", "Elise", "Ella",

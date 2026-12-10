@@ -180,6 +180,7 @@ fn request(tools: &mut Tools<'_>, call_id: &str, owner: &str, mut input: Input) 
         ..Default::default()
     };
     let card = tools.store().post_message(message)?;
+    tools.posted += 1;
     let status = card
         .parts
         .as_ref()

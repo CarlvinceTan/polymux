@@ -17,6 +17,7 @@ mod child;
 mod group;
 mod peer;
 mod schedule;
+mod shell;
 mod task;
 pub use group::{Invite, Member, wrap};
 pub use peer::PeerDelivery;
@@ -251,6 +252,76 @@ impl Store {
         self.recover_active_runs()?;
         self.recover_jobs()?;
         self.reconcile_peers()
+    }
+
+    /// Go's `RunningRun`: the turn a bot is taking in its own chat.
+    pub fn running_run(&self, agent: &str) -> Result<Option<Run>, JournalError> {
+        let data: Option<String> = self
+            .0
+            .query_row(
+                "SELECT data FROM runs WHERE thread_id=?1 AND agent_id=?1 AND status='running' ORDER BY rowid DESC LIMIT 1",
+                [agent],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|data| decode::<Run>(&data)).transpose()
+    }
+
+    /// Go's `queueNote`: a follow-up turn that opens with a system note, once per id.
+    pub fn queue_note(&mut self, parent: &Run, id: &str, text: &str) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Ok(());
+        }
+        let work = Work {
+            trigger: "follow_up".to_owned(),
+            parent_run_id: Some(parent.id.clone()),
+            message: Message {
+                id: id.to_owned(),
+                thread_id: parent.conversation_id.clone(),
+                role: "system".to_owned(),
+                created_at: clock::utc(&tx)?,
+                parts: Some(vec![Part {
+                    kind: "text".to_owned(),
+                    text: Some(text.to_owned()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(enqueued_seq),0)+1 FROM jobs WHERE thread_id=?",
+            [&work.message.thread_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO jobs(id,thread_id,request,input,state,delivery,enqueued_seq)
+            VALUES(?,?,'{}',?,'queued','queue',?)",
+            params![
+                work.message.id,
+                work.message.thread_id,
+                journal::encoded(&work)?,
+                seq
+            ],
+        )?;
+        tx.wakes.jobs.notify(&work.message.thread_id);
+        let mut run = runs::new_run(
+            &tx,
+            &work.message.id,
+            &work.message.thread_id,
+            &parent.agent_id,
+            &work.trigger,
+        )?;
+        run.parent_run_id = work.parent_run_id;
+        append_run(&tx, &mut run, "run.start")?;
+        tx.sql.commit()?;
+        Ok(())
     }
 
     pub(crate) fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
@@ -547,6 +618,22 @@ impl Store {
 
     pub fn run_event(&mut self, run: &mut Run, kind: &str) -> Result<(), JournalError> {
         self.recovery_event(run, kind)
+    }
+
+    /// Records a plain event of a run, such as a retry, which carries only a line of text.
+    pub fn run_note(&mut self, run: &Run, kind: &str, text: &str) -> Result<(), JournalError> {
+        let tx = self.recovery_tx()?;
+        let event = MessageEvent {
+            conversation_id: run.conversation_id.clone(),
+            kind: kind.to_owned(),
+            agent_id: Some(run.agent_id.clone()),
+            run_id: Some(run.id.clone()),
+            text: Some(text.to_owned()),
+            ..Default::default()
+        };
+        journal::append_waking(&tx, event, None, Some(&tx.wakes.events))?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn run_tool_event(
@@ -1386,6 +1473,18 @@ fn end_run(tx: &RecoveryTx<'_>, run: &mut Run) -> Result<(), JournalError> {
         )?;
         if let Some(mut message) = messages.into_iter().next() {
             message.status = "error".to_owned();
+            // Go's Stop drops what the reply had streamed; only the error remains. A child run
+            // an external agent owns keeps its partial reply.
+            // What a tool call had closed stays, as Go saved it when the call began; the words
+            // after the last call, which were still streaming, go.
+            if run.summary == "Reply stopped" && run.external.is_none() {
+                let parts = message.parts.get_or_insert_default();
+                let kept = parts
+                    .iter()
+                    .rposition(|part| part.kind == "tool")
+                    .map_or(0, |last| last + 1);
+                parts.truncate(kept);
+            }
             journal::append_waking(
                 tx,
                 MessageEvent {
@@ -2585,6 +2684,14 @@ mod tests {
         let run = first_run(&store);
         assert!(store.stop_direct("a", false).unwrap());
         assert_eq!(store.run(&run.id).unwrap().status, "cancelled");
+        // The next run sees that the one before it was stopped, and the stopped run alone does not.
+        assert!(store.previous_run_cancelled("a", "a", "run:next").unwrap());
+        assert!(!store.previous_run_cancelled("a", "a", &run.id).unwrap());
+        assert!(
+            !store
+                .previous_run_cancelled("other", "a", "run:next")
+                .unwrap()
+        );
         assert_eq!(job_state(&store, "first"), "done");
         store
             .admit_text("a", "third", "third", None, None, false, (None, None))
@@ -2724,6 +2831,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_leaves_the_work_it_releases_for_a_steered_message() {
+        // Go finds the runs to stop in one step, so the run that a steered message gets
+        // when its parent ends is not stopped with the parent, and a stop that withdraws the
+        // queue keeps a steer, which is not queued.
+        for withdraw in [false, true] {
+            let mut store = text_profile();
+            first_run(&store);
+            store
+                .admit_text("a", "next", "Next", None, None, false, (None, None))
+                .unwrap();
+            assert_eq!(job_state(&store, "next"), "steer");
+            assert!(store.stop_direct("a", withdraw).unwrap());
+            assert_eq!(first_run(&store).status, "cancelled");
+            assert_eq!(job_state(&store, "next"), "queued");
+            let status: String = store
+                .0
+                .query_row("SELECT status FROM runs WHERE job_id='next'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(status, "queued");
+        }
+    }
+
+    #[test]
     fn withdrawal_does_not_close_a_job_with_a_live_resume() {
         let mut store = text_profile();
         store
@@ -2855,10 +2987,12 @@ mod tests {
             assert_eq!(store.run(&run.id).unwrap().status, status);
             let reply = store.saved_message("a", &reply_id).unwrap().unwrap();
             assert_eq!(reply.status, if stop_first { "error" } else { "done" });
-            assert_eq!(
-                reply.parts.unwrap()[0].text.as_deref(),
-                Some(if stop_first { "partial" } else { "complete" })
-            );
+            // Go's Stop drops the streamed text; a completed reply keeps its own.
+            if stop_first {
+                assert!(reply.parts.unwrap_or_default().is_empty());
+            } else {
+                assert_eq!(reply.parts.unwrap()[0].text.as_deref(), Some("complete"));
+            }
             assert_eq!(store.event_records("a", 0, 100).unwrap().len(), before + 2);
             assert_eq!(
                 job_state(&store, "first"),

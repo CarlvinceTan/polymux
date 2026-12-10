@@ -380,6 +380,9 @@ func testRustServerOctetTurn(t *testing.T, mode string, history *octetHistory) {
 	}
 	left, _ := json.Marshal(requests[0].Messages)
 	right, _ := json.Marshal(requests[1].Messages)
+	// A resumed request carries Go's per-request reminder in Rust too (TestRustServeFreshContext
+	// compares it with the real Go runtime); this Go fixture runtime ignores WithFresh.
+	right = stripVoiceReminder(right)
 	if string(left) != string(right) {
 		t.Fatalf("provider transcript messages differ:\nGo %s\nRust %s", left, right)
 	}
@@ -468,6 +471,13 @@ func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
 	}
 }
 
+// The part is a text object whose keys appear in either order: Go's marshalled form sorts them, Octet writes the type first.
+var voiceReminderPart = regexp.MustCompile(`(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\}),|,(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\})`)
+
+func stripVoiceReminder(raw json.RawMessage) json.RawMessage {
+	return json.RawMessage(voiceReminderPart.ReplaceAllString(string(raw), ""))
+}
+
 var octetClock = regexp.MustCompile(`Current UTC time: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \(([A-Za-z]+)\)`)
 
 func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, previousClock string, firstParts ...string) string {
@@ -506,6 +516,12 @@ func normalizeDirectRequest(t *testing.T, req *ChatRequest, start time.Time, pre
 func normalizeUserClock(t *testing.T, req *ChatRequest, index int, text []string) string {
 	t.Helper()
 	m := &req.Messages[index]
+	// Only the latest user message carries the reminder; earlier turns never stored it.
+	if n := bytes.Count(req.raw, []byte(voiceReminder)); n > 1 {
+		t.Fatalf("request repeats the voicing reminder %d times: %s", n, req.raw)
+	}
+	m.Content = stripVoiceReminder(m.Content)
+	req.raw = stripVoiceReminder(req.raw)
 	var parts []struct{ Type, Text string }
 	if err := json.Unmarshal(m.Content, &parts); err != nil || len(parts) != 3+len(text) || parts[0].Type != "text" {
 		t.Fatalf("unexpected user input parts: %s (%v)", m.Content, err)

@@ -17,7 +17,16 @@ func TestMain(m *testing.M) {
 		acptest.Serve()
 		os.Exit(0)
 	}
+	if err := startKeychainGuard(); err != nil {
+		fmt.Println("keychain guard:", err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	if calls := guardCalls(); calls != "" {
+		fmt.Printf("EVAL FAIL: the evals called security (Keychain):\n%s\n", calls)
+		code = 1
+	}
+	stopKeychainGuard()
 	evalMu.Lock()
 	rows := append([]evalLine(nil), evalRows...)
 	evalMu.Unlock()

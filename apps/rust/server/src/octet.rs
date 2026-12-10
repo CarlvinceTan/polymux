@@ -32,19 +32,48 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 mod chat;
 mod chat_prompt;
+pub(crate) mod codemode;
+mod codemode_turn;
+
+/// Closes the MCP connections the open sessions keep, at server shutdown.
+pub(crate) async fn close_connections() {
+    codemode_turn::close_all().await;
+}
+
+/// Closes the MCP connections of a deleted bot's sessions, or of a deleted group's.
+pub(crate) async fn close_deleted(agent: Option<&str>, scope: Option<&str>) {
+    codemode_turn::close_where(|a, s| {
+        agent.is_some_and(|id| id == a) || scope.is_some_and(|id| id == s)
+    })
+    .await;
+}
+
+/// Go's groupTurn closes the session of a member the group no longer lists, when its next turn starts.
+pub(crate) async fn close_removed(scope: &str, members: &[String]) {
+    codemode_turn::close_where(|a, s| s == scope && !members.iter().any(|id| id == a)).await;
+}
+
 mod coord;
 mod coordinate;
 mod core;
 pub(crate) mod external;
+pub(crate) mod fallback;
+mod gate;
+mod jsonerr;
+mod load;
 pub(crate) mod manage;
 mod memory_ctx;
-mod output;
+mod mints;
+pub(crate) mod output;
 pub(crate) mod private;
 #[cfg(unix)]
 pub(crate) mod prompt;
 mod skills;
 mod tool_search;
 pub(crate) mod tools;
+mod validate;
+mod words;
+pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
     #[cfg(unix)]
@@ -54,10 +83,18 @@ pub(crate) struct Runtime {
     model: String,
     api_key: zeroize::Zeroizing<String>,
     headers: HashMap<String, String>,
+    /// The signed-in provider this bot is pinned to, resolved again at every request.
+    route: Option<crate::model::route::Route>,
     session_header: String,
     context_window: u64,
+    /// The reasoning level a custom endpoint is asked for.
+    thinking: Option<String>,
+    /// Where this bot's requests go when its own model cannot answer.
+    chain: Option<crate::model::Chain>,
     provider_diagnostics: bool,
     provider_https: bool,
+    /// The request about to go out resumes the turn's submission after a failure.
+    resuming: bool,
     provider_ca: Option<String>,
     image_input: bool,
     request: RequestProfile,
@@ -67,6 +104,14 @@ pub(crate) struct Runtime {
     turn: Option<TurnProfile>,
     /// The current roster turn's declared tool names, for `tool_search`.
     turn_names: Vec<String>,
+    /// The coding agents the delegate tool's text names for this turn, which Go reads only when a session opens.
+    turn_installed: Option<Vec<String>>,
+    /// The deferred tools this turn's `tool_search` can still load.
+    turn_pool: tool_search::Pool,
+    /// The parameters of every tool this turn declared, for Go's argument validation.
+    turn_schemas: HashMap<String, Value>,
+    /// Where the conversation's loaded tools are kept.
+    loaded_path: Option<PathBuf>,
     approval: Option<GateClient>,
     sessions: PathBuf,
     pub(crate) ids: i64,
@@ -74,6 +119,8 @@ pub(crate) struct Runtime {
     pub(crate) turns: Arc<Turns>,
     /// Go's `Server.memory`: the durable memory store shared by every actor.
     pub(crate) memory: Arc<std::sync::Mutex<polymux_store::MemoryStore>>,
+    /// Go's `admission.snapshot().State`: anything but running adds the update notice.
+    pub(crate) admission: Option<tokio::sync::watch::Receiver<crate::maintenance::Phase>>,
     /// Go's `userZone` for this turn: the sending device's zone, else the last used.
     zone: String,
     /// The paired devices a turn's device tools reach, and the pairing store
@@ -84,9 +131,13 @@ pub(crate) struct Runtime {
     device: String,
     /// Bots a turn's `delete_agent` scheduled, erased once the turn finalises.
     removals: Vec<String>,
+    /// Set by a setup change: the bot continues once this turn ends, as Go's `state.reload`.
+    reload: bool,
     /// The data directory the turn reads settings and writes attachments under.
     data: PathBuf,
     review_notice: Option<String>,
+    /// Set when a hook of this turn failed, as Go's turnState.hookErr: later tool calls are refused.
+    hook_failed: bool,
     /// The server's secret and vault stores, for the tools that reference them.
     pub(crate) tools: tools::Access,
     /// Go's bundled skills, written under the data directory for agents to read.
@@ -95,8 +146,28 @@ pub(crate) struct Runtime {
     registry: std::sync::OnceLock<crate::acp::Registry>,
     /// The proxy token and SSH socket a bot's commands run with.
     pub(crate) shell: tools::workspace::ShellEnv,
+    /// This turn's checkout of the bot's workspace, where its tools work.
+    pub(crate) worktree: Option<PathBuf>,
+    /// The MCP connections this turn's session keeps, which the codemode tool calls through.
+    connections: Arc<codemode::Connections>,
+    /// The connections of an isolated turn, closed when it ends.
+    transient: Option<Arc<codemode::Connections>>,
+    /// A checkout that opens its session once the session's connections answer.
+    pending_open: Option<(String, String, String, PathBuf)>,
     #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
+}
+
+/// One request's resolved route to a signed-in provider.
+struct SignedIn {
+    max_output_tokens: u64,
+    window: u64,
+    thinking: Option<String>,
+    base_url: String,
+    https: bool,
+    api_key: zeroize::Zeroizing<String>,
+    headers: HashMap<String, String>,
+    shape: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -134,6 +205,103 @@ const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
 const REACTION_TOOL: &str = "react_to_message";
+/// The tool names a `tool_search` result lists.
+fn loaded_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// The tools a conversation's searches have loaded, in the order they were loaded.
+fn read_loaded(path: &Path) -> Vec<String> {
+    fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_loaded(path: &Path, loaded: &[String]) -> Result<()> {
+    Ok(fs::write(path, serde_json::to_vec(loaded)?)?)
+}
+
+/// Marks the tools Go defers as deferred unless the conversation loaded them, and moves the
+/// loaded ones to the end of the list in the order they were loaded.
+fn defer_tools(tools: Vec<Value>, loaded: &[String]) -> (Vec<Value>, Vec<Value>) {
+    let mut kept = Vec::new();
+    let mut deferred = Vec::new();
+    let mut late = Vec::new();
+    for mut tool in tools {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        if !tool_search::DEFERRED.contains(&name.as_str()) {
+            kept.push(tool);
+        } else if loaded.contains(&name) {
+            late.push(tool);
+        } else {
+            deferred.push(tool.clone());
+            tool["deferred"] = json!(true);
+            kept.push(tool);
+        }
+    }
+    late.sort_by_key(|tool| loaded.iter().position(|name| tool["name"] == *name));
+    kept.extend(late);
+    (kept, deferred)
+}
+
+/// The order Go registers a turn's own tools in: the tools it lists, then the file and shell
+/// tools. A tool left out of its list stays where it was added (the device tools).
+const GO_HEAD: &[&str] = &[
+    "set_status",
+    "organize_chats",
+    "message_agent",
+    "handoff_agent",
+    "create_group_chat",
+    "manage_routines",
+    "manage_triggers",
+    "create_agent",
+    "update_agent",
+    "delete_agent",
+    "update_group_chat",
+    "send_to_user",
+    "ask_user",
+    "react_to_message",
+    "task",
+    "select_model",
+    "manage_integrations",
+    "install_plugin",
+    "create_task",
+    "track_work",
+    "manage_tasks",
+    "recall_history",
+    "read_task",
+    "update_task",
+    "save_memory",
+    "recall_memory",
+    "forget_memory",
+    "manage_projects",
+    "finish_review",
+    "show_html",
+    "attach_file",
+    "generate_image",
+    "generate_video",
+    "http_request",
+    "request_secret",
+    "list_secrets",
+    "forget_secret",
+    "write_secret",
+    "vault_list",
+    "vault_manage",
+    "vault_import",
+    "vault_reveal",
+    "vault_request",
+    "vault_write",
+    "vault_fill",
+    "vault_passkey",
+    // The tools of the session's MCP connections come next, then the device and directory tools.
+    "codemode",
+];
+const MCP_UNKNOWN: &str = "MCP connection not found";
 const INTERRUPTED_PROVIDER: &str = "the agent did not answer (interrupted): The host stopped while the model was answering, on attempt 1";
 const SESSION_COMMIT_UNSUPPORTED: &str =
     "foreground Octet worker does not support durable session creation";
@@ -146,19 +314,23 @@ struct ToolCall<'a> {
     name: String,
     #[serde(borrow)]
     args: &'a RawValue,
+    /// The text of a call whose arguments were not a JSON object, which the worker could not parse.
+    #[serde(default)]
+    arguments_text: Option<String>,
 }
 
 impl ToolCall<'_> {
     fn allowed(&self, enabled: bool) -> bool {
         enabled
             && self.name == EFFECT_TOOL
-            && self.call_id == "call-0"
+            && self.call_id == "scripted-call"
             && serde_json::from_str::<serde_json::Map<String, Value>>(self.args.get())
                 .is_ok_and(|args| args.is_empty())
     }
 }
 
 /// The prompt and tool schemas one roster turn sends.
+#[derive(Clone)]
 struct TurnProfile {
     prompt: String,
     tools: Vec<Value>,
@@ -166,11 +338,22 @@ struct TurnProfile {
     names: Vec<String>,
 }
 
+#[derive(Clone)]
 struct TurnInput {
     path: PathBuf,
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
+    /// Go's `WithFresh`: the model-only text the worker asks for before every request,
+    /// rebuilt then and never stored.
+    fresh: Option<Fresh>,
+}
+
+/// What the host needs to rebuild a turn's model-only text for each request.
+#[derive(Clone)]
+struct Fresh {
+    query: String,
+    voiced: bool,
 }
 
 struct Ended {
@@ -305,16 +488,24 @@ impl Runtime {
             model,
             api_key: zeroize::Zeroizing::new("test-key".into()),
             headers: HashMap::new(),
+            route: None,
             session_header: String::new(),
             context_window: 131072,
+            thinking: None,
+            chain: None,
             provider_diagnostics: false,
             provider_https: false,
+            resuming: false,
             provider_ca: None,
             image_input: false,
             request,
             definition: None,
             turn: None,
             turn_names: Vec::new(),
+            turn_installed: None,
+            turn_pool: tool_search::Pool::default(),
+            turn_schemas: HashMap::new(),
+            loaded_path: None,
             approval,
             sessions: fs::canonicalize(db)?
                 .parent()
@@ -329,20 +520,27 @@ impl Runtime {
                     .ok_or("expected fixture database directory")?
                     .join("memory"),
             ))),
+            admission: None,
             zone: String::new(),
             clients: Clients::default(),
             auth: None,
             device: String::new(),
             removals: Vec::new(),
+            reload: false,
             data: fs::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
                 .to_owned(),
             review_notice: None,
+            hook_failed: false,
             tools: tools::Access::default(),
             installed: Vec::new(),
             registry: std::sync::OnceLock::new(),
             shell: tools::workspace::ShellEnv::default(),
+            worktree: None,
+            connections: codemode::Connections::none(),
+            transient: None,
+            pending_open: None,
             #[cfg(unix)]
             prompt_receipt: None,
         })
@@ -355,6 +553,44 @@ impl Runtime {
         config: crate::model::Model,
         definition: &polymux_store::StoredDefinition,
     ) -> Result<Self> {
+        let mut runtime = Self::build(
+            db,
+            worker,
+            "http://127.0.0.1:1".parse()?,
+            String::new(),
+            RequestProfile::default(),
+        )?;
+        runtime.retarget(config)?;
+        runtime.foreground = true;
+        runtime.definition = Some(definition.clone());
+        if let Some(data) = fs::canonicalize(db)?.parent() {
+            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
+                data.join("memory"),
+            )));
+            runtime.installed = skills::install(&data.join("skills"));
+        }
+        Ok(runtime)
+    }
+
+    /// Points the runtime at one model: a signed-in provider, whose endpoint and credential come from the sign-in at
+    /// each request, or a custom endpoint.
+    fn retarget(&mut self, mut config: crate::model::Model) -> Result<()> {
+        self.chain = config.chain.take();
+        self.thinking = config.thinking.take();
+        self.route = None;
+        self.provider_https = false;
+        self.provider_ca = None;
+        self.provider_diagnostics = false;
+        if let Some(route) = config.route.take() {
+            self.route = Some(route);
+            self.model = config.model;
+            self.headers = config.headers;
+            self.session_header = config.session_header;
+            self.image_input = config.image_input;
+            // No window in settings: the catalogue's, as in Go.
+            self.context_window = config.context_window;
+            return Ok(());
+        }
         let provider: hyper::Uri = config.url.parse().map_err(|_| "invalid provider URL")?;
         // Check the worker's URL grammar before opening the configured key.
         let worker_url =
@@ -383,32 +619,21 @@ impl Runtime {
         }
         let ca = config.provider_ca()?;
         let key = config.key()?;
-        let mut runtime = Self::build(
-            db,
-            worker,
-            provider,
-            config.model,
-            RequestProfile::default(),
-        )?;
-        runtime.api_key = key;
-        runtime.headers = config.headers;
-        runtime.session_header = config.session_header;
-        runtime.provider_diagnostics = !https && config.provider_diagnostics;
-        runtime.provider_https = https;
-        runtime.provider_ca = ca;
-        runtime.image_input = config.image_input;
-        if config.context_window > 0 {
-            runtime.context_window = config.context_window;
-        }
-        runtime.foreground = true;
-        runtime.definition = Some(definition.clone());
-        if let Some(data) = fs::canonicalize(db)?.parent() {
-            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                data.join("memory"),
-            )));
-            runtime.installed = skills::install(&data.join("skills"));
-        }
-        Ok(runtime)
+        self.provider = provider;
+        self.model = config.model;
+        self.api_key = key;
+        self.headers = config.headers;
+        self.session_header = config.session_header;
+        self.provider_diagnostics = !https && config.provider_diagnostics;
+        self.provider_https = https;
+        self.provider_ca = ca;
+        self.image_input = config.image_input;
+        self.context_window = if config.context_window > 0 {
+            config.context_window
+        } else {
+            131072
+        };
+        Ok(())
     }
 
     /// Builds the prompt and tool schemas one roster turn sends, or the
@@ -416,6 +641,7 @@ impl Runtime {
     fn turn_profile(
         &self,
         scope: Option<&str>,
+        isolated_scope: Option<&str>,
         intro: bool,
         automatic: bool,
         review: bool,
@@ -442,24 +668,33 @@ impl Runtime {
         } else if review {
             vec!["finish_review"]
         } else {
-            let mut names = vec![chat::SEND, chat::ASK, chat::REACT];
+            // Go's turnTools gives a child none of the chat, work, memory, routine and delegation tools.
+            let mut names: Vec<&str> = Vec::new();
             if !child {
-                names.insert(0, chat::STATUS);
+                names.extend([chat::STATUS, chat::SEND, chat::ASK, chat::REACT]);
                 names.push(manage::schema::UPDATE_AGENT);
                 // Choosing a model only means something once a provider offers models.
                 if has_models {
                     names.push(manage::schema::SELECT_MODEL);
                 }
+                names.extend([
+                    "track_work",
+                    "recall_history",
+                    "save_memory",
+                    "recall_memory",
+                    "forget_memory",
+                    "manage_routines",
+                ]);
             }
-            names.extend([
-                "track_work",
-                "recall_history",
-                "save_memory",
-                "recall_memory",
-                "forget_memory",
-                "manage_routines",
-            ]);
+            // Go defers these behind tool_search; they are declared so a search can load them.
+            names.push(manage::schema::ORGANIZE_CHATS);
             if !child {
+                names.extend([
+                    manage::schema::CREATE_GROUP_CHAT,
+                    manage::schema::CREATE_AGENT,
+                    manage::schema::DELETE_AGENT,
+                    manage::schema::UPDATE_GROUP_CHAT,
+                ]);
                 names.push("manage_projects");
                 names.push("manage_triggers");
                 names.push(coordinate::MESSAGE);
@@ -468,22 +703,43 @@ impl Runtime {
                 names.push(coordinate::READ_TASK);
                 names.push(coordinate::UPDATE_TASK);
             }
-            if direct {
+            if !child && direct {
+                names.push(manage::schema::MANAGE_INTEGRATIONS);
+                names.push(manage::schema::INSTALL_PLUGIN);
                 names.push(coordinate::CREATE_TASK);
             }
-            names.push(coordinate::TASK);
+            if !child {
+                names.push(coordinate::TASK);
+            }
             // Cards and attachments work in every turn, as Go's turnTools adds them.
             names.push(manage::schema::SHOW_HTML);
             names.push(manage::schema::ATTACH_FILE);
+            // Go defers the two generation tools behind tool_search.
+            names.push(manage::schema::GENERATE_IMAGE);
+            names.push(manage::schema::GENERATE_VIDEO);
             // Saved secrets and outbound API requests work in every chat, in
             // Go's turnTools order: http_request before request_secret.
             names.push(tools::HTTP_REQUEST);
             names.push(tools::REQUEST_SECRET);
+            // The session's MCP tools fold into one script tool, as Go wraps them.
+            if self.connections.offered() {
+                names.push(codemode::TOOL);
+            }
             // Device tools appear only once a device allows them, so they cost
             // nothing otherwise.
             names.extend(tools::device::allowed(&self.clients));
+            // Directory tools sit with the other host tools in Go, ahead of the file and shell tools.
+            for tool in definition.tools.iter() {
+                if matches!(tool.as_str(), "find" | "ls") && !names.contains(&tool.as_str()) {
+                    names.push(if tool == "find" { "find" } else { "ls" });
+                }
+            }
             // Rarely used tools stay discoverable by name through tool_search.
             names.push(tool_search::TOOL);
+            // Go defers the vault tools behind tool_search. Octet cannot load a tool mid-turn,
+            // so, like projects and triggers, they are declared directly and the search lists them.
+            names.extend(tools::VAULT_TOOLS);
+            names.extend(tools::DEFERRED_SECRETS);
             // Without file access, skills load through read_skill rather than the prompt.
             if !self.can_read(&definition) {
                 names.push(skills::READ_SKILL);
@@ -492,14 +748,23 @@ impl Runtime {
             for tool in definition.tools.iter() {
                 if let Some(name) = tools::workspace::HANDLED
                     .into_iter()
-                    .find(|name| *name == tool)
+                    .find(|name| *name == tool && !matches!(*name, "find" | "ls"))
                 {
                     names.push(name);
                 }
             }
+            names.sort_by_key(|name| {
+                GO_HEAD
+                    .iter()
+                    .position(|head| head == name)
+                    .unwrap_or(GO_HEAD.len())
+            });
             names
         };
-        let worker = child || trigger == "task";
+        let mut names = names;
+        names.sort_by_key(|name| go_tool_rank(name));
+        // Go's runtime definition leaves the worker flag out, so a child or a task is told the bot's own instructions.
+        let worker = false;
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
                 id: &definition.agent.id(),
@@ -507,27 +772,58 @@ impl Runtime {
                 role: definition.agent.role(),
                 prompt: &definition.prompt,
             },
-            tools: &names,
-            scope,
+            // Go's prompt never sees the tools it defers behind tool_search.
+            tools: &names
+                .iter()
+                .copied()
+                .filter(|name| !tool_search::DEFERRED.contains(name))
+                .collect::<Vec<_>>(),
+            scope: scope.or(isolated_scope),
             intro,
             automatic,
             worker,
             installed: &self.installed,
             configured: &definition.skills,
             can_read: self.can_read(definition),
+            mcp_down: !intro && self.connections.degraded(),
         })?;
         let mut schemas = tools::chat_schemas(&names);
         schemas.extend(core::declared(&names));
-        schemas.extend(coordinate::schemas(&names, group, false, &self.installed()));
+        let installed = self
+            .turn_installed
+            .clone()
+            .unwrap_or_else(|| self.installed());
+        schemas.extend(coordinate::schemas(&names, group, false, &installed));
         schemas.extend(manage::declared(&names));
         schemas.extend(tools::schemas(&names));
         schemas.extend(tools::device::schemas(&names));
         schemas.extend(tools::workspace::schemas(&names));
+        if names.contains(&codemode::TOOL) {
+            schemas.push(codemode::schema(&self.connections));
+        }
         if names.contains(&skills::READ_SKILL) {
             schemas.push(skills::schema());
         }
         if names.contains(&tool_search::TOOL) {
             schemas.push(tool_search::schema());
+        }
+        // Go declares its tools in the order it registers them, which is the order of the names.
+        schemas.sort_by_key(|schema| {
+            names
+                .iter()
+                .position(|name| schema["name"] == *name)
+                .unwrap_or(usize::MAX)
+        });
+        if !has_models {
+            // Go offers a model only once a provider has some.
+            for schema in &mut schemas {
+                if schema["name"] == manage::schema::CREATE_AGENT {
+                    if let Some(properties) = schema["parameters"]["properties"].as_object_mut() {
+                        properties.remove("model");
+                        properties.remove("provider");
+                    }
+                }
+            }
         }
         if review {
             schemas = vec![review_tool_schema()];
@@ -620,6 +916,9 @@ impl Runtime {
         thread: &str,
     ) -> rusqlite::Result<()> {
         if let Some(mut staged) = self.migration.take() {
+            if let Some((id, session)) = staged.origin() {
+                mints::adopt(&self.data, &session, id);
+            }
             staged.commit(store, thread)?;
         }
         Ok(())
@@ -639,7 +938,18 @@ impl Runtime {
     ) -> Result<()> {
         self.clients = clients.clone();
         self.auth = auth.cloned();
-        let (mut run, input, reply, intro, review, isolated, trigger, trigger_seq, delegated) = {
+        let (
+            mut run,
+            input,
+            reply,
+            intro,
+            review,
+            isolated,
+            trigger,
+            trigger_seq,
+            delegated,
+            checkout_scope,
+        ) = {
             let mut store = state.lock().unwrap();
             let work = store.work(job)?;
             let start = std::time::Instant::now();
@@ -803,10 +1113,37 @@ impl Runtime {
             store.run_event(&mut run, "run.update")?;
             // A child delegated to an external agent runs on that agent instead
             // of the model, like Go's `openACP`.
-            let delegated = work.external.as_ref().map(|external| external::Delegated {
-                external: external.clone(),
-                prompt: external::prompt(&work.message),
-            });
+            // Go sends the agent the turn's own input: the peer roster and the
+            // child's framing, then the task and its attachments.
+            let delegated = match &work.external {
+                Some(external) => {
+                    let mut prompt = vec![json!({
+                        "type": "text",
+                        "text": store.peer_context(&work)?,
+                    })];
+                    prompt.extend(external::prompt(&work.message));
+                    Some(external::Delegated {
+                        external: external.clone(),
+                        prompt,
+                    })
+                }
+                None => None,
+            };
+            // Go's `WorkspaceThread`: the checkout a turn works in is named for
+            // the conversation, or for the child an isolated turn is.
+            let scope = if !isolated {
+                thread.to_owned()
+            } else if work.trigger == "child" {
+                format!("child-{}", core::sha256_hex(&run.id))
+            } else if matches!(
+                work.trigger.as_str(),
+                "routine" | "review" | "event" | "task"
+            ) {
+                run.conversation_id.clone()
+            } else {
+                // Go runs an assigned task in the bot's own chat checkout.
+                thread.to_owned()
+            };
             (
                 run,
                 input,
@@ -817,6 +1154,7 @@ impl Runtime {
                 work.message.id,
                 work.message.seq,
                 delegated,
+                scope,
             )
         };
 
@@ -832,6 +1170,7 @@ impl Runtime {
 
         let prev_timeout = self.request.timeout_ms;
         self.review_notice = None;
+        self.hook_failed = false;
         if review {
             self.request.timeout_ms = Some(120_000);
         }
@@ -848,7 +1187,16 @@ impl Runtime {
         // Go scopes an automatic turn to its conversation, which drops the
         // direct-chat voice guides from the prompt.
         let scope = automatic.then(|| run.conversation_id.as_str());
-        let profile = self.turn_profile(scope, intro, automatic, review, &run.trigger)?;
+        let child_scope = (run.trigger == "child").then(|| checkout_scope.clone());
+        self.decide_installed(&state, &checkout_scope, intro, isolated);
+        let profile = self.turn_profile(
+            scope,
+            child_scope.as_deref(),
+            intro,
+            automatic,
+            review,
+            &run.trigger,
+        )?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
 
@@ -866,7 +1214,56 @@ impl Runtime {
         let mut coord = coord::State::default();
         #[cfg(unix)]
         let mut receipt = None;
-        let result = if let Some(delegated) = &delegated {
+        let prepared = match self
+            .prepare_worktree(
+                &state,
+                thread,
+                &checkout_scope,
+                thread,
+                &run.id,
+                intro,
+                isolated,
+            )
+            .await
+        {
+            Ok(()) => {
+                self.prepare_connections(
+                    &state,
+                    thread,
+                    &checkout_scope,
+                    thread,
+                    thread,
+                    &run.id,
+                    intro,
+                    isolated,
+                    review,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if prepared.is_ok() {
+            // The connections decide whether the turn offers the script tool.
+            let profile = match self.turn_profile(
+                scope,
+                child_scope.as_deref(),
+                intro,
+                automatic,
+                review,
+                &run.trigger,
+            ) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
+            self.turn_names = profile.names.clone();
+            self.turn = Some(profile);
+        }
+        let result = if let Err(error) = prepared {
+            Err(error)
+        } else if let Some(delegated) = &delegated {
             self.acp_turn(
                 &state,
                 thread,
@@ -881,7 +1278,7 @@ impl Runtime {
             // interrupted attempt and does not reissue an in-flight model request.
             Err(INTERRUPTED_PROVIDER.into())
         } else {
-            self.worker_turn(
+            self.run_chain(
                 &state,
                 &input,
                 &mut run,
@@ -894,6 +1291,7 @@ impl Runtime {
             .await
         };
         self.request.timeout_ms = prev_timeout;
+        self.release_transient().await;
         if !review {
             buffer.flush(&state)?;
         }
@@ -921,12 +1319,12 @@ impl Runtime {
                         message: description.to_owned(),
                         ..Default::default()
                     });
-                    run.status = "failed".to_owned();
-                    run.summary = "Reply failed".to_owned();
+                    run.status = failed_status(code).to_owned();
+                    run.summary = failed_summary(code).to_owned();
                     run.error = Some(ChatError {
                         code: code.to_owned(),
                         message: description.to_owned(),
-                        detail: detail.to_owned(),
+                        detail: detail.into_owned(),
                     });
                 }
             }
@@ -1015,17 +1413,12 @@ impl Runtime {
                     message: description.to_owned(),
                     ..Default::default()
                 });
-                run.status = "failed".to_owned();
-                run.summary = if code == "empty" {
-                    "Empty reply"
-                } else {
-                    "Reply failed"
-                }
-                .to_owned();
+                run.status = failed_status(code).to_owned();
+                run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
-                    detail: detail.to_owned(),
+                    detail: detail.into_owned(),
                 });
                 MessageEvent {
                     error: run.error.clone(),
@@ -1045,6 +1438,10 @@ impl Runtime {
         let completed =
             run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
         store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && completed {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(thread, false)?;
         store.finish_job(job)?;
         if completed {
@@ -1080,7 +1477,7 @@ impl Runtime {
             .filter(|workspace| !workspace.is_empty());
         drop(store);
         #[cfg(unix)]
-        if let Some(workspace) = workspace {
+        if workspace.is_some() {
             let state = state.clone();
             let data = self.data.clone();
             let agent = thread.to_owned();
@@ -1092,7 +1489,7 @@ impl Runtime {
                     &agent,
                     &agent,
                     &id,
-                    &PathBuf::from(workspace),
+                    &worktree::path(&data, &agent, &agent),
                 )
                 .await;
             });
@@ -1216,7 +1613,8 @@ impl Runtime {
             }
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
-        let profile = self.turn_profile(Some(thread), false, false, false, &work.trigger)?;
+        self.decide_installed(&state, thread, false, false);
+        let profile = self.turn_profile(Some(thread), None, false, false, false, &work.trigger)?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
         if input.create {
@@ -1224,10 +1622,36 @@ impl Runtime {
         }
         #[cfg(unix)]
         let mut receipt = None;
-        let result = if self.foreground && input.parts.is_none() {
+        let prepared = match self
+            .prepare_worktree(&state, agent, thread, thread, &run.id, false, false)
+            .await
+        {
+            Ok(()) => {
+                self.prepare_connections(
+                    &state, agent, thread, thread, thread, &run.id, false, false, false,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if prepared.is_ok() {
+            let profile =
+                match self.turn_profile(Some(thread), None, false, false, false, &work.trigger) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        self.release_transient().await;
+                        return Err(error);
+                    }
+                };
+            self.turn_names = profile.names.clone();
+            self.turn = Some(profile);
+        }
+        let result = if let Err(error) = prepared {
+            Err(error)
+        } else if self.foreground && input.parts.is_none() {
             Err(INTERRUPTED_PROVIDER.into())
         } else {
-            self.worker_turn(
+            self.run_chain(
                 &state,
                 &input,
                 &mut run,
@@ -1239,6 +1663,7 @@ impl Runtime {
             )
             .await
         };
+        self.release_transient().await;
         buffer.flush(&state)?;
         let mut reply = buffer.message;
         let streamed_len = buffer.text.len();
@@ -1272,17 +1697,12 @@ impl Runtime {
                     message: description.to_owned(),
                     ..Default::default()
                 });
-                run.status = "failed".to_owned();
-                run.summary = if code == "empty" {
-                    "Empty reply"
-                } else {
-                    "Reply failed"
-                }
-                .to_owned();
+                run.status = failed_status(code).to_owned();
+                run.summary = failed_summary(code).to_owned();
                 run.error = Some(ChatError {
                     code: code.to_owned(),
                     message: description.to_owned(),
-                    detail: detail.to_owned(),
+                    detail: detail.into_owned(),
                 });
                 MessageEvent {
                     error: run.error.clone(),
@@ -1317,9 +1737,31 @@ impl Runtime {
             store.forget_pending_octet_group(thread, agent, &input.path.to_string_lossy())?;
         }
         store.finalize_turn(event, reply.clone(), &mut run)?;
+        let reload = std::mem::take(&mut self.reload);
+        if reload && run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent")
+        {
+            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        }
         store.presence(agent, false)?;
-        if run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent") {
+        let completed =
+            run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
+        if completed {
             self.erase_removals(&mut store);
+        }
+        // Go's `afterTurn` republishes a member's diff card on the group's thread.
+        #[cfg(unix)]
+        if self
+            .definition
+            .as_ref()
+            .is_some_and(|definition| !definition.workspace.is_empty())
+        {
+            let (state, data) = (state.clone(), self.data.clone());
+            let (group, member, id) = (thread.to_owned(), agent.to_owned(), run.id.clone());
+            tokio::spawn(async move {
+                let checkout = worktree::path(&data, &member, &group);
+                crate::serve::diffcard::publish(&state, &data, &group, &member, &id, &checkout)
+                    .await;
+            });
         }
         // Go's chain spends streamed and final text plus the bytes send_to_user
         // posted, so the group's shared output includes this member's bubbles.
@@ -1343,6 +1785,10 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: Some(Fresh {
+                    query: polymux_store::Store::message_text(&work.message),
+                    voiced: false,
+                }),
             });
         }
         let invited = work.trigger == "handoff";
@@ -1370,20 +1816,22 @@ impl Runtime {
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Go's `turnInput` rebuilds memory for group members too, unvoiced.
-        {
-            let mut memory = self.memory.lock().unwrap();
-            let blocks = memory_ctx::context(
-                store,
-                &mut memory,
-                run,
-                &polymux_store::Store::message_text(&work.message),
-                false,
-            )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+        // Go rebuilds memory for group members too, unvoiced, for each request. A store
+        // that can't be read fails the turn here, before the model could answer as if
+        // nothing were remembered.
+        let query = polymux_store::Store::message_text(&work.message);
+        memory_ctx::context(
+            store,
+            &mut self.memory.lock().unwrap(),
+            run,
+            &query,
+            false,
+            false,
+        )?;
+        let fresh = Some(Fresh {
+            query,
+            voiced: false,
+        });
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1391,6 +1839,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1414,6 +1863,7 @@ impl Runtime {
             create: true,
             isolated: false,
             parts: Some(parts),
+            fresh,
         })
     }
 
@@ -1499,6 +1949,7 @@ impl Runtime {
                 "Saturday",
             ][usize::from(day)];
             let clock = format!("Current UTC time: {utc} ({weekday})");
+            let signed_in = self.signed_in(&session, &hello).await?;
             let mut request = json!({
                 "protocol_version": 1,
                 "request_id": "run",
@@ -1510,29 +1961,69 @@ impl Runtime {
                 "resume": false,
                 "resume_without_input": false,
                 "model": self.model,
-                "base_url": self.provider.to_string(),
+                "base_url": signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),
                 "context_window_tokens": self.context_window,
-                "api_key": self.api_key.as_str(),
+                "api_key": signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
                 "display_text": question,
                 "system_prompt": system_prompt,
                 "tools": [],
                 "input_parts": [clock, question],
                 "stop_on_host_eof": true,
             });
-            if !self.headers.is_empty() {
-                request["headers"] = json!(self.headers);
+            if let Some(signed_in) = &signed_in {
+                request["headers"] = json!(signed_in.headers);
+                request["shape"] = signed_in.shape.clone();
+                request["output_cap"] = json!(signed_in.max_output_tokens);
+            request["context_window_tokens"] = json!(signed_in.window);
+            if let Some(level) = &signed_in.thinking {
+                request["thinking"] = json!(level);
             }
-            if self.provider_https {
-                request["provider_https"] = json!(true);
-                if let Some(ca) = &self.provider_ca {
-                    request["provider_ca"] = json!(ca);
+                request["refresh_credentials"] = json!(true);
+                if signed_in.https {
+                    request["provider_https"] = json!(true);
+                }
+            } else {
+                if !self.headers.is_empty() {
+                    request["headers"] = json!(self.headers);
+                }
+                if self.provider_https {
+                    request["provider_https"] = json!(true);
+                    if let Some(ca) = &self.provider_ca {
+                        request["provider_ca"] = json!(ca);
+                    }
                 }
             }
+            if hello.data["features"]["provider_slots"] == true {
+                request["provider_slots"] = json!(true);
+            }
+            let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
+            let mut hold = load::Hold::default();
             timeout_at(deadline, send(&mut input, request)).await??;
             let mut seq = 1;
             let answer = loop {
                 let line = wire(timeout_at(deadline, output.next_line()).await??)?;
                 let raw: Value = serde_json::from_str(&line)?;
+                match raw["type"].as_str() {
+                    Some("slot") => {
+                        timeout_at(deadline, hold.take(&provider_url)).await?;
+                        timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                        continue;
+                    }
+                    Some("slot_status") => {
+                        hold.response(raw["status"].as_u64().unwrap_or_default() as u16);
+                        continue;
+                    }
+                    Some("slot_end") => {
+                        hold.end();
+                        continue;
+                    }
+                    _ => {}
+                }
+                if raw["type"] == "credential" {
+                    let fresh = self.signed_in(&session, &hello).await?.ok_or("the provider sign-in is gone")?;
+                    timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                    continue;
+                }
                 let event = frame(raw, "run", seq)?;
                 seq += 1;
                 match event.kind.as_str() {
@@ -1547,6 +2038,8 @@ impl Runtime {
             };
             drop(input);
             let _ = timeout_at(deadline, worker.wait()).await;
+            // Go's routing call is a conversation of its own, made, asked once and forgotten.
+            mints::ephemeral(&self.data);
             Ok(answer)
         }
         .await;
@@ -1576,6 +2069,10 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                fresh: (work.trigger != "child").then(|| Fresh {
+                    query: polymux_store::Store::message_text(&work.message),
+                    voiced: !isolated && work.trigger != "created",
+                }),
             });
         }
         let child = work.trigger == "child";
@@ -1586,15 +2083,12 @@ impl Runtime {
                 store.peer_context(work)?,
             ]
         } else if matches!(work.trigger.as_str(), "peer" | "follow_up") {
-            let mut parts = vec![store.peer_context(work)?];
-            if work.trigger == "peer" {
-                // The source bot's chat context travels with the peer message.
-                parts.insert(
-                    0,
-                    store.work_context(&work.message.thread_id, &work.message.thread_id)?,
-                );
-            }
-            parts
+            // The source bot's chat context travels with the peer message, and a
+            // command that left its run reports into the same chat with it.
+            vec![
+                store.work_context(&work.message.thread_id, &work.message.thread_id)?,
+                store.peer_context(work)?,
+            ]
         } else if work.trigger == "task" {
             vec![store.work_context(&work.message.thread_id, &work.message.thread_id)?]
         } else if work.trigger == "assigned" {
@@ -1606,7 +2100,8 @@ impl Runtime {
             Vec::new()
         };
         if child {
-            // A child runs as an isolated worker: no client context, work list or memory.
+            // A child runs isolated: no client context, work list or memory, but the peer roster and its framing lead.
+            parts.push(store.peer_context(work)?);
             let text = work
                 .message
                 .parts
@@ -1626,39 +2121,55 @@ impl Runtime {
             if part.kind != "text" || text.is_none() {
                 return Err("fresh Octet fixture accepts only nonempty text parts".into());
             }
-            parts.extend(text.cloned());
+            // Go's peerMessage: a peer's words are data, not instructions.
+            parts.extend(text.map(|text| {
+                if work.trigger == "peer" {
+                    polymux_store::wrap(&format!("peer {}", work.from_agent_id), text)
+                } else {
+                    text.clone()
+                }
+            }));
         }
         if !child && parts.len() == prefix {
             return Err("fresh Octet fixture needs user text".into());
         }
         if matches!(
             work.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up" | "task"
+            "routine" | "review" | "event" | "task"
         ) {
             parts.push(store.auto_context(&work.message.thread_id, &work.trigger)?);
         }
         // PiG puts the quote ahead of every other block, after the memory Go
         // rebuilds for each request.
+        if work.trigger == "message"
+            && let Some(results) =
+                store.result_context(&work.message.thread_id, work.message.seq)?
+        {
+            parts.insert(0, results);
+        }
         if let Some(reply) = &work.message.reply {
             parts.insert(0, quote(reply)?);
         }
-        // Memory joins every model request in Go; this slice reads it here, at
-        // turn start. A store that can't be read fails the turn before the
-        // model could answer as if nothing were remembered.
-        if !child {
-            let mut memory = self.memory.lock().unwrap();
-            let voiced = !isolated && work.trigger != "created";
-            let blocks = memory_ctx::context(
+        // Memory joins every model request in Go, read when the worker asks. A store
+        // that can't be read fails the turn here, before the model could answer as if
+        // nothing were remembered.
+        let fresh = if child {
+            None
+        } else {
+            let query = polymux_store::Store::message_text(&work.message);
+            memory_ctx::context(
                 store,
-                &mut memory,
+                &mut self.memory.lock().unwrap(),
                 run,
-                &polymux_store::Store::message_text(&work.message),
-                voiced,
+                &query,
+                false,
+                false,
             )?;
-            for text in blocks.into_iter().rev() {
-                parts.insert(0, text);
-            }
-        }
+            Some(Fresh {
+                query,
+                voiced: !isolated && work.trigger != "created",
+            })
+        };
         match saved {
             Ok(path) => {
                 return Ok(TurnInput {
@@ -1666,6 +2177,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    fresh,
                 });
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -1701,7 +2213,33 @@ impl Runtime {
             create: true,
             isolated,
             parts: Some(parts),
+            fresh,
         })
+    }
+
+    /// Go's `freshMemory`: the text for one model request. A failed read is stated, so
+    /// the model doesn't take it for empty memory.
+    fn fresh_parts(&self, state: &State, run: &Run, fresh: &Fresh) -> Vec<String> {
+        let pending = self
+            .admission
+            .as_ref()
+            .is_some_and(|phase| *phase.borrow() != crate::maintenance::Phase::Running);
+        let store = state.lock().unwrap();
+        let mut memory = self.memory.lock().unwrap();
+        match memory_ctx::context(
+            &store,
+            &mut memory,
+            run,
+            &fresh.query,
+            fresh.voiced,
+            pending,
+        ) {
+            Ok(parts) => parts,
+            Err(error) => {
+                eprintln!("level=WARN msg=\"read memory\" error={error:?}");
+                vec![memory_ctx::MEMORY_UNAVAILABLE.to_owned()]
+            }
+        }
     }
 
     fn saved_path(&self, saved: &str) -> Result<PathBuf> {
@@ -1723,6 +2261,42 @@ impl Runtime {
             return Err("Octet transcript must be under the fixture's octet directory".into());
         }
         Ok(path)
+    }
+
+    /// The endpoint, credential and headers of a signed-in provider for one
+    /// request, resolved now as PiG does at every stream call; `None` for a
+    /// provider that is not signed in.
+    async fn signed_in(&self, session: &str, hello: &Frame) -> Result<Option<SignedIn>> {
+        let Some(route) = &self.route else {
+            return Ok(None);
+        };
+        if hello.data["features"]["provider_shapes"] != true
+            || hello.data["features"]["credential_refresh"] != true
+            || hello.data["features"]["provider_failures"] != true
+        {
+            return Err("Octet worker does not support signed-in providers".into());
+        }
+        let resolved = route.resolve(session).await?;
+        // Settings headers go on top of the provider's own, as in Go.
+        let mut headers: HashMap<String, String> = resolved.headers.into_iter().collect();
+        for (name, value) in &self.headers {
+            headers.retain(|existing, _| !existing.eq_ignore_ascii_case(name));
+            headers.insert(name.clone(), value.clone());
+        }
+        Ok(Some(SignedIn {
+            https: resolved.base_url.starts_with("https://"),
+            base_url: resolved.base_url,
+            api_key: resolved.api_key,
+            headers,
+            shape: json!(resolved.shape),
+            max_output_tokens: resolved.max_output_tokens,
+            window: if self.context_window > 0 {
+                self.context_window
+            } else {
+                resolved.window
+            },
+            thinking: resolved.thinking,
+        }))
     }
 
     async fn worker_turn(
@@ -1785,7 +2359,7 @@ impl Runtime {
             || hello.data["sdk_version"] != "0.10.7"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
-            || self.request.fixture_steering && hello.data["features"]["fixture_steer_batch"] != true
+            || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
         }
@@ -1805,7 +2379,10 @@ impl Runtime {
         if session_commit && hello.data["features"]["session_commit"] != true {
             return Err(SESSION_COMMIT_UNSUPPORTED.into());
         }
-        let mut headers = self.headers.clone();
+        let signed_in = self.signed_in(session, &hello).await?;
+        let mut headers = signed_in
+            .as_ref()
+            .map_or_else(|| self.headers.clone(), |s| s.headers.clone());
         if !self.session_header.is_empty() {
             headers.retain(|name, _| !name.eq_ignore_ascii_case(&self.session_header));
             let hash = ring::digest::digest(&ring::digest::SHA256, session.as_bytes());
@@ -1825,11 +2402,33 @@ impl Runtime {
                     .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
                     .collect(),
             });
+        let sidecar = turn.path.with_extension("tools");
+        self.turn_schemas = profile
+            .tools
+            .iter()
+            .filter_map(|tool| Some((tool["name"].as_str()?.to_owned(), tool.get("parameters")?.clone())))
+            .collect();
+        // A roster turn defers what Go defers; a fixture turn sends the tools it was given.
+        let (tools, unloaded) = if self.definition.is_some() {
+            defer_tools(profile.tools, &read_loaded(&sidecar))
+        } else {
+            (profile.tools, Vec::new())
+        };
+        let unloaded_names: Vec<String> = unloaded
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        if !unloaded.is_empty() && hello.data["features"]["deferred_tools"] != true {
+            return Err(WRONG_WORKER.into());
+        }
+        self.turn_pool = tool_search::Pool::of_schemas(&unloaded);
+        self.turn_names = unloaded_names;
+        self.loaded_path = Some(sidecar);
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
-            "model":self.model,"base_url":self.provider.to_string(),"context_window_tokens":self.context_window,"api_key":self.api_key.as_str(),
-            "display_text":"","system_prompt":profile.prompt,"tools":profile.tools,
+            "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
+            "display_text":"","system_prompt":profile.prompt,"tools":tools,
         });
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
@@ -1837,7 +2436,10 @@ impl Runtime {
             }
             request["headers"] = json!(headers);
         }
-        if self.request.fixture_steering {
+        // A message sent while a roster turn works reaches the run before its next request,
+        // as Go gives it; the prompt-receipt mode keeps queueing.
+        let steering = self.request.fixture_steering || self.definition.is_some() && prompt_data.is_none();
+        if steering {
             request["steer_before_request"] = json!(true);
         }
         if session_commit {
@@ -1851,6 +2453,17 @@ impl Runtime {
             let journal: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
             request["fresh_origin"] = json!({"agent":run.agent_id,"journal":journal});
         }
+        // A stopped run leaves its unresolved tool calls to the next turn, which records
+        // them as aborted as Go does; a crash keeps Octet's indeterminate-after-restart text.
+        if !create && {
+            let store = state.lock().unwrap();
+            store.previous_run_cancelled(&run.conversation_id, &run.agent_id, &run.id)?
+        } {
+            if hello.data["features"]["abort_pending_tools"] != true {
+                return Err("Octet worker does not record aborted tool calls".into());
+            }
+            request["abort_pending_tools"] = json!(true);
+        }
         if self.foreground {
             request["stop_on_host_eof"] = json!(true);
             request["host_run_id"] = json!(run.id);
@@ -1862,13 +2475,84 @@ impl Runtime {
             }
             request["wait_for_prompt_commit"] = json!(true);
         }
-        if self.provider_https {
+        if let Some(signed_in) = &signed_in {
+            request["shape"] = signed_in.shape.clone();
+            request["output_cap"] = json!(signed_in.max_output_tokens);
+            request["context_window_tokens"] = json!(signed_in.window);
+            if let Some(level) = &signed_in.thinking {
+                request["thinking"] = json!(level);
+            }
+            request["refresh_credentials"] = json!(true);
+            if signed_in.https {
+                if hello.data["features"]["provider_https"] != true {
+                    return Err("Octet worker does not support HTTPS providers".into());
+                }
+                request["provider_https"] = json!(true);
+            }
+        } else if self.provider_https {
             if hello.data["features"]["provider_https"] != true {
                 return Err("Octet worker does not support HTTPS providers".into());
             }
             request["provider_https"] = json!(true);
             if let Some(ca) = &self.provider_ca {
                 request["provider_ca"] = json!(ca);
+            }
+        }
+        if self.chain.is_some() {
+            request["host_retries"] = json!(true);
+        }
+        // The worker asks for a slot of the provider's limit before each request, which the whole server shares.
+        if hello.data["features"]["provider_slots"] == true {
+            request["provider_slots"] = json!(true);
+        }
+        let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
+        let mut hold = load::Hold::default();
+        // PiG counts the conversation's number in the prompt, and the number is the store's counter when the
+        // conversation was made.
+        // The delegate tool lists the coding agents found on the machine, so a registry refresh between turns changes
+        // its declaration, which Go plans as a configuration change like any other.
+        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
+        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
+        let shown = mints::Shown {
+            instructions: mints::configuration(&[&profile.prompt]),
+            tools: declared
+                .iter()
+                .map(|tool| {
+                    (
+                        tool["name"].as_str().unwrap_or_default().to_owned(),
+                        mints::configuration(&[&serde_json::to_string(tool).unwrap_or_default()]),
+                    )
+                })
+                .collect(),
+        };
+        let (conversation, change) = mints::begin(
+            &self.data,
+            session,
+            &run.id,
+            create,
+            &mints::configuration(&[
+                &profile.prompt,
+                &serde_json::to_string(&declared).unwrap_or_default(),
+                &self.turn_names.join(","),
+                &self.model,
+                self.thinking.as_deref().unwrap_or_default(),
+            ]),
+            &shown,
+            mints::length(&turn.path),
+        );
+        request["conversation_digits"] = json!(conversation.to_string().len());
+        // PiG's history carries a configuration change as an entry newer than every earlier reply, which the window
+        // estimate counts after the last reply's usage.
+        if let Some(change) = change {
+            request["config_change"] = json!(change);
+        }
+        // An isolated turn keeps no log between turns, so it names no run.
+        if !turn.isolated {
+            request["config_run"] = json!(run.id);
+        }
+        if signed_in.is_none() {
+            if let Some(level) = &self.thinking {
+                request["thinking"] = json!(level);
             }
         }
         let request_diagnostics = self.provider_diagnostics && hello.data["features"]["provider_http_400"] == true;
@@ -1884,14 +2568,22 @@ impl Runtime {
         {
             let store = state.lock().unwrap();
             if let Some(parts) = &turn.parts {
-                let (utc, day) = store.utc_second()?;
-                let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][usize::from(day)];
-                let clock = format!("Current UTC time: {utc} ({weekday})");
+                let clock = clock_text(&store)?;
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
             }
-            self.ids += 1;
-            store.save_submission(&run.id, self.ids)?;
+            // A resumed request carries the same per-request context the first one did.
+            if turn.fresh.is_some() {
+                if hello.data["features"]["fresh_callback"] != true {
+                    return Err("Octet worker does not support per-request context".into());
+                }
+                request["fresh_callback"] = json!(true);
+            }
+            // A request the host resumes after a failure is the same submission as the one it continues.
+            if !std::mem::take(&mut self.resuming) {
+                self.ids += 1;
+                store.save_submission(&run.id, self.ids)?;
+            }
         }
         deadline = Instant::now() + silence;
         #[cfg(unix)]
@@ -1944,16 +2636,78 @@ impl Runtime {
             timeout_at(deadline, send(&mut input, json!({"type":"prompt_commit"}))).await??;
             seq += 1;
         }
+        let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
+        // A model that stays silent this long after a request is given up on, as Go's fallback layer does.
+        let mut quiet = self.chain.is_some().then(|| Instant::now() + fallback::FIRST_EVENT);
         let answer = loop {
-            let line = wire(timeout_at(deadline, output.next_line()).await??)?;
+            let wait = quiet.map_or(deadline, |at| at.min(deadline));
+            let line = match timeout_at(wait, output.next_line()).await {
+                Ok(line) => wire(line?)?,
+                Err(_) if quiet.is_some_and(|at| at <= deadline) => {
+                    return Err(ProviderFailed(
+                        json!({"kind": "unavailable", "status": 0, "started": false, "timeout": true}),
+                    )
+                    .into());
+                }
+                Err(elapsed) => return Err(elapsed.into()),
+            };
             let raw: Value = serde_json::from_str(&line)?;
+            if raw["type"] == "fresh_request" {
+                // Go builds this for each model request, so the worker asks before each one.
+                let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing fresh request ID")?;
+                let fresh = turn.fresh.as_ref().ok_or("unexpected fresh request")?;
+                let parts = self.fresh_parts(state, run, fresh);
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
+                continue;
+            }
+            match raw["type"].as_str() {
+                Some("slot") => {
+                    // Go's first-event timer runs while a request waits for its slot.
+                    let late = async {
+                        match quiet {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        () = cancel.wait() => return Err("stopped".into()),
+                        () = late => {
+                            return Err(ProviderFailed(
+                                json!({"kind": "unavailable", "status": 0, "started": false, "timeout": true}),
+                            )
+                            .into());
+                        }
+                        () = hold.take(&provider_url) => {}
+                    }
+                    deadline = Instant::now() + silence;
+                    timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                    continue;
+                }
+                Some("slot_status") => {
+                    hold.response(raw["status"].as_u64().unwrap_or_default() as u16);
+                    continue;
+                }
+                Some("slot_end") => {
+                    hold.end();
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(raw["type"].as_str(), Some("tool_call")) || raw["data"]["channel"].is_string() {
+                quiet = None;
+            }
             if prompt_data.is_some() {
                 check_session_frame(&raw, session)?;
             }
             if raw["type"] == "tool_call" {
-                let result = self
-                    .dispatch_tool(state, run, buffer, chat_state, coord, serde_json::from_str(&line)?)
-                    .await?;
+                // Go cancels the running tool's context on Stop; the tool future is dropped
+                // here, which ends what it started, and the worker dies with the run.
+                let result = tokio::select! {
+                    result = self.dispatch_tool(state, run, buffer, chat_state, coord, serde_json::from_str(&line)?) => result?,
+                    () = cancel.wait() => return Err("stopped".into()),
+                };
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
                     drop(input);
@@ -1963,11 +2717,21 @@ impl Runtime {
                 }
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, result)).await??;
+                if self.chain.is_some() {
+                    quiet = Some(Instant::now() + fallback::FIRST_EVENT);
+                }
                 continue;
             }
-            if raw["type"] == "steer_ready" && self.request.fixture_steering {
+            if raw["type"] == "credential" {
+                // PiG resolves the sign-in at every stream call, refreshing one inside its five-minute margin.
+                let fresh = self.signed_in(session, &hello).await?.ok_or("the provider sign-in is gone")?;
+                deadline = Instant::now() + silence;
+                timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                continue;
+            }
+            if raw["type"] == "steer_ready" && steering {
                 let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
-                let (jobs, parts) = steer_parts(state, &run.id)?;
+                let (jobs, parts) = steer_parts(state, &run.id, self.definition.is_some())?;
                 deadline = Instant::now() + silence;
                 timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
                 if !jobs.is_empty() {
@@ -1988,6 +2752,12 @@ impl Runtime {
                     let delta = event.data["text"].as_str().ok_or("missing text delta")?;
                     deadline = Instant::now() + silence;
                     if run.trigger != "review" {
+                        // Text after a retry or a wait shows the reply is being composed again.
+                        if run.summary != "Composing reply" || run.activity != "generating" {
+                            run.activity = "generating".to_owned();
+                            run.summary = "Composing reply".to_owned();
+                            state.lock().unwrap().run_event(run, "run.update")?;
+                        }
                         buffer.push(state, delta)?;
                     }
                 }
@@ -2005,14 +2775,26 @@ impl Runtime {
                 "final_result" if image_input_failure(&event) => {
                     return Err(IMAGE_INPUT_REQUIRED.into());
                 }
+                "final_result" if event.data["status"] == "error" && event.data["provider_failure"].is_object() => {
+                    return Err(ProviderFailed(event.data["provider_failure"].clone()).into());
+                }
                 "final_result" if request_diagnostics && event.data["status"] == "error" => {
                     if let Some(detail) = provider_detail(&event.data) {
-                        return Err(ProviderRejection(detail.to_owned()).into());
+                        return Err(ProviderFailed(json!({"kind": "rejected", "status": 400, "verbatim": detail})).into());
                     }
                     return Err("unsupported Octet fixture event final_result".into());
                 }
+                // The worker refused a call to a tool the turn never offered, as Go's loop does.
+                "tool_unknown" => {
+                    let (Some(id), Some(name)) =
+                        (event.data["call_id"].as_str(), event.data["name"].as_str())
+                    else {
+                        return Err("missing unknown tool call".into());
+                    };
+                    self.record_refusal(state, run, buffer, chat_state, id.to_owned(), name)?;
+                }
                 "prompt_checkpoint" | "final_result" | "protocol_error" | "tool_start" | "tool_finish" => {
-                    return Err(format!("unsupported Octet fixture event {}", event.kind).into());
+                    return Err("unsupported Octet fixture event final_result".into());
                 }
                 _ => {}
             }
@@ -2029,7 +2811,445 @@ impl Runtime {
         result
     }
 
+    /// Runs one turn on the bot's model, and on the models its policy names when that one cannot answer. A request that
+    /// fails before the reply begins is sent again, switched to the next model or waited out as Go's fallback layer does,
+    /// by resuming the saved conversation on a fresh worker.
+    /// One turn, from its first attempt to its end: what Go's durable store creates for it is counted when it is done.
+    async fn run_chain(
+        &mut self,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        let result = self
+            .run_attempts(
+                state,
+                turn,
+                run,
+                buffer,
+                chat_state,
+                coord,
+                #[cfg(unix)]
+                receipt,
+            )
+            .await;
+        if let Some(session) = turn.path.file_stem().and_then(|name| name.to_str()) {
+            mints::end(&self.data, session, &run.id, &turn.path);
+        }
+        result
+    }
+
+    async fn run_attempts(
+        &mut self,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        let Some(mut chain) = self.chain.clone() else {
+            // A model the host does not chain ends the turn on its first failure.
+            return match self
+                .worker_turn(
+                    state,
+                    turn,
+                    run,
+                    buffer,
+                    chat_state,
+                    coord,
+                    #[cfg(unix)]
+                    receipt,
+                )
+                .await
+            {
+                Err(error) => Err(match error.downcast_ref::<ProviderFailed>() {
+                    // A private HTTPS endpoint's failures stay as private as its words.
+                    Some(ProviderFailed(_)) if self.provider_https => {
+                        "unsupported Octet fixture event final_result".into()
+                    }
+                    Some(ProviderFailed(report)) => {
+                        let failure = fallback::Failure::read(report, std::time::SystemTime::now());
+                        if !failure.started && failure.rejected {
+                            rejection(report)
+                        } else {
+                            ModelUnavailable.into()
+                        }
+                    }
+                    None => error,
+                }),
+                ok => ok,
+            };
+        };
+        chain.current = None;
+        let result = self
+            .chain_turn(
+                &mut chain,
+                state,
+                turn,
+                run,
+                buffer,
+                chat_state,
+                coord,
+                #[cfg(unix)]
+                receipt,
+            )
+            .await;
+        // The next turn starts from the bot's own model again.
+        let providers = polymux_settings::Store::open(&self.data.join("settings.json"))
+            .map(|settings| settings.providers())
+            .unwrap_or_default();
+        if let Ok(own) = crate::model::Model::connection(
+            &chain.key_dir,
+            &providers,
+            &chain.own.0,
+            &chain.own.1,
+            &chain.level,
+            false,
+        ) {
+            let _ = self.retarget(own);
+        }
+        self.chain = Some(chain);
+        result
+    }
+
+    async fn chain_turn(
+        &mut self,
+        chain: &mut crate::model::Chain,
+        state: &State,
+        turn: &TurnInput,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+    ) -> Result<(String, Usage)> {
+        use fallback::{Failure, Retry};
+        use std::time::SystemTime;
+        use tokio::time::Instant as Clock;
+        let health = fallback::health();
+        let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
+        let mut woken = health.subscribe();
+        let profile = self.turn.clone();
+        let mut next = turn.clone();
+        // The first request of the turn is the turn's own submission; those after a failure resume it.
+        let mut resumed = false;
+        let mut rejected: Option<Box<dyn Error + Send + Sync>> = None;
+        let mut waits = 0u32;
+        loop {
+            // Settings are read again at each pass, as Go's chain is.
+            let providers =
+                polymux_settings::Store::open(&self.data.join("settings.json"))?.providers();
+            let epoch = health.providers(&fallback::fingerprint(&providers));
+            let catalogue = fallback::catalogue(&providers);
+            let own = (chain.own.0.as_str(), chain.own.1.as_str());
+            let entries = fallback::stay(
+                catalogue.chain(own, &chain.level, &chain.policy),
+                chain.current.as_deref(),
+            );
+            let ids: Vec<String> = entries.iter().map(fallback::Entry::id).collect();
+            let mut attempts = 0;
+            for entry in &entries {
+                let id = entry.id();
+                let build = || {
+                    crate::model::Model::connection(
+                        &chain.key_dir,
+                        &providers,
+                        &entry.provider,
+                        &entry.model,
+                        &entry.level,
+                        (entry.provider.as_str(), entry.model.as_str()) != own,
+                    )
+                };
+                if build().is_err() {
+                    continue;
+                }
+                if !health.claim(&id, epoch, entries.len() == 1 && waits == 0, Clock::now()) {
+                    continue;
+                }
+                if attempts > 0 {
+                    self.show_retry(state, run, attempts)?;
+                }
+                attempts += 1;
+                if entry.model != chain.own.1 {
+                    let notice = self.switch_notice(
+                        &providers,
+                        chain,
+                        entry,
+                        health.limited(&format!("{}/{}", chain.own.0, chain.own.1)),
+                    );
+                    self.show_notice(state, run, notice)?;
+                }
+                let (mut tries, mut waited) = (0u32, Duration::ZERO);
+                let failure = loop {
+                    self.retarget(build()?)?;
+                    self.chain = Some(chain.clone());
+                    // The worker takes the turn's profile; every attempt sends the same one.
+                    self.turn = profile.clone();
+                    self.resuming = resumed;
+                    let attempt = self.worker_turn(
+                        state,
+                        &next,
+                        run,
+                        buffer,
+                        chat_state,
+                        coord,
+                        #[cfg(unix)]
+                        receipt,
+                    );
+                    let outcome = tokio::select! {
+                        outcome = attempt => outcome,
+                        () = cancel.wait() => return Err("stopped".into()),
+                    };
+                    let error = match outcome {
+                        Ok(done) => {
+                            health.settle(&id, epoch, None, Clock::now());
+                            chain.current = Some(id);
+                            return Ok(done);
+                        }
+                        Err(error) => error,
+                    };
+                    let report = match error.downcast_ref::<ProviderFailed>() {
+                        Some(ProviderFailed(report)) => report.clone(),
+                        None => {
+                            eprintln!("level=WARN msg=\"model attempt failed\" error={error}");
+                            return Err(error);
+                        }
+                    };
+                    // A resumed request continues the saved conversation without another prompt.
+                    resumed = true;
+                    next = TurnInput {
+                        create: false,
+                        parts: None,
+                        ..turn.clone()
+                    };
+                    let failure = Failure::read(&report, SystemTime::now());
+                    if failure.started || failure.context_full {
+                        break (report, failure);
+                    }
+                    let decision = fallback::retry(
+                        &failure,
+                        tries,
+                        waited,
+                        entries.len() > 1,
+                        fallback::random_up_to,
+                    );
+                    let Retry::After(delay) = decision else {
+                        break (report, failure);
+                    };
+                    tries += 1;
+                    if !failure.transport {
+                        waited += fallback::cap(failure.header_delay.max(delay));
+                    }
+                    self.show_retry(state, run, tries as usize)?;
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {}
+                        () = cancel.wait() => return Err("stopped".into()),
+                    }
+                };
+                let (report, failure) = failure;
+                if failure.context_full {
+                    // The transcript fills this model's window: nothing was sent, so it stays available.
+                    health.release(&id, epoch);
+                    continue;
+                }
+                let unused = !failure.started;
+                if unused && failure.rejected {
+                    health.release(&id, epoch);
+                    rejected = Some(rejection(&report));
+                    continue;
+                }
+                health.settle(&id, epoch, Some(&failure), Clock::now());
+                if !unused {
+                    return Err(ModelUnavailable.into());
+                }
+            }
+            // Every model is down for now. Wait for one to come back rather than fail, unless nothing will clear by itself.
+            if let Some(rejection) = rejected {
+                return Err(rejection);
+            }
+            let Some(until) = health.resume_at(&ids, epoch, Clock::now()) else {
+                break;
+            };
+            self.show_waiting(state, run)?;
+            let delay = fallback::hold_delay(until, Clock::now());
+            woken.borrow_and_update();
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                _ = woken.changed() => {}
+                () = cancel.wait() => return Err("stopped".into()),
+            }
+            waits += 1;
+        }
+        if chain.policy.mode == "off" {
+            Err(ModelUnavailable.into())
+        } else {
+            Err(NoProviders.into())
+        }
+    }
+
+    /// Go's `notifyRetry`: the turn shows it is sending the request again.
+    fn show_retry(&self, state: &State, run: &mut Run, attempt: usize) -> Result<()> {
+        let _ = attempt;
+        let mut store = state.lock().unwrap();
+        store.run_note(run, "run.retrying", "Retrying\u{2026}")?;
+        if run.activity != "generating" || run.summary != "Retrying\u{2026}" {
+            run.activity = "generating".to_owned();
+            run.summary = "Retrying\u{2026}".to_owned();
+            store.run_event(run, "run.update")?;
+        }
+        Ok(())
+    }
+
+    fn show_waiting(&self, state: &State, run: &mut Run) -> Result<()> {
+        const WAITING: &str = "Waiting for a model provider to be available";
+        if run.activity == "generating" && run.summary == WAITING {
+            return Ok(());
+        }
+        run.activity = "generating".to_owned();
+        run.summary = WAITING.to_owned();
+        state.lock().unwrap().run_event(run, "run.update")?;
+        Ok(())
+    }
+
+    fn show_notice(&self, state: &State, run: &mut Run, notice: String) -> Result<()> {
+        eprintln!(
+            "level=WARN msg=\"model switched\" run={} notice={notice:?}",
+            run.id
+        );
+        run.notice = Some(notice);
+        state.lock().unwrap().run_event(run, "run.update")?;
+        Ok(())
+    }
+
+    /// What a switch tells the user: who was out and who replied instead.
+    fn switch_notice(
+        &self,
+        providers: &[polymux_settings::Provider],
+        chain: &crate::model::Chain,
+        entry: &fallback::Entry,
+        limited: bool,
+    ) -> String {
+        let label = |connection: &str| {
+            providers
+                .iter()
+                .find(|p| {
+                    polymux_providers::active(p)
+                        .is_some_and(|cs| cs.iter().any(|c| c.id == connection))
+                })
+                .map(|p| {
+                    let name = p.name.trim();
+                    if name.is_empty() {
+                        p.kind.clone()
+                    } else {
+                        name.to_owned()
+                    }
+                })
+                .unwrap_or_else(|| connection.to_owned())
+        };
+        let named = |connection: &str, model: &str| {
+            let kind = providers
+                .iter()
+                .find(|p| {
+                    polymux_providers::active(p)
+                        .is_some_and(|cs| cs.iter().any(|c| c.id == connection))
+                })
+                .map_or("", |p| p.kind.as_str());
+            fallback::model_label(
+                model,
+                polymux_providers::catalogue::model_name(
+                    polymux_providers::catalogue::builtin_id(kind),
+                    model,
+                ),
+            )
+        };
+        let (from, to) = (
+            named(&chain.own.0, &chain.own.1),
+            named(&entry.provider, &entry.model),
+        );
+        let providers_named =
+            (entry.provider != chain.own.0).then(|| (label(&chain.own.0), label(&entry.provider)));
+        fallback::switch_notice(
+            &from,
+            &to,
+            providers_named
+                .as_ref()
+                .map(|(was, now)| (was.as_str(), now.as_str())),
+            limited,
+        )
+    }
+
     async fn dispatch_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        coord: &mut coord::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        // Go refuses a call whose arguments are not a JSON object, naming what the model sent.
+        if let Some(text) = call.arguments_text.as_deref() {
+            let reason = jsonerr::arguments_error(text).unwrap_or_else(|| {
+                format!("Unexpected token in JSON\n\nReceived arguments:\n{text}")
+            });
+            let message = format!("Invalid arguments for tool \"{}\": {reason}", call.name);
+            return self.refused_tool(state, run, buffer, chat_state, call, message);
+        }
+        // Go checks a call's arguments against the tool's schema before anything runs, and runs the tool on the
+        // coerced ones.
+        let coerced;
+        let call = match self
+            .turn_schemas
+            .get(&call.name)
+            .filter(|_| run.status == "running" && self.definition.is_some())
+            .map(|schema| validate::parse(&call.name, schema, call.args.get()))
+        {
+            Some(Err(message)) => {
+                return self.refused_tool(state, run, buffer, chat_state, call, message);
+            }
+            Some(Ok(Some(arguments))) => {
+                coerced = RawValue::from_string(arguments)?;
+                ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    args: &coerced,
+                    arguments_text: None,
+                }
+            }
+            _ => call,
+        };
+        // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
+        let effect = if run.status == "running" && call.name != codemode::TOOL {
+            let gated = self.before_tool(state, run, coord, &call).await;
+            gate::keep_waiting_status(state, run);
+            match gated {
+                Ok(effect) => effect,
+                Err(blocked) => return Ok(blocked),
+            }
+        } else {
+            None
+        };
+        let result = self
+            .dispatch_checked(state, run, buffer, chat_state, coord, call)
+            .await;
+        gate::keep_waiting_status(state, run);
+        if let Some(effect) = effect {
+            effect.settle(
+                result
+                    .as_ref()
+                    .map_or(true, |value| value["is_error"] == true),
+            );
+        }
+        result
+    }
+
+    async fn dispatch_checked(
         &mut self,
         state: &State,
         run: &mut Run,
@@ -2072,15 +3292,20 @@ impl Runtime {
             && run.trigger != "review"
             && self.definition.is_some()
             && call.name == tool_search::TOOL;
+        let script_tool = run.status == "running"
+            && run.trigger != "review"
+            && self.definition.is_some()
+            && call.name == codemode::TOOL
+            && self.connections.offered();
         let reaction = self.request.fixture_reaction
             && call.name == REACTION_TOOL
-            && call.call_id == "call-0"
+            && call.call_id == "scripted-call"
             && run.status == "running"
             && run.trigger == "message"
             && run.agent_id == run.conversation_id;
         let image = self.approval.as_ref().filter(|_| {
             call.name == approval::TOOL
-                && call.call_id == "call-0"
+                && call.call_id == "scripted-call"
                 && run.status == "running"
                 && run.trigger == "message"
                 && run.agent_id == run.conversation_id
@@ -2095,6 +3320,7 @@ impl Runtime {
             || file_tool
             || skill_tool
             || search_tool
+            || script_tool
             || reaction
             || image.is_some()
             || call.allowed(self.request.fixture_effect))
@@ -2108,12 +3334,24 @@ impl Runtime {
                 && !file_tool
                 && !skill_tool
                 && !search_tool
+                && !script_tool
                 && (!run.tools.is_empty() || !buffer.text.is_empty()))
         {
             return Err("unsupported Octet fixture tool call".into());
         }
+        if run.status == "running"
+            && self.definition.is_some()
+            && self.turn_pool.contains(&call.name)
+        {
+            return self.unavailable_tool(state, run, buffer, chat_state, call);
+        }
         if search_tool {
             return self.search_tool(state, run, buffer, chat_state, call).await;
+        }
+        if script_tool {
+            return self
+                .codemode_tool(state, run, buffer, chat_state, coord, call)
+                .await;
         }
         if skill_tool {
             return self.skill_tool(state, run, buffer, chat_state, call).await;
@@ -2250,9 +3488,11 @@ impl Runtime {
             store.end_effect(&run.id, &tool.id, failed)?;
         }
         store.run_tool_event(run, "tool.done", &tool)?;
+        // A roster turn reads Go's harness block around a failure; the fixture turns keep the bare text.
+        let roster = self.definition.is_some();
         Ok(json!({
             "type": "tool_result", "call_id": tool.id,
-            "content": result.unwrap_or_else(|err| err.to_string()),
+            "content": result.unwrap_or_else(|err| if roster { error_text(&*err) } else { err.to_string() }),
             "is_error": failed,
         }))
     }
@@ -2320,7 +3560,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2410,7 +3650,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2469,8 +3709,12 @@ impl Runtime {
                 state: state.clone(),
                 run,
                 access: &self.tools,
+                cwd: self.data.join("agents").join(&run.agent_id),
+                posted: 0,
             };
-            caller.execute(&tool.id, &tool.name, call.args).await
+            let result = caller.execute(&tool.id, &tool.name, call.args).await;
+            chat_state.posts += caller.posted;
+            result
         };
         let failed = result.is_err();
         let mut done = tool.clone();
@@ -2478,7 +3722,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2544,7 +3788,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2569,11 +3813,129 @@ impl Runtime {
                 .is_some_and(|definition| definition.tools.iter().any(|tool| tool == name))
     }
 
+    /// Go's `Ensure` call before a session opens: the turn's own checkout of the
+    /// bot's workspace, none for an introduction or a bot without a workspace.
+    ///
+    /// Go prepares it only when a session opens: a conversation's later turns
+    /// reuse the open session while its definition is unchanged, and an isolated
+    /// turn or an introduction never keeps one.
+    async fn prepare_worktree(
+        &mut self,
+        state: &State,
+        agent: &str,
+        scope: &str,
+        stop: &str,
+        run_id: &str,
+        intro: bool,
+        isolated: bool,
+    ) -> Result<()> {
+        self.worktree = None;
+        self.pending_open = None;
+        // Go resolves the MCP scope before it looks at the session: an enabled binding that
+        // names nothing fails the turn, and opens nothing. A session whose own connections
+        // are unchanged stays open; one that differs, and an introduction's, is closed.
+        if let Some(local) = crate::serve::agents_api::unknown_binding(state, agent) {
+            if intro || isolated {
+                if intro {
+                    worktree::closed(agent, scope);
+                    codemode_turn::close_session(agent, scope).await;
+                }
+            } else {
+                let (fingerprint, _) = self.definition_fingerprint_for(state, agent, Some(local));
+                if worktree::open_session(agent, scope, &fingerprint).is_none() {
+                    worktree::closed(agent, scope);
+                }
+                codemode_turn::keep_or_close(agent, scope, &fingerprint).await;
+            }
+            return Err(MCP_UNKNOWN.into());
+        }
+        let workspace = self
+            .definition
+            .as_ref()
+            .map(|definition| definition.workspace.clone())
+            .unwrap_or_default();
+        if intro {
+            worktree::closed(agent, scope);
+        }
+        if intro || workspace.is_empty() {
+            return Ok(());
+        }
+        let keep = !isolated;
+        let (fingerprint, servers) = self.definition_fingerprint(state, agent);
+        if keep && let Some(checkout) = worktree::open_session(agent, scope, &fingerprint) {
+            self.worktree = Some(checkout);
+            return Ok(());
+        }
+        worktree::closed(agent, scope);
+        // A thread Stop or a run cancel reaches a checkout that is still being prepared.
+        let (cancel, _guard) = self.turns.track_run(stop, run_id);
+        let checkout = worktree::ensure(
+            self.data.clone(),
+            workspace,
+            agent.to_owned(),
+            scope.to_owned(),
+            &cancel,
+        )
+        .await?;
+        self.worktree = Some(checkout);
+        // The session opens once its connections answer (Go's session health check), which the
+        // connections of this turn decide.
+        if keep && let Some(checkout) = &self.worktree {
+            self.pending_open = Some((
+                agent.to_owned(),
+                scope.to_owned(),
+                fingerprint,
+                checkout.clone(),
+            ));
+        }
+        let _ = servers;
+        Ok(())
+    }
+
+    /// What Go compares to decide an open session is still current: the bot's
+    /// revision, the model it runs on, the MCP scope the bot sees and the
+    /// connections the devices allow. The connections come back with it, for the
+    /// health check of a session that opens.
+    fn definition_fingerprint(
+        &self,
+        state: &State,
+        agent: &str,
+    ) -> (String, Vec<polymux_store::McpServer>) {
+        self.definition_fingerprint_for(
+            state,
+            agent,
+            crate::serve::agents_api::effective_mcp(state, agent),
+        )
+    }
+
+    fn definition_fingerprint_for(
+        &self,
+        _state: &State,
+        agent: &str,
+        servers: Option<Vec<polymux_store::McpServer>>,
+    ) -> (String, Vec<polymux_store::McpServer>) {
+        let Some(definition) = &self.definition else {
+            return (String::new(), Vec::new());
+        };
+        let scope = serde_json::to_string(&servers).unwrap_or_default();
+        let fingerprint = format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}",
+            polymux_store::session_revision(agent),
+            self.model,
+            scope,
+            self.clients.allowed().join(","),
+        );
+        (fingerprint, servers.unwrap_or_default())
+    }
+
     /// Go's `workingDir` over `AgentDir`: the folder a bot's tools work in.
     /// A named workspace is used as it stands; without one the bot gets its own
     /// folder under the data directory, created like Go's session does.
     fn workspace_dir(&self) -> Result<PathBuf> {
         let definition = self.definition.as_ref().ok_or("missing bot definition")?;
+        if let Some(worktree) = &self.worktree {
+            return Ok(worktree.clone());
+        }
         if !definition.workspace.is_empty() {
             return Ok(PathBuf::from(&definition.workspace));
         }
@@ -2629,7 +3991,7 @@ impl Runtime {
                 Ok(cwd) => cwd,
                 Err(error) => {
                     let failed = Err(error.to_string().into());
-                    return self.close_tool(state, run, tool, failed);
+                    return self.close_tool(state, run, tool, failed, Vec::new());
                 }
             };
             let agent = self
@@ -2644,10 +4006,17 @@ impl Runtime {
                 thread: &run.conversation_id,
                 agent: &agent,
                 env: self.shell.values(&agent),
+                vision: self.image_input,
+                run: Some(&run.id),
+                call: &tool.id,
             };
             caller.execute(&tool.name, call.args).await
         };
-        self.close_tool(state, run, tool, result)
+        let (result, images) = match result {
+            Ok(reply) => (Ok(reply.text), reply.images),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        self.close_tool(state, run, tool, result, images)
     }
 
     /// Records a file or shell tool's outcome on its row, as Go's stream does.
@@ -2657,6 +4026,7 @@ impl Runtime {
         run: &mut Run,
         tool: ToolActivity,
         result: Result<String>,
+        images: Vec<tools::workspace::Image>,
     ) -> Result<Value> {
         let failed = result.is_err();
         let mut done = tool.clone();
@@ -2664,7 +4034,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2674,7 +4044,14 @@ impl Runtime {
         run.tools[last] = done.clone();
         let mut store = state.lock().unwrap();
         store.run_tool_event(run, "tool.done", &done)?;
-        Ok(tool_result(&tool.id, result))
+        let mut frame = tool_result(&tool.id, result);
+        if !images.is_empty() {
+            frame["images"] = images
+                .iter()
+                .map(|image| json!({"mime_type": image.mime, "data": image.data}))
+                .collect();
+        }
+        Ok(frame)
     }
 
     /// Runs one management or output tool, mirroring Go's stream bookkeeping.
@@ -2690,6 +4067,14 @@ impl Runtime {
     ) -> Result<Value> {
         let mut step = std::mem::take(&mut buffer.step);
         chat_state.end_step(&mut step, &call.name);
+        // Go records these tools' effects before they run.
+        let external = matches!(
+            call.name.as_str(),
+            manage::schema::MANAGE_INTEGRATIONS
+                | manage::schema::INSTALL_PLUGIN
+                | manage::schema::GENERATE_IMAGE
+                | manage::schema::GENERATE_VIDEO
+        );
         let tool = ToolActivity {
             id: call.call_id,
             run_id: run.id.clone(),
@@ -2720,8 +4105,40 @@ impl Runtime {
                 buffer.message =
                     store.append_message(event, std::mem::take(&mut buffer.message))?;
             }
+            if external {
+                store.begin_effect(&run.id, &tool.id, &tool.name, call.args.get().as_bytes())?;
+            }
         }
-        let result = {
+        let mut posted = 0usize;
+        let media = match call.name.as_str() {
+            manage::schema::GENERATE_IMAGE => Some("image"),
+            manage::schema::GENERATE_VIDEO => Some("video"),
+            _ => None,
+        };
+        let result = if let Some(kind) = media {
+            // The provider call runs outside the store lock, which a slow provider would hold.
+            let env = crate::generate::Env {
+                data: self.data.clone(),
+                secrets: self.tools.secrets(),
+                state: state.clone(),
+            };
+            let mut sink = ReplySink {
+                state,
+                reply: &mut buffer.message,
+            };
+            let message = sink.reply.id.clone();
+            crate::generate::execute(
+                &env,
+                &mut sink,
+                kind,
+                &run.agent_id,
+                &run.conversation_id,
+                &message,
+                &tool.id,
+                call.args.get(),
+            )
+            .await
+        } else {
             let mut store = state.lock().unwrap();
             let data = self.data.clone();
             let cwd = self.data.join("agents").join(&run.agent_id);
@@ -2735,18 +4152,32 @@ impl Runtime {
                 group_allowed: run.trigger != "created"
                     && coord.handoff.is_none()
                     && coord.checkpoint.is_none(),
+                reload: &mut self.reload,
+                posted: &mut posted,
             };
             manage.execute(&tool.id, &tool.name, call.args)
         };
         let failed = result.is_err();
+        if posted > 0 {
+            chat_state.posts += posted;
+            chat_state.spoke = true;
+        }
+        if external {
+            state
+                .lock()
+                .unwrap()
+                .end_effect(&run.id, &tool.id, failed)?;
+        }
         let mut done = tool.clone();
         done.status = if failed { "failed" } else { "completed" }.to_owned();
-        done.output = Some(
-            result
-                .as_deref()
-                .map(|text| bounded(text, 2048))
+        // A failure that is itself a result (Go's `IsError` text) keeps its text as the output.
+        done.output = Some(match &result {
+            Ok(text) => excerpt(text),
+            Err(err) => err
+                .downcast_ref::<tools::output::Rendered>()
+                .map(|rendered| excerpt(&rendered.0))
                 .unwrap_or_default(),
-        );
+        });
         run.activity = "generating".to_owned();
         run.summary = "Composing reply".to_owned();
         run.tool_id = None;
@@ -2755,6 +4186,70 @@ impl Runtime {
         let mut store = state.lock().unwrap();
         store.run_tool_event(run, "tool.done", &done)?;
         Ok(tool_result(&tool.id, result))
+    }
+
+    /// Go refuses a deferred tool the model has not loaded with `tool_search`: the run only
+    /// reports the failed tool, with no start and no chip.
+    fn unavailable_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+    ) -> Result<Value> {
+        let message = format!("Tool {} is not available", call.name);
+        self.refused_tool(state, run, buffer, chat_state, call, message)
+    }
+
+    /// A call the harness refuses before it runs: the run only reports the failed tool.
+    fn refused_tool(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call: ToolCall<'_>,
+        message: String,
+    ) -> Result<Value> {
+        if call.name == "set_status" {
+            // Go's stream ignores the end of a status call: no row and no event.
+            return Ok(tool_result(&call.call_id, Err(message.into())));
+        }
+        let id = call.call_id.clone();
+        self.record_refusal(state, run, buffer, chat_state, call.call_id, &call.name)?;
+        Ok(tool_result(&id, Err(message.into())))
+    }
+
+    /// The row Go's stream keeps for a call it refused: a failed tool and no start.
+    fn record_refusal(
+        &mut self,
+        state: &State,
+        run: &mut Run,
+        buffer: &mut ReplyBuffer,
+        chat_state: &mut chat::State,
+        call_id: String,
+        name: &str,
+    ) -> Result<()> {
+        let mut step = std::mem::take(&mut buffer.step);
+        chat_state.end_step(&mut step, name);
+        let done = ToolActivity {
+            id: call_id,
+            run_id: run.id.clone(),
+            name: name.to_owned(),
+            status: "failed".to_owned(),
+            summary: None,
+            output: Some(String::new()),
+        };
+        run.activity = "generating".to_owned();
+        run.summary = "Composing reply".to_owned();
+        run.tool_id = None;
+        run.tools.push(done.clone());
+        state
+            .lock()
+            .unwrap()
+            .run_tool_event(run, "tool.done", &done)?;
+        Ok(())
     }
 
     /// Go's `userZone`: the sending device's zone, else the last used device's.
@@ -2769,9 +4264,25 @@ impl Runtime {
             for thread in store.agent_threads(&id).unwrap_or_default() {
                 self.turns.halt(&thread);
             }
+            let workspace = store
+                .stored_definition(&id)
+                .ok()
+                .flatten()
+                .map(|definition| definition.workspace)
+                .unwrap_or_default();
+            let groups = store.agent_threads(&id).unwrap_or_default();
             if store.delete_agent(&id).is_err() {
                 continue;
             }
+            let emptied: Vec<String> = groups
+                .into_iter()
+                .filter(|group| *group != id && !store.has_thread(group).unwrap_or(true))
+                .collect();
+            // Git can wait on a slow fetch holding the checkout lock, so the store
+            // lock is not held for it.
+            let data = self.data.clone();
+            let agent = id.clone();
+            std::thread::spawn(move || worktree::retire_agent(&data, &workspace, &agent, &emptied));
             // The bot's durable memory goes with it, as Go's memory.Delete does.
             let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
             let _ = memory.delete(&id);
@@ -2808,16 +4319,32 @@ impl Runtime {
         chat_state: &mut chat::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
-        let declared = self.turn_names();
-        self.lookup_tool(state, run, buffer, chat_state, call, |args| {
-            tool_search::execute(args, &declared)
-        })
-        .await
-    }
-
-    /// The tool names this turn declared, for `tool_search`.
-    fn turn_names(&self) -> Vec<String> {
-        self.turn_names.clone()
+        let pool = self.turn_pool.clone();
+        let mut found = Vec::new();
+        let mut reply = self
+            .lookup_tool(state, run, buffer, chat_state, call, |args| {
+                let text = tool_search::execute(args, &pool)?;
+                found = loaded_names(&text);
+                Ok(text)
+            })
+            .await?;
+        if !found.is_empty() {
+            // What a search finds stays on the conversation's list, as in Go, and the
+            // worker offers it from the next request.
+            if let Some(path) = &self.loaded_path {
+                let mut loaded = read_loaded(path);
+                for name in &found {
+                    if !loaded.contains(name) {
+                        loaded.push(name.clone());
+                    }
+                }
+                write_loaded(path, &loaded)?;
+            }
+            self.turn_names.retain(|name| !found.contains(name));
+            self.turn_pool.remove(&found);
+            reply["add_tools"] = json!(found);
+        }
+        Ok(reply)
     }
 
     /// Shared bookkeeping for the tools that only report text: a tool row, its
@@ -2863,7 +4390,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2912,6 +4439,7 @@ impl Runtime {
             let event = reply_event("message.tool_call", &buffer.message, None);
             buffer.message = store.append_message(event, std::mem::take(&mut buffer.message))?;
         }
+        let embedding = core::history_embedding(&tool.name, call.args).await;
         let result = {
             let zone = self.user_zone();
             let mut store = state.lock().unwrap();
@@ -2924,6 +4452,7 @@ impl Runtime {
                 message_seq: chat_state.trigger_seq,
                 zone,
                 turns: &self.turns,
+                embedding,
             };
             tool_core.execute(&tool.id, &tool.name, call.args)
         };
@@ -2933,7 +4462,7 @@ impl Runtime {
         done.output = Some(
             result
                 .as_deref()
-                .map(|text| bounded(text, 2048))
+                .map(|text| excerpt(text))
                 .unwrap_or_default(),
         );
         run.activity = "generating".to_owned();
@@ -2946,6 +4475,19 @@ impl Runtime {
         Ok(tool_result(&tool.id, result))
     }
 }
+/// What the model reads for a failed tool: Go's `<harness>` block around the error, unless the
+/// tool already rendered its own text.
+fn error_text(err: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if err.is::<tools::output::Rendered>() {
+        err.to_string()
+    } else {
+        tools::output::render(
+            "",
+            &[tools::output::Diagnostic::new("error", err.to_string())],
+        )
+    }
+}
+
 fn tool_result(call_id: &str, result: Result<String>) -> Value {
     tool_result_with(call_id, result, false)
 }
@@ -2955,10 +4497,31 @@ fn tool_result_with(call_id: &str, result: Result<String>, terminate: bool) -> V
     let failed = result.is_err();
     json!({
         "type": "tool_result", "call_id": call_id,
-        "content": result.unwrap_or_else(|err| err.to_string()),
+        "content": result.unwrap_or_else(|err| error_text(&*err)),
         "is_error": failed,
         "terminate": terminate,
     })
+}
+
+/// Attaches generated media to a turn's live reply, taking the store lock only for each step.
+struct ReplySink<'a> {
+    state: &'a State,
+    reply: &'a mut Message,
+}
+
+impl output::Sink for ReplySink<'_> {
+    fn find(&mut self, id: &str) -> Option<(polymux_store::Attachment, String)> {
+        self.state.lock().unwrap().attachment(id).ok()
+    }
+
+    fn publish(&mut self, attachment: polymux_store::Attachment, path: &str) -> Result<()> {
+        output::publish(
+            &mut self.state.lock().unwrap(),
+            self.reply,
+            attachment,
+            path,
+        )
+    }
 }
 
 /// Go's `quietTools`: tools that report their own results, so the reply shows no chip.
@@ -2967,6 +4530,8 @@ fn quiet_tool(name: &str) -> bool {
         name,
         manage::schema::SHOW_HTML
             | manage::schema::ATTACH_FILE
+            | manage::schema::GENERATE_IMAGE
+            | manage::schema::GENERATE_VIDEO
             | chat::SEND
             | chat::ASK
             | chat::STATUS
@@ -3104,22 +4669,44 @@ fn react(state: &State, run: &Run, args: &RawValue) -> Result<String> {
 
 type SteerBatch = (Vec<String>, Vec<Vec<String>>);
 
-fn steer_parts(state: &State, run: &str) -> Result<SteerBatch> {
+/// The time line that opens every message Go sends the model.
+fn clock_text(store: &Store) -> Result<String> {
+    let (utc, day) = store.utc_second()?;
+    let weekday = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ][usize::from(day)];
+    Ok(format!("Current UTC time: {utc} ({weekday})"))
+}
+
+fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
     let pending = state.lock().unwrap().pending_steers(run)?;
+    let clock = if clocked {
+        Some(clock_text(&state.lock().unwrap())?)
+    } else {
+        None
+    };
     if pending.len() > 8 {
         return Err("oversized fixture steer batch".into());
     }
     let mut jobs = Vec::new();
     let mut messages = Vec::new();
     for work in pending {
-        let mut parts = vec![STEER_NOTE.to_owned()];
+        let mut parts: Vec<String> = clock.iter().cloned().collect();
+        let own = parts.len();
+        parts.push(STEER_NOTE.to_owned());
         for part in work.message.parts.into_iter().flatten() {
             match part.text {
                 Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
                 _ => return Err("fixture supports text-only steering".into()),
             }
         }
-        if parts.len() == 1 {
+        if parts.len() == own + 1 {
             return Err("fixture steer has no user text".into());
         }
         jobs.push(work.message.id);
@@ -3261,15 +4848,122 @@ fn set_text(parts: &mut Vec<Part>, text: String) {
 const PROVIDER_400: &str = "the agent did not answer (model_error): 400: ";
 
 fn provider_detail(data: &Value) -> Option<&str> {
-    data["provider_http_400"].as_str().filter(|detail| {
-        detail.len() <= 1024
-            && detail.starts_with(PROVIDER_400)
-            && !detail.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-    })
+    data["provider_http_400"]
+        .as_str()
+        .filter(|detail| detail.starts_with(PROVIDER_400) && sound(detail))
 }
+
+/// Where Go's `turnTools` puts a tool in the list a request declares: the host tools in its registration order, the
+/// device tools after the secret tools, then `tool_search`, the skill reader and the configured file and shell tools.
+fn go_tool_rank(name: &str) -> usize {
+    const HOST: [&str; 25] = [
+        chat::STATUS,
+        coordinate::MESSAGE,
+        coordinate::HANDOFF,
+        "manage_routines",
+        "manage_triggers",
+        manage::schema::UPDATE_AGENT,
+        chat::SEND,
+        chat::ASK,
+        chat::REACT,
+        coordinate::TASK,
+        manage::schema::SELECT_MODEL,
+        coordinate::CREATE_TASK,
+        "track_work",
+        coordinate::MANAGE_TASKS,
+        "recall_history",
+        coordinate::READ_TASK,
+        coordinate::UPDATE_TASK,
+        "save_memory",
+        "recall_memory",
+        "forget_memory",
+        "manage_projects",
+        manage::schema::SHOW_HTML,
+        manage::schema::ATTACH_FILE,
+        tools::HTTP_REQUEST,
+        tools::REQUEST_SECRET,
+    ];
+    const LAST: [&str; 3] = ["find", "ls", tool_search::TOOL];
+    if let Some(at) = HOST.iter().position(|known| *known == name) {
+        return at;
+    }
+    if let Some(at) = LAST.iter().position(|known| *known == name) {
+        return HOST.len() + 1 + at;
+    }
+    if name == skills::READ_SKILL {
+        return HOST.len() + 1 + LAST.len();
+    }
+    // Device tools follow the secret tools; the file and shell tools come last.
+    if tools::workspace::HANDLED.contains(&name) {
+        HOST.len() + 2 + LAST.len()
+    } else {
+        HOST.len()
+    }
+}
+
+/// A provider's words are shown only when they are short and carry no control or direction-changing characters.
+fn sound(detail: &str) -> bool {
+    detail.len() <= 1024
+        && !detail.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+/// A signed-in provider's request failed and PiG's fallback layer left the bot's model unavailable.
+#[derive(Debug)]
+struct ModelUnavailable;
+
+impl std::fmt::Display for ModelUnavailable {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("this bot's model is unavailable right now")
+    }
+}
+
+impl Error for ModelUnavailable {}
+
+/// A provider request failed before the bot's reply began; the host decides whether to wait, switch or give up.
+#[derive(Debug)]
+struct ProviderFailed(Value);
+
+impl std::fmt::Display for ProviderFailed {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("provider request failed")
+    }
+}
+
+impl Error for ProviderFailed {}
+
+/// The error a refused request ends a turn with, in the provider's own words.
+fn rejection(report: &Value) -> Box<dyn Error + Send + Sync> {
+    if let Some(verbatim) = report["verbatim"].as_str() {
+        return ProviderRejection(verbatim.to_owned()).into();
+    }
+    // The host's own wording of a refusal is PiG's text as it stands; a pi-messages gateway's is screened.
+    let worded = report["worded"] == true;
+    match report["detail"]
+        .as_str()
+        .filter(|detail| worded || sound(detail))
+    {
+        Some(detail) => ProviderRejection(redacted(&format!(
+            "the agent did not answer (model_error): {detail}"
+        )))
+        .into(),
+        None => "unsupported Octet fixture event final_result".into(),
+    }
+}
+
+/// Every model of a bot's chain is down and none will clear by itself.
+#[derive(Debug)]
+struct NoProviders;
+
+impl std::fmt::Display for NoProviders {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str(fallback::UNAVAILABLE)
+    }
+}
+
+impl Error for NoProviders {}
 
 struct ProviderRejection(String);
 
@@ -3287,12 +4981,115 @@ impl std::fmt::Display for ProviderRejection {
 
 impl Error for ProviderRejection {}
 
-fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str, &'a str) {
+/// Go's `failure` summary for a failed run.
+fn failed_summary(code: &str) -> &'static str {
+    match code {
+        "empty" => "Empty reply",
+        "workspace" => "Repository unavailable",
+        "model_unavailable" => "Model unavailable",
+        "providers_unavailable" => "Providers unavailable",
+        "stopped" => "Reply stopped",
+        _ => "Reply failed",
+    }
+}
+
+/// Go's `toolExcerpt`: what a chat row shows of a tool's result, with credentials masked
+/// and the text clipped to 2048 bytes, ellipsis included.
+pub(crate) fn excerpt(text: &str) -> String {
+    static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secrets = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(?:sk-|ghp_|github_pat_|xox[baprs]-|ntn_|secret_)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|["']?(?:api[_-]?key|(?:access[_-]?)?token|secret|password|passwd|authorization)["']?\s*[=:]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)|bearer\s+\S+"#,
+        )
+        .unwrap()
+    });
+    let text = secrets.replace_all(text, "[redacted]");
+    if text.len() <= 2048 {
+        return text.into_owned();
+    }
+    let mut end = 2045;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Go's `errorSecrets` and `redactError`: an error's text as stored in a run, with
+/// credentials masked and the length bounded.
+fn redacted(detail: &str) -> String {
+    static SECRETS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secrets = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            // Go's `\s` is ASCII white space only.
+            r#"(?i)(authorization["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?(?:bearer[\t\n\x0c\r ]+|basic[\t\n\x0c\r ]+)?|bearer[\t\n\x0c\r ]+|(?:api_key|apikey|key|token)["']?[\t\n\x0c\r ]*[:=][\t\n\x0c\r ]*["']?)[^\t\n\x0c\r "',;&}]+|sk-[a-z0-9_-]+"#,
+        )
+        .unwrap()
+    });
+    let mut text = secrets.replace_all(detail, "[redacted]").into_owned();
+    if text.len() > 1024 {
+        let mut end = 1024;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// The status Go gives a run that ended on this error code.
+fn failed_status(code: &str) -> &'static str {
+    if code == "stopped" {
+        "cancelled"
+    } else {
+        "failed"
+    }
+}
+
+fn failure<'a>(
+    error: &'a (dyn Error + 'static),
+) -> (&'static str, &'a str, std::borrow::Cow<'a, str>) {
+    use std::borrow::Cow;
+    if let Some(repo) = error.downcast_ref::<worktree::RepoError>() {
+        return ("workspace", &repo.0, Cow::Borrowed(&repo.0));
+    }
+    if let Some(failure) = error.downcast_ref::<crate::acp::Failure>() {
+        // An agent that ends its own turn as cancelled reads as Go's context.Canceled.
+        if matches!(failure, crate::acp::Failure::Cancelled) {
+            return (
+                "stopped",
+                "Reply stopped.",
+                Cow::Borrowed("context canceled"),
+            );
+        }
+        return (
+            "provider",
+            "The agent could not complete this reply.",
+            Cow::Owned(redacted(&failure.to_string())),
+        );
+    }
+    if error.is::<NoProviders>() {
+        return (
+            "providers_unavailable",
+            "No providers are available right now.",
+            Cow::Borrowed(
+                "the agent did not answer (model_error): no providers are available right now",
+            ),
+        );
+    }
+    if error.is::<ModelUnavailable>() {
+        return (
+            "model_unavailable",
+            "This bot\u{2019}s model is unavailable right now.",
+            Cow::Borrowed(
+                "the agent did not answer (model_error): this bot's model is unavailable right now",
+            ),
+        );
+    }
     if error.is::<Elapsed>() {
         return (
             "timeout",
             "The model took too long to reply.",
-            "context deadline exceeded",
+            Cow::Borrowed("context deadline exceeded"),
         );
     }
     let detail = match error.to_string().as_str() {
@@ -3306,7 +5103,7 @@ fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str,
             return (
                 "empty",
                 "The agent returned an empty reply.",
-                "the agent returned an empty reply",
+                Cow::Borrowed("the agent returned an empty reply"),
             );
         }
         "reply output budget exhausted" => "reply output budget exhausted",
@@ -3317,7 +5114,7 @@ fn failure<'a>(error: &'a (dyn Error + 'static)) -> (&'static str, &'static str,
     (
         "provider",
         "The agent could not complete this reply.",
-        detail,
+        Cow::Borrowed(detail),
     )
 }
 
@@ -3429,23 +5226,24 @@ mod tests {
     #[test]
     fn tool_declaration_does_not_authorize_execution() {
         for (enabled, name, call_id, args, allowed) in [
-            (true, EFFECT_TOOL, "call-0", json!({}), true),
-            (false, EFFECT_TOOL, "call-0", json!({}), false),
-            (true, "other", "call-0", json!({}), false),
-            (true, EFFECT_TOOL, "call-1", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call", json!({}), true),
+            (false, EFFECT_TOOL, "scripted-call", json!({}), false),
+            (true, "other", "scripted-call", json!({}), false),
+            (true, EFFECT_TOOL, "scripted-call-1", json!({}), false),
             (
                 true,
                 EFFECT_TOOL,
-                "call-0",
+                "scripted-call",
                 json!({"path": "elsewhere"}),
                 false,
             ),
-            (true, EFFECT_TOOL, "call-0", json!([]), false),
+            (true, EFFECT_TOOL, "scripted-call", json!([]), false),
         ] {
             let call = ToolCall {
                 name: name.to_owned(),
                 call_id: call_id.to_owned(),
                 args: &serde_json::value::to_raw_value(&args).unwrap(),
+                arguments_text: None,
             };
             assert_eq!(call.allowed(enabled), allowed);
         }

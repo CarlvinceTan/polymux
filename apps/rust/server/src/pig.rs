@@ -78,6 +78,13 @@ impl Drop for Staged {
 }
 
 impl Staged {
+    /// The number Go gave the conversation this was staged from, and the session the Rust server will keep it as.
+    pub(crate) fn origin(&self) -> Option<(u64, String)> {
+        let id = self.source.strip_prefix("durable:")?.parse().ok()?;
+        let session = self.path.file_stem()?.to_str()?.to_owned();
+        Some((id, session))
+    }
+
     pub(crate) async fn open(
         worker: &Path,
         sessions: &Path,

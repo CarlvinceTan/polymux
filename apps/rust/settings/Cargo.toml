@@ -8,3 +8,6 @@ publish = false
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+
+[dev-dependencies]
+base64 = "0.22"

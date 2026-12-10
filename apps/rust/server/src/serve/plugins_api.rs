@@ -169,34 +169,13 @@ pub(crate) async fn reply(
             },
             Err(()) => market_unreachable(),
         },
-        Route::Transports => {
-            let rows = state.lock().unwrap().plugins();
-            match rows {
-                Ok(rows) => {
-                    let ready: Vec<(String, String)> = rows
-                        .into_iter()
-                        .filter_map(|saved| {
-                            let value = serde_json::from_str::<Record>(&saved.data).ok()?;
-                            if value.state == STATE_READY
-                                && value
-                                    .manifest
-                                    .provides
-                                    .iter()
-                                    .any(|cap| cap == CAPABILITY_TRANSPORT)
-                            {
-                                Some((saved.name, value.manifest.title))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let list = host.transports(ready).await;
-                    let json = polymux_settings::to_json(&list).unwrap_or_else(|| "[]".into());
-                    no_store(read::json_reply(json))
-                }
-                Err(_) => no_store(read::json_reply("null".into())),
+        Route::Transports => match ready_transports(state, host).await {
+            Some(list) => {
+                let json = polymux_settings::to_json(&list).unwrap_or_else(|| "[]".into());
+                no_store(read::json_reply(json))
             }
-        }
+            None => no_store(read::json_reply("null".into())),
+        },
         Route::Install => {
             if let Some(denied) = native_denial(&request) {
                 return denied;
@@ -1536,7 +1515,116 @@ fn not_found() -> Response<Body> {
     )
 }
 
+/// Go's `Manager.Transports`: each ready transport plugin's report, or nothing when the
+/// plugin list can't be read.
+pub(crate) async fn ready_transports(
+    state: &State,
+    host: &PluginHost,
+) -> Option<Vec<super::plugin_service::Transport>> {
+    let rows = state.lock().unwrap().plugins().ok()?;
+    let ready: Vec<(String, String)> = rows
+        .into_iter()
+        .filter_map(|saved| {
+            let value = serde_json::from_str::<Record>(&saved.data).ok()?;
+            if value.state == STATE_READY
+                && value
+                    .manifest
+                    .provides
+                    .iter()
+                    .any(|cap| cap == CAPABILITY_TRANSPORT)
+            {
+                Some((saved.name, value.manifest.title))
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some(host.transports(ready).await)
+}
+
 // The stored record, in Go's document order.
+/// A plugin's tool as one agent sees it.
+#[derive(Clone)]
+pub(crate) struct AgentTool {
+    pub(crate) plugin: String,
+    pub(crate) title: String,
+    pub(crate) api: i64,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    /// The parameters as JSON text, in Go's map order.
+    pub(crate) parameters: String,
+}
+
+/// Go's Manager.Tools: the tools of ready plugins that apply to the chat.
+pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
+    let records = state.lock().unwrap().plugins().unwrap_or_default();
+    let mut out = Vec::new();
+    for saved in records {
+        let Ok(record) = serde_json::from_str::<Record>(&saved.data) else {
+            continue;
+        };
+        if record.state != STATE_READY {
+            continue;
+        }
+        if record.kind == KIND_SCOPED && !saved.chats.iter().any(|known| known == chat) {
+            continue;
+        }
+        for tool in &record.manifest.tools {
+            out.push(AgentTool {
+                plugin: saved.name.clone(),
+                title: record.title.clone(),
+                api: record.manifest.engines.plugins,
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                parameters: serde_json::to_string(&tool.parameters).unwrap_or_default(),
+            });
+        }
+    }
+    out
+}
+
+/// A gate plugin active in a chat, whatever its health: a stopped gate still binds the chat (Go's `gates`).
+pub(crate) struct ChatGate {
+    pub(crate) plugin: String,
+    pub(crate) chat: String,
+    pub(crate) title: String,
+}
+
+/// Go's Manager.gates: each gate plugin active in the chats, in plugin order, then chat order.
+pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate>, ()> {
+    let mut chats = chats.to_vec();
+    chats.sort();
+    chats.dedup();
+    let records = state.lock().unwrap().plugins().map_err(|_| ())?;
+    let mut out = Vec::new();
+    for saved in records {
+        let active: Vec<&String> = chats
+            .iter()
+            .filter(|chat| saved.chats.contains(chat))
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let record: Record = serde_json::from_str(&saved.data).map_err(|_| ())?;
+        if !record
+            .manifest
+            .provides
+            .iter()
+            .any(|p| p == CAPABILITY_GATE)
+        {
+            continue;
+        }
+        for chat in active {
+            out.push(ChatGate {
+                plugin: saved.name.clone(),
+                chat: chat.clone(),
+                title: record.title.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Record {
@@ -1728,4 +1816,211 @@ struct Source {
 struct Artifact {
     url: String,
     sha256: String,
+}
+
+/// What a card asking to install a bot-built plugin says about it.
+pub(crate) struct Staged {
+    pub(crate) name: String,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) service: bool,
+}
+
+/// Go's `Gated`: whether a gate plugin binds any of the chats, assumed when it can't tell.
+pub(crate) fn gated(store: &polymux_store::Store, chats: &[String]) -> bool {
+    let Ok(rows) = store.plugins() else {
+        return true;
+    };
+    for row in rows {
+        if !row.chats.iter().any(|chat| chats.contains(chat)) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Record>(&row.data) else {
+            return true;
+        };
+        if value
+            .manifest
+            .provides
+            .iter()
+            .any(|item| item == CAPABILITY_GATE)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Go's `replaceable`: a bot can't overwrite a plugin that came from an index.
+fn replaceable(store: &polymux_store::Store, name: &str) -> Result<(), String> {
+    let Ok(rows) = store.plugins() else {
+        return Ok(());
+    };
+    let Some(row) = rows.into_iter().find(|row| row.name == name) else {
+        return Ok(());
+    };
+    match serde_json::from_str::<Record>(&row.data) {
+        Ok(value) if value.source.starts_with(LOCAL_SOURCE) => Ok(()),
+        _ => Err("A plugin with that name is already installed.".into()),
+    }
+}
+
+/// A plugin a bot built starts its source with this.
+const LOCAL_SOURCE: &str = "Made by ";
+
+/// Go's `Stage`: checks a folder a bot built and keeps a copy until someone confirms it.
+pub(crate) fn stage(
+    store: &polymux_store::Store,
+    plugins: &Path,
+    folder: &Path,
+) -> Result<Staged, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let manifest = read_manifest(folder)?;
+    if manifest.version.is_empty() {
+        return Err("The package needs a version.".into());
+    }
+    if !manifest.surface.is_empty() && manifest.surface != SURFACE_WEB {
+        return Err("A local plugin's screen has to be a web page.".into());
+    }
+    if manifest
+        .provides
+        .iter()
+        .any(|item| item != CAPABILITY_TOOLS)
+    {
+        return Err("A local plugin can only offer tools.".into());
+    }
+    replaceable(store, &manifest.name)?;
+    if !manifest.service.is_empty()
+        && !std::fs::metadata(folder.join(&manifest.service))
+            .is_ok_and(|info| info.permissions().mode() & 0o100 != 0)
+    {
+        return Err("The package's service can't run.".into());
+    }
+    if !manifest.page.is_empty()
+        && !std::fs::metadata(folder.join(&manifest.page)).is_ok_and(|info| !info.is_dir())
+    {
+        return Err("The package's page is missing.".into());
+    }
+    let target = plugins.join(".pending").join(&manifest.name);
+    std::fs::remove_dir_all(&target)
+        .or_else(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    let mut total = 0u64;
+    if let Err(error) = copy_tree(folder, &target, &mut total) {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(error);
+    }
+    Ok(Staged {
+        name: manifest.name.clone(),
+        title: manifest.title.clone(),
+        description: manifest.description.clone(),
+        service: !manifest.service.is_empty(),
+    })
+}
+
+fn copy_tree(source: &Path, target: &Path, total: &mut u64) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let io = |err: std::io::Error| err.to_string();
+    make_dir(target).map_err(io)?;
+    let mut entries: Vec<_> = std::fs::read_dir(source)
+        .map_err(io)?
+        .collect::<Result<_, _>>()
+        .map_err(io)?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let kind = entry.file_type().map_err(io)?;
+        let into = target.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &into, total)?;
+            continue;
+        }
+        if !kind.is_file() {
+            return Err("A local plugin can only hold plain files.".into());
+        }
+        let info = entry.metadata().map_err(io)?;
+        *total += info.len();
+        if *total > PACKAGE_LIMIT {
+            return Err("The package is too big.".into());
+        }
+        std::fs::copy(entry.path(), &into).map_err(io)?;
+        std::fs::set_permissions(
+            &into,
+            std::fs::Permissions::from_mode(info.permissions().mode() & 0o777),
+        )
+        .map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Go's `Adopt`: installs a staged plugin once someone confirms it, and turns it on in the
+/// chat that asked.
+pub(crate) async fn adopt(
+    state: &State,
+    plugins: &Path,
+    host: &Arc<PluginHost>,
+    name: &str,
+    chat: &str,
+    maker: &str,
+) -> Result<(), String> {
+    let staged = plugins.join(".pending").join(name);
+    let known = |state: &State| {
+        state
+            .lock()
+            .unwrap()
+            .plugins()
+            .is_ok_and(|rows| rows.iter().any(|row| row.name == name))
+    };
+    // A repeated answer finds its plugin already installed.
+    if !staged.exists() && known(state) {
+        return Ok(());
+    }
+    let manifest = read_manifest(&staged)?;
+    replaceable(&state.lock().unwrap(), name)?;
+    host.stop_service(name).await;
+    swap(plugins, name, &staged).map_err(|err| err.to_string())?;
+    let value = Record {
+        state: STATE_READY.into(),
+        source: format!("{LOCAL_SOURCE}{maker}"),
+        title: manifest.title.clone(),
+        symbol: manifest.symbol.clone(),
+        kind: manifest.kind.clone(),
+        manifest: manifest.clone(),
+        ..Default::default()
+    };
+    let json = polymux_settings::to_json(&value).ok_or("The plugin could not be saved.")?;
+    state
+        .lock()
+        .unwrap()
+        .save_plugin(name, &json)
+        .map_err(|err| err.to_string())?;
+    if !manifest.service.is_empty() {
+        host.launch(&manifest.name, &manifest.service, &manifest.provides);
+    }
+    let list = installed(state).map_err(|()| "The plugins could not be read.".to_owned())?;
+    let mut chats = vec![chat.to_owned()];
+    let Some(plugin) = list.iter().find(|item| item.name == name) else {
+        return Err("The plugin is unknown.".into());
+    };
+    if plugin.kind == KIND_GLOBAL {
+        return Err("Global plugins apply everywhere.".into());
+    }
+    if let Value::Array(known) = &plugin.chats {
+        chats.extend(
+            known
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|item| *item != chat)
+                .map(str::to_owned),
+        );
+    }
+    state
+        .lock()
+        .unwrap()
+        .set_plugin_chats(name, &chats)
+        .map_err(|err| err.to_string())
 }

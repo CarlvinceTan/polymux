@@ -16,9 +16,9 @@ public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
 Chat has no Stop button. The public `POST /threads/{id}/stop` endpoint is
-live for direct conversations on the experimental server; group and tool
-cancellation remain open cutover work. Rust must match
-Go's cancellation and queue behavior without losing conversation history.
+live on the experimental server for direct and group conversations and for
+running tools (`TestRustServeStopLive`). Rust matches Go's cancellation and queue
+behavior without losing conversation history.
 
 | Slice | Required comparison |
 | --- | --- |
@@ -94,10 +94,23 @@ prefix, model, dimension or document-text drift shows up. The stub ranks one
 message as reachable only by its vector, which fails outright if Rust answers
 lexical-only. `TestRustServeSearch` still covers the providerless path.
 
-Not ported: video sampling with `ffmpeg`/`ffprobe`, sending images or audio to
-a multimodal projector, the `CheckMedia` probe that guards it, and the
-embedding version of `recall_history`, which only a local llama-server enables
-and which needs the octet core's synchronous tool path to become async.
+Media embedding and semantic `recall_history` are now ported. With
+`POLYMUX_EMBED_MMPROJ` set beside `POLYMUX_LLAMA`, the embedder sends images
+(`image_url`), audio (`input_audio`) and video as typed content parts, falls
+back to the text-only form when the server rejects them, and first runs Go's
+`CheckMedia` probe (a red and a blue PNG that must not embed alike) before it
+enables any of that. `src/video.rs` samples a clip with `ffprobe`/`ffmpeg` the
+way `video.go` does: one frame per four seconds up to eight at 448 pixels
+wide, and the first minute of sound as 16 kHz mono WAV. A non-`/embeddings`
+URL now carries the real attachment list. `recall_history` offers `semantic`
+only while a local llama-server runs (never for a remote URL), embeds the query
+before the journal is locked so the async call stays off the store mutex, and
+ranks with the 250 ms budget Go gives it, falling back to keyword matches.
+`TestRustServeMediaEmbedding` spawns one fake llama-server (this test binary
+re-run) under both servers, in a media variant and a blind variant where the
+probe must switch media off, and compares the embedding requests (frame and
+audio bytes included, PNGs by pixel), the stored vectors and both
+`recall_history` results. It skips only if `ffmpeg` or `ffprobe` is absent.
 
 ### Chat style
 
@@ -130,9 +143,21 @@ cd apps/rust/settings && cargo test
 ```
 
 Foreground `serve` uses the crate for settings reads and writes. Unrelated
-writes preserve capability choice escapes and duplicate members. Invalid UTF-8,
-unpaired surrogate escapes, and some duplicate or case variants in settings
-and provider records still differ from Go.
+writes preserve capability choice escapes and duplicate members.
+
+The settings file, provider records and capability choices now load the way Go's
+`json.Unmarshal` reads them ([`gojson.rs`](../apps/rust/settings/src/gojson.rs)): the file is
+read as bytes, so an invalid UTF-8 byte or an unpaired surrogate escape in a string becomes
+U+FFFD, a byte outside a string is a load error, and the scanner's own
+rules apply (nesting to 10000 levels, no raw control characters, no BOM). Member names match
+struct fields case-insensitively (including the two non-ASCII letters that fold to ASCII),
+and a repeated member merges into what it already filled: structs field by field, arrays
+element by element, maps key by key, and a `null` clears only a slice, map or pointer. A
+`json.RawMessage` (a capability choice) keeps its bytes, so invalid UTF-8 inside one survives
+a rewrite; in memory those bytes ride as private-use characters U+10FF00 to U+10FFFF, which
+only the file writer turns back into bytes. The golden corpus grew from 83 to 157 cases
+for this (`utf8-*`, `surrogate-*`, `dup-*`, `case-*`, `deep-*`, `number-*`, `string-*`), with
+`fileB64` for files that are not UTF-8 and `b64:` golden bytes.
 
 ### Providers
 
@@ -152,8 +177,10 @@ because Go's map order is unspecified.
 
 This is crate-level parity on the recorded inputs. Foreground `serve` checks
 scoped speech-key availability and supports one pinned registry chat route.
-The catalogue uses recorded PiG metadata; live provider discovery,
-OAuth login and refresh, and macOS Keychain migration are not covered.
+The catalogue uses recorded PiG metadata. The server adds OAuth refresh for
+every provider PiG refreshes, GitHub Copilot catalogue discovery and
+startup provider migration (see below); the macOS Keychain adapter is covered
+by fake-`security` unit tests only.
 Credential decode error wording is not compared.
 
 `TestRustServeProviderScope` compares the provider write and login routes on
@@ -166,9 +193,58 @@ onto stored connections, discovery headers and every pre-engine refusal.
 matching Go across single-key and multi-step API-key flows (including Bedrock,
 Vertex and Cloudflare), Anthropic/OpenAI/OpenRouter PKCE callback and manual
 code flows, stale/blank/invalid-choice refusals, the 4-session concurrency cap,
-cancellation, and credential persistence with rollback. Remaining OAuth
-device-code providers (`kimi-coding`, `meta`, `radius`, `xai`, and headless
-OpenAI/Copilot device polling) wait for their provider-specific OAuth modules.
+cancellation, and credential persistence with rollback. ChatGPT sign-in
+(`a_chatgpt_sign_in_*`) and the refresh of exactly the credential it stores are
+tested against loopback servers. Device-code sign-in
+for `kimi-coding`, `meta`, `xai`, headless OpenAI and GitHub Copilot (domain
+prompt, device code, polling, token exchange, model enabling) is ported;
+`radius` is not offered by either engine.
+
+OAuth refresh (`serve/provider/oauth.rs`) mirrors PiG's `ResolveProviderAuth`:
+a credential refreshes once now plus five minutes passes its expiry (an absent
+expiry never does), under one lock with a second check, a 15 second limit, and
+persisted even if the requesting call is dropped. Anthropic, Codex, ChatGPT,
+xAI, Meta, Kimi (three retries, 1/2/4 second backoff), Radius, OpenRouter and
+Copilot are unit-tested against loopback fake servers, including the failed
+refresh that keeps the old credential. `POST /providers/{id}/test` resolves a
+signed-in connection this way and, for Copilot, filters the catalogue by the
+account's `availableModelIds`. The Keychain legacy-item move is unit-tested
+through an injectable `security` command. Startup migration
+(`serve/provider/migrate.rs`) merges legacy single-account records and
+repoints bots, fallbacks, the default model and media orders;
+`TestRustServeProviderMigration` compares Go and Rust on the same legacy
+settings and bots.
+Chat with a signed-in provider (`model/route.rs`): a bot pinned to a provider
+that signed in with OAuth (anthropic, openai-codex, openai, github-copilot, xai,
+meta, kimi-coding, openrouter; radius has no chat route in Go either) resolves
+and refreshes its sign-in at every request, as PiG does, and sends the request
+PiG shapes for it: the provider's endpoint (Copilot's from the token or the
+enterprise domain), the wire API each model uses (recorded from the catalogue
+in `tests/oauth-models.json`), PiG's headers (Claude Code identity, the ChatGPT
+account id, the Codex originator, session headers, Copilot's static headers) and
+the credential. The worker takes a `shape` (wire protocol and how the credential
+is presented) and derives Copilot's per-request `X-Initiator` and vision
+headers from each request body. `TestRecordOAuthRequests`
+(`packages/runtime`) records the request PiG sends per provider and wire API
+through the real runtime registry with an in-memory store, and fails when the
+golden files are stale. In the server crate,
+`a_signed_in_turn_sends_the_request_pig_sends` drives the worker (set
+`POLYMUX_OCTET_HOST`) against a loopback server and requires the same method,
+path and header set as the recording; the refresh tests cover a near-expiry
+sign-in, a failed refresh and a plain key. `TestRustServeSignedInChat` runs a
+whole turn through the Rust server for a Kimi Code sign-in (refresh at the
+loopback host, refreshed bearer and PiG's user agent at the provider, rotated
+credential stored; a debug build honours `POLYMUX_TEST_PROVIDER_URL` for a
+loopback address only). `TestRustServeProviderRefresh` signs in to Kimi Code
+on both servers, refreshes through a loopback host and compares the refresh
+request and the stored credential after each step. Known differences: Octet
+cannot send Anthropic's `?beta=true` query (the beta features travel in the
+`anthropic-beta` header); the catalogue's Anthropic fallback models and their
+beta marker are not replayed; request bodies come from Octet's codecs and are
+not compared with PiG's (only the Polymux chat profile has an exact-body eval);
+a turn that outlives the five-minute margin keeps its token, as Go's does for one
+request; API-key credentials on built-in providers are still refused.
+
 The Linux runs also fixed two environment-dependent checks: IANA zone
 names are case-sensitive off APFS, and Stop recovery accepts the group-writable
 directories produced by umask `0002`.
@@ -316,8 +392,12 @@ routes, and `{{vault:id:field}}` in MCP headers.
 
 `TestRustServeVault` compares those routes, then has each side read what the
 other wrote. Go runs in process, and `POLYMUX_VAULT_TEST_KEYS` points Rust at a
-password folder, so neither touches the Keychain; the Keychain adapter itself
-is therefore unverified.
+password folder, so neither touches the login Keychain. The Keychain adapter
+(`MacKeys`) has its own macOS test, `keychain_round_trips_the_password_per_vault_folder`,
+which makes a throwaway keychain file, saves, loads, replaces and isolates two
+folders through `/usr/bin/security`, and deletes it; `MacKeys.keychain` is the only
+hook and stays `None` in the server. The test found that the account name did not
+resolve `..` the way `filepath.Abs` does; both languages now pin the same digest.
 
 ```sh
 POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
@@ -329,10 +409,21 @@ imported. Identity and mapped extras are written to notes in a fixed order
 where Go's map order varies. Explicit CSV column mappings belong to the unported
 agent tool.
 
-Not ported: `PUT /vault/sync`
-(a vault that already syncs is reported unavailable), the vault agent tools,
-outbound requests and Chromium fill and passkeys. Unlike Go, a Rust save writes
-KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
+`PUT /vault/sync` and sync itself are ported
+([`store/sync.rs`](../apps/rust/vault/src/store/sync.rs) and
+[`store/merge.rs`](../apps/rust/vault/src/store/merge.rs)): the embedded copy merges the
+synced file and its iCloud, Syncthing, Dropbox and Drive conflict copies (newer edit wins,
+the loser joins history, deletes beat older edits), pushes back, reports `synced`,
+`pending`, `unavailable` or `locked`, and re-keys to the shared password. The crate's
+`tests/sync.rs` ports Go's `TestSyncFolder` and `TestSyncUnwritable`.
+`TestRustServeVaultSync` compares the routes' replies step by step and then has a Go
+server and a Rust server share one folder, each joining the other's file and seeing its
+entries, edits, stale-edit refusals and deletes. Merging a moved server's vault in a host
+merge uses the same code. Attachments inside history versions are not carried across a merge
+(Polymux items have none).
+
+Not ported: the vault agent tools, outbound requests and Chromium fill and passkeys. Unlike
+Go, a Rust save writes KDBX 4.1 (Go writes 4.0 and reads both), does not preserve field order, and may
 drop XML the `keepass` crate does not model.
 
 ### HTTP restart fixture
@@ -614,7 +705,7 @@ Call IDs and names, raw argument strings, and exact result text match in order,
 with no additional tool starts recorded. The comparison excludes
 host-generated prompt text.
 
-`TestRustServeImportStoppedPiG` (`POLYMUX_PIG_STOP_IMPORT=1`) covers a
+`TestRustServeImportStoppedPiG` covers a
 settled Go Stop both at cutover and before a later completed turn. Rust
 keeps the stopped user prompt separate and omits the aborted assistant
 partial. This accepts only matched, tool-free text stops with a persisted
@@ -693,8 +784,9 @@ move unscoped Keychain items. `TestRustServeSettingsPatch` compares native
 PATCH responses, persisted settings, failed-save rollback and cross-engine
 restart on profiles with current provider records. Rust refuses pairing
 transport changes; it stores speech, media and default-agent preferences
-without applying those integrations. Legacy provider migration and positive
-macOS Keychain lookup remain unverified.
+without applying those integrations. Legacy provider migration is compared by
+`TestRustServeProviderMigration`; positive macOS Keychain lookup remains
+unverified.
 
 `TestRustServeProviderReads` compares authenticated `GET` and `HEAD` for
 `/providers` and `/providers/options`, including catalogue order, native-only
@@ -732,7 +824,8 @@ loopback HTTP base with `POLYMUX_FIXTURE_DISCOVERY_BASE`. Use it only with
 a disposable endpoint and synthetic keys. `TestRustServeProviderDiscovery`
 checks `/models` discovery, persistence, redirect refusal, and key rotation
 during a request. Existing provider edits, remote discovery, OAuth and
-macOS Keychain writes remain outside this fixture.
+macOS Keychain writes remain outside this fixture; Copilot discovery and
+refresh are covered by loopback unit tests.
 
 The separate `--octet-agents ID,ID` mode runs explicitly listed direct
 bots in one loopback-only disposable server. Each bot needs a saved,
@@ -1017,10 +1110,11 @@ POLYMUX_RUST_SERVER=... \
 Deliberate differences from Go. `pair` prints a QR block rendered from the
 `qrcode` crate rather than `rsc.io/qr`, so the module pattern can differ because
 each picks its own mask, though a test decodes the printed text back to the link
-to prove it scans. `move-worker` and `handback-fixture` are not ported: neither
-has a counterpart to run, because the transfer happens in-process while the
-server is sealed where Go hands it to a worker, and `handback-fixture` exists to
-mint a Go PiG transcript for tests. `--public-url` is validated but not yet used
+to prove it scans. `move-worker` and `handback-fixture` are replaced, not ported: the transfer
+happens in-process while the server is sealed (`serve/mover.rs`, compared with
+Go by `TestRustServeMover`) where Go hands it to a worker, and `handback-fixture`
+only mints a Go PiG transcript for Go-side tests. Both names now fail with a
+message saying so (`tests/replaced_commands.rs`) instead of `unknown command`. `--public-url` is validated but not yet used
 to advertise an origin, and `POLYMUX_AGENTS` is refused. The device identity
 names the device listener's host, as Go does, so a LAN address is covered; Go's
 fallback to a discovered LAN address for an unspecified listener is not ported.
@@ -1063,8 +1157,9 @@ first, so it writes the SQLite journals back before packing and leaves the
 activation protocol is not ported: the source keeps its data folder instead of
 renaming it aside, and a destination does not exit after a plain commit (it
 would refuse to start again with a pending incoming copy) though it does exit
-after a merge. The vault itself is not merged; its password is still read up
-front so a missing key stops the merge the way it stops Go's.
+after a merge. The vault is merged with the same newer-edit-wins rule as a sync
+(`Store::merge_file`, Go's `MergeFile`); its password is read up front so a
+missing key stops the merge the way it stops Go's.
 
 `TestRustServeMover` runs both flows between two loopback servers per runtime
 and compares the received copy and the destination's tables, attachment files
@@ -1155,8 +1250,19 @@ unencrypted OpenSSH key built in the test.
 cargo test --manifest-path apps/rust/server/Cargo.toml --bins sshagent::
 ```
 
-Not ported: RSA, ECDSA and encrypted OpenSSH keys, and agent forwardings of
-extensions beyond signing.
+Keys: the agent now serves Ed25519, RSA and ECDSA (P-256, P-384, P-521) keys,
+from OpenSSH, PKCS#1, SEC1 and PKCS#8 encodings. An RSA key signs `ssh-rsa`,
+`rsa-sha2-256` or `rsa-sha2-512` as the sign flags ask; other keys refuse a flag,
+and a key that cannot give the signature falls through to the host agent, as in Go.
+A key with a passphrase (OpenSSH or legacy PEM) is accepted when saved but never
+loaded, because Go's agent skips it too (`PassphraseMissingError`); it stays usable
+as a file. Constrained adds (message 25) forward to the host agent with the other
+changes. Extensions are not forwarded: Go's keyring answers them with failure and
+so does Rust. DSA keys are not served. `parses_and_signs_every_supported_key`
+parses key files written by `ssh-keygen` and OpenSSL
+(`apps/rust/server/src/sshagent/fixtures`), compares each public key with the one
+`ssh-keygen` derived and verifies every signature; `TestRustKeyFixtures` in
+`apps/server/internal/sshagent` holds Go to the same files and the same flag rules.
 
 ### APNs push delivery
 
@@ -1259,9 +1365,8 @@ and an errored reply, `?queued=1` withdraws a queued message without
 dispatching it, and the worker is killed while its writer lock is held. The
 route waits, settles the receipt through the same repair steps, and replies
 only after the journal is back at the stopped prompt with the lock free. A
-repeat stop answers 200, a missing thread 404, a non-direct thread 409 (Go
-would abort a running group; Rust serve does not run groups), and a non-POST
-method 405 with `Allow: POST`. The next turn then continues from the settled
+repeat stop answers 200, a missing thread 404, a group thread stops its running
+replies as Go does, and a non-POST method 405 with `Allow: POST`. The next turn then continues from the settled
 journal with the stopped prompt as its only new history.
 
 `TestRustServeSidebarSections` brings the sidebar route group to parity:
@@ -1553,9 +1658,17 @@ refusing an unknown name with Go's `no skill named` error. Turn memory
 project and shared pools, profile facts first and faded notes dropped, ranked
 against the message, bounded per block (16 KiB shared, 8 KiB a project, 32 KiB
 private, three projects then a note naming the rest), with the voicing reminder
-on direct chats. Go rebuilds this for every model request; Octet has no host
-callback at that boundary, so Rust reads it once at turn start and injects it in
-the turn's parts, ahead of the quote as Go orders them. A memory store that
+on direct chats. Go rebuilds this for every model request and never stores it.
+Octet has no host callback at that boundary, so Rust reads it once at turn start
+and sends it to the worker as `fresh_parts`. The pinned Octet patch adds
+`Agent::set_fresh_context`, which puts those texts before the latest prompt (the
+latest user message with no tool result) in every request and never writes them
+to the journal, so the stored turn holds only the real prompt and memory does not
+pile up in history, as in Go. The Octet differential evals (`octet_rust_server_test.go`)
+assert that the transcript never holds the reminder and that a request carries it
+once. Private consultations keep Go's stored memory and add no reminder. Go's
+"A server update is pending" notice, which joins the same per-request text, is
+not sent by Rust. A memory store that
 can't be read fails the turn before the model is dialled, as Go's `turnInput`
 does. `tool_search` is a host-side tool: Octet 0.10.7 rejects
 `deferred_tool_loading` and has no add-tools control, so Rust declares the
@@ -1699,17 +1812,20 @@ text in the reply), an agent that exits mid-turn (child `failed`), the
 transcript, and a Stop that sends `session/cancel` and ends the child
 `cancelled` with its partial reply.
 
+The agent's prompt is Go's: the peer roster and the child framing, the task, and
+each attachment as `Attachment <name>:` and its extracted text (the bare name
+when none was extracted). Its session opens in the child's worktree when the bot
+has a workspace, else under `data/acp/`. A failed run stores the agent's own error text
+(redacted and cut to 1 KiB, as Go's `redactError`), and an agent that ends its
+own turn as cancelled is a cancelled child, both pinned by `TestRustServeACP`
+with a fixture that echoes its working directory and prompt. Registry archives
+unpack from `.zip`, `.tar.gz`/`.tgz` and `.tar.bz2` or as a bare executable.
+
 Divergences from Go: the Rust serve opens one agent session per turn instead of
 reusing the actor's session, so it never reopens a saved `acp:` session, and
-child tasks are the only external runs it starts. The session working directory
-is always under `data/acp/` because the workspace worktree is not ported;
-attachments ride as their name because extraction is not ported. Registry
-archives are only unpacked from `.tar.gz`/`.tgz` or as a bare executable — the
-`zip` and `tar.bz2` forms Go accepts report that this server cannot open them.
-A failed external run's stored `error.detail` is `Octet worker failed` rather
-than the agent's own text, and an agent that cancels its own turn (rather than
-the user stopping it) is recorded as a failed run where Go records it cancelled.
-The `agents` action needs the live registry, so the differential test leaves it
+child tasks are the only external runs it starts (the only way an attachment
+could reach an agent is a child task's text, so extraction is unit-tested
+rather than driven end to end). The `agents` action needs the live registry, so the differential test leaves it
 to the unit tests.
 
 Before switching any defaults, the replacement must also preserve existing
@@ -1795,8 +1911,11 @@ POLYMUX_GO_SERVER=... POLYMUX_RUST_SERVER=... POLYMUX_OCTET_HOST=... \
 
 Deliberate differences: a stored credential keeps the Rust codec's refresh-first
 key order where PiG writes what its provider built (kimi access-first, meta
-refresh-first), and the OpenAI Codex `accountId` claim is not extracted, as on
-the browser path already.
+refresh-first). `openai` signs in with ChatGPT, as PiG's registry does (a client
+OpenAI registers per sign-in, kept as `clientId` and used by every refresh,
+with the `scopes` granted and a three-minute margin), and `openai-codex` keeps
+the method prompt and now requires and stores the `accountId` claim. The
+callback pages are Rust's own plain pages, not PiG's HTML.
 
 ### Workspace and shell tools
 
@@ -1806,7 +1925,7 @@ declarations. A turn offers the tools its bot configured, and paths resolve
 against its folder exactly as Go's node execution environment resolves them:
 `~`, `~/`, `file://` and relative paths, cleaned lexically, with no other
 confinement. Without a named workspace the folder is `data/agents/<agent>`,
-created `0700`; a named workspace is used as it stands. `bash` runs `/bin/bash
+created `0700`; a named workspace is checked out per conversation (below). `bash` runs `/bin/bash
 -c` in its own process group with the bot's proxy and SSH environment, so
 `{{secret:name}}` is filled and redacted for its bound origin and a stop
 reaches the command and everything it started. Tool results carry Go's own
@@ -1821,17 +1940,46 @@ A successful `write` or `edit` of `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or
 [`serve/diffcard.rs`](../apps/rust/server/src/serve/diffcard.rs) ports
 `diffcard.go`: after a non-isolated, non-created turn finishes in a named
 workspace, the checkout is diffed against `origin/dev` (else `origin/main`) and
-published as a `Changes.html` card on the thread. Go diffs a prepared worktree
-under `data/worktrees`; with no worktree manager, Rust diffs the named
-workspace itself, so a bot's edits land in that checkout rather than in a
-detached copy of it.
+published as a `Changes.html` card on the thread, on a group's thread too.
+
+[`octet/worktree.rs`](../apps/rust/server/src/octet/worktree.rs) ports
+`packages/runtime/workspace.go`. A bot's tools, an external agent's session
+and the diff card all use `data/worktrees/<agent>--<scope>`, a detached
+checkout of `origin/dev` (else `origin/main`, else origin's default) made after
+`git fetch origin`. The scope is the agent for a direct chat, the group thread
+in a group, `child-<sha256 of the run ID>` for a child, and the conversation for a routine,
+review, event or task run.
+An existing checkout is reused only when it belongs to the same repository and
+is detached again if it was attached. A folder that is not a repository ends
+the turn as Go does: code `workspace`, summary `Repository unavailable`,
+message `Can't open repo: git fetch origin: ...`. Deleting a bot or a group
+removes its clean checkouts, `<id>--child-*` and `<id>--peer-*` included; one
+with uncommitted files or commits that never reached dev or main stays.
+
+`find` and `ls` are declared before the other tools, as Go registers them.
+`read` returns images (still PNG, JPEG, GIF, WebP and BMP whose header
+fits 2000x2000 and 4.5 MiB of base64, otherwise a text note) and Go's
+truncation markers, `edit` matches fuzzily (NFKC, smart quotes, dashes and
+spaces, trailing whitespace) with Go's error text, and `bash` keeps the full
+output of a long command in `pi-output-<uuid>.log` under a temporary folder and
+reports it in the `<harness>` block with the dropped line and byte counts. The
+worker's text cap is 64 KiB so Octet does not clip what these tools already
+bounded to 50 KiB, and a tool result can carry images, which the worker hands
+to a vision model (`imageInput` in `model.json`); a model without vision sees
+Go's `(tool image omitted: ...)` line.
 
 `TestRustServeWorkspace` compares both servers on the four tools: declared
 names, schemas, `write`/`edit`/`read`/`bash` results, the failing-command
 block, a `curl` through the secret proxy (filled on the way out, `[redacted]`
 coming back) and a `sleep 30` ended by `POST /threads/{id}/stop`, whose process
 group dies before its next command can run. `TestRustServeDiffCard` compares
-the published card's attachment, extracted text and message. Both skip unless
+the published card's attachment, extracted text and message. `TestRustServeAgentTools`
+runs about fifty scripted calls of `find`, `ls`, `read`, `edit`, `write` and `bash` on both servers and
+compares the declared order and schemas, every result the model sees, and the
+spill file's size and hash; `TestRustServeWorktree` compares the checkout
+path, an unusable repository and what deletion keeps; `TestRustServeReadImage`
+checks, on Rust alone because Go ignores `imageInput`, that a vision model is
+sent the image. All skip unless
 `POLYMUX_GO_SERVER`, `POLYMUX_RUST_SERVER` and `POLYMUX_OCTET_HOST` are set:
 
 ```sh
@@ -1839,48 +1987,234 @@ go test -count=1 -v -tags sqlite_fts5 ./apps/server/evals \
   -run '^TestRustServe(Workspace|DiffCard)$'
 ```
 
-Not ported: `find` and `ls`, images from `read`, Go's full-output spill file
-and its byte-exact read truncation markers, fuzzy edit matching, and the
-worktree manager behind a named workspace.
+Divergences left by the first pass, and what closed them:
 
-### Parity sweep
+- An assigned task's diff card: `TestRustServeTaskDiffCard` creates a task thread
+  from a bot with a workspace, runs the task's turn (an edit through `bash`, then
+  `update_task`) and compares the card on both servers. Both publish it on the task
+  thread from the checkout named for that thread, with the same attachment and
+  text. Rust already did; the test pins it. (Go's `task` trigger, a durable task
+  continuation, runs isolated and publishes none, as Rust.)
+- ACP sessions: Go opens one session per external run. External agents only run
+  as children, a child is isolated, and an isolated turn never loads or saves a
+  session path, so the `session/load` branch is not reachable from a Go server and
+  one session per run is Go's rule; Rust does the same. Go's `task` tool sends
+  the child its prompt as text only (`Store.Spawn` builds one text part), so no
+  child can carry an attachment and the attachment blocks are covered by the
+  unit test of `prompt` rather than end to end.
+- Checkout reuse: Go calls `Ensure` only when a session opens (a reused session
+  keeps its folder), so the reuse check runs once per open session. Rust now
+  keeps the same table: a conversation's turns reuse the open session's checkout
+  until the bot's stored definition or model changes, an introduction closes it,
+  and an isolated turn never keeps one. `TestRustServeCheckoutReuse` removes the
+  checkout between turns: both servers' second turn runs `bash` against the
+  missing folder (Go's text, `Working directory does not exist`, now also
+  Rust's) and do not recreate it, and after a configuration edit both fail the
+  next turn on git's registered-but-missing worktree. The reuse key also covers the revision, MCP scope, device set and connection health (closer 1).
+- Cancel during the checkout: git runs in its own process group and is killed as
+  soon as the turn's Stop trips, and the step fails like Go's
+  `git fetch origin: context canceled`. `TestRustServeCheckoutCancel` points
+  origin at an ssh command that never answers, sends Stop and compares the run
+  (cancelled, `stopped`), the reply, and that the turn ends at once; before the
+  change Rust's fetch kept running and the server did not shut down. The checkout is
+  registered with `track_run`, so a thread Stop and a run cancel both reach it.
+- `ls` collation: the collator is a port of Go's x/text in `apps/rust/collate`, generated by
+  `apps/server/tools/lscollategen`. `TestRustLsCollationEveryCodePoint` and `TestRustLsCollationRandomNames`
+  compare Rust's order with Go's for every code point and for random names. Go skips names that are not
+  UTF-8 (its stat after the Node-style decode misses them) and Rust skips them too; such a name cannot be
+  created on APFS, so only a Linux run could exercise it.
+- Checkout reuse follows the same keys as Go (see Integration status).
 
-The Rust core server now covers the slices the plan named for it: skills, memory
-context and `tool_search`; the secret proxy and SSH agent; workspace and shell
-tools with the diff card; live device tools; voice consultation; host move and
-merge; provider device-code sign-ins; the ACP runner; APNs delivery; and
-semantic search. On Linux, with the Go binary, a freshly built Rust binary and
-the pinned Octet worker:
+`find` needs `fd` on the path, as Go does.
 
-```sh
-POLYMUX_GO_SERVER=… POLYMUX_RUST_SERVER=… POLYMUX_OCTET_HOST=… \
-  go test -count=1 -tags sqlite_fts5 ./apps/server/evals -run '^TestRust'
-```
+### Live Stop
 
-reports 80 passing, one skipped and none failing. The skip is
-`TestRustServeImportStoppedPiG`, which needs `POLYMUX_PIG_STOP_IMPORT=1`. Every
-crate's own suite passes (`cargo test` in `store`, `vault`, `providers`,
-`settings`, `search`, `chatstyle` and `server`), and `cargo fmt --check` is
-clean in each of those; `canvas` has pre-existing formatting drift and is not
-part of this port.
+`TestRustServeStopLive` runs one scripted conversation through Go and Rust for
+a direct chat and a group chat, each with the model still answering and with a
+`bash` command running, and compares what is left behind: the run settles as
+cancelled, the stopped reply ends as an error with no streamed text, the command's
+process group is gone, a message queued behind the stopped turn survives a plain
+Stop and runs after it, and the next provider request carries the same history
+(the stopped prompt kept, the aborted partial dropped, and an unfinished tool call
+answered with Go's `[error] Tool bash was aborted` result). Three gaps it found:
 
-Still missing, each recorded with the subsection that would have covered it:
-`move-worker` and `handback-fixture` fall through to `unknown command`. Neither
-has a counterpart to run: the transfer happens in-process while the server is
-sealed, where Go hands it to a worker that waits for the server to exit, and
-`handback-fixture` exists to mint a Go PiG transcript for tests. The macOS-only
-code paths (`dns-sd`, `app download`, `permissions` on darwin) still have never
-been compiled: `cargo check --target x86_64-apple-darwin` stops in `ring`'s build
-script, which needs an Apple C toolchain (`-arch`, `-mmacosx-version-min`) that
-is not installed here, so a macOS host remains the only way to check them. The
-release and launchd activation gates need a macOS GUI login for the same reason.
+- A stopped reply kept the text it had streamed; Go ends it empty. `end_run` now
+  clears the parts of a reply a Stop closes.
+- A tool call left unresolved by a stop was repaired on the next turn with Octet's
+  crash text ("indeterminate after restart"). The worker takes
+  `abort_pending_tools`, set when the previous run for that thread and agent was
+  cancelled, and records the call as aborted instead. A crash keeps Octet's text.
+- Only the shell was cancelled; any other host-side tool kept running to its end
+  while the worker was already dead. The turn now races each host tool call
+  against a per-run cancel that a thread Stop or a run cancel trips, so the tool
+  future is dropped as Go cancels its context. A unit test covers the registry;
+  no eval has a slow non-shell tool to hold open.
 
-The eval fixture was gated to `darwin` while the differential tests that use it
-are gated to `unix`, so the suite did not build off macOS at all. It only uses
-`syscall.Setpgid` and `syscall.Kill`, so the gate now matches its callers.
+Group Stop is no longer refused when the server runs without a roster, so an
+imported Go database's group thread answers 200 as Go does.
 
-Not qualified here, because they need macOS: the release and launchd activation
-gates (`TestRustServeLaunchd*`, `TestRustReleaseUpgradeGate`,
-`TestRustReleaseDrain`, `TestRustServeApp*`). They remain the gate before any
-default switch, together with the divergences each subsection records.
+### Integration status
 
+`fix/rust-parity-fin` is `fix/rust-parity-int` plus the closer branches c1, c3, c5, c2, c7, c11, c6, c9, c12, c14,
+c10 (which carries c4) and c13, merged in that order. `octet.patch` was regenerated from the merged Octet tree
+with build.sh's own diff flags and applies to a fresh clone; the host is built fresh from it. On an arm64 Mac,
+with the Go server (`-tags 'sqlite_fts5 polymux_test_gateway'`, `-X main.buildSHA`), a debug Rust server built
+with the same `POLYMUX_BUILD_SHA`, and that host, every `^TestRust` eval passes.
+
+Gate results (this branch):
+
+- Full `^TestRust` with the debug build: runs 3, 4 and 5 clean (145 passing and 17 skipped without the Radius
+  gateway variables, then 148 and 14 twice), and runs 6 and 7, on the final server code with the launchd and
+  packaged-app variables set, clean (158 passing, 4 skipped each). Skips are opt-in only: the Swift wire probe (`POLYMUX_SWIFT_PROBE`), live Iroh
+  (`POLYMUX_DUMBPIPE`) and the release-only gates when run against the debug build.
+- Release, launchd and app gates (`TestRustReleaseUpgradeGate`, `TestRustReleaseDrain`, `TestRustServeLaunchd*`,
+  `TestRustServeApp*`, `TestRustCLICommands`) with release binaries and ad-hoc signing: two clean runs
+  (all pass, one skip: `AppTunnelPairing`, which needs `POLYMUX_DUMBPIPE`).
+- The six `linux` evals (registry, multi_bot, first_bot, mixed_restart, provider_discovery, provider_key) ran in a
+  disposable colima VM (Debian, arm64, built from this tree) and pass, including the registry subcase for a
+  structured credential with a raw key present (both servers refuse it).
+- `cargo build/test --locked` and `cargo fmt --check` for every crate; `git diff --check`; `go vet`.
+- Both build kinds are needed: `TestRustServeSignedInChat`, `LongTurn` and the host-update fixture pauses
+  only exist in a debug build; the release gates need a release build. Both take the Go binary's
+  `POLYMUX_BUILD_SHA`.
+
+Closed per closer (from their commits and evals):
+
+- c16: Go's per-host provider limiter (`TestRustServeProviderLoad`); equal window estimate and clamp after a
+  reconfiguration (`TestRustServeConversationID` compares every cap); the Linux-only evals and the raw-byte
+  `ls-bytes` cases run on Linux. Gate on the final tree: the full `^TestRust` three times (run 1 passed with no
+  counts kept; runs 2 and 3: 152 passing, 14 skipped, 0 failed), the server crate's 249 unit tests and the worker's 11.
+
+- c1: session revisions counted like Go; steer-aware stop; slow host tools stopped like Go (pipe read refused,
+  tool chips kept on a stopped reply, only what was running is stopped); a session reopens on the same keys as
+  Go (revision, model, MCP scope, device set, connection health).
+- c2, c7: Radius behaviour pinned in both servers; PiG's callback pages and statuses; signed-in providers get
+  PiG's request bodies, the sign-in is refreshed before every request, Anthropic's `?beta=true` is carried by the
+  patch, a stored API key is accepted on built-in providers; PiG's failure mapping, wrapped instructions and
+  output-cap clamp; ChatGPT callback answers replayed against Rust.
+- c3: the pending-update notice, per-request memory, `--public-url` and the pairing transport, Bonjour as Go
+  advertises it, device certificate comparison.
+- c4: vault agent tools, Chromium fill and passkeys; KeePass field order, history attachments and KDBX version kept
+  through merges; DSA keys proven refused by both servers; tool_search pinned to Go's BM25 and deferred tools kept
+  out of the prompt.
+- c5: `ls` collation ported from x/text (every code point compared).
+- c6: a mid-turn message reaches the running worker; manage_projects and manage_triggers deferred behind
+  tool_search in Go's declaration order (kept alongside c14's rank); host tool calls named by the model call id;
+  an unknown MCP binding fails the turn like Go. The per-session `.tools` sidecar is kept instead of c4's
+  in-memory loaded tools.
+- c9, c12: codemode engine under wasmtime, MCP tools through codemode, argument checks, schema validation like
+  pi-schema, plugin tools; a script that pauses and a long nested call or bash command that leave the turn when a
+  message waits; gate plugins asked before every tool call; MCP sessions closed where Go closes them.
+- c10, c13: Go's argument validation and coercion, refusals of malformed or unavailable tools, lone surrogates and
+  overflowing numbers; manage_integrations, install_plugin, generate_image and generate_video with journaled jobs;
+  tool_search word splitting like Go's ICU segmenter.
+- c11: host-owned retry, wait and fallback chain for registered bots; per-reply usage and a usage anchor for the
+  window estimate; thinking on custom providers; ChatGPT paste verdicts and per-wire refusal text.
+- c14: pi-schema's three coercion passes and exact multipleOf (5000-case Go golden corpus); a gate plugin's ask
+  reaches the person as an approval card; child and peer turns send what Go sends.
+- Stream 7 (Keychain): no eval or test reaches the login Keychain (see the guard below).
+
+Fixed while integrating: the voicing-reminder strip accepts both key orders (it had left twelve Octet evals
+failing); a failed codemode script is returned as its own text, as Go does; a resumed run clones its callback
+context; a plugin gate reply is read as Go reads it (one U+FFFD per invalid byte, `TestRustServeGateBadBytes`,
+which fails on the old code); a message sent while the server drains is queued, and one sent during a turn is a
+steer, as in Go (`TestRustReleaseDrain` and the handback gates); the shell-detach eval recorded its job note
+before the turn ended and raced the provider request; the provider-key refusal eval listed providers without
+connections, which startup migration (as in Go) rewrites. Rebuild the worker after any patch change.
+
+One-off failures traced: `TestRustServeStopTools` (the "child finished its command: false" note is only the last line
+of the failure output) flakes on the c15 base too, under CPU load (4 of 26 runs), because Go's own `http_request`
+tool reports a stopped call as "API request failed" instead of "Tool http_request was aborted" when the transport
+sees the cancel first; the eval now compares the two spellings as one. `TestRustServeHTTPS` takes about 20 s (three
+refusal subtests retry six TLS connections at about 6.6 s each) and `TestRustServeGateAsk` about 11 s; neither
+hung in 12 loaded runs each and 20 quiet runs of GateAsk, so the two earlier looking-hung attempts have no cause
+beyond load and the retry schedule.
+
+Cannot be verified here (input needed):
+
+- Developer ID signed release, launchd and app gates and notarization: need the owner's direct approval to use the
+  identity (ad-hoc gates pass).
+- A decision on the 36 Oct-24 login-Keychain vault items; the legacy-item move is covered only with a fake
+  `security` command.
+- Live OAuth sign-in and refresh on Copilot, Kimi, Meta, xAI and other hosts (an account for each); a real
+  ChatGPT paste; a real provider outage (the Radius gateway fixture stands in).
+- A real llama-server with a working media path; real image and video generation provider keys. `TestRustServeMediaEmbeddingReal`
+  (opt-in, `POLYMUX_REAL_LLAMA_URL`) ran both servers against a real llama-server with a Qwen-VL projector (a Prism
+  llama.cpp fork on aorus, CPU only, `--embeddings --pooling mean`). That server answers HTTP 500 to the
+  `[{"content":[typed parts]}]` input Go and Rust both send for media (it only takes
+  `{"prompt_string":"... <media marker>","multimodal_data":[base64]}`, the marker coming from `/props`), so both fall back
+  to text, the red/blue probe sees identical vectors and media stays off in both. Requests, stored vectors (bit-exact),
+  probe verdict and `recall_history` (semantic and keyword) agree between Go and Rust.
+- Live Iroh (`POLYMUX_DUMBPIPE`) and the Swift wire probe (`POLYMUX_SWIFT_PROBE`).
+- Invalid-UTF-8 file names in `ls`: `ls` decodes them as Node and Go do (one U+FFFD per ill-formed subpart,
+  unit-tested with raw bytes). APFS cannot hold a raw invalid-byte name, so on macOS the live `ls-bytes` cases of
+  `TestRustServeAgentTools` list only the valid names. They ran on Linux (a disposable colima VM, whose Docker
+  runs a `golang:1.27-bookworm` Debian arm64 container; everything was built in the container from this tree: the Rust server, the Octet host from `octet.patch`, the Go server and
+  the evals) with the raw-byte files created, and Go and Rust agree, so no further fallback was needed. The six
+  `linux` evals, `TestRustServeProviderLoad` and `TestRustServeConversationID` pass there too. The evals
+  package needs two constants (`voiceReminder`, `scriptedCall`) that only darwin-tagged files define; the VM run
+  supplied them from a scratch file.
+
+Still differing:
+
+- Conversation-id digits: Rust keeps a ledger of Go's shared record counter (`mints.rs`), and
+  `TestRustServeConversationID` compares every conversation number against Go's durable store across 10, 100, 1000
+  and a restart, plus the output cap of every request, now including the first request after a reconfiguration
+  (a bot's first turn after its intro, fewer tools, more tools). The ledger also remembers what each conversation
+  showed the model (instructions, tool names and declarations) and plans the change as Go's `planSections` and
+  `planTools` do; the worker anchors the estimate on the last reply and counts that planned entry after it, as Go
+  does. The estimate, the clamp and the request body are equal: Go keeps every configuration change as its own system
+  message and sends all of them on every later request, and the worker now does the same. It keeps a log beside the
+  session (`<session>.system`): the first request declares everything, and each later turn replays the log and plans
+  the change as `planSections` and `planTools` do (a changed declaration removed and declared again, a reorder removing
+  and declaring every tool), adds it once per host run (`config_run`) and inserts every entry behind the message that
+  was last when it was made. A turn that names no run (an isolated child or routine turn, a routing or voice call)
+  keeps no log file, and a PiG import removes a log left at its path. `TestRustServeConfigChangeBodies` compares whole
+  request bodies, instructions text included, across a bot's first turn after its intro, a tool change, no change,
+  fewer, more and reordered tools, a switch to another provider (Radius offers one usable model, so the model id stays
+  `balanced`, and the two bodies are equal), a tool step across a change and an instructions change,
+  with the peer roster (random ids, random order) the one thing blanked. The eval no longer drops `manage_projects`,
+  `manage_triggers` or the task description from the bodies it compares. Not compared: a conversation Octet has compacted
+  (the log is then collapsed to one baseline at the start, as PiG's first `PlanSystemEntries` branch writes one, but no
+  eval reaches a compaction), and a Go conversation Rust takes over (its log starts at the first Rust turn). The
+  ledger no longer counts tools still deferred behind `tool_search`, which had made its removed list longer than Go's.
+- Provider load: Go's per-host in-flight limiter (`providerLoad`) is ported (`octet/load.rs`) as a host-mediated
+  slot protocol. A worker that advertises `features.provider_slots` asks the host for a slot (`slot`) before each
+  model request, from the `fresh_source` seam, so the wait has no 5 s hook timeout and is inside the 30 s
+  first-event timer as in Go; the host replies `{"type":"slot"}` once admitted. The worker reports the response
+  status (`slot_status`) and the end of the stream or run (`slot_end`). The host applies Go's arithmetic: no limit
+  until a host answers 429, 503 or 529, then `max(1, inflight/2)`, each success while limited adds one and 64
+  lifts it, a 2xx holds its slot until the stream ends, a non-2xx or no response leaves at once, waiters wake
+  together. The map is process wide, keyed by the URL's host and port. `TestRustServeProviderLoad` drives twelve
+  bots through a loopback provider that holds streams and answers 503 past five, and compares the per-step
+  arrival profile of Go and Rust (it fails on the previous build).- The task tool's description lists the installed external agents, and the ACP registry fetch decides that list by
+  timing: in the conversation-id eval the two servers differed by that text alone (a 47-token cap difference), so the
+  eval keeps both offline. Rust now also shares one registry (and its five-minute scan) across the turns of a
+  process, as Go's single registry does. Go plans tools by full declaration, so a registry refresh in mid-conversation
+  changes the `task` description and is a configuration entry in Go, and Rust now records it the same way: the ledger no
+  longer blanks the description. Go declares its tools when a session opens and a turn on an open session keeps them,
+  so the new text reaches the model only when the bot's revision, model, MCP scope or devices change, the server
+  restarts, or an introduction runs; Rust keeps the text per open session on the same keys (`decide_installed`).
+  `TestRustServeRegistryRefresh` serves a local registry that answers when the test lets it (debug builds of Rust and
+  `polymux_test_gateway` builds of Go honour `POLYMUX_TEST_REGISTRY_URL` for a loopback address) and a fake agent on
+  PATH, and compares whole bodies before the refresh, with the session still open, after a revision, and after a restart.
+  The other evals point both servers at an unreachable registry (`offlineRegistry`) in place of the earlier
+  `HTTPS_PROXY` workaround. Fallback notices and requests per request versus per attempt are compared against Go
+  (`TestRustServeFallbackRequests`: tool steps on a replacement, switches after one or two tool calls, a blip after
+  a tool, the next turn) and match; the 30 s first-event timeout is exercised by the Radius outage eval.
+- A resumed run's approval card is compared live against Go (`TestRustServeApprovalResume`: stored answer, closed
+  card refusal) and matches.
+- Vault: Rust writes KDBX 4.1; the vault's outbound-request tools stay as c4 left them.
+- Callback pages for device sign-ins in an unsupported host are Rust's own plain pages; `move-worker` and
+  `handback-fixture` are replaced by the in-process move and say so.
+
+### Keychain guard
+
+No eval or unit test may touch the macOS login Keychain. `POLYMUX_KEYCHAIN_BACKEND=file` keeps provider and vault
+secrets in owner-only files in Go (`providers.FileBackend`, always on inside a Go test binary), the hub plugin
+and Rust (`apps/rust/.cargo/config.toml` sets it for `cargo test` and `cargo run`). With it, the Octet-era
+mover skips Keychain items too. The evals' `TestMain` sets it for every server and CLI it spawns, points
+`POLYMUX_SECURITY_BIN` (honoured only with the file backend) and a `security` on PATH at a stand-in that
+records the call and fails, and fails the run if the stand-in was ever called
+(`TestRustKeychainGuardCatchesSecurity`, `TestRustNoEvalReachedKeychain`). A new spawn that builds its own
+environment must add `guardEnv()`.

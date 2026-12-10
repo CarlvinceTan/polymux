@@ -40,6 +40,7 @@ func TestRustServeProduction(t *testing.T) {
 		"POLYMUX_DATA_DIR=" + data,
 		"POLYMUX_LOG_DIR=" + filepath.Join(home, "logs"),
 	}
+	cmd.Env = append(cmd.Env, guardEnv()...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)

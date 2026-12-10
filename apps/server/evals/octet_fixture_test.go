@@ -161,7 +161,7 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 	profile := fmt.Sprintf(`(version 1)(allow default)(deny network*)(allow network-outbound (remote ip %q))`, "localhost:"+u.Port())
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, binary)
 	cmd.Dir = s.factory.dir
-	cmd.Env = []string{"HOME=" + s.factory.dir, "PATH=/usr/bin:/bin", "OCTET_CACHE_WARMING=off"}
+	cmd.Env = append([]string{"HOME=" + s.factory.dir, "PATH=" + guardPath("/usr/bin:/bin"), "OCTET_CACHE_WARMING=off"}, guardEnv()...)
 	cmd.Stderr = io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -371,7 +371,7 @@ func (s *octetSession) runTool(ctx context.Context, line []byte, in io.Writer, e
 	}
 	if os.Getenv("POLYMUX_OCTET_EFFECT_LEDGER") == "1" {
 		var args map[string]json.RawMessage
-		if call.Name != "side_effect" || call.CallID != "call-0" ||
+		if call.Name != "side_effect" || call.CallID != scriptedCall ||
 			json.Unmarshal(call.Args, &args) != nil || args == nil || len(args) != 0 {
 			return errors.New("unsupported ledger fixture tool call")
 		}

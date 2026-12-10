@@ -42,8 +42,8 @@ use tokio::{
     task::JoinSet,
 };
 
-mod agents_api;
-mod approval_api;
+pub(crate) mod agents_api;
+pub(crate) mod approval_api;
 pub(crate) mod attachment;
 mod body;
 mod client_api;
@@ -58,9 +58,9 @@ mod multi_bot;
 mod mux;
 mod network_api;
 mod notices;
-mod plugin_service;
-mod plugins_api;
-mod provider;
+pub(crate) mod plugin_service;
+pub(crate) mod plugins_api;
+pub(crate) mod provider;
 mod reaction;
 mod roster;
 mod search_api;
@@ -78,7 +78,7 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH [--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot]) --data DIR --no-mdns (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
+const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH [--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot]) --data DIR [--no-mdns] (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 
 struct Config {
@@ -94,6 +94,8 @@ struct Config {
     roster: Option<OsString>,
     import_pig: bool,
     production: bool,
+    /// Go's `-public-url`: the HTTPS origin invites carry, already validated.
+    public_url: Option<String>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mdns: bool,
 }
@@ -287,7 +289,7 @@ impl Config {
                 public_url,
             })?));
         }
-        if !no_mdns || no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
+        if no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
             return Err(USAGE.into());
         }
         let mdns = !no_mdns;
@@ -313,15 +315,12 @@ impl Config {
             }
             _ => return Err(USAGE.into()),
         };
-        if ["POLYMUX_PUBLIC_URL", "POLYMUX_AGENTS"]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
-        {
-            return Err(
-                "experimental serve does not configure agent definitions or an external public URL"
-                    .into(),
-            );
+        if env::var_os("POLYMUX_AGENTS").is_some_and(|value| !value.is_empty()) {
+            return Err("experimental serve does not configure agent definitions".into());
         }
+        let public_url = (!public_url.is_empty())
+            .then(|| origin(&public_url))
+            .transpose()?;
         if listen.is_empty() {
             listen = "127.0.0.1:7337".into();
         }
@@ -373,6 +372,7 @@ impl Config {
             roster,
             import_pig,
             production: false,
+            public_url,
             mdns,
         }))
     }
@@ -393,11 +393,9 @@ impl Config {
             public,
             public_url,
         } = settings;
-        // Accepted and validated so deployment scripts keep working; the advertised
-        // origin is not plumbed into invites yet.
-        if !public_url.is_empty() {
-            origin(&public_url)?;
-        }
+        let public_url = (!public_url.is_empty())
+            .then(|| origin(&public_url))
+            .transpose()?;
         let data = if data.is_empty() {
             crate::cli::home()?.join(".polymux/data")
         } else {
@@ -461,6 +459,7 @@ impl Config {
             roster: bundled_worker(),
             import_pig: false,
             production: true,
+            public_url,
             mdns: env::var("POLYMUX_NO_MDNS").as_deref() != Ok("1"),
         })
     }
@@ -484,35 +483,92 @@ struct Production {
     public_url: String,
 }
 
-/// Go's remoteURL: an HTTPS origin with no credentials, path, query or fragment.
+/// Go's remoteURL: an HTTPS origin with no credentials, path, query or fragment. It follows
+/// `url.Parse` where it matters here (what it refuses, what it accepts and how it prints the
+/// origin back) rather than the url crate, which normalises ports and hosts Go leaves alone.
 fn origin(value: &str) -> Result<String> {
-    let parsed = match url::Url::parse(value) {
-        Ok(parsed) => parsed,
-        // Go's url.Parse accepts a relative value or an empty host, which then fail
-        // the origin check.
-        Err(url::ParseError::RelativeUrlWithoutBase | url::ParseError::EmptyHost) => {
-            return Err(
-                "-public-url must be an HTTPS origin without credentials, path, query or fragment"
-                    .into(),
-            );
-        }
-        Err(_) => return Err("-public-url must be an HTTPS origin".into()),
-    };
-    let bare = matches!(parsed.path(), "" | "/")
-        && parsed.query().is_none()
-        && parsed.fragment().is_none();
-    if parsed.scheme() != "https"
-        || parsed.host().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || !bare
-    {
-        return Err(
-            "-public-url must be an HTTPS origin without credentials, path, query or fragment"
-                .into(),
-        );
+    const PARSE: &str = "-public-url must be an HTTPS origin";
+    const SHAPE: &str =
+        "-public-url must be an HTTPS origin without credentials, path, query or fragment";
+    if value.bytes().any(|byte| byte < b' ' || byte == 0x7f) {
+        return Err(PARSE.into());
     }
-    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+    // The scheme: a letter, then letters, digits, plus, minus or dot, up to a colon.
+    let scheme_end = value
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .filter(|&at| {
+            at > 0 && value.as_bytes()[0].is_ascii_alphabetic() && value[at..].starts_with(':')
+        });
+    let Some(end) = scheme_end else {
+        // No scheme: a colon in the first path segment is Go's parse error.
+        let first = value.split(['/', '?', '#']).next().unwrap_or_default();
+        return Err(if first.contains(':') { PARSE } else { SHAPE }.into());
+    };
+    let scheme = value[..end].to_ascii_lowercase();
+    let rest = &value[end + 1..];
+    // Go cuts the fragment, then the query, then reads the authority up to a slash.
+    let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let (rest, query) = match rest.split_once('?') {
+        Some((rest, query)) => (rest, Some(query)),
+        None => (rest, None),
+    };
+    let Some(after) = rest.strip_prefix("//") else {
+        return Err(SHAPE.into());
+    };
+    let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+    let (user, host) = match authority.rfind('@') {
+        Some(at) => (true, &authority[at + 1..]),
+        None => (false, authority),
+    };
+    let (name, port) = if let Some(inner) = host.strip_prefix('[') {
+        let close = inner.find(']').ok_or(PARSE)?;
+        (&host[..close + 2], &inner[close + 1..])
+    } else {
+        match host.rfind(':') {
+            Some(at) => (&host[..at], &host[at..]),
+            None => (host, ""),
+        }
+    };
+    if !(port.is_empty() || port.starts_with(':') && port[1..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(PARSE.into());
+    }
+    // Host characters: Go refuses what it would have to escape, other than non-ASCII.
+    let mut decoded = Vec::new();
+    let bytes = host.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b'%' {
+            let digits = host
+                .get(at + 1..at + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            decoded.push(digits.ok_or(PARSE)?);
+            at += 3;
+            continue;
+        }
+        if byte < 0x80
+            && !(byte.is_ascii_alphanumeric() || b"!$&'()*+,;=:[]<>\"-_.~".contains(&byte))
+        {
+            return Err(PARSE.into());
+        }
+        decoded.push(byte);
+        at += 1;
+    }
+    let bare = matches!(path, "" | "/") && query.is_none();
+    if scheme != "https" || name.is_empty() || user || !bare || !fragment.is_empty() {
+        return Err(SHAPE.into());
+    }
+    // Go prints the host back escaped for a host: ASCII it accepts stays, the rest is %XX.
+    let mut printed = String::from("https://");
+    for byte in decoded {
+        if byte.is_ascii_alphanumeric() || b"!$&'()*+,;=:[]<>\"-_.~".contains(&byte) {
+            printed.push(char::from(byte));
+        } else {
+            printed.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(printed)
 }
 
 /// Go's privateIP: a LAN or link-local address.
@@ -545,16 +601,40 @@ fn advertisement(
     if !mdns || device.ip().to_canonical().is_loopback() {
         return Ok(None);
     }
+    if crate::lan::advertised_ips(device.ip(), crate::lan::lan_addrs()).is_empty() {
+        let message = "level=INFO msg=\"Bonjour advertisement skipped: no eligible IP addresses\"";
+        eprintln!("{message}");
+        writeln!(log, "{message}")?;
+        return Ok(None);
+    }
     let text = format!("k={server_id}");
+    // Evals that run a server beside a real one need an instance name no other host holds.
+    let instance = match env::var("POLYMUX_BONJOUR_INSTANCE") {
+        Ok(name)
+            if !name.is_empty()
+                && env::var("POLYMUX_KEYCHAIN_BACKEND").as_deref() == Ok("file") =>
+        {
+            name
+        }
+        _ => match hostname() {
+            Some(host) => instance_for(&host),
+            None => {
+                let message = "level=WARN msg=\"Bonjour advertisement unavailable\" error=\"bonjour hostname: hostname unavailable\"";
+                eprintln!("{message}");
+                writeln!(log, "{message}")?;
+                return Ok(None);
+            }
+        },
+    };
     let child = tokio::process::Command::new("/usr/bin/dns-sd")
         .args([
             "-R",
-            &instance_name(),
+            &instance,
             "_polymux._tcp",
             "local.",
             &device.port().to_string(),
-            "v=1",
             &text,
+            "v=1",
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -585,15 +665,8 @@ impl Drop for Advertisement {
 
 /// Go's instanceName: this host's name without its domain.
 #[cfg(target_os = "macos")]
-fn instance_name() -> String {
-    let mut buffer = [0u8; 256];
-    let code = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
-    if code != 0 {
-        return "Polymux".to_owned();
-    }
-    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(0);
-    let name = String::from_utf8_lossy(&buffer[..end]);
-    let name = name.trim_end_matches(".local");
+fn instance_for(hostname: &str) -> String {
+    let name = hostname.strip_suffix(".local").unwrap_or(hostname);
     let label = name.split('.').next().unwrap_or_default();
     if label.is_empty() {
         "Polymux".to_owned()
@@ -602,10 +675,25 @@ fn instance_name() -> String {
     }
 }
 
+/// This host's name as `os.Hostname` reads it, or nothing when the system won't say.
+#[cfg(target_os = "macos")]
+fn hostname() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is writable for its stated length.
+    let code = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
+    if code != 0 {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
+}
+
 /// Go's `device.Identity` host: what a paired device dials, and therefore what
 /// the certificate must name. Go substitutes the discovered LAN address when the
-/// listener is unspecified; that interface scan is not ported, so an unspecified
-/// listener keeps the loopback identity it had before.
+/// listener is unspecified, and so does this.
 #[cfg(unix)]
 pub(crate) fn device_host(device: Option<SocketAddr>) -> String {
     let Some(address) = device else {
@@ -613,7 +701,12 @@ pub(crate) fn device_host(device: Option<SocketAddr>) -> String {
     };
     let ip = address.ip();
     if ip.is_unspecified() {
-        return "127.0.0.1".to_owned();
+        // Go prints the address without an interface zone, which a certificate SAN lacks.
+        return crate::lan::lan_host()
+            .split('%')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
     }
     // `Ipv4Addr` and `Ipv6Addr` never carry an interface zone, so the address
     // already reads as a certificate SAN should.
@@ -770,6 +863,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let settings = settings::Settings::open(&data, key_root.join("provider-keys"))
         .map_err(|err| err.to_string())?;
+    provider::migrate::run(&mut store, &settings);
     let first = match config.first_bot {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
         None => None,
@@ -903,6 +997,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         pairing: device.is_some(),
         tunnel,
         local_origin: format!("http://{address}"),
+        public_url: config.public_url.clone(),
         public_origin: public
             .as_ref()
             .map(|socket| socket.local_addr())
@@ -915,6 +1010,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         move_key: Mutex::new(None),
         secrets,
         vault,
+        vault_jobs: Arc::default(),
         voice_seen: Mutex::new(std::collections::HashSet::new()),
         plugins,
         logins: Arc::new(provider::login::LoginManager::default()),
@@ -929,16 +1025,23 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     });
     for (mut runtime, agent) in runtimes {
         runtime.tools = http.tools_access();
+        runtime.admission = http.maintenance.as_ref().map(Maintenance::changes);
         runtime.shell = http.shell_env();
         workers.spawn(work(runtime, http.clone(), agent, stop.clone()));
     }
     if let Some(roster) = roster {
         roster.set_tools(http.tools_access());
+        if let Some(maintenance) = &http.maintenance {
+            roster.set_admission(maintenance.changes());
+        }
         workers.spawn(roster.run(http.clone(), stop.clone()));
     }
     if http.first.is_some() {
         if let Some(first) = &http.first {
             first.set_shell(http.shell_env());
+            if let Some(maintenance) = &http.maintenance {
+                first.set_admission(maintenance.changes());
+            }
         }
         workers.spawn(first_bot::FirstBot::run(http.clone(), stop.clone()));
     }
@@ -1005,6 +1108,19 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         let http = http.clone();
         let stop = stop.clone();
         workers.spawn(async move { watches::run(http, stop).await });
+    }
+    {
+        // Go finishes pending media jobs in the background, now and every ten seconds.
+        let env = crate::generate::Env {
+            data: data.clone(),
+            secrets: Some(http.secrets.clone()),
+            state: http.state.clone(),
+        };
+        let stop = stop.clone();
+        workers.spawn(async move {
+            crate::generate::run(env, stop).await;
+            Ok(())
+        });
     }
     {
         // Go feeds finished messages into the keyword corpus once a second.
@@ -1103,6 +1219,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             )?;
         }
     }
+    crate::octet::close_connections().await;
+    crate::embed::stop().await;
     drop(public);
     result?;
     Ok(())
@@ -1361,7 +1479,7 @@ fn start_ssh(
                 .iter()
                 .filter(|credential| credential.is_ssh())
                 .filter_map(|credential| {
-                    crate::sshagent::parse_openssh(&credential.value)
+                    crate::sshagent::parse_private_key(&credential.value)
                         .map(|key| key.named(&credential.name))
                 })
                 .collect()
@@ -1399,6 +1517,8 @@ pub(crate) struct Http {
     tunnel: Option<Tunnel>,
     local_origin: String,
     public_origin: Option<String>,
+    /// Go's `Config.PublicURL`: where invites point when no transport takes precedence.
+    public_url: Option<String>,
     turns: Arc<Turns>,
     settle: Option<PathBuf>,
     data: PathBuf,
@@ -1406,6 +1526,8 @@ pub(crate) struct Http {
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
     secrets: Arc<Mutex<CredentialStore>>,
     vault: Arc<Mutex<polymux_vault::Store>>,
+    /// Passkey jobs and the deferred tools each bot has loaded, shared by every turn.
+    vault_jobs: Arc<crate::octet::tools::Jobs>,
     voice_seen: Mutex<std::collections::HashSet<String>>,
     plugins: Arc<plugin_service::PluginHost>,
     logins: Arc<provider::login::LoginManager>,
@@ -1427,19 +1549,88 @@ pub(crate) struct Http {
     pub(crate) search: crate::embed::Backend,
 }
 
+/// One background job counted as active work, as Go's `admission.fork`.
+struct Fork(Arc<Http>);
+
+impl Drop for Fork {
+    fn drop(&mut self) {
+        if let Some(maintenance) = &self.0.maintenance {
+            maintenance.done();
+        }
+    }
+}
+
+impl crate::octet::tools::Host for Http {
+    fn fork(self: Arc<Self>) -> Box<dyn Send> {
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.fork();
+        }
+        Box::new(Fork(self))
+    }
+
+    fn stopped(&self) -> watch::Receiver<bool> {
+        self.admission.clone()
+    }
+}
+
 impl Http {
     /// The secret and vault stores a roster turn's tools reference.
-    fn tools_access(&self) -> crate::octet::tools::Access {
+    fn tools_access(self: &Arc<Self>) -> crate::octet::tools::Access {
         crate::octet::tools::Access::new(
             self.state.clone(),
             self.secrets.clone(),
             self.vault.clone(),
         )
+        .with_host(self.clone())
+        .with_jobs(self.vault_jobs.clone())
     }
 
     /// The proxy token and SSH socket a bot's commands run with.
     fn shell_env(&self) -> crate::octet::tools::workspace::ShellEnv {
         crate::octet::tools::workspace::ShellEnv::new(self.proxy.clone(), self.ssh.clone())
+    }
+
+    /// Go's `pickInvite`: an explicit transport wins; otherwise the public URL, then the
+    /// first ready plugin; `None` leaves the direct address with its tunnel ticket.
+    async fn pick_invite(&self) -> Option<String> {
+        let preference = self.settings.store.snapshot().transport;
+        let public = self.public_url.clone();
+        if preference == "iroh" {
+            return None;
+        }
+        if preference == "public" {
+            if let Some(url) = public {
+                return Some(url);
+            }
+        }
+        // Go asks the plugins for their transports first; the answer matters only when
+        // the public URL does not already settle it.
+        if preference.is_empty() || preference == "public" {
+            if public.is_some() {
+                return public;
+            }
+        }
+        let transports = plugins_api::ready_transports(&self.state, &self.plugins)
+            .await
+            .unwrap_or_default();
+        let ready = |transport: &plugin_service::Transport| {
+            transport.state == "ready" && !transport.api.is_empty()
+        };
+        if !preference.is_empty() && preference != "public" {
+            if let Some(found) = transports
+                .iter()
+                .find(|transport| transport.plugin == preference && ready(transport))
+            {
+                return Some(found.api.clone());
+            }
+        }
+        if public.is_some() {
+            return public;
+        }
+        transports
+            .iter()
+            .find(|transport| ready(transport))
+            .map(|transport| transport.api.clone())
     }
 
     fn first_agent(&self) -> Option<Arc<str>> {
@@ -1499,6 +1690,9 @@ impl Http {
                 .find(|(key, _)| key == "role")
                 .filter(|(_, value)| value == "peer")
                 .map_or("", |_| "peer");
+            if let Some(url) = self.pick_invite().await {
+                return self.auth.invite(&url, role, None);
+            }
             if let Some(tunnel) = &self.tunnel {
                 let Some(ticket) = tunnel.ticket().await else {
                     return fail(
@@ -1557,7 +1751,6 @@ impl Http {
                     self.state.clone(),
                     &self.turns,
                     self.settle.as_deref(),
-                    self.dynamic,
                     request,
                 )
                 .await;
@@ -1590,6 +1783,9 @@ impl Http {
                     &self.clients,
                     Some(&self.admission),
                     self.dynamic,
+                    self.maintenance
+                        .as_ref()
+                        .is_some_and(|maintenance| !maintenance.running()),
                 )
                 .await;
             }
@@ -1658,6 +1854,7 @@ impl Http {
                     &self.secrets,
                     &self.vault,
                     &self.data,
+                    &self.shell_env(),
                     target,
                     request,
                 )
@@ -1827,4 +2024,82 @@ async fn proof(key: &hmac::Key, port: u16, request: Request<Incoming>) -> Respon
         header::HeaderValue::from_static("no-store"),
     );
     reply
+}
+
+/// Live Bonjour check: advertise on a non-loopback address through the real
+/// `dns-sd`, find the record with a second `dns-sd`, and require it to be gone
+/// after the advertisement is dropped.
+#[cfg(all(test, target_os = "macos"))]
+mod bonjour_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    fn browse() -> String {
+        let mut child = Command::new("/usr/bin/dns-sd")
+            .args(["-Z", "_polymux._tcp", "local."])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dns-sd -Z");
+        std::thread::sleep(Duration::from_secs(4));
+        child.kill().ok();
+        let output = child.wait_with_output().expect("dns-sd output");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// Go's `TestInstanceName`.
+    #[test]
+    fn instance_names_match_go() {
+        for (hostname, want) in [
+            ("cvmini.local", "cvmini"),
+            ("cvmini", "cvmini"),
+            ("cvmini.example.local", "cvmini"),
+            ("", "Polymux"),
+            (".local", "Polymux"),
+        ] {
+            assert_eq!(instance_for(hostname), want, "{hostname:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn advertises_a_lan_listener_and_withdraws_on_drop() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let key = format!("bonjour-test-{}-{port}", std::process::id());
+        // A real server on this network may hold the host's name, which dns-sd refuses to share.
+        // SAFETY: no other test in this binary reads the environment while this one runs.
+        unsafe { env::set_var("POLYMUX_BONJOUR_INSTANCE", &key) };
+        let device: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
+        let mut log =
+            std::fs::File::create(std::env::temp_dir().join(format!("{key}.log"))).unwrap();
+        let advert = advertisement(true, Some(device), &key, &mut log)
+            .unwrap()
+            .expect("a non-loopback listener is advertised");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let found = browse();
+        assert!(
+            found.contains(&format!("k={key}")),
+            "not advertised:\n{found}"
+        );
+        assert!(found.contains(&format!(" {port} ")), "wrong port:\n{found}");
+        drop(advert);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let after = browse();
+        assert!(
+            !after.contains(&key),
+            "still advertised after drop:\n{after}"
+        );
+        // Loopback is never advertised.
+        let loopback: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        assert!(
+            advertisement(true, Some(loopback), &key, &mut log)
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_file(std::env::temp_dir().join(format!("{key}.log"))).ok();
+    }
 }
