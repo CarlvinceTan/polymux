@@ -471,12 +471,6 @@ func queueOctetText(t *testing.T, db *store.Store, id string, text ...string) {
 	}
 }
 
-// voiceReminder is Go's memory.go voiceReminder. Go adds it to each model request through
-// WithFresh and never stores it; Rust sends it as the worker's per-request fresh text and
-// never stores it either. The Go fixture runtime ignores WithFresh, so the comparison drops
-// the part from Rust's request, and the stored transcript must never hold it.
-const voiceReminder = "Reminder: the user sees only what you send with send_to_user, never plain text. Call it now for your reply, once per short message. End the turn with NO_RESPONSE only once the work is done."
-
 // The part is a text object whose keys appear in either order: Go's marshalled form sorts them, Octet writes the type first.
 var voiceReminderPart = regexp.MustCompile(`(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\}),|,(?:\{"text":"` + regexp.QuoteMeta(voiceReminder) + `","type":"text"\}|\{"type":"text","text":"` + regexp.QuoteMeta(voiceReminder) + `"\})`)
 

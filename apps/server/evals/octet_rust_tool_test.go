@@ -25,7 +25,6 @@ import (
 	"github.com/MichaelKinsy/PiG/agent"
 )
 
-const scriptedCall = "scripted-call"
 const toolReply = "The fixture effect ran <&>"
 
 func TestRustServerOctetTool(t *testing.T) {
