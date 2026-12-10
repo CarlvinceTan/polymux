@@ -44,41 +44,46 @@ func TestFakeLlama(t *testing.T) {
 	_ = os.WriteFile(logFile+".pid", []byte(strconv.Itoa(os.Getpid())), 0600)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"media_marker":%q,"modalities":{"vision":true,"audio":true}}`, fakeMarker)
+	})
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&body); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		text, media, bad := "", map[int]bool{}, false
-		switch input := body["input"].(type) {
-		case string:
-			text = input
-		case []any:
-			for _, item := range input {
-				content, _ := item.(map[string]any)["content"].([]any)
-				for _, raw := range content {
-					part, _ := raw.(map[string]any)
-					switch part["type"] {
-					case "text":
-						text, _ = part["text"].(string)
-					case "image_url":
-						url, _ := part["image_url"].(map[string]any)["url"].(string)
-						media[fakeImageFamily(url)] = true
-					case "input_audio":
-						audio, _ := part["input_audio"].(map[string]any)
-						if audio["format"] == "x-bad" {
-							bad = true
-						}
-						media[9] = true
-					}
-				}
-			}
-		}
 		line, _ := json.Marshal(summarize(body))
 		if f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 			f.Write(append(line, '\n'))
 			f.Close()
+		}
+		text, media, bad := "", map[int]bool{}, false
+		// Like llama-server's /v1/embeddings, only a string or a prompt object
+		// is accepted; the content-parts list chat completions take is refused.
+		switch input := body["input"].(type) {
+		case string:
+			text = input
+		case map[string]any:
+			prompt, _ := input["prompt_string"].(string)
+			data, _ := input["multimodal_data"].([]any)
+			if strings.Count(prompt, fakeMarker) != len(data) {
+				http.Error(w, "number of media markers does not match multimodal_data", 400)
+				return
+			}
+			text = strings.ReplaceAll(prompt, " "+fakeMarker, "")
+			for _, raw := range data {
+				encoded, _ := raw.(string)
+				decoded, _ := base64.StdEncoding.DecodeString(encoded)
+				family := fakeMediaFamily(decoded)
+				if family == 0 {
+					bad = true
+				}
+				media[family] = true
+			}
+		default:
+			http.Error(w, `{"error":{"code":500,"message":"\"prompt\" elements must be a string, a list of tokens, a JSON object containing a prompt string, or a list of mixed strings"}}`, 500)
+			return
 		}
 		if bad {
 			http.Error(w, "cannot decode audio", 500)
@@ -99,12 +104,20 @@ func TestFakeLlama(t *testing.T) {
 	t.Fatal(http.Serve(listener, mux))
 }
 
-// fakeImageFamily gives red, blue and JPEG images each their own vector slot.
-func fakeImageFamily(url string) int {
-	if !strings.HasPrefix(url, "data:image/png;base64,") {
+// fakeMarker is the media marker the fake llama-server reports in /props.
+const fakeMarker = "<__media_fake__>"
+
+// fakeMediaFamily gives red, blue and JPEG images and wave audio each their own
+// vector slot, and 0 to bytes the server cannot decode.
+func fakeMediaFamily(data []byte) int {
+	switch {
+	case bytes.HasPrefix(data, []byte("\xff\xd8")):
 		return 8
+	case bytes.HasPrefix(data, []byte("RIFF")):
+		return 9
+	case !bytes.HasPrefix(data, []byte("\x89PNG")):
+		return 0
 	}
-	data, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(url, "data:image/png;base64,"))
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return 7
@@ -119,13 +132,18 @@ func fakeImageFamily(url string) int {
 	return 7
 }
 
-// summarize replaces PNG payloads with their size and pixel, since two PNG
-// encoders never agree on bytes; every other payload is compared exactly.
+// summarize replaces the PNG payloads of a request with their size and pixel,
+// since two PNG encoders never agree on bytes; every other payload is compared
+// exactly.
 func summarize(value any) any {
 	switch v := value.(type) {
 	case map[string]any:
 		out := map[string]any{}
 		for key, item := range v {
+			if list, ok := item.([]any); ok && key == "multimodal_data" {
+				out[key] = summarizeMedia(list)
+				continue
+			}
 			out[key] = summarize(item)
 		}
 		return out
@@ -135,18 +153,35 @@ func summarize(value any) any {
 			out[i] = summarize(item)
 		}
 		return out
-	case string:
-		if rest, ok := strings.CutPrefix(v, "data:image/png;base64,"); ok {
-			data, _ := base64.StdEncoding.DecodeString(rest)
-			img, err := png.Decode(bytes.NewReader(data))
-			if err != nil {
-				return "png:undecodable"
-			}
-			r, g, b, a := img.At(0, 0).RGBA()
-			return fmt.Sprintf("png:%v:%d,%d,%d,%d", img.Bounds(), r>>8, g>>8, b>>8, a>>8)
-		}
 	}
 	return value
+}
+
+// summarizeMedia names the kind of each base64 media payload in a prompt
+// object: PNGs by pixel, the rest by kind and exact content.
+func summarizeMedia(list []any) []any {
+	out := make([]any, len(list))
+	for i, item := range list {
+		encoded, _ := item.(string)
+		data, _ := base64.StdEncoding.DecodeString(encoded)
+		switch fakeMediaFamily(data) {
+		case 8:
+			out[i] = "image/jpeg:" + encoded
+		case 9:
+			out[i] = "audio/wav:" + encoded
+		case 0:
+			out[i] = "undecodable:" + encoded
+		default:
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				out[i] = "png:undecodable"
+				continue
+			}
+			r, g, b, a := img.At(0, 0).RGBA()
+			out[i] = fmt.Sprintf("png:%v:%d,%d,%d,%d", img.Bounds(), r>>8, g>>8, b>>8, a>>8)
+		}
+	}
+	return out
 }
 
 // generated hides the run and bot identifiers, which differ on every start.
@@ -344,24 +379,24 @@ func TestRustServeMediaEmbedding(t *testing.T) {
 				raw, _ := os.ReadFile(logFile)
 				var requests []string
 				for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-					if strings.Contains(line, "zz") || strings.Contains(line, `"content"`) {
+					if strings.Contains(line, "zz") || strings.Contains(line, `"multimodal_data"`) {
 						requests = append(requests, line)
 					}
 				}
 				slices.Sort(requests)
 				joined := strings.Join(requests, "\n")
 				if blind {
-					if strings.Contains(joined, `"content"`) && !strings.Contains(joined, "png:") {
+					if strings.Contains(joined, `"multimodal_data"`) && !strings.Contains(joined, "png:") {
 						t.Fatalf("blind projector still produced media input beyond the probe")
 					}
 					// The probe's two images are the only media a blind endpoint sees.
 					for _, line := range requests {
-						if strings.Contains(line, "zz") && strings.Contains(line, `"content"`) {
+						if strings.Contains(line, "zz") && strings.Contains(line, `"multimodal_data"`) {
 							t.Fatalf("media was sent after the probe failed: %s", line)
 						}
 					}
 				} else {
-					for _, want := range []string{"png:(0,0)-(16,16):220,0,0,255", "png:(0,0)-(16,16):0,0,220,255", "image/jpeg", "input_audio", "png:(0,0)-(8,8)"} {
+					for _, want := range []string{"png:(0,0)-(16,16):220,0,0,255", "png:(0,0)-(16,16):0,0,220,255", "image/jpeg:", "audio/wav:", "png:(0,0)-(8,8)"} {
 						if !strings.Contains(joined, want) {
 							t.Fatalf("no embedding request carried %q:\n%s", want, preview(joined, 3000))
 						}

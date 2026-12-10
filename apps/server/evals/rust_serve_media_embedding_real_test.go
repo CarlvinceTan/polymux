@@ -28,8 +28,8 @@ import (
 
 // realLlamaProxy fronts a real llama-server for TestRustServeMediaEmbeddingReal.
 // Both servers are told it is their local llama-server, so they take the same
-// code path as with a spawned one: /health, then /v1/embeddings with the media
-// probe. It writes every arriving request (PNG payloads by pixel, other long
+// code path as with a spawned one: /health, /props, then /v1/embeddings with the
+// media probe. It writes every arriving request (PNG payloads by pixel, other long
 // strings by hash) to POLYMUX_REAL_LLAMA_LOG and every upstream answer, with
 // its whole vector, to the same file with a .vectors suffix. Answers are cached
 // per request so a client retry costs nothing, and POLYMUX_REAL_LLAMA_PREWARM
@@ -127,6 +127,18 @@ func TestRealLlamaProxy(t *testing.T) {
 		defer res.Body.Close()
 		w.WriteHeader(res.StatusCode)
 	})
+	// The servers read the media marker and audio support from /props.
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {
+		res, err := http.Get(upstream + "/props")
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		defer res.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(res.StatusCode)
+		io.Copy(w, io.LimitReader(res.Body, 4<<20))
+	})
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
 		if err != nil {
@@ -205,6 +217,16 @@ func waitRows(t *testing.T, db *sql.DB, query string, want int, limit time.Durat
 	}
 }
 
+// modelOf finds the model key a message's vector was stored under.
+func modelOf(vectors map[string][]float32, id string) string {
+	for key := range vectors {
+		if model, ok := strings.CutPrefix(key, id+"|"); ok {
+			return model
+		}
+	}
+	return ""
+}
+
 func floatsOf(blob []byte) []float32 {
 	out := make([]float32, len(blob)/4)
 	for i := range out {
@@ -234,8 +256,9 @@ func cosineOf(a, b []float32) (float64, float64) {
 // endpoint through a recording proxy and must agree on the requests they send,
 // the media probe verdict, the stored vectors (to a numeric tolerance, because
 // a CPU server need not be bit-exact) and the recall_history results. It
-// compares the two servers with each other, so it passes when a real endpoint
-// refuses media in the same way for both; the logged verdict says which it was.
+// also requires media embedding to be ENABLED: the red and blue probe images
+// must embed apart, the endpoint must answer media requests with HTTP 200, and
+// both servers must store distinct vectors for the red and the blue picture.
 func TestRustServeMediaEmbeddingReal(t *testing.T) {
 	goBin, rustBin, worker := os.Getenv("POLYMUX_GO_SERVER"), os.Getenv("POLYMUX_RUST_SERVER"), os.Getenv("POLYMUX_OCTET_HOST")
 	upstream := os.Getenv("POLYMUX_REAL_LLAMA_URL")
@@ -255,8 +278,7 @@ func TestRustServeMediaEmbeddingReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	prewarm, _ := json.Marshal([]string{
-		// The media probe's text fallback (both probe images have no text) and the recall query.
-		`{"input":"title: none | text: ","model":"google/embeddinggemma-2","dimensions":768}`,
+		// The recall query.
 		`{"input":"task: search result | query: zzavocado","model":"google/embeddinggemma-2","dimensions":768}`,
 	})
 	type outcome struct {
@@ -403,7 +425,7 @@ func TestRustServeMediaEmbeddingReal(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 				if line != "" {
 					got.requests = append(got.requests, line)
-					if strings.Contains(line, `"content"`) && !strings.Contains(line, "png:(0,0)-(16,16)") {
+					if strings.Contains(line, `"multimodal_data"`) && !strings.Contains(line, "png:(0,0)-(16,16)") {
 						got.media = true
 					}
 				}
@@ -432,7 +454,7 @@ func TestRustServeMediaEmbeddingReal(t *testing.T) {
 				}
 				if json.Unmarshal([]byte(line), &entry) == nil {
 					kind := "text"
-					if strings.Contains(entry.Request, `"content"`) {
+					if strings.Contains(entry.Request, `"multimodal_data"`) {
 						kind = "media"
 					}
 					got.statuses[fmt.Sprintf("%s:%d", kind, entry.Status)]++
@@ -440,6 +462,18 @@ func TestRustServeMediaEmbeddingReal(t *testing.T) {
 						t.Logf("upstream refused a %s request: %s", kind, entry.Error)
 					}
 				}
+			}
+			if !got.media {
+				t.Errorf("%s: media embedding is off: the probe failed or no media request followed it", bin.runtime)
+			}
+			if got.statuses["media:200"] == 0 {
+				t.Errorf("%s: the real server answered no media request with HTTP 200: %v", bin.runtime, got.statuses)
+			}
+			red, blue := got.vectors["zz1|"+modelOf(got.vectors, "zz1")], got.vectors["zz2|"+modelOf(got.vectors, "zz2")]
+			if between, _ := cosineOf(red, blue); len(red) == 0 || between > 0.99 {
+				t.Errorf("%s: the red and blue picture vectors are not distinct (cosine %.4f)", bin.runtime, between)
+			} else {
+				t.Logf("%s: red vs blue picture cosine %.4f (media embedding is enabled)", bin.runtime, between)
 			}
 			t.Logf("%s: %d requests, upstream answers %v, media enabled after the probe: %v", bin.runtime, len(got.requests), got.statuses, got.media)
 			t.Logf("%s: semantic recall: %s", bin.runtime, preview(recall[0], 400))

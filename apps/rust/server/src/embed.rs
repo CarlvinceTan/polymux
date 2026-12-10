@@ -84,9 +84,46 @@ pub(crate) struct Embedder {
     /// unless a multimodal projector was loaded and `check_media` proved the
     /// endpoint honours media input.
     media: bool,
+    /// What /props said about media input, remembered once it has answered.
+    props: tokio::sync::Mutex<Option<MediaProps>>,
+}
+
+/// What llama-server's /props says about media input: the marker its prompt
+/// takes in place of each attachment (it changes on every start) and whether an
+/// audio encoder is loaded.
+#[derive(Clone)]
+struct MediaProps {
+    marker: String,
+    audio: bool,
 }
 
 impl Embedder {
+    /// Fetches and remembers the server's media properties. A server that does
+    /// not answer, or names no marker, cannot take media, so the caller sends
+    /// text alone; a failed lookup is retried on the next request.
+    async fn media_props(&self) -> Option<MediaProps> {
+        let mut slot = self.props.lock().await;
+        if let Some(props) = slot.as_ref() {
+            return Some(props.clone());
+        }
+        let base = self.url.strip_suffix("/embeddings")?;
+        let url = format!("{}/props", base.strip_suffix("/v1").unwrap_or(base));
+        let response = self.client.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = limited(response, 4 << 20).await.ok()?;
+        let reply: Value = serde_json::from_slice(&body).ok()?;
+        let marker = reply.get("media_marker")?.as_str()?.to_owned();
+        if marker.is_empty() {
+            return None;
+        }
+        let audio = reply["modalities"]["audio"].as_bool().unwrap_or(false);
+        let props = MediaProps { marker, audio };
+        *slot = Some(props.clone());
+        Some(props)
+    }
+
     /// Normalizes the requested vector prefix and answers Go's `model@dims` key.
     pub(crate) async fn embed(
         &self,
@@ -121,34 +158,46 @@ impl Embedder {
         }
     }
 
-    /// What llama-server is asked to embed: a plain string for text, or typed
-    /// content parts when media has to travel with it. Also whether media is
-    /// carried, since that form is the one worth retrying without.
+    /// What llama-server is asked to embed: a plain string for text, or, when
+    /// media has to travel with it, the object form its prompt takes: the text
+    /// followed by one media marker per attachment, with the attachments'
+    /// base64 data in the same order. (The content-parts form chat completions
+    /// take is refused by /v1/embeddings.) Also whether media is carried, since
+    /// that form is the one worth retrying without.
     async fn input(&self, text: &str, assets: &[Asset]) -> (Value, bool) {
         if !self.media {
             return (Value::String(text.to_owned()), false);
         }
-        let mut parts = vec![json!({"type": "text", "text": text})];
+        let Some(props) = self.media_props().await else {
+            return (Value::String(text.to_owned()), false);
+        };
+        let mut data = Vec::new();
         for asset in assets {
             if asset.mime_type.starts_with("video/") {
                 for frame in crate::video::frames(&asset.path).await {
-                    parts.push(json!({"type": "image_url", "image_url": {
-                        "url": format!("data:image/jpeg;base64,{}", STANDARD.encode(frame)),
-                    }}));
+                    data.push(STANDARD.encode(frame));
                 }
-                if let Some(sound) = crate::video::audio(&asset.path).await {
-                    parts.push(json!({"type": "input_audio", "input_audio": {
-                        "data": STANDARD.encode(sound), "format": "wav",
-                    }}));
+                if props.audio {
+                    if let Some(sound) = crate::video::audio(&asset.path).await {
+                        data.push(STANDARD.encode(sound));
+                    }
                 }
-            } else if let Some(part) = media_part(asset).await {
-                parts.push(part);
+            } else if let Some(part) = media_part(asset, props.audio).await {
+                data.push(part);
             }
         }
-        if parts.len() == 1 {
+        if data.is_empty() {
             return (Value::String(text.to_owned()), false);
         }
-        (json!([{"content": parts}]), true)
+        let mut prompt = text.to_owned();
+        for _ in &data {
+            prompt.push(' ');
+            prompt.push_str(&props.marker);
+        }
+        (
+            json!({"prompt_string": prompt, "multimodal_data": data}),
+            true,
+        )
     }
 
     /// Proves the endpoint embeds images instead of accepting them and returning
@@ -251,22 +300,17 @@ impl Embedder {
     }
 }
 
-/// Encodes one attachment as a content part llama-server can embed. Anything it
-/// cannot carry is skipped, because a non-media attachment's text already
-/// reached the input through extraction.
-async fn media_part(asset: &Asset) -> Option<Value> {
-    if asset.mime_type.starts_with("video/") {
+/// Encodes one attachment as the base64 payload llama-server embeds next to the
+/// text. Anything it cannot carry is skipped, because a non-media attachment's
+/// text already reached the input through extraction. Audio is only carried
+/// when the server reports an audio encoder.
+async fn media_part(asset: &Asset, audio: bool) -> Option<String> {
+    let image = asset.mime_type.starts_with("image/");
+    if !image && !(audio && asset.mime_type.starts_with("audio/")) {
         return None;
     }
     let data = tokio::fs::read(&asset.path).await.ok()?;
-    let encoded = STANDARD.encode(data);
-    if asset.mime_type.starts_with("image/") {
-        return Some(json!({"type": "image_url", "image_url": {
-            "url": format!("data:{};base64,{encoded}", asset.mime_type),
-        }}));
-    }
-    let format = asset.mime_type.strip_prefix("audio/")?;
-    Some(json!({"type": "input_audio", "input_audio": {"data": encoded, "format": format}}))
+    Some(STANDARD.encode(data))
 }
 
 fn solid_png(path: &std::path::Path, fill: [u8; 4]) -> Result<(), String> {
@@ -467,6 +511,7 @@ pub(crate) async fn start() -> Result<Backend, String> {
             dims: DIMS,
             client,
             media: !projector.is_empty(),
+            props: Default::default(),
         };
         if embedder.media {
             if let Err(error) = embedder.check_media().await {
@@ -491,6 +536,7 @@ pub(crate) async fn start() -> Result<Backend, String> {
             dims: DIMS,
             client,
             media: false,
+            props: Default::default(),
         }));
     }
     let extractor = std::env::var("POLYMUX_EXTRACTOR").unwrap_or_default();
@@ -517,17 +563,25 @@ mod tests {
             path: file.to_string_lossy().into_owned(),
             mime_type: mime.to_owned(),
         };
-        let image = media_part(&asset("image/png")).await.unwrap();
-        assert_eq!(image["image_url"]["url"], "data:image/png;base64,YWJj");
-        let sound = media_part(&asset("audio/mpeg")).await.unwrap();
-        assert_eq!(sound["input_audio"]["format"], "mpeg");
-        assert!(media_part(&asset("video/mp4")).await.is_none());
-        assert!(media_part(&asset("application/pdf")).await.is_none());
+        assert_eq!(
+            media_part(&asset("image/png"), false).await.unwrap(),
+            "YWJj"
+        );
+        assert_eq!(
+            media_part(&asset("audio/mpeg"), true).await.unwrap(),
+            "YWJj"
+        );
+        assert!(media_part(&asset("audio/mpeg"), false).await.is_none());
+        assert!(media_part(&asset("video/mp4"), true).await.is_none());
+        assert!(media_part(&asset("application/pdf"), true).await.is_none());
         assert!(
-            media_part(&Asset {
-                path: "/nonexistent".into(),
-                mime_type: "image/png".into()
-            })
+            media_part(
+                &Asset {
+                    path: "/nonexistent".into(),
+                    mime_type: "image/png".into()
+                },
+                true
+            )
             .await
             .is_none()
         );
@@ -555,6 +609,7 @@ mod tests {
             dims: DIMS,
             client: reqwest::Client::new(),
             media: false,
+            props: Default::default(),
         };
         let asset = Asset {
             path: "/x".into(),
