@@ -3,6 +3,7 @@
 package evals
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -133,6 +134,19 @@ func TestRustServeFreshContext(t *testing.T) {
 			process.stop(t)
 			if err := emulator.Done(); err != nil {
 				t.Fatalf("%v\nseen:\n%s", err, strings.Join(seen, "\n"))
+			}
+			// Go never stores the reminder, so no row of the store may hold it. The user's
+			// own text must be readable there, or the scan proves nothing.
+			var stored []byte
+			for _, name := range []string{"polymux.db", "polymux.db-wal"} {
+				raw, _ := os.ReadFile(filepath.Join(data, name))
+				stored = append(stored, raw...)
+			}
+			if !bytes.Contains(stored, []byte("Remember my call time")) {
+				t.Errorf("the store does not hold the user's message, so the reminder scan is blind")
+			}
+			if bytes.Contains(stored, []byte(voiceReminder)) {
+				t.Errorf("the store holds the voicing reminder")
 			}
 			joined := strings.Join(seen, "\n")
 			for i, want := range [][]string{
