@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Asset refers to a caller-authorized local media file.
@@ -52,29 +53,65 @@ func taskText(in Input) string {
 	return documentPrefix + in.Text
 }
 
-// mediaPart encodes one attachment as a content part llama-server can embed.
-// It reports false for anything it cannot carry, because a non-media
-// attachment's text already reached the input through extraction.
-func mediaPart(asset Asset) (map[string]any, bool) {
+// mediaPart encodes one attachment as the base64 payload llama-server embeds
+// next to the text. It reports false for anything it cannot carry, because a
+// non-media attachment's text already reached the input through extraction.
+// Audio is only carried when the server reports an audio encoder.
+func mediaPart(asset Asset, audio bool) (string, bool) {
 	if strings.HasPrefix(asset.MimeType, "video/") {
-		return nil, false
+		return "", false
+	}
+	if !strings.HasPrefix(asset.MimeType, "image/") && !(audio && strings.HasPrefix(asset.MimeType, "audio/")) {
+		return "", false
 	}
 	data, err := os.ReadFile(asset.Path)
 	if err != nil {
-		return nil, false
+		return "", false
 	}
-	encoded := base64.StdEncoding.EncodeToString(data)
-	switch {
-	case strings.HasPrefix(asset.MimeType, "image/"):
-		return map[string]any{"type": "image_url", "image_url": map[string]any{
-			"url": "data:" + asset.MimeType + ";base64," + encoded,
-		}}, true
-	case strings.HasPrefix(asset.MimeType, "audio/"):
-		return map[string]any{"type": "input_audio", "input_audio": map[string]any{
-			"data": encoded, "format": strings.TrimPrefix(asset.MimeType, "audio/"),
-		}}, true
+	return base64.StdEncoding.EncodeToString(data), true
+}
+
+// mediaProps is what llama-server's /props says about media input: the marker
+// its prompt takes in place of each attachment (it changes on every start) and
+// whether an audio encoder is loaded.
+type mediaProps struct {
+	marker string
+	audio  bool
+}
+
+// mediaProps fetches and remembers the server's media properties. A server that
+// does not answer, or names no marker, cannot take media, so the caller sends
+// text alone; a failed lookup is retried on the next request.
+func (e *HTTPEmbedder) mediaProps(ctx context.Context) (mediaProps, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.props != nil {
+		return *e.props, true
 	}
-	return nil, false
+	if !strings.HasSuffix(e.URL, "/embeddings") {
+		return mediaProps{}, false
+	}
+	url := strings.TrimSuffix(strings.TrimSuffix(e.URL, "/embeddings"), "/v1") + "/props"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return mediaProps{}, false
+	}
+	res, err := e.Client.Do(req)
+	if err != nil {
+		return mediaProps{}, false
+	}
+	defer res.Body.Close()
+	var body struct {
+		Marker     string `json:"media_marker"`
+		Modalities struct {
+			Audio bool `json:"audio"`
+		} `json:"modalities"`
+	}
+	if res.StatusCode/100 != 2 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body) != nil || body.Marker == "" {
+		return mediaProps{}, false
+	}
+	e.props = &mediaProps{marker: body.Marker, audio: body.Modalities.Audio}
+	return *e.props, true
 }
 
 // HTTPEmbedder targets an EmbeddingGemma-compatible endpoint; Client must have a suitable timeout.
@@ -87,38 +124,46 @@ type HTTPEmbedder struct {
 	// It stays off unless a multimodal projector was loaded and CheckMedia
 	// proved the endpoint honours media input.
 	Media bool
+
+	mu    sync.Mutex
+	props *mediaProps
 }
 
 // embedInput is what llama-server is asked to embed: a plain string for text,
-// or typed content parts when media has to travel with the text. It reports
-// whether media is carried, since that form is the one worth retrying without.
-// The two framings produce identical embeddings, so text alone keeps the
-// simpler one.
-func (e *HTTPEmbedder) embedInput(in Input) (any, bool) {
+// or, when media has to travel with the text, the object form its prompt
+// takes: the text followed by one media marker per attachment, with the
+// attachments' base64 data in the same order. (The content-parts form chat
+// completions take is refused by /v1/embeddings.) It reports whether media is
+// carried, since that form is the one worth retrying without.
+func (e *HTTPEmbedder) embedInput(ctx context.Context, in Input) (any, bool) {
 	if !e.Media {
 		return in.Text, false
 	}
-	parts := []any{map[string]any{"type": "text", "text": in.Text}}
+	props, ok := e.mediaProps(ctx)
+	if !ok {
+		return in.Text, false
+	}
+	var data []string
 	for _, asset := range in.Attachments {
 		if strings.HasPrefix(asset.MimeType, "video/") {
 			for _, frame := range videoFrames(asset.Path) {
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{
-					"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(frame),
-				}})
+				data = append(data, base64.StdEncoding.EncodeToString(frame))
 			}
-			if sound := videoAudio(asset.Path); sound != nil {
-				parts = append(parts, map[string]any{"type": "input_audio", "input_audio": map[string]any{
-					"data": base64.StdEncoding.EncodeToString(sound), "format": "wav",
-				}})
+			if sound := videoAudio(asset.Path); sound != nil && props.audio {
+				data = append(data, base64.StdEncoding.EncodeToString(sound))
 			}
-		} else if part, ok := mediaPart(asset); ok {
-			parts = append(parts, part)
+		} else if encoded, ok := mediaPart(asset, props.audio); ok {
+			data = append(data, encoded)
 		}
 	}
-	if len(parts) == 1 {
+	if len(data) == 0 {
 		return in.Text, false
 	}
-	return []any{map[string]any{"content": parts}}, true
+	prompt := in.Text
+	for range data {
+		prompt += " " + props.marker
+	}
+	return map[string]any{"prompt_string": prompt, "multimodal_data": data}, true
 }
 
 // CheckMedia proves the endpoint embeds images instead of accepting them and
@@ -191,7 +236,7 @@ func (e *HTTPEmbedder) Embed(ctx context.Context, input Input) ([]float32, strin
 		return nil, "", fmt.Errorf("semantic search provider is not configured")
 	}
 	input.Text = taskText(input)
-	payload, media := e.embedInput(input)
+	payload, media := e.embedInput(ctx, input)
 	v, model, err := e.ask(ctx, input, payload)
 	if err != nil && media {
 		// One attachment the server cannot decode must not cost the message its

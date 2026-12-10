@@ -1,6 +1,7 @@
 package search
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"image/color"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -34,11 +34,18 @@ func TestEmbedConfiguration(t *testing.T) {
 
 const testModel = "google/embeddinggemma-2"
 
+// testProps is the /props answer of a llama-server with a vision and an audio encoder.
+const testProps = `{"media_marker":"<__media_x__>","modalities":{"vision":true,"audio":true}}`
+
 // embedServer answers one embeddings request and captures what was sent.
 func embedServer(t *testing.T, response string) (*HTTPEmbedder, func() map[string]any) {
 	t.Helper()
 	var sent map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			io.WriteString(w, testProps)
+			return
+		}
 		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
@@ -126,22 +133,17 @@ func TestEmbedSendsAttachmentAsMedia(t *testing.T) {
 	if _, _, err := e.Embed(t.Context(), Input{Text: "a red square", Attachments: []Asset{asset}}); err != nil {
 		t.Fatal(err)
 	}
-	items, ok := sent()["input"].([]any)
-	if !ok || len(items) != 1 {
-		t.Fatalf("input %#v, want one content item", sent()["input"])
+	input, ok := sent()["input"].(map[string]any)
+	if !ok {
+		t.Fatalf("input %#v, want a prompt object", sent()["input"])
 	}
-	item, _ := items[0].(map[string]any)
-	content, _ := item["content"].([]any)
-	if len(content) != 2 {
-		t.Fatalf("content %#v, want a text part and an image part", content)
+	if input["prompt_string"] != "title: none | text: a red square <__media_x__>" {
+		t.Fatalf("prompt_string %#v, want the text followed by the media marker", input["prompt_string"])
 	}
-	if text, _ := content[0].(map[string]any); text["type"] != "text" || text["text"] != "title: none | text: a red square" {
-		t.Fatalf("text part %#v", content[0])
-	}
-	image, _ := content[1].(map[string]any)
-	url, _ := image["image_url"].(map[string]any)["url"].(string)
-	if image["type"] != "image_url" || !strings.HasPrefix(url, "data:image/png;base64,") {
-		t.Fatalf("image part %#v", content[1])
+	data, _ := input["multimodal_data"].([]any)
+	raw, _ := os.ReadFile(asset.Path)
+	if len(data) != 1 || data[0] != base64.StdEncoding.EncodeToString(raw) {
+		t.Fatalf("multimodal_data %#v, want the image bytes in base64", data)
 	}
 }
 
@@ -155,12 +157,55 @@ func TestEmbedSendsAudioAttachment(t *testing.T) {
 	if _, _, err := e.Embed(t.Context(), Input{Text: "a memo", Attachments: []Asset{{Path: path, MimeType: "audio/wav"}}}); err != nil {
 		t.Fatal(err)
 	}
-	items, _ := sent()["input"].([]any)
-	content, _ := items[0].(map[string]any)["content"].([]any)
-	audio, _ := content[1].(map[string]any)
-	inner, _ := audio["input_audio"].(map[string]any)
-	if audio["type"] != "input_audio" || inner["format"] != "wav" || inner["data"] == "" {
-		t.Fatalf("audio part %#v", content[1])
+	input, _ := sent()["input"].(map[string]any)
+	data, _ := input["multimodal_data"].([]any)
+	if len(data) != 1 || data[0] != base64.StdEncoding.EncodeToString([]byte("RIFF....WAVE")) {
+		t.Fatalf("multimodal_data %#v, want the audio bytes in base64", data)
+	}
+}
+
+func TestEmbedSkipsAudioWithoutAnAudioEncoder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			io.WriteString(w, `{"media_marker":"<__media_x__>","modalities":{"vision":true,"audio":false}}`)
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		if _, isString := body["input"].(string); !isString {
+			t.Errorf("input %#v, want text alone when the server has no audio encoder", body["input"])
+		}
+		io.WriteString(w, `{"data":[{"embedding":[3,4]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	e := &HTTPEmbedder{URL: srv.URL + "/v1/embeddings", Model: testModel, Dims: 2, Client: srv.Client(), Media: true}
+	path := filepath.Join(t.TempDir(), "memo.wav")
+	if err := os.WriteFile(path, []byte("RIFF....WAVE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Embed(t.Context(), Input{Text: "a memo", Attachments: []Asset{{Path: path, MimeType: "audio/wav"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmbedWithoutPropsKeepsTextOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		if _, isString := body["input"].(string); !isString {
+			t.Errorf("input %#v, want text alone when the server names no media marker", body["input"])
+		}
+		io.WriteString(w, `{"data":[{"embedding":[3,4]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	e := &HTTPEmbedder{URL: srv.URL + "/v1/embeddings", Model: testModel, Dims: 2, Client: srv.Client(), Media: true}
+	asset := mediaFixture(t, "red.png", "image/png")
+	if _, _, err := e.Embed(t.Context(), Input{Text: "a red square", Attachments: []Asset{asset}}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -178,12 +223,16 @@ func TestEmbedWithoutMediaKeepsTextOnly(t *testing.T) {
 func TestEmbedRetriesWithoutUndecodableMedia(t *testing.T) {
 	var sawMedia, sawText bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			io.WriteString(w, testProps)
+			return
+		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
 		switch body["input"].(type) {
-		case []any:
+		case map[string]any:
 			sawMedia = true
 			w.WriteHeader(http.StatusInternalServerError)
 			io.WriteString(w, `{"error":{"message":"Failed to load image or audio file"}}`)
@@ -218,6 +267,10 @@ func TestCheckMediaRejectsIgnoredImages(t *testing.T) {
 func TestCheckMediaDistinguishesImages(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			io.WriteString(w, testProps)
+			return
+		}
 		body := `{"data":[{"embedding":[1,0]}]}`
 		if calls++; calls == 2 {
 			body = `{"data":[{"embedding":[0,1]}]}`
