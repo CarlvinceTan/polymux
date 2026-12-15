@@ -166,13 +166,18 @@ public final class PluginStore {
         plugin.state == PluginState.ready && surfaces.contains(plugin.surface)
     }
 
+    /// Arrange includes installed plugins even when their surface isn't available here.
+    public var layoutTabs: [PluginTab] {
+        guard let list else { return [] }
+        return list.layout.switcher.compactMap { name in
+            if name == PluginTab.chats { return PluginTab(id: name, plugin: nil) }
+            return plugin(named: name).map { PluginTab(id: name, plugin: $0) }
+        }
+    }
+
     /// The switcher's entries, or none when no Global plugin can be shown.
     public var tabs: [PluginTab] {
-        guard let list else { return [] }
-        let tabs: [PluginTab] = list.layout.switcher.compactMap { name in
-            if name == PluginTab.chats { return PluginTab(id: name, plugin: nil) }
-            return list.installed.first { $0.name == name && drawable($0) }.map { PluginTab(id: name, plugin: $0) }
-        }
+        let tabs = layoutTabs.filter { $0.plugin.map(drawable) ?? true }
         return tabs.contains { $0.plugin != nil } ? tabs : []
     }
 

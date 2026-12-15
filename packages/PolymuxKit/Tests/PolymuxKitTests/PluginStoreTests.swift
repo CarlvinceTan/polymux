@@ -43,6 +43,20 @@ import Testing
         #expect(value.buttons(chat: "other").isEmpty)
     }
 
+    @Test func arrangeNeverTurnsARemovedPluginIntoChats() async throws {
+        let hub = plugin("hub", kind: PluginKind.global)
+        let other = plugin("other", kind: PluginKind.global)
+        let reordered = PluginLayout(switcher: ["hub", "chats", "other"])
+        let value = try await store(PluginList(installed: [hub, other], layout: reordered))
+        #expect(value.layoutTabs.map(\.name) == ["hub", "chats", "other"])
+        value.remove(hub)
+        #expect(value.layoutTabs.map(\.name) == ["chats", "other"])
+        // A reorder may still reference a plugin that disappeared during the save.
+        value.save(layout: reordered)
+        #expect(value.layoutTabs.map(\.name) == ["chats", "other"])
+        #expect(value.tabs.isEmpty)
+    }
+
     @Test func serverMarksStayDistinct() {
         #expect(PluginTab.marks(["Home server", "Studio"]) == ["h", "s"])
         #expect(PluginTab.marks(["cvmini", "cvmac", "Studio"]) == ["1", "2", "3"])

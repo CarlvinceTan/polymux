@@ -6,8 +6,6 @@ struct PluginLayoutEditor: View {
     let store: PluginStore
     let onBack: () -> Void
     @Environment(\.panelClose) private var close
-    @State private var switcher: [String]
-    @State private var buttons: [ButtonRow]
     @State private var previewTab = PluginTab.chats
     @State private var previewPanel: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,23 +16,35 @@ struct PluginLayoutEditor: View {
         var merged: Bool
     }
 
-    init(store: PluginStore, onBack: @escaping () -> Void) {
-        self.store = store
-        self.onBack = onBack
-        let layout = store.list?.layout ?? PluginLayout()
-        _switcher = State(initialValue: layout.switcher)
-        _buttons = State(initialValue: layout.buttons.flatMap { group in
-            group.enumerated().map { ButtonRow(id: $0.element, merged: $0.offset > 0) }
-        })
+    // The store already applies edits optimistically and reconciles them on refresh.
+    private var switcher: [String] {
+        get { store.layoutTabs.map(\.id) }
+        nonmutating set { store.save(layout: PluginLayout(switcher: newValue, buttons: groups)) }
     }
 
-    private var hasGlobal: Bool { switcher.count > 1 }
+    private var groups: [[String]] { store.list?.layout.buttons ?? [] }
+
+    private var buttons: [ButtonRow] {
+        get {
+            groups.flatMap { group in
+                group.enumerated().map { ButtonRow(id: $0.element, merged: $0.offset > 0) }
+            }
+        }
+        nonmutating set {
+            var groups: [[String]] = []
+            for row in newValue {
+                if row.merged, !groups.isEmpty { groups[groups.count - 1].append(row.id) }
+                else { groups.append([row.id]) }
+            }
+            store.save(layout: PluginLayout(switcher: switcher, buttons: groups))
+        }
+    }
 
     var body: some View {
         PanelView("Arrange", onClose: { close() }, onBack: onBack, width: PanelSize.width, height: PanelSize.maximumHeight,
                   closeLabel: "Close Settings") {
             Form {
-                if hasGlobal { switcherSection }
+                if switcher.count > 1 { switcherSection }
                 if !buttons.isEmpty { buttonSection }
             }
             .formStyle(.grouped)
@@ -44,8 +54,10 @@ struct PluginLayoutEditor: View {
             .accessibilityIdentifier("plugin.layout")
         }
         .panelDismiss(onClose: { close() })
-        .onChange(of: switcher) { _, _ in save() }
-        .onChange(of: buttons) { _, _ in save() }
+        .onChange(of: store.installed) { _, _ in
+            if !switcher.contains(previewTab) { previewTab = PluginTab.chats }
+            if store.plugin(named: previewPanel) == nil { previewPanel = nil }
+        }
     }
 
     private var switcherSection: some View {
@@ -72,13 +84,15 @@ struct PluginLayoutEditor: View {
             buttonsPreview
                 .stageRow()
                 .moveDisabled(true)
-            ForEach($buttons) { $row in
+            ForEach(buttons) { row in
                 HStack {
                     Label(title(row.id), pluginSymbol: symbol(row.id)).labelStyle(PluginLabel()).lineLimit(1)
                     Spacer(minLength: 8)
                     if row.id != buttons.first?.id {
                         Text("Merge").foregroundStyle(.muted).accessibilityHidden(true)
-                        Toggle("Merge", isOn: $row.merged)
+                        Toggle("Merge", isOn: Binding(get: { row.merged }, set: { merged in
+                            if let index = buttons.firstIndex(where: { $0.id == row.id }) { buttons[index].merged = merged }
+                        }))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.mini)
@@ -97,7 +111,7 @@ struct PluginLayoutEditor: View {
     /// The switcher where it sits: the foot of the sidebar, in the window's bottom-left corner.
     private var switcherPreview: some View {
         DemoStage(interactive: true, inset: false) {
-            PluginSwitcher(tabs: switcherTabs, selection: $previewTab)
+            PluginSwitcher(tabs: store.layoutTabs, selection: $previewTab)
                 .frame(width: WindowCrop.sidebar)
                 .background(alignment: .bottomLeading) { WindowCrop(corner: .bottomLeading) }
                 .frame(height: WindowCrop.stage - WindowCrop.margin, alignment: .bottom)
@@ -143,18 +157,6 @@ struct PluginLayoutEditor: View {
         buttons.swapAt(index, index + offset)
     }
 
-    private var switcherTabs: [PluginTab] {
-        switcher.map { PluginTab(id: $0, plugin: store.plugin(named: $0)) }
-    }
-
-    private var groups: [[String]] {
-        var out: [[String]] = []
-        for (index, row) in buttons.enumerated() {
-            if row.merged, index > 0, !out.isEmpty { out[out.count - 1].append(row.id) } else { out.append([row.id]) }
-        }
-        return out
-    }
-
     private var previewGroups: [[Plugin]] {
         groups.map { group in group.compactMap(store.plugin(named:)) }.filter { !$0.isEmpty }
     }
@@ -165,10 +167,6 @@ struct PluginLayoutEditor: View {
 
     private func symbol(_ name: String) -> String {
         PluginSwitcher.symbol(PluginTab(id: name, plugin: store.plugin(named: name)))
-    }
-
-    private func save() {
-        store.save(layout: PluginLayout(switcher: switcher, buttons: groups))
     }
 }
 
