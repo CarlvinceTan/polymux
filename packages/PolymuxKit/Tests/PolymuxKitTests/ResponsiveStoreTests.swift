@@ -4,6 +4,178 @@ import Testing
 @testable import PolymuxAvatar
 
 @MainActor struct ResponsiveStoreTests {
+    @Test func delayedThreadsPreserveTheStreamingPreview() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let old = Thread(id: "chat", agentID: "chat", lastSeq: 1, lastMessage: ResponsiveBackend.message("old", text: "Old"))
+        try await rig.cache.call { try $0.save(agents: [], threads: [old]) }
+        let sidebar = SidebarStore(client: rig.client, cache: rig.rawCache)
+        await sidebar.load()
+        let other = Thread(id: "other", agentID: "other", lastSeq: 4)
+        try await rig.backend.reply("GET /threads", [old, other], hold: true)
+        let refresh = Task { await sidebar.refresh() }
+        try await eventually { await rig.backend.count("GET /threads") == 1 }
+        let sent = Message(id: "sent", threadID: "chat", role: MessageRole.user, status: MessageStatus.done, seq: 2)
+        let reply = Message(id: "reply", threadID: "chat", role: MessageRole.assistant, status: MessageStatus.streaming, seq: 3)
+        sidebar.note(Event(seq: 2, conversationID: "chat", type: EventType.messageDone, message: sent))
+        sidebar.note(Event(seq: 3, conversationID: "chat", type: EventType.messageStart, message: reply))
+        await sidebar.settled()
+        await rig.backend.release()
+        await refresh.value
+        #expect(sidebar.lastFinished["chat"]?.id == "sent")
+        #expect(sidebar.displayed("chat")?.lastMessage == reply)
+        #expect(sidebar.displayed("other") == other)
+        #expect(try await rig.cache.call { try $0.threads().first { $0.id == "chat" }?.lastMessage } == reply)
+    }
+
+    @Test func aRefreshSavingToDiskCannotOverwriteANewerStreamSave() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let sidebar = SidebarStore(client: rig.client, cache: rig.rawCache)
+        let old = Thread(id: "chat", agentID: "chat", lastSeq: 1, lastMessage: ResponsiveBackend.message("old", text: "Old"))
+        try await rig.backend.reply("GET /threads", [old])
+        await sidebar.cacheActor.parkSave()
+        let refresh = Task { await sidebar.refresh() }
+        try await eventually { await sidebar.cacheActor.isParked }
+        let sent = Message(id: "sent", threadID: "chat", role: MessageRole.user, status: MessageStatus.done, seq: 2)
+        sidebar.note(Event(seq: 2, conversationID: "chat", type: EventType.messageDone, message: sent))
+        await sidebar.settled()
+        await sidebar.cacheActor.release()
+        await refresh.value
+        await sidebar.settled()
+        #expect(sidebar.displayed("chat")?.lastMessage == sent)
+        #expect(try await sidebar.cacheActor.call { try $0.threads().first?.lastMessage } == sent)
+    }
+
+    @Test func catchUpKeepsTheQuotedRowLoadedDuringReplay() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let rows = (1...106).map { Message(id: "m\($0)", threadID: "chat", status: MessageStatus.done, seq: Int64($0)) }
+        try await rig.cache.call {
+            try $0.save(agents: [], threads: [Thread(id: "chat", lastSeq: 107)])
+            try $0.merge(rows)
+        }
+        let sidebar = SidebarStore(client: rig.client, cache: rig.rawCache)
+        await sidebar.load()
+        let chat = ChatStore(client: rig.client, actor: sidebar.cacheActor, threadID: "chat", sidebar: sidebar, resumes: false)
+        let events = "GET /threads/chat/events"
+        try await rig.backend.reply(events, [Event](), hold: true)
+        try await rig.backend.reply("GET /threads/chat/messages", [Message]())
+        await chat.warm()
+        try await eventually { await rig.backend.count(events) == 1 }
+        #expect(chat.messages.first?.id == "m7")
+        await chat.loadEarlier()
+        #expect(chat.messages.first?.id == "m1")
+        try await sidebar.cacheActor.call { try $0.merge([Message(id: "new", threadID: "chat", status: MessageStatus.done, seq: 107)]) }
+        await rig.backend.release()
+        try await eventually { chat.messages.last?.id == "new" }
+        #expect(chat.messages.map(\.id) == rows.map(\.id) + ["new"])
+        #expect(!chat.hasEarlier)
+    }
+
+    @Test func delayedTimelineCannotUndoAConfirmedReaction() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = HubStore(client: rig.client, cache: rig.cache)
+        let source = HubMessage(id: "source", chat: "room", reactions: [HubReaction(key: "🎉", count: 1)])
+        await rig.cache.saveSnapshot("hub-chats", [HubChat(id: "room")])
+        await rig.cache.saveSnapshot("hub-messages-room", [source])
+        await store.restore()
+        let path = "GET /plugins/hub/api/chats/room/messages"
+        try await rig.backend.reply(path, HubPage(messages: [source]), hold: true)
+        let refresh = Task { await store.preload() }
+        try await eventually { await rig.backend.count(path) == 1 }
+        var confirmed = source
+        confirmed.reactions = [HubReaction(key: "🎉", count: 2, mine: true)]
+        try await rig.backend.reply(path, HubPage(messages: [confirmed]))
+        await store.react("🎉", message: "source", chat: "room")
+        #expect(await rig.backend.count("POST /plugins/hub/api/chats/room/messages/source/reactions") == 1)
+        #expect(store.messages["room"] == [confirmed])
+        await rig.backend.release()
+        _ = await refresh.value
+        #expect(store.messages["room"] == [confirmed])
+        let saved: [HubMessage]? = await rig.cache.snapshot("hub-messages-room")
+        #expect(saved == [confirmed])
+    }
+
+    @Test func delayedInboxCannotRestoreAnArchivedRow() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = HubMailStore(client: rig.client, cache: rig.cache)
+        let row = HubMailEnvelope(id: 1, account: "north", folder: "INBOX")
+        let other = HubMailEnvelope(id: 2, account: "north", folder: "INBOX")
+        let path = "GET /plugins/hub/api/mail/north/messages"
+        try await rig.backend.reply("GET /plugins/hub/api/mail/north/folders", [HubMailFolder(name: "INBOX", role: "inbox", unread: 2)])
+        try await rig.backend.reply(path + "/1", HubMailMessage(envelope: row))
+        try await rig.backend.reply(path, [row, other])
+        await store.select("north")
+        try await rig.backend.reply(path, [row, other], hold: true)
+        let refresh = Task { await store.select("north") }
+        try await eventually { await rig.backend.count(path) == 2 }
+        await store.read(try #require(store.visible.first))
+        await store.move(row, to: "Archive")
+        #expect(await rig.backend.count("PATCH /plugins/hub/api/mail/north/messages") == 2)
+        #expect(store.visible == [other])
+        await rig.backend.release()
+        await refresh.value
+        #expect(store.visible == [other])
+        #expect(store.recent == [other])
+        #expect(store.currentFolder?.unread == 1)
+        let saved: [HubMailEnvelope]? = await rig.cache.snapshot("hub-mail-page-north|INBOX")
+        #expect(saved == [other])
+        try await rig.backend.reply(path, [HubMailEnvelope(id: 3, account: "north", folder: "INBOX"), other])
+        await store.load()
+        #expect(store.visible.map(\.id) == [3, 2])
+    }
+
+    @Test func delayedBodyCannotReplaceMailWithTheSameIDInAnotherAccount() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = HubMailStore(client: rig.client, cache: rig.cache)
+        let north = HubMailEnvelope(id: 1, account: "north", folder: "INBOX", seen: true)
+        let south = HubMailEnvelope(id: 1, account: "south", folder: "INBOX", seen: true)
+        let path = "GET /plugins/hub/api/mail/north/messages/1"
+        try await rig.backend.reply(path, HubMailMessage(envelope: north, text: "North"), hold: true)
+        try await rig.backend.reply("GET /plugins/hub/api/mail/south/messages/1", HubMailMessage(envelope: south, text: "South"))
+        await store.select("north")
+        let read = Task { await store.read(north) }
+        try await eventually { await rig.backend.count(path) == 1 }
+        await store.select("south")
+        await store.read(south)
+        #expect(store.letter?.text == "South")
+        await rig.backend.release()
+        await read.value
+        #expect(store.open == south)
+        #expect(store.letter?.text == "South")
+    }
+
+    @Test func switchingAccountsDismissesThePreviousRoomSearch() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = HubStore(client: rig.client, cache: rig.cache)
+        let room = HubChat(id: "room", platform: "bridge", accounts: ["north"])
+        await rig.cache.saveSnapshot("hub-chats", [room])
+        await store.restore()
+        store.source = .platform("bridge")
+        store.account = "north"
+        let path = "GET /plugins/hub/api/chats/room/messages"
+        try await rig.backend.reply(path, HubPage(messages: [HubMessage(id: "marker", chat: "room", text: "Marker north")], before: "older"))
+        store.open("room")
+        try await eventually { store.messages["room"]?.first?.id == "marker" }
+        try await rig.backend.reply(path, HubPage(messages: [HubMessage(id: "old", chat: "room", text: "Marker old")]), hold: true)
+        let history = Task { await store.loadHistory("room") }
+        try await eventually { await rig.backend.count(path) == 2 }
+        #expect(store.searching)
+        store.account = "south"
+        #expect(store.chat == nil)
+        #expect(!store.searching)
+        await rig.backend.release()
+        await history.value
+        #expect(store.chat == nil)
+        #expect(store.messages["room"]?.map(\.id) == ["marker"])
+        #expect(!store.searching)
+    }
+
     @Test func providerSectionsShareWorkAndPublishIndependently() async throws {
         let rig = try await ResponsiveRig(holding: ["GET /providers"])
         defer { rig.close() }
@@ -283,6 +455,7 @@ private actor TestRoute {
 
 private actor ResponsiveBackend {
     private var holding: Set<String>
+    private var replies: [String: Data] = [:]
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var calls: [String: Int] = [:]
     private var failures: [String: Int] = [:]
@@ -302,6 +475,10 @@ private actor ResponsiveBackend {
 
     init(holding: Set<String>) { self.holding = holding }
     func count(_ key: String) -> Int { calls[key, default: 0] }
+    func reply(_ key: String, _ value: some Encodable & Sendable, hold: Bool = false) throws {
+        replies[key] = try JSONEncoder().encode(value)
+        if hold { holding.insert(key) } else { holding.remove(key) }
+    }
     func fail(_ key: String, times: Int) { failures[key] = times }
     func setOffline(_ value: Bool) { offline = value }
     func release() {
@@ -339,8 +516,9 @@ private actor ResponsiveBackend {
         case "GET /agents", "GET /threads", "GET /threads/chat/events": data = Data("[]".utf8)
         default: data = Data("{}".utf8)
         }
+        let result = replies[key] ?? data
         if holding.contains(key) { await withCheckedContinuation { waiters.append($0) } }
-        return data
+        return result
     }
 }
 

@@ -231,9 +231,13 @@ public final class LocalCache: @unchecked Sendable {
         return Int64(value) ?? 0
     }
 
-    public func messages(threadID: String, before: Int64? = nil, limit: Int? = nil) throws -> [Message] {
+    public func messages(threadID: String, before: Int64? = nil, limit: Int? = nil, from: Int64? = nil) throws -> [Message] {
         var sql = "SELECT json FROM messages WHERE thread_id=? AND json_extract(json,'$.status')!='silent'"
         var values: [Value] = [.text(threadID)]
+        if let from {
+            sql += " AND (seq=0 OR seq>=?)"
+            values.append(.int(from))
+        }
         if let before {
             sql += " AND seq>0 AND seq<?"
             values.append(.int(before))

@@ -54,12 +54,15 @@ public actor LocalCacheActor {
     }
 
     public func save(agents: [Agent], threads: [Thread], edits: [Thread]? = nil) async throws {
+        saves += 1
+        let request = saves
         try await enter()
         if parkNextSave {
             parkNextSave = false
             await withCheckedContinuation { parked = $0 }
         }
-        saves += 1
+        // A newer complete sidebar snapshot supersedes one suspended on this actor.
+        guard request == saves else { return }
         if failing { throw ClientError.cache("forced") }
         if instant { return }
         if let edits { try cache.saveEdits(edits) }

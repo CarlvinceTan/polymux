@@ -455,9 +455,28 @@ public final class SidebarStore {
                 await flush()
                 return
             }
+            // A poll can predate a stream update in one chat but still be fresh for the others.
+            let current = Dictionary(uniqueKeysWithValues: self.threads.map { ($0.id, $0) })
+            for index in values.1.indices {
+                let row = values.1[index]
+                guard let live = current[row.id] else { continue }
+                if live.lastSeq > row.lastSeq {
+                    values.1[index].lastSeq = live.lastSeq
+                    values.1[index].lastMessage = live.lastMessage
+                    values.1[index].unreadCount = live.unreadCount
+                }
+                if live.lastReadSeq > row.lastReadSeq {
+                    values.1[index].lastReadSeq = live.lastReadSeq
+                    if live.lastReadSeq >= values.1[index].lastSeq { values.1[index].unreadCount = 0 }
+                }
+            }
             for pending in pendingThreads.values { merge(pending, into: &values.1) }
             let savedAgents = values.0
             let savedThreads = values.1
+            let savedEpoch = epoch
+            func stillCurrent() -> Bool {
+                generation == self.generation && revision == self.revision && epoch == savedEpoch
+            }
             self.agents = savedAgents
             self.threads = savedThreads
             activity.retain(Set(self.threads.map(\.id)))
@@ -465,17 +484,21 @@ public final class SidebarStore {
             do {
                 try await cacheActor.save(agents: savedAgents, threads: savedThreads, edits: Array(pendingThreads.values))
             } catch {
+                guard stillCurrent() else { return }
                 self.agents = committedAgents
                 self.threads = committedThreads
                 syncFinished()
                 self.error = "Couldn’t save this chat on this device."
                 return
             }
+            guard stillCurrent() else { return }
             remember()
-            self.threads = try await cacheActor.call { cache in
+            let reconciled = try await cacheActor.call { cache in
                 for thread in snapshots { try cache.reconcile(thread) }
                 return try cache.threads()
             }
+            guard stillCurrent() else { return }
+            self.threads = reconciled
             for agent in stagedAgents.values { merge(agent, into: &self.agents) }
             for thread in stagedThreads.values { merge(thread, into: &self.threads) }
             orderThreads()
@@ -585,6 +608,7 @@ public final class SidebarStore {
         let previous = threads[index].title
         guard previous != title else { return }
         if renames[id] == nil { renames[id] = previous }
+        revision &+= 1
         epoch &+= 1
         threads[index].title = title
         editIssues[id] = nil
@@ -593,7 +617,9 @@ public final class SidebarStore {
     }
 
     public func clearUnread(_ id: String, seq: Int64) {
-        guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = threads.firstIndex(where: { $0.id == id }),
+              threads[index].lastReadSeq < seq || threads[index].unreadCount != 0 else { return }
+        epoch &+= 1
         threads[index].lastReadSeq = max(threads[index].lastReadSeq, seq)
         threads[index].unreadCount = 0
     }
@@ -609,6 +635,8 @@ public final class SidebarStore {
     /// Takes a deleted, never-sent message out of its chat's preview, showing the one before it.
     public func withdraw(_ messageID: String, in threadID: String, previous: Message?) {
         guard let index = threads.firstIndex(where: { $0.id == threadID }), threads[index].lastMessage?.id == messageID else { return }
+        revision &+= 1
+        epoch &+= 1
         threads[index].lastMessage = previous
         if let previous {
             if previous.status != MessageStatus.streaming { lastFinished[threadID] = previous }
@@ -629,6 +657,7 @@ public final class SidebarStore {
         let incoming = event.seq > thread.lastSeq
         let localSend = event.seq == 0 && event.message?.role == MessageRole.user
         guard incoming || localSend else { return false }
+        if localSend { revision &+= 1 }
         if incoming { thread.lastSeq = event.seq }
         if event.message?.status == MessageStatus.silent {
             if thread.lastMessage?.id == event.message?.id { thread.lastMessage = nil }

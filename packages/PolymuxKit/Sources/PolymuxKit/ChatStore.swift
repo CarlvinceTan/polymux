@@ -19,6 +19,7 @@ public final class ChatStore {
     public private(set) var reactionErrors: [String: String] = [:]
     @ObservationIgnored private var reactionVersions: [String: Int64] = [:]
     @ObservationIgnored private var loadingEarlier = false
+    @ObservationIgnored private var historyStart: Int64?
     @ObservationIgnored public var onUpdate: (@MainActor (Event, ContinuousClock.Instant) -> Void)?
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let cacheActor: LocalCacheActor
@@ -415,14 +416,17 @@ public final class ChatStore {
         let threadID = self.threadID
         guard hasEarlier, !loadingEarlier, let first = messages.filter({ $0.seq > 0 }).map(\.seq).min() else { return }
         loadingEarlier = true
+        historyStart = first
         defer { loadingEarlier = false }
         do {
             var earlier = try await cacheActor.call { try $0.messages(threadID: threadID, before: first, limit: 100) }
+            historyStart = earlier.first?.seq ?? first
             for message in earlier { update(message) }
             if earlier.count < 100 {
                 let fetched = try await client.messages(threadID: threadID, before: first)
                 try await cacheActor.call { try $0.merge(fetched) }
                 earlier = try await cacheActor.call { try $0.messages(threadID: threadID, before: first, limit: 100) }
+                historyStart = earlier.first?.seq ?? first
                 for message in earlier { update(message) }
             }
             hasEarlier = earlier.count == 100
@@ -507,7 +511,6 @@ public final class ChatStore {
         let threadID = self.threadID
         try await repairSequences()
         var cursor = try await cacheActor.call { try $0.cursor(threadID: threadID) }
-        let visibleCount = max(100, messages.count)
         while true {
             let replay = try await client.events(threadID: threadID, after: cursor)
             try Task.checkCancellation()
@@ -515,11 +518,17 @@ public final class ChatStore {
             try await receive(replay)
             cursor = try await cacheActor.call { try $0.cursor(threadID: threadID) }
         }
-        let page = try await cacheActor.call { try $0.messages(threadID: threadID, limit: visibleCount) }
-        try Task.checkCancellation()
-        messages = page
-        // The replay filled the cache, so a page short of the limit holds the whole history.
-        hasEarlier = messages.count >= visibleCount
+        // Paging or jumping pins the oldest row, not a count that new replies can push out.
+        while true {
+            let start = historyStart
+            let limit = start == nil ? max(100, messages.count) : nil
+            let page = try await cacheActor.call { try $0.messages(threadID: threadID, limit: limit, from: start) }
+            try Task.checkCancellation()
+            guard historyStart == start else { continue }
+            messages = page
+            if let limit { hasEarlier = page.count >= limit }
+            break
+        }
         for message in queued.values { update(message) }
         runs = try await cacheActor.call { try $0.runs(threadID: threadID) }
         activity.restore(runs)

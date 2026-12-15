@@ -17,6 +17,31 @@ public struct HubLogin: Equatable, Sendable {
     public var step: HubLoginStep
 }
 
+/// A page can publish only until a newer read or local write starts for the same key.
+struct HubPages {
+    private var versions: [String: Int] = [:]
+    private var writes: [String: Int] = [:]
+
+    mutating func request(_ key: String) -> Int? {
+        guard writes[key] == nil else { return nil }
+        versions[key, default: 0] += 1
+        return versions[key]
+    }
+
+    func current(_ key: String, _ version: Int) -> Bool { versions[key] == version }
+    func version(_ key: String) -> Int? { versions[key] }
+
+    mutating func begin(_ key: String) {
+        versions[key, default: 0] += 1
+        writes[key, default: 0] += 1
+    }
+
+    mutating func end(_ key: String) {
+        writes[key, default: 0] -= 1
+        if writes[key] == 0 { writes[key] = nil }
+    }
+}
+
 @MainActor @Observable
 public final class HubStore {
     public nonisolated static let plugin = "hub"
@@ -30,7 +55,8 @@ public final class HubStore {
     public private(set) var messages: [String: [HubMessage]] = [:]
     public private(set) var members: [String: [HubMember]] = [:]
     public private(set) var stickers: [HubAttachment] = []
-    public private(set) var searching = false
+    public var searching: Bool { chat != nil && chat == searchChat }
+    private var searchChat: String?
     public private(set) var login: HubLogin?
     public private(set) var loginBusy = false
     public var issue: String?
@@ -39,17 +65,26 @@ public final class HubStore {
             guard source != oldValue else { return }
             space = nil
             account = nil
+            if case let .platform(id) = source, chats.first(where: { $0.id == chat })?.platform != id { chat = nil }
         }
     }
     public var space: String?
     /// The one linked account a platform's list is narrowed to.
-    public var account: String?
+    public var account: String? {
+        didSet {
+            guard account != oldValue, let account else { return }
+            if chats.first(where: { $0.id == chat })?.accounts?.contains(account) != true { chat = nil }
+            if chats.first(where: { $0.id == space })?.accounts?.contains(account) != true { space = nil }
+        }
+    }
     public var chat: String?
     public var broadcast: String?
     public let mail: HubMailStore
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let cache: LocalCacheActor
     @ObservationIgnored private var earlier: [String: String] = [:]
+    @ObservationIgnored private var paging: Set<String> = []
+    @ObservationIgnored private var pages = HubPages()
     @ObservationIgnored private var revision: Int64?
     @ObservationIgnored private var reading: Set<String> = []
 
@@ -171,12 +206,14 @@ public final class HubStore {
     }
 
     private func reload(_ id: String) async {
-        if await fetch(id) { await markRead(id) }
+        if await fetch(id), chat == id { await markRead(id) }
     }
 
     /// Takes a chat's latest page and keeps it for next time. Only opening one marks it read.
     private func fetch(_ id: String) async -> Bool {
-        guard let page: HubPage = try? await client.pluginGet(Self.plugin, "chats/\(id)/messages") else { return false }
+        guard let version = pages.request(id),
+              let page: HubPage = try? await client.pluginGet(Self.plugin, "chats/\(id)/messages"),
+              pages.current(id, version), !Task.isCancelled else { return false }
         let pending = (messages[id] ?? []).filter { $0.id.hasPrefix(Self.sendingPrefix) }
         messages[id] = page.messages + pending
         earlier[id] = page.before
@@ -209,13 +246,11 @@ public final class HubStore {
     /// Reports whether a page arrived, so a loop over history stops on a failure.
     @discardableResult
     public func loadOlder(_ id: String) async -> Bool {
-        guard let before = earlier[id] else { return false }
-        earlier[id] = nil
+        guard let before = earlier[id], let version = pages.version(id), paging.insert(id).inserted else { return false }
+        defer { paging.remove(id) }
         let query = [URLQueryItem(name: "before", value: before)]
-        guard let page: HubPage = try? await client.pluginGet(Self.plugin, "chats/\(id)/messages", query: query) else {
-            earlier[id] = before
-            return false
-        }
+        guard let page: HubPage = try? await client.pluginGet(Self.plugin, "chats/\(id)/messages", query: query),
+              chat == id, pages.current(id, version), !Task.isCancelled else { return false }
         messages[id] = page.messages + (messages[id] ?? [])
         earlier[id] = page.messages.isEmpty || page.before == before ? nil : page.before
         return true
@@ -223,9 +258,9 @@ public final class HubStore {
 
     /// Pages back to the chat's start, so a search covers all of it.
     public func loadHistory(_ id: String) async {
-        searching = true
-        defer { searching = false }
-        while !Task.isCancelled, await loadOlder(id) {}
+        searchChat = id
+        defer { if searchChat == id { searchChat = nil } }
+        while chat == id, !Task.isCancelled, await loadOlder(id) {}
     }
 
     public func loadMembers(_ id: String) async {
@@ -317,15 +352,22 @@ public final class HubStore {
     }
 
     public func react(_ key: String, message: String, chat id: String) async {
-        let previous = messages[id]
-        if let index = messages[id]?.firstIndex(where: { $0.id == message }), let shown = messages[id]?[index].reactions {
-            messages[id]?[index].reactions = HubReactions.toggled(shown, key: key)
+        pages.begin(id)
+        let index = messages[id]?.firstIndex { $0.id == message }
+        let previous = index.flatMap { messages[id]?[$0].reactions }
+        if let index, let previous {
+            messages[id]?[index].reactions = HubReactions.toggled(previous, key: key)
         }
         do {
             try await client.pluginPerform(Self.plugin, "chats/\(id)/messages/\(message)/reactions", body: HubReact(key: key))
+            pages.end(id)
             await reload(id)
         } catch {
-            messages[id] = previous
+            pages.end(id)
+            if let previous, let index = messages[id]?.firstIndex(where: { $0.id == message }),
+               messages[id]?[index].reactions == HubReactions.toggled(previous, key: key) {
+                messages[id]?[index].reactions = previous
+            }
             issue = "Reaction not sent."
         }
     }

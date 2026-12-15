@@ -67,6 +67,10 @@ public final class HubMailStore {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let cache: LocalCacheActor
     @ObservationIgnored private var page = 1
+    @ObservationIgnored private var pages = HubPages()
+    @ObservationIgnored private var selection = 0
+    @ObservationIgnored private var reader = 0
+    @ObservationIgnored private var loadID = 0
     @ObservationIgnored private var letters: [String: HubMailMessage] = [:]
     @ObservationIgnored private var anchor: Int64?
     @ObservationIgnored private var prefetching = false
@@ -119,7 +123,8 @@ public final class HubMailStore {
         if let saved: [String: [HubMailFolder]] = await cache.snapshot("hub-mail-folders"), folders.isEmpty { folders = saved }
         for (id, list) in folders {
             let inbox = list.first { $0.role == "inbox" }?.name ?? "INBOX"
-            if inboxes[id] == nil, let saved: [HubMailEnvelope] = await cache.snapshot(Self.pageKey(id, inbox)) { inboxes[id] = saved }
+            if inboxes[id] == nil, let saved: [HubMailEnvelope] = await cache.snapshot(Self.pageKey(id, inbox)),
+               inboxes[id] == nil { inboxes[id] = saved }
         }
     }
 
@@ -129,10 +134,13 @@ public final class HubMailStore {
             guard let list: [HubMailFolder] = try? await client.pluginGet(plugin, "mail/\(item.id)/folders") else { continue }
             await keep(list, for: item.id)
             let inbox = list.first { $0.role == "inbox" }?.name ?? "INBOX"
+            let pageKey = Self.pageKey(item.id, inbox)
+            guard !(loading && account == item.id), let request = pages.request(pageKey) else { continue }
             let query = [URLQueryItem(name: "folder", value: inbox), URLQueryItem(name: "sort", value: HubMailSort.newest.rawValue)]
-            guard let found: [HubMailEnvelope] = try? await client.pluginGet(plugin, "mail/\(item.id)/messages", query: query) else { continue }
+            guard let found: [HubMailEnvelope] = try? await client.pluginGet(plugin, "mail/\(item.id)/messages", query: query),
+                  pages.current(pageKey, request), !Task.isCancelled else { continue }
             inboxes[item.id] = found
-            await cache.saveSnapshot(Self.pageKey(item.id, inbox), found)
+            await cache.saveSnapshot(pageKey, found)
             for envelope in found.prefix(Self.warmBodies) where !Task.isCancelled { _ = await body(envelope) }
         }
     }
@@ -147,7 +155,10 @@ public final class HubMailStore {
 
     /// Opens a mailbox on what's cached, then refreshes. An unsaved message comes back the first time.
     public func select(_ id: String, folder wanted: String? = nil) async {
+        selection += 1
+        let selection = selection
         if compose?.account != id { await leave() }
+        guard selection == self.selection else { return }
         let inbox = folders[id]?.first { $0.role == "inbox" }?.name ?? "INBOX"
         account = id
         folder = wanted ?? inbox
@@ -155,16 +166,35 @@ public final class HubMailStore {
         chosen = []
         search = ""
         filter = .all
-        envelopes = await cache.snapshot(Self.pageKey(id, folder)) ?? []
-        if restored.insert(id).inserted, compose == nil, let saved: HubMailCompose = await cache.snapshot(Self.composeKey(id)), !saved.localID.isEmpty {
+        envelopes = []
+        page = 1
+        moreToLoad = false
+        let key = Self.pageKey(id, folder)
+        if let version = pages.request(key) {
+            let saved: [HubMailEnvelope]? = await cache.snapshot(key)
+            guard selection == self.selection else { return }
+            if pages.current(key, version) { envelopes = saved ?? [] }
+        }
+        if !restored.contains(id), compose == nil, let saved: HubMailCompose = await cache.snapshot(Self.composeKey(id)),
+           selection == self.selection, compose == nil, !saved.localID.isEmpty {
             compose = saved
         }
+        guard selection == self.selection else { return }
+        restored.insert(id)
         await load()
     }
 
     /// Fetches the first page, or the next one.
     public func load(more: Bool = false) async {
+        await load(more: more, preserving: false)
+    }
+
+    private func load(more: Bool, preserving: Bool) async {
         guard let account else { return }
+        let key = Self.pageKey(account, folder)
+        guard let version = pages.request(key) else { return }
+        loadID += 1
+        let loadID = loadID
         let target = (account, folder, search, sort)
         let next = more ? page + 1 : 1
         var query = [URLQueryItem(name: "folder", value: folder), URLQueryItem(name: "page", value: String(next)),
@@ -172,7 +202,7 @@ public final class HubMailStore {
         let needle = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !needle.isEmpty { query.append(URLQueryItem(name: "query", value: needle)) }
         loading = true
-        defer { loading = false }
+        defer { if loadID == self.loadID { loading = false } }
         async let list: [HubMailFolder]? = more ? nil : try? await client.pluginGet(plugin, "mail/\(account)/folders")
         let found: [HubMailEnvelope]?
         do {
@@ -180,18 +210,30 @@ public final class HubMailStore {
         } catch {
             found = nil
         }
-        if let list = await list { await keep(list, for: account) }
-        guard target == (self.account ?? "", folder, search, sort), let found else { return }
-        page = next
+        let folders = await list
+        func current() -> Bool {
+            loadID == self.loadID && pages.current(key, version) && !Task.isCancelled &&
+                target == (self.account ?? "", folder, search, sort)
+        }
+        guard current() else { return }
+        if let folders { await keep(folders, for: account) }
+        guard current(), let found else { return }
+        let keepOlder = preserving && page > 1
+        if !keepOlder { page = next }
         moreToLoad = found.count >= Self.pageSize
         if more {
             let known = Set(envelopes.map(\.id))
             envelopes += found.filter { !known.contains($0.id) }
         } else {
+            let older = keepOlder ? envelopes.dropFirst(Self.pageSize) : []
             envelopes = found
+            if !older.isEmpty {
+                let known = Set(found.map(\.id))
+                envelopes += older.filter { !known.contains($0.id) }
+            }
             if needle.isEmpty, sort == .newest {
-                await cache.saveSnapshot(Self.pageKey(account, folder), found)
                 if currentFolder?.role == "inbox" { inboxes[account] = found }
+                await cache.saveSnapshot(key, found)
             }
         }
     }
@@ -200,13 +242,7 @@ public final class HubMailStore {
     func poll(showing mailbox: Bool) async {
         guard mailbox else { return await warm() }
         guard account != nil, search.isEmpty else { return }
-        let older = envelopes.dropFirst(Self.pageSize)
-        let pages = page
-        await load()
-        guard pages > 1 else { return }
-        let known = Set(envelopes.map(\.id))
-        envelopes += older.filter { !known.contains($0.id) }
-        page = pages
+        await load(more: false, preserving: true)
     }
 
     /// A body, from memory, then disk, then the server. It peeks, so this can load ahead.
@@ -231,38 +267,47 @@ public final class HubMailStore {
 
     /// Opens a message straight away on what the list knows, and fills in the body as it arrives.
     public func read(_ envelope: HubMailEnvelope) async {
+        reader += 1
+        let reader = reader
         await leave()
+        guard reader == self.reader, envelope.account == account, envelope.folder == folder else { return }
         open = envelope
         unreadable = false
         thread = []
-        letter = await body(envelope)
+        letter = nil
+        let saved = await body(envelope)
+        guard reader == self.reader else { return }
+        letter = saved
         let fresh = await fetchBody(envelope)
-        guard open?.id == envelope.id else { return }
+        guard reader == self.reader else { return }
         if let fresh { letter = fresh }
         unreadable = letter == nil
         // Reading a body peeks, so this is the one place that marks it read.
         if !envelope.seen {
             setLocal([envelope.id]) { $0.seen = true }
             open?.seen = true
-            try? await perform(envelope.account, envelope.folder, HubMailChange(ids: [envelope.id], seen: true))
+            try? await perform(envelope.account, envelope.folder, HubMailChange(ids: [envelope.id], seen: true), unreadDelta: -1)
         }
-        guard open?.id == envelope.id else { return }
+        guard reader == self.reader else { return }
         await loadThread(envelope)
+        guard reader == self.reader else { return }
         await prefetch(after: envelope)
     }
 
     /// Opens a row from the combined list, in its own mailbox.
     public func openRecent(_ envelope: HubMailEnvelope) async {
         await select(envelope.account, folder: envelope.folder)
+        guard account == envelope.account, folder == envelope.folder else { return }
         await read(envelopes.first { $0.id == envelope.id } ?? envelope)
     }
 
     private func loadThread(_ envelope: HubMailEnvelope) async {
+        let reader = reader
         let base = HubMailFormat.baseSubject(envelope.subject)
         guard !base.isEmpty else { return }
         let query = [URLQueryItem(name: "folder", value: envelope.folder), URLQueryItem(name: "query", value: "subject \"\(base.replacingOccurrences(of: "\"", with: ""))\"")]
         guard let found: [HubMailEnvelope] = try? await client.pluginGet(plugin, "mail/\(envelope.account)/messages", query: query),
-              open?.id == envelope.id else { return }
+              reader == self.reader else { return }
         thread = HubMailFormat.chain(found, subject: envelope.subject)
     }
 
@@ -278,6 +323,7 @@ public final class HubMailStore {
     }
 
     public func clearReader() {
+        reader += 1
         open = nil
         letter = nil
         unreadable = false
@@ -286,8 +332,29 @@ public final class HubMailStore {
 
     // MARK: Changes
 
-    private func perform(_ account: String, _ folder: String, _ change: HubMailChange) async throws {
+    private func perform(_ account: String, _ folder: String, _ change: HubMailChange, unreadDelta: Int64 = 0) async throws {
+        let key = Self.pageKey(account, folder)
+        pages.begin(key)
+        defer { pages.end(key) }
         try await client.pluginPerform(plugin, "mail/\(account)/messages", method: "PATCH", query: [URLQueryItem(name: "folder", value: folder)], body: change)
+        if unreadDelta != 0, var list = folders[account], let index = list.firstIndex(where: { $0.name == folder }) {
+            list[index].unread = max(0, list[index].unread + unreadDelta)
+            await keep(list, for: account)
+        }
+        // The visible list may be filtered, paged, or already showing a different folder.
+        try? await cache.call { cache in
+            guard var saved: [HubMailEnvelope] = try cache.snapshot(key) else { return }
+            let ids = Set(change.ids)
+            if change.folder != nil || change.erase == true {
+                saved.removeAll { ids.contains($0.id) }
+            } else {
+                for index in saved.indices where ids.contains(saved[index].id) {
+                    if let seen = change.seen { saved[index].seen = seen }
+                    if let flagged = change.flagged { saved[index].flagged = flagged }
+                }
+            }
+            try cache.saveSnapshot(key, saved)
+        }
     }
 
     private func setLocal(_ ids: Set<Int64>, _ update: (inout HubMailEnvelope) -> Void) {
@@ -307,8 +374,10 @@ public final class HubMailStore {
     /// Applies a change now and undoes it if the server refuses.
     private func apply(_ ids: [Int64], _ change: HubMailChange, removing: Bool) async {
         guard let account else { return }
-        let before = (envelopes, inboxes, open, letter, thread)
+        let selection = selection
+        let before = (envelopes, inboxes[account], open, letter, thread)
         let set = Set(ids)
+        let unread = envelopes.count { !$0.seen }
         if removing {
             removeLocal(set)
         } else {
@@ -322,9 +391,11 @@ public final class HubMailStore {
             }
         }
         do {
-            try await perform(account, folder, change)
+            let delta = envelopes.count { !$0.seen } - unread
+            try await perform(account, folder, change, unreadDelta: Int64(delta))
         } catch {
-            (envelopes, inboxes, open, letter, thread) = before
+            guard selection == self.selection else { return }
+            (envelopes, inboxes[account], open, letter, thread) = before
             issue = "Couldn’t update that message."
         }
     }
