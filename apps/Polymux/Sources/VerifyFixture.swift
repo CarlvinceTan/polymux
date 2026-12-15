@@ -453,6 +453,13 @@ final class VerifyFixture: URLProtocol, @unchecked Sendable {
             return
         }
         if ["answer", "approval"].contains(request.url?.lastPathComponent) {
+            if request.url?.lastPathComponent == "approval", CommandLine.arguments.contains("--verify-already-denied") {
+                let denied = Part(kind: PartKind.approval, approval: Approval(status: ApprovalStatus.denied, answerID: "deny"))
+                let message = Message(id: "approval:t-approval", threadID: "t-approval", role: MessageRole.assistant,
+                                      parts: [denied], createdAt: "", status: MessageStatus.done)
+                do { reply(try JSONEncoder().encode(message)) } catch { fail() }
+                return
+            }
             Self.answers.add(self)
             return
         }
@@ -762,11 +769,11 @@ final class VerifyFixture: URLProtocol, @unchecked Sendable {
 
 struct ApprovalFixture: View {
     @Environment(\.colorScheme) private var scheme
-    private let part = Part(kind: PartKind.choice, question: "What should we focus on today?", options: [
+    @State private var part = Part(kind: PartKind.choice, question: "What should we focus on today?", options: [
         ChoiceOption(id: "day", label: "Plan my day"),
         ChoiceOption(id: "code", label: "Build something")
     ])
-    private let gate = Part(kind: PartKind.approval, approval: Approval(
+    @State private var gate = Part(kind: PartKind.approval, approval: Approval(
         title: "Run this command?",
         detail: "rm -rf build && make test",
         status: ApprovalStatus.pending,
@@ -788,6 +795,13 @@ struct ApprovalFixture: View {
                          bubble: BubbleStyle.incoming(scheme))
             Button("Fail answer") { VerifyFixture.failAnswers() }
                 .accessibilityValue(scheme == .dark ? "dark" : "light")
+            if CommandLine.arguments.contains("--verify-answer-race") {
+                Button("Answer elsewhere") {
+                    part.answerID = "code"
+                    gate.approval?.status = ApprovalStatus.denied
+                    gate.approval?.answerID = "deny"
+                }
+            }
         }
             .frame(maxWidth: 340)
             .padding(24)

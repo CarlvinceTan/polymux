@@ -35,7 +35,7 @@ struct ChoiceCard: View {
                     .accessibilityLabel("Dismiss question")
                 }
             }
-            if let answer = selected ?? part.answerID {
+            if let answer = part.answerID ?? selected {
                 HStack(spacing: 8) {
                     Image(systemName: answer == ChoiceAnswer.dismissed ? "arrow.turn.down.right" : "checkmark")
                         .font(.caption.weight(.semibold))
@@ -74,7 +74,7 @@ struct ChoiceCard: View {
                     .disabled(answering)
                 }
             }
-            if failed {
+            if failed && part.answerID == nil && selected == nil {
                 Text("Couldn’t record that choice.").font(.caption).foregroundStyle(.muted)
             }
         }
