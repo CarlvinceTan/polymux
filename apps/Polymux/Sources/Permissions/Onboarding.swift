@@ -16,7 +16,7 @@ struct Onboarding: View {
     private static var firstStep: Step {
         #if DEBUG
         let value = CommandLine.arguments.first { $0.hasPrefix("--onboarding-step=") }?.split(separator: "=").last
-        if let step = Step.allCases.first(where: { "\($0)" == value.map(String.init) }) { return step }
+        if let value, let step = Step(rawValue: String(value)) { return step }
         #endif
         #if os(macOS)
         return .welcome
@@ -30,7 +30,11 @@ struct Onboarding: View {
     var incoming: Binding<URL?>? = nil
     let finish: () -> Void
 
+    #if os(macOS)
+    @AppStorage("onboarding.step") private var step = Onboarding.firstStep
+    #else
     @State private var step = Onboarding.firstStep
+    #endif
     @State private var host = Host.local
     @State private var link = ""
     @State private var joining = false
@@ -70,7 +74,7 @@ struct Onboarding: View {
         #endif
     }
 
-    private enum Step: Int, CaseIterable, Hashable {
+    private enum Step: String, CaseIterable, Hashable {
         case welcome, host, models, permissions, plugins, ready
 
         var heading: String {
@@ -755,6 +759,9 @@ struct Onboarding: View {
         if let index = steps.firstIndex(of: step), index + 1 < steps.count {
             step = steps[index + 1]
         } else {
+            #if os(macOS)
+            step = .welcome
+            #endif
             finish()
         }
     }

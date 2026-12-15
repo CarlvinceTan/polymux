@@ -140,11 +140,13 @@ public final class DraftStore {
     private func schedule(after delay: Duration) {
         debounce?.cancel()
         debounce = Task {
-            do { if delay > .zero { try await Task.sleep(for: delay) } }
-            catch { return }
-            debounce = nil
+            // Only the server write waits for a pause. A quit can bypass flush().
             await restore()
+            guard !Task.isCancelled else { return }
             await persist()
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            debounce = nil
             await save()
         }
     }

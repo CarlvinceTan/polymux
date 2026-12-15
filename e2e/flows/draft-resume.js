@@ -1,0 +1,30 @@
+// Terminate immediately after typing the next draft, before the server autosave.
+let app = await cua.getApp(APP);
+const name = "Draft" + Date.now();
+const field = { role: "textfield", name: "Message" };
+await app.click({ role: "button", name: "New chat" });
+app = await pick(app, "New Bot");
+await app.typeText(name, { role: "textfield", name: "Name" });
+await app.click({ role: "button", name: "Create" });
+await app.typeText("Original", field);
+await app.pressKey("return", field);
+const source = { role: "button", name: "Original", exact: true };
+await app.waitFor(source);
+await app.openMenu(source);
+app = await pick(app, "Reply", open => open.openMenu(source));
+await app.waitFor({ role: "button", name: "Cancel reply" });
+await app.typeText("Submit04", field);
+await app.pressKey("return", field);
+await app.waitFor({ role: "button", name: "Cancel reply", gone: true });
+await app.typeText("Next04", field);
+await app.waitFor({ ...field, value: "Next04" });
+return name;
+// @relaunch
+const app = await cua.getApp(APP);
+await app.waitFor({ role: "button", name: PREVIOUS + ", ", timeout_ms: 10000 });
+await app.click({ role: "button", name: PREVIOUS + ", ", nth: 0 });
+await app.waitFor({ role: "button", name: "Reply to You: Original" });
+await app.waitFor({ role: "textfield", name: "Message", value: "Next04" });
+if ((await app.query({ role: "button", name: "Submit04", exact: true })).length !== 1) throw new Error("Expected one sent reply");
+if ((await app.query({ role: "button", name: "Cancel reply" })).length) throw new Error("Draft kept the sent quote");
+return "ok";
