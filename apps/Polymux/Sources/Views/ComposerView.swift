@@ -188,11 +188,12 @@ struct ComposerView: View {
             if value != nil { focused = true }
         }
         #if os(macOS)
-        .onChange(of: adding) { old, new in
-            guard old == .emoji, new == nil, let held else { return }
+        .onChange(of: adding) { _, new in
+            guard new == nil, let held else { return }
             Task { @MainActor in
                 // After the dropdown has handed focus back, which would otherwise take it from the field.
                 await Task.yield()
+                guard adding == nil, !importing, !pickingPhotos, !camera, !isVoiceActive, !recording else { return }
                 focused = true
                 await Task.yield()
                 selection = held
@@ -269,8 +270,10 @@ struct ComposerView: View {
                 Button {
                     #if os(macOS)
                     // Regaining focus selects the whole draft, so the next key would replace it.
-                    held = focused ? selection : nil
-                    focused = false
+                    if adding == nil {
+                        held = focused ? selection ?? TextSelection(insertionPoint: text.endIndex) : nil
+                        focused = false
+                    }
                     #endif
                     adding = adding == nil ? .menu : nil
                 } label: {

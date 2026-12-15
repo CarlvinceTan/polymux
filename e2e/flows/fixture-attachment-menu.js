@@ -6,7 +6,18 @@ const camera = { role: "button", name: "Camera" };
 const message = { role: "textfield", name: "Message" };
 await app.waitFor({ ...plus, timeout_ms: 10000 });
 const [button] = await app.query(plus);
-await app.typeText("a", message);
+await app.setValue(message, "");
+await app.click(plus);
+await app.waitFor(camera);
+await app.pressKey("escape");
+await app.waitFor({ ...camera, gone: true });
+await app.pressKey("x");
+await app.waitFor({ ...message, value: "x" });
+await app.setValue(message, "");
+await app.typeText("Line", message);
+await app.pressKey("shift+return", message);
+await app.typeText("Tail", message);
+await app.pressKey("left", message);
 
 await app.click(plus);
 await app.waitFor({ ...camera, timeout_ms: 5000 });
@@ -16,14 +27,15 @@ if (Math.abs(files.frame.x - button.frame.x - 4) > 1) throw new Error("The menu 
 if (files.frame.y >= button.frame.y) throw new Error("The menu isn't above the composer");
 await app.pressKey("escape");
 await app.waitFor({ ...camera, gone: true, timeout_ms: 5000 });
-await app.pressKey("b");
-await cua.sleep(500);
-const [draft] = await app.query(message);
-if (draft?.value === "b") throw new Error("Typing after the menu replaced the draft");
+// No selector: a targeted key would focus the editor and mask a lost first responder.
+await app.pressKey("x");
+await app.waitFor({ ...message, value: "Line\nTaixl" });
 
 await app.click(plus);
 await app.click({ role: "button", name: "Dismiss menu" });
 await app.waitFor({ ...camera, gone: true, timeout_ms: 5000 });
+await app.pressKey("b");
+await app.waitFor({ ...message, value: "Line\nTaixbl" });
 
 await app.click(plus);
 await app.click({ role: "button", name: "Files" });
