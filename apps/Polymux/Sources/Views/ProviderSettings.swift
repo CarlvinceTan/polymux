@@ -172,20 +172,16 @@ struct ProviderSettings: View {
     }
 
     private func refresh() async {
-        guard !refreshing, !moving, let client else { return }
+        guard !refreshing, !moving, let store else { return }
         refreshing = true
         defer { refreshing = false }
-        await store?.refreshProviders(force: true)
-        store?.begin()
-        defer { store?.end() }
+        await store.refreshProviders(force: true)
         var failed = false
-        await withTaskGroup(of: Provider?.self) { group in
+        await withTaskGroup(of: Bool.self) { group in
             for provider in providers where provider.type != ProviderPreset.elevenlabs.rawValue {
-                group.addTask { try? await client.discoverModels(id: provider.id) }
+                group.addTask { (try? await store.discoverModels(for: provider)) != nil }
             }
-            for await updated in group {
-                if let updated { store?.merge([updated]) } else { failed = true }
-            }
+            for await success in group where !success { failed = true }
         }
         issue = failed ? "Couldn’t refresh some models." : nil
     }

@@ -23,4 +23,35 @@ await app.waitFor({ role: "button", name: "Set up a model later", timeout_ms: 50
 await cua.sleep(2500);
 if ((await app.query({ text: "Ollama" })).length) throw new Error("A failed Ollama connection stayed");
 await app.waitFor({ role: "button", name: "Add a provider", timeout_ms: 1000 });
+
+// Finish discovery after Back. The connection can succeed, but cannot pop the search page.
+const { createServer } = await import("node:http");
+let discovery;
+const endpoint = createServer((request, response) => {
+    if (request.url === "/v1/models") discovery = response;
+    else response.writeHead(404).end();
+});
+await new Promise(resolve => endpoint.listen(0, "127.0.0.1", resolve));
+try {
+    await app.click({ role: "button", name: "Add a provider" });
+    await app.click({ role: "button", name: "Other providers" });
+    await app.click({ role: "button", name: "Ollama · Models on this computer" });
+    const field = { role: "textfield", name: "Base URL" };
+    await app.setValue(field, "");
+    await app.typeText(`http://127.0.0.1:${endpoint.address().port}/v1`, field);
+    await app.click({ role: "button", name: "Connect" });
+    for (let i = 0; i < 100 && !discovery; i++) await cua.sleep(50);
+    if (!discovery) throw new Error("Ollama discovery never started");
+    await app.click({ role: "button", name: "Back" });
+    const search = { role: "textfield", name: "Search providers" };
+    await app.waitFor(search);
+    discovery.end(JSON.stringify({ data: [{ id: "alpha" }] }));
+    await cua.sleep(1000);
+    await app.waitFor({ ...search, timeout_ms: 1000 });
+    for (let i = 0; i < 2; i++) await app.click({ role: "button", name: "Back" });
+    await app.waitFor({ role: "button", name: "Add another provider", timeout_ms: 5000 });
+} finally {
+    endpoint.close();
+    endpoint.closeAllConnections();
+}
 return "ok";

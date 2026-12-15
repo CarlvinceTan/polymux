@@ -3,14 +3,12 @@ import PolymuxKit
 
 struct ProviderEditor: View {
     let client: APIClient?
-    let original: Provider?
+    let selection: Provider?
     let onBack: () -> Void
-    let saved: ([Provider]) -> Void
+    let saved: () -> Void
     @State private var page: Page
-    @State private var selection: Provider?
     @Environment(ProviderStore.self) private var store: ProviderStore?
     @Environment(\.pageNav) private var nav
-    private var providers: [Provider] { store?.providers ?? original.map { [$0] } ?? [] }
 
     private enum Page {
         case picker, provider, create(ProviderPreset), connection(ProviderConnection?)
@@ -18,13 +16,12 @@ struct ProviderEditor: View {
         case login(ProviderOption, String?, String?)
     }
 
-    init(client: APIClient?, original: Provider?, onBack: @escaping () -> Void, saved: @escaping ([Provider]) -> Void) {
+    init(client: APIClient?, original: Provider?, onBack: @escaping () -> Void, saved: @escaping () -> Void) {
         self.client = client
-        self.original = original
+        self.selection = original
         self.onBack = onBack
         self.saved = saved
         _page = State(initialValue: original == nil ? .picker : .provider)
-        _selection = State(initialValue: original)
     }
 
     var body: some View {
@@ -38,35 +35,31 @@ struct ProviderEditor: View {
                     ProviderPage(client: client, providerID: selection.id, onBack: onBack,
                                  connect: { option, connection in nav.push { page = .login(option, selection.id, connection) } },
                                  editConnection: { connection in nav.push { page = .connection(connection) } },
-                                 removed: { publish(nil, removing: $0); onBack() })
+                                 removed: { store?.remove($0); saved(); onBack() })
                 }
             case .create(let preset):
                 ProviderCreate(client: client, preset: preset, onBack: onBack) { provider in
-                    publish(provider)
+                    store?.merge([provider])
+                    saved()
                     onBack()
                 }
             case .connection(let connection):
                 if let selection {
                     ConnectionForm(client: client, provider: selection, connection: connection, onBack: { nav.pop { page = .provider } },
-                                   reconnect: { option in nav.push { page = .login(option, selection.id, connection?.id) } }, saved: publish)
+                                   reconnect: { option in nav.push { page = .login(option, selection.id, connection?.id) } },
+                                   saved: saved)
                 }
             case .login(let option, let target, let connection):
                 ProviderLoginView(client: client, option: option, provider: target, connection: connection, onBack: {
                     nav.pop { page = selection == nil ? .picker : .provider }
                 }) { provider in
-                    publish(provider)
-                    if selection == nil { onBack() } else { nav.pop { selection = provider; page = .provider } }
+                    if target == nil { store?.merge([provider]) }
+                    else { Task { await store?.connectionsChanged() } }
+                    saved()
+                    if selection == nil { onBack() } else { nav.pop { page = .provider } }
                 }
             }
         }
-    }
-
-    private func publish(_ provider: Provider) { publish(provider, removing: provider.id) }
-
-    private func publish(_ provider: Provider?, removing id: String) {
-        if let provider { store?.merge([provider]) }
-        else { store?.remove(id) }
-        saved(store?.providers ?? providers)
     }
 }
 

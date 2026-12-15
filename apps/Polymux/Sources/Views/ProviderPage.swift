@@ -278,11 +278,12 @@ struct ProviderPage: View {
     private func act(_ work: @escaping () async throws -> Provider) {
         busy = true
         issue = nil
-        store?.begin()
         Task {
-            defer { busy = false; store?.end() }
-            do { store?.merge([try await work()]) }
-            catch { issue = error.reason(or: "Couldn’t change this connection.") }
+            defer { busy = false }
+            do {
+                _ = try await work()
+                await store?.connectionsChanged()
+            } catch { issue = error.reason(or: "Couldn’t change this connection.") }
         }
     }
 
@@ -290,10 +291,9 @@ struct ProviderPage: View {
         guard !refreshing, let provider else { return }
         refreshing = true
         issue = nil
-        store?.begin()
         Task {
-            defer { refreshing = false; store?.end() }
-            do { store?.merge([try await client.discoverModels(id: provider.id, connection: provider.connections.first { $0.enabled }?.id)]) }
+            defer { refreshing = false }
+            do { try await store?.discoverModels(for: provider, connection: provider.connections.first { $0.enabled }?.id) }
             catch { issue = error.reason(or: "Couldn’t load models.") }
         }
     }
@@ -317,7 +317,7 @@ struct ConnectionForm: View {
     let connection: ProviderConnection?
     let onBack: () -> Void
     let reconnect: (ProviderOption) -> Void
-    let saved: (Provider) -> Void
+    let saved: () -> Void
     @Environment(\.panelClose) private var close
     @Environment(ProviderStore.self) private var store: ProviderStore?
     @State private var name: String
@@ -326,7 +326,7 @@ struct ConnectionForm: View {
     @State private var issue: String?
 
     init(client: APIClient, provider: Provider, connection: ProviderConnection?, onBack: @escaping () -> Void,
-         reconnect: @escaping (ProviderOption) -> Void, saved: @escaping (Provider) -> Void) {
+         reconnect: @escaping (ProviderOption) -> Void, saved: @escaping () -> Void) {
         self.client = client
         self.provider = provider
         self.connection = connection
@@ -383,18 +383,18 @@ struct ConnectionForm: View {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            var result = provider
             if let connection {
                 if label != connection.name {
-                    result = try await client.renameConnection(provider: provider.id, connection: connection.id, name: label)
+                    _ = try await client.renameConnection(provider: provider.id, connection: connection.id, name: label)
                 }
                 if !secret.isEmpty {
-                    result = try await client.setConnectionKey(provider: provider.id, connection: connection.id, key: secret)
+                    _ = try await client.setConnectionKey(provider: provider.id, connection: connection.id, key: secret)
                 }
             } else {
-                result = try await client.addConnection(provider: provider.id, key: secret, name: label.isEmpty ? nil : label)
+                _ = try await client.addConnection(provider: provider.id, key: secret, name: label.isEmpty ? nil : label)
             }
-            saved(result)
+            await store?.connectionsChanged()
+            saved()
             onBack()
         } catch { issue = error.isOffline ? nil : error.reason(or: "Couldn’t save this connection.") }
     }

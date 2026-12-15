@@ -577,11 +577,35 @@ fn describe(keys: Keychain, list: &[Provider]) -> Vec<Provider> {
     let mut list = with_levels(&CATALOGUE, list);
     let mut credentials = Credentials::new(Scoped(keys));
     for provider in &mut list {
-        for connection in provider.connections.0.iter_mut().flatten() {
+        // Go encodes these required arrays as [] even when settings omit them.
+        for model in provider.models.0.get_or_insert_default() {
+            model.tags.0.get_or_insert_default();
+        }
+        for connection in provider.connections.0.get_or_insert_default() {
             (connection.status, connection.key_hint) = credentials.describe(&connection.id);
         }
     }
     list
+}
+
+#[cfg(test)]
+#[test]
+fn provider_replies_always_include_required_arrays() {
+    let providers: Vec<Provider> = serde_json::from_str(
+        r#"[{"id":"north","models":[{"id":"alpha"},{"id":"beta","tags":null},
+            {"id":"gamma","tags":["text","vision"]}]},{"id":"south"}]"#,
+    )
+    .unwrap();
+    let views = describe(Keychain::new(std::env::temp_dir()), &providers);
+    let reply = serde_json::to_value(views).unwrap();
+    assert_eq!(reply[0]["models"][0]["tags"], serde_json::json!([]));
+    assert_eq!(reply[0]["models"][1]["tags"], serde_json::json!([]));
+    assert_eq!(
+        reply[0]["models"][2]["tags"],
+        serde_json::json!(["text", "vision"])
+    );
+    assert_eq!(reply[1]["models"], serde_json::json!([]));
+    assert_eq!(reply[1]["connections"], serde_json::json!([]));
 }
 
 fn json_reply(body: Option<String>) -> Response<Body> {

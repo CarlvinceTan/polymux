@@ -21,6 +21,20 @@ func (f providerSecrets) Set(id, key string) error      { f[id] = key; return ni
 func (f providerSecrets) Get(id string) (string, error) { return f[id], nil }
 func (f providerSecrets) Delete(id string) error        { delete(f, id); return nil }
 
+func TestProviderModelTags(t *testing.T) {
+	t.Parallel()
+	s, _ := loginServer(t)
+	body := `{"id":"p","type":"custom","name":"Test","baseURL":"https://example.test/v1",
+		"models":[{"id":"alpha"},{"id":"beta","tags":null},{"id":"gamma","tags":["text"]}]}`
+	created := loginCall(s, "POST", "/providers", body)
+	listed := loginCall(s, "GET", "/providers", "")
+	for _, reply := range []*httptest.ResponseRecorder{created, listed} {
+		if reply.Code != 200 || strings.Count(reply.Body.String(), `"tags":[]`) != 2 || !strings.Contains(reply.Body.String(), `"tags":["text"]`) {
+			t.Fatalf("expected tag arrays in provider response: %d %s", reply.Code, reply.Body)
+		}
+	}
+}
+
 func TestProviderConnectionsAPI(t *testing.T) {
 	t.Parallel()
 	s, reg := loginServer(t)

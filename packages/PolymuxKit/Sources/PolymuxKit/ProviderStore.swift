@@ -11,6 +11,7 @@ public final class ProviderStore {
     @ObservationIgnored private var restored = false
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var pending = 0
+    @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var catalog: Task<Void, Never>?
     @ObservationIgnored private var checkedAt: ContinuousClock.Instant?
@@ -41,22 +42,43 @@ public final class ProviderStore {
     public func refreshProviders(force: Bool = false) async {
         if let loading { await loading.value; return }
         guard pending == 0 else { return }
-        if !force, let checkedAt, checkedAt.duration(to: .now) < .seconds(2) { return }
-        let revision = revision
+        if !force, !needsRefresh, let checkedAt, checkedAt.duration(to: .now) < .seconds(2) { return }
         let task = Task {
-            do {
-                let list = try await client.providers()
-                guard self.revision == revision, pending == 0 else { return }
-                issue = nil
-                checkedAt = .now
-                if providers != list { providers = list; persist() }
-            } catch {
-                if !error.isOffline { issue = "Couldn’t load providers." }
-            }
+            defer { loading = nil }
+            repeat {
+                guard pending == 0 else { return }
+                let revision = revision
+                do {
+                    let list = try await client.providers()
+                    guard self.revision == revision else { continue }
+                    issue = nil
+                    checkedAt = .now
+                    if providers != list { providers = list; persist() }
+                } catch {
+                    guard self.revision == revision else { continue }
+                    if !error.isOffline { issue = "Couldn’t load providers." }
+                }
+                needsRefresh = false
+            } while needsRefresh
         }
         loading = task
         await task.value
-        loading = nil
+    }
+
+    /// A connection reply can predate another device's removal. Read membership after the write.
+    public func connectionsChanged() async {
+        revision += 1
+        needsRefresh = true
+        await refreshProviders()
+    }
+
+    public func discoverModels(for provider: Provider, connection: String? = nil) async throws {
+        begin()
+        defer { end() }
+        let updated = try await client.discoverModels(id: provider.id, connection: connection)
+        // Other providers can refresh in parallel, but never overwrite an edit to this one.
+        guard providers?.first(where: { $0.id == provider.id }) == provider else { return }
+        merge([updated])
     }
 
     public func refreshOptions() async {
@@ -94,7 +116,11 @@ public final class ProviderStore {
     public func remove(_ id: String) { accept((providers ?? []).filter { $0.id != id }) }
 
     public func begin() { pending += 1; revision += 1 }
-    public func end() { pending -= 1; revision += 1 }
+    public func end() {
+        pending -= 1
+        revision += 1
+        if pending == 0, needsRefresh { Task { await refreshProviders() } }
+    }
 
     private func persist() {
         guard let providers else { return }

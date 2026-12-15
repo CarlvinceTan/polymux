@@ -221,6 +221,79 @@ import Testing
         #expect(store.issue == nil)
     }
 
+    @Test func delayedAddKeepsOnlySurvivingConnections() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = ProviderStore(client: rig.client, cache: rig.cache)
+        let original = ProviderConnection(id: "original", enabled: true)
+        let old = ProviderConnection(id: "old", name: "Old09", enabled: true)
+        let new = ProviderConnection(id: "new", name: "New09", enabled: true)
+        let provider = Provider(id: "north", connections: [original, old])
+        try await rig.backend.reply("GET /providers", [provider])
+        await store.refreshProviders()
+        let add = "POST /providers/north/connections"
+        try await rig.backend.reply(add, Provider(id: "north", connections: [original, old, new]), hold: true)
+        let save = Task {
+            _ = try await rig.client.addConnection(provider: "north", key: "test", name: new.name)
+            await store.connectionsChanged()
+        }
+        try await eventually { await rig.backend.count(add) == 1 }
+        // Another client removed Old09 after the server admitted the add.
+        let current = Provider(id: "north", connections: [original, new])
+        try await rig.backend.reply("GET /providers", [current])
+        await rig.backend.release()
+        try await save.value
+        #expect(store.providers == [current])
+        try await eventually { await rig.cache.snapshot("providers") == [current] }
+    }
+
+    @Test func connectionReadWaitsForEditsAndSupersedesAnOlderRead() async throws {
+        let rig = try await ResponsiveRig(holding: ["GET /providers"])
+        defer { rig.close() }
+        let store = ProviderStore(client: rig.client, cache: rig.cache)
+        let stale = Task { await store.refreshProviders() }
+        try await eventually { await rig.backend.count("GET /providers") == 1 }
+        let edited = Provider(id: "north", enabled: true)
+        store.begin()
+        store.accept([edited])
+        let current = Provider(id: "north", enabled: true, connections: [ProviderConnection(id: "new")])
+        try await rig.backend.reply("GET /providers", [current])
+        let release = Task { await rig.backend.release() }
+        await store.connectionsChanged()
+        await release.value
+        await stale.value
+        #expect(store.providers == [edited])
+        store.end()
+        try await eventually { store.providers == [current] }
+    }
+
+    @Test func delayedDiscoveryCannotUndoBulkDisable() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = ProviderStore(client: rig.client, cache: rig.cache)
+        let provider = Provider(id: "north", models: ["alpha", "beta"].map { ProviderModel(id: $0, enabled: true) })
+        store.accept([provider])
+        let discover = "POST /providers/north/test"
+        try await rig.backend.reply(discover, provider, hold: true)
+        let refresh = Task { try await store.discoverModels(for: provider) }
+        try await eventually { await rig.backend.count(discover) == 1 }
+        var disabled = provider
+        for index in disabled.models.indices { disabled.models[index].enabled = false }
+        try await rig.backend.reply("PATCH /providers/north", disabled)
+        store.begin()
+        store.merge([disabled])
+        store.merge([try await rig.client.saveProvider(disabled, isNew: false)])
+        store.end()
+        await rig.backend.release()
+        try await refresh.value
+        #expect(store.providers == [disabled])
+        try await eventually { await rig.cache.snapshot("providers") == [disabled] }
+
+        // A fresh discovery for the same provider still works.
+        try await store.discoverModels(for: disabled)
+        #expect(store.providers == [provider])
+    }
+
     @Test func deviceEditsPersistAndRejectOldRefresh() async throws {
         let rig = try await ResponsiveRig(holding: ["GET /network"])
         defer { rig.close() }

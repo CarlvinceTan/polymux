@@ -571,7 +571,6 @@ struct ConnectionView: View {
                     AddDevice(client: client, onBack: back { adding = false })
                 } else if let target = providerTarget {
                     ProviderEditor(client: client, original: target.provider, onBack: back { providerTarget = nil }) {
-                        providerStore?.accept($0)
                         Task { await settings?.refresh() }
                     }
                 } else if let pluginTarget {

@@ -328,6 +328,7 @@ struct SetupLocal: View {
     let connected: (Provider) -> Void
     @State private var baseURL = ProviderPreset.ollama.baseURL
     @State private var saving = false
+    @State private var discovered: Provider?
     @State private var issue: String?
     @Environment(\.colorScheme) private var scheme
 
@@ -359,6 +360,9 @@ struct SetupLocal: View {
                 Text(issue).font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .onChange(of: discovered) { _, provider in
+            if let provider { connected(provider) }
+        }
     }
 
     private func connect() {
@@ -374,7 +378,7 @@ struct SetupLocal: View {
                              name: ProviderPreset.ollama.label, baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                              enabled: true, order: 0, models: []), isNew: true)
                 added = provider
-                connected(try await client.discoverModels(id: provider.id))
+                discovered = try await client.discoverModels(id: provider.id)
             } catch {
                 // A connection without models can't run a bot, so it doesn't stay behind.
                 if let added { try? await client.deleteProvider(id: added.id) }

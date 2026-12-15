@@ -148,7 +148,14 @@ func discovery(ctx context.Context, p providers.Provider, key string) (*http.Req
 // described fills in each connection's sign-in state and key hint.
 func described(ctx context.Context, reg *providers.Registry, list []providers.Provider) []providers.Provider {
 	for i := range list {
-		list[i].Connections = slices.Clone(list[i].Connections)
+		// Required arrays must encode as [] even when settings omitted the field.
+		list[i].Models = append([]providers.Model{}, list[i].Models...)
+		for j := range list[i].Models {
+			if list[i].Models[j].Tags == nil {
+				list[i].Models[j].Tags = []string{}
+			}
+		}
+		list[i].Connections = append([]providers.Connection{}, list[i].Connections...)
 		for j, c := range list[i].Connections {
 			list[i].Connections[j].Status, list[i].Connections[j].KeyHint = reg.Credentials().Describe(ctx, c.ID)
 		}
