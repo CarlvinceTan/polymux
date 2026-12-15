@@ -145,10 +145,7 @@ public final class HubStore {
                 let changes: HubChanges = try await client.pluginGet(Self.plugin, "chats", query: query)
                 let moved = revision != nil && revision != changes.revision
                 revision = changes.revision
-                if chats != changes.chats {
-                    chats = changes.chats
-                    await cache.saveSnapshot("hub-chats", changes.chats)
-                }
+                await updateChats(changes.chats)
                 if moved, let chat { await reload(chat) }
             } catch {
                 try? await Task.sleep(for: .seconds(3))
@@ -165,6 +162,12 @@ public final class HubStore {
             ticks += 1
             if ticks % Self.mailEvery == 0 { await mail.poll(showing: source == .mail) }
         }
+    }
+
+    private func updateChats(_ next: [HubChat]) async {
+        guard chats != next else { return }
+        chats = next
+        await cache.saveSnapshot("hub-chats", next)
     }
 
     public func refresh() async {
@@ -223,7 +226,9 @@ public final class HubStore {
 
     /// Readies the chats most likely to open next, newest first, and hands them back.
     public func preload(_ limit: Int = 10) async -> [HubChat] {
-        if chats.isEmpty, let changes: HubChanges = try? await client.pluginGet(Self.plugin, "chats") { chats = changes.chats }
+        if chats.isEmpty, let changes: HubChanges = try? await client.pluginGet(Self.plugin, "chats"), chats.isEmpty {
+            await updateChats(changes.chats)
+        }
         let recent = Array(chats.filter { !$0.space }.sorted { $0.at > $1.at }.prefix(limit))
         for item in recent where !Task.isCancelled {
             await restoreMessages(item.id)
@@ -235,12 +240,19 @@ public final class HubStore {
     }
 
     private func markRead(_ id: String) async {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].unread > 0,
+        guard let room = chats.first(where: { $0.id == id }), room.unread > 0,
               let last = messages[id]?.last(where: { !$0.id.hasPrefix(Self.sendingPrefix) })?.id,
               reading.insert(id).inserted else { return }
-        chats[index].unread = 0
-        try? await client.pluginPerform(Self.plugin, "chats/\(id)/messages/\(last)/read", body: EmptyBody())
-        reading.remove(id)
+        defer { reading.remove(id) }
+        do {
+            try await client.pluginPerform(Self.plugin, "chats/\(id)/messages/\(last)/read", body: EmptyBody())
+        } catch { return }
+        // Don't clear messages that arrived while this receipt was in flight.
+        guard let index = chats.firstIndex(of: room),
+              messages[id]?.last(where: { !$0.id.hasPrefix(Self.sendingPrefix) })?.id == last else { return }
+        var next = chats
+        next[index].unread = 0
+        await updateChats(next)
     }
 
     /// Reports whether a page arrived, so a loop over history stops on a failure.
@@ -307,6 +319,35 @@ public final class HubStore {
     }
 
     private static let sendingPrefix = "sending-"
+    private static let mentionIssue = "Couldn’t verify the mentions. Message not sent."
+
+    private func verified(_ mentions: HubMentions?, in text: String, chat id: String) async -> Bool {
+        guard let mentions else { return HubMentionText.labels(in: text).isEmpty }
+        guard let room = chats.first(where: { $0.id == id }) else { return false }
+        let owners = Set(room.accounts ?? [])
+        let selected = account
+        if let selected, !owners.contains(selected) { return false }
+
+        // Neither message history nor an earlier member lookup proves current membership.
+        var joined: [HubMember] = []
+        if !mentions.users.isEmpty {
+            guard let fresh: [HubMember] = try? await client.pluginGet(Self.plugin, "chats/\(id)/members") else { return false }
+            joined = HubMentionText.merge(fresh, [])
+        }
+        guard HubMentionText.mentions(in: text, members: joined, group: room.group) == mentions else { return false }
+
+        // A second client can remove a login before the chat feed catches up.
+        if !owners.isEmpty {
+            guard let current: HubStatus = try? await client.pluginGet(Self.plugin, "status"),
+                  let platform = current.platforms.first(where: { $0.id == room.platform }),
+                  owners.isSubset(of: platform.accounts.map(\.id)) else { return false }
+        }
+        guard let changes: HubChanges = try? await client.pluginGet(Self.plugin, "chats") else { return false }
+        func sameRoom(_ chat: HubChat) -> Bool {
+            chat.id == id && chat.platform == room.platform && chat.group == room.group && Set(chat.accounts ?? []) == owners
+        }
+        return account == selected && changes.chats.contains(where: sameRoom) && chats.contains(where: sameRoom)
+    }
 
     /// Shows the message at once; a failure takes it back and returns the text.
     @discardableResult
@@ -325,6 +366,11 @@ public final class HubStore {
             attachment = HubAttachment(uri: uri, name: file.lastPathComponent, mime: mime, size: Int64(data.count),
                                        voice: duration != nil, duration: duration ?? 0)
         }
+        guard await verified(mentions, in: text, chat: id) else {
+            issue = Self.mentionIssue
+            return false
+        }
+        if issue == Self.mentionIssue { issue = nil }
         return await post(HubSend(id: UUID().uuidString, text: text, replyTo: replyTo, attachment: attachment, mentions: mentions),
                           kind: HubMessageKind.text, chat: id)
     }

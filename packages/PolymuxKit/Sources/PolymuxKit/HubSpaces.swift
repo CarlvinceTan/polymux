@@ -180,7 +180,7 @@ public enum HubMentionText {
     }
 
     private static func handles(_ members: [HubMember]) -> [(member: HubMember, handle: String)] {
-        var used: [String: Int] = [:]
+        var used: [String: Int] = [everyone: 1]
         return members.map { member in
             let base = handle(member)
             used[base, default: 0] += 1
@@ -210,22 +210,31 @@ public enum HubMentionText {
         return (String(characters[..<token.start]) + inserted + after, token.start + inserted.count)
     }
 
-    /// Rebuilt from the text at send, so editing a mention by hand can't leave a stale target.
-    public static func mentions(in text: String, members: [HubMember], group: Bool) -> HubMentions? {
-        let users = handles(members).compactMap { present(text, $0.handle) ? HubMention(id: $0.member.id, label: $0.handle) : nil }
-        let all = group && present(text, everyone)
-        return users.isEmpty && !all ? nil : HubMentions(users: users, everyone: all)
+    /// Scan independently of the roster: a pending lookup mustn't turn a handle into plain text.
+    static func labels(in text: String) -> Set<String> {
+        var labels = Set<String>()
+        for index in text.indices where text[index] == "@" {
+            if index != text.startIndex, handleCharacter(text[text.index(before: index)]) { continue }
+            let name = text[text.index(after: index)...].prefix(while: handleCharacter)
+            if name.contains(where: { $0.isLetter || $0.isNumber }) { labels.insert("@" + name) }
+        }
+        return labels
     }
 
-    private static func present(_ text: String, _ label: String) -> Bool {
-        var rest = text[...]
-        while let range = rest.range(of: label) {
-            let before = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
-            let after = range.upperBound < text.endIndex ? text[range.upperBound] : nil
-            if !(before.map(handleCharacter) ?? false), !(after.map(handleCharacter) ?? false) { return true }
-            rest = text[range.upperBound...]
+    /// Resolve all or none. A roster change must not reassign a picked handle to someone else.
+    public static func mentions(in text: String, members: [HubMember], group: Bool, picked: [String: String] = [:]) -> HubMentions? {
+        var labels = labels(in: text)
+        guard !labels.isEmpty else { return nil }
+        let all = labels.remove(everyone) != nil
+        guard !all || group else { return nil }
+        var users: [HubMention] = []
+        for (member, label) in handles(members) where labels.contains(label) {
+            guard picked[label] == nil || picked[label] == member.id,
+                  member.id.wholeMatch(of: /@[^:\s]+:\S+/) != nil else { return nil }
+            users.append(HubMention(id: member.id, label: label))
         }
-        return false
+        guard users.count == labels.count, Set(users.map(\.label)) == labels else { return nil }
+        return HubMentions(users: users, everyone: all)
     }
 
     /// A failed member list can still offer people who've written here.

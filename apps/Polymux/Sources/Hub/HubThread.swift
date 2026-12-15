@@ -254,10 +254,9 @@ struct HubThread: View {
                            stickers: store.stickers, sendSticker: textOnly ? nil : { await store.sendSticker($0, chat: chat.id) },
                            sendVoice: textOnly || chat.platform == "wechat" ? nil : { file, duration in
                                await store.send("", chat: chat.id, file: file, mime: "audio/mp4", duration: duration)
-                           }, attachments: !textOnly, picturesOnly: chat.platform == "wechat") { text, file, mime in
+                           }, attachments: !textOnly, picturesOnly: chat.platform == "wechat") { text, file, mime, mentions in
             let target = reply?.messageID
             setReply(nil)
-            let mentions = HubMentionText.mentions(in: text, members: mentionable, group: chat.group)
             return await store.send(text, chat: chat.id, replyTo: target, file: file, mime: mime, mentions: mentions)
         }
     }
@@ -392,8 +391,9 @@ struct HubComposer: View {
     var sendVoice: ((URL, Int64) async -> Bool)?
     var attachments = true
     var picturesOnly = false
-    let send: (String, URL?, String) async -> Bool
+    let send: (String, URL?, String, HubMentions?) async -> Bool
     @State private var text = ""
+    @State private var picked: [String: String] = [:]
     @State private var selection: TextSelection?
     @State private var adding: Adding?
     @State private var picking = false
@@ -653,6 +653,7 @@ struct HubComposer: View {
     private func choose(_ item: HubSuggestion? = nil) {
         guard let token, let target = item ?? (suggestions.indices.contains(highlighted) ? suggestions[highlighted] : suggestions.first) else { return }
         let replaced = HubMentionText.replace(text, token, with: target.value)
+        picked[target.value] = target.id
         text = replaced.text
         selection = TextSelection(insertionPoint: text.index(text.startIndex, offsetBy: replaced.caret))
         focused = true
@@ -661,12 +662,18 @@ struct HubComposer: View {
     private func submit() {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !sending else { return }
+        let choices = picked
+        let mentions = HubMentionText.mentions(in: value, members: members, group: group, picked: choices)
+        picked = [:]
         text = ""
         selection = nil
         Task {
             sending = true
             defer { sending = false }
-            if await !send(value, nil, ""), text.isEmpty { text = value }
+            if await !send(value, nil, "", mentions), text.isEmpty {
+                text = value
+                picked = choices
+            }
         }
     }
 
@@ -697,7 +704,7 @@ struct HubComposer: View {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-        _ = await send("", url, mime)
+        _ = await send("", url, mime, nil)
     }
 }
 
@@ -721,7 +728,7 @@ struct HubBroadcastThread: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .defaultScrollAnchor(.bottom)
-            HubComposer(attachments: false) { text, _, _ in
+            HubComposer(attachments: false) { text, _, _, _ in
                 await store.sendBroadcast(text, id: list.id)
                 return true
             }

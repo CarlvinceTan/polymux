@@ -6,7 +6,7 @@ import Testing
 @testable import PolymuxKit
 @testable import PolymuxAvatar
 
-private final class ProbeRoutes: @unchecked Sendable {
+final class ProbeRoutes: @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) async throws -> (Int, Data)
     private let lock = NSLock()
     private var handlers: [String: Handler] = [:]
@@ -56,7 +56,7 @@ private final class CredentialProbe: @unchecked Sendable {
     }
 }
 
-private final class ProbeProtocol: URLProtocol, @unchecked Sendable {
+final class ProbeProtocol: URLProtocol, @unchecked Sendable {
     static let routes = ProbeRoutes()
     private let lock = NSLock()
     private var worker: Task<Void, Never>?
@@ -190,7 +190,7 @@ struct DownloadTests {
     }
 }
 
-private func requestBody(_ request: URLRequest) -> Data {
+func requestBody(_ request: URLRequest) -> Data {
     var body = request.httpBody ?? Data()
     if body.isEmpty, let stream = request.httpBodyStream {
         stream.open()
