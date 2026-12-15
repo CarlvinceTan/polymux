@@ -78,10 +78,8 @@ struct ProfileView: View {
         _saved = State(initialValue: ProfileValues(name: agent.name, role: agent.role, prompt: store.prompt ?? ""))
     }
 
+    private var values: ProfileValues { ProfileValues(name: name, role: role, prompt: prompt) }
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var cleanRole: String { role.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var cleanPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var cleanValues: ProfileValues { ProfileValues(name: cleanName, role: cleanRole, prompt: cleanPrompt) }
 
     private var tabs: [ProfileTab] { threadID == nil ? [.work, .capabilities] : ProfileTab.allCases }
 
@@ -94,10 +92,13 @@ struct ProfileView: View {
     }
 
     var body: some View {
+        let clean = values.cleaned
         Group {
             if inspector { sidePanel } else { modal }
         }
-        .onChange(of: serverValues, initial: true) { _, _ in applyProfile() }
+        .onChange(of: serverValues, initial: true) { _, fresh in
+            if let fresh { applyProfile(fresh, from: saved) }
+        }
         .onChange(of: store.agent) { _, fresh in
             guard let fresh, !modelSaving else { return }
             model = fresh.model
@@ -119,18 +120,18 @@ struct ProfileView: View {
             if let tools: [String: [String]] = await session.sidebar.cacheActor.snapshot("mcp-tools/" + agent.id) {
                 mcpTools = tools
             }
-            if let edit: ProfileValues = await session.sidebar.cacheActor.snapshot(editKey) {
-                name = edit.name
-                role = edit.role
-                prompt = edit.prompt
+            if let edit: UpdateAgentRequest = await session.sidebar.cacheActor.snapshot(editKey) {
+                if let value = edit.name { name = value }
+                if let value = edit.role { role = value }
+                if let value = edit.prompt { prompt = value }
             }
             restored = true
         }
         // Name, role and instructions save shortly after each edit, once the profile loads, and again after a failed save.
-        .task(id: [cleanName, cleanRole, cleanPrompt, "\(retries)\(restored)\(loaded)"]) {
+        .task(id: [clean.name, clean.role, clean.prompt, "\(retries)\(restored)\(loaded)"]) {
             guard restored else { return }
             // Kept on this device until saved, so a crash or quit doesn't lose it.
-            let edit = cleanValues == saved ? nil : ProfileValues(name: name, role: role, prompt: prompt)
+            let edit = values.changes(from: saved)
             await session.sidebar.cacheActor.saveSnapshot(editKey, edit)
             try? await Task.sleep(for: .milliseconds(retries == 0 ? 700 : 5000))
             guard !Task.isCancelled else { return }
@@ -138,11 +139,7 @@ struct ProfileView: View {
         }
         .onChange(of: agent) { _, agent in
             let update = ProfileValues(name: agent.name, role: agent.role, prompt: saved.prompt)
-            let edit = ProfileValues(name: name, role: role, prompt: prompt).merging(update, saved: saved)
-            name = edit.name
-            role = edit.role
-            prompt = edit.prompt
-            saved = update
+            applyProfile(update, from: saved)
             if !modelSaving {
                 model = agent.model
                 provider = agent.provider ?? ""
@@ -536,9 +533,8 @@ struct ProfileView: View {
         return ProfileValues(name: fresh.name, role: fresh.role, prompt: prompt)
     }
 
-    private func applyProfile() {
-        guard let update = serverValues else { return }
-        let edit = ProfileValues(name: name, role: role, prompt: prompt).merging(update, saved: saved)
+    private func applyProfile(_ update: ProfileValues, from baseline: ProfileValues) {
+        let edit = values.merging(update, saved: baseline)
         name = edit.name
         role = edit.role
         prompt = edit.prompt
@@ -548,15 +544,18 @@ struct ProfileView: View {
     /// Saves the name, role and instructions when they differ from what the server has.
     private func save() async {
         guard let update = pendingUpdate else { return }
+        let submitted = values.cleaned
         do {
             let profile = try await session.client.updateAgent(id: agent.id, request: update)
-            saved = ProfileValues(name: profile.agent.name, role: profile.agent.role, prompt: profile.prompt)
+            let reply = ProfileValues(name: profile.agent.name, role: profile.agent.role, prompt: profile.prompt)
+            applyProfile(reply, from: submitted)
             issue = nil
             retries = 0
-            if cleanValues == saved { await session.sidebar.cacheActor.saveSnapshot(editKey, ProfileValues?.none) }
+            await session.sidebar.cacheActor.saveSnapshot(editKey, values.changes(from: saved))
             await store.accept(profile)
             await session.sidebar.accept(profile.agent)
-            await session.sidebar.refresh()
+            // Merging the reply can restart the debounce and cancel this task.
+            Task { await session.sidebar.refresh() }
         } catch is CancellationError {
         } catch {
             issue = error.isOffline ? "Not saved yet." : error.reason(or: "Couldn’t save this change.")
@@ -565,8 +564,8 @@ struct ProfileView: View {
     }
 
     private var pendingUpdate: UpdateAgentRequest? {
-        guard loaded, !cleanName.isEmpty, cleanValues != saved else { return nil }
-        return UpdateAgentRequest(name: cleanName, role: cleanRole, prompt: cleanPrompt)
+        guard loaded, !cleanName.isEmpty else { return nil }
+        return values.cleaned.changes(from: saved)
     }
 
     /// Sends an unsaved edit on its own, since the view and its debounce are going away.
@@ -575,7 +574,7 @@ struct ProfileView: View {
         let client = session.client, sidebar = session.sidebar, store = store, id = agent.id, key = editKey
         Task {
             guard let profile = try? await client.updateAgent(id: id, request: update) else { return }
-            await sidebar.cacheActor.saveSnapshot(key, ProfileValues?.none)
+            await sidebar.cacheActor.saveSnapshot(key, UpdateAgentRequest?.none)
             await store.accept(profile)
             await sidebar.accept(profile.agent)
         }
