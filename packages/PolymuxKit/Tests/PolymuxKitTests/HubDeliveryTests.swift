@@ -25,10 +25,21 @@ import Testing
         }
     }
 
+    @Test(arguments: [nil, "north"] as [String?])
+    func sendingToAnInactiveRoomDoesNotMarkItRead(selected: String?) async throws {
+        try await withHub { hub, _, service in
+            hub.chat = selected
+            #expect(await hub.send("Hello", chat: "south"))
+            #expect(service.reads == 0)
+            #expect(hub.unread(on: "slack", account: "South") == 4)
+        }
+    }
+
     @Test func aLateReceiptCannotClearNewUnreadMessages() async throws {
         try await withHub { hub, cache, service in
             async let _: Void = hub.run()
             try await wait { service.following }
+            hub.chat = "south"
             service.holdRead = true
             async let sent = hub.send("Hello", chat: "south")
             try await wait { service.reads == 1 }
