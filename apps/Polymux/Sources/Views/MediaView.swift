@@ -149,8 +149,9 @@ struct MediaView: View {
 
     private func download(previewing: Bool, saving: Bool = false) {
         guard let url = client.resolve(attachment.url), !downloading else { return }
+        let request = previewing ? PreviewRequest() : nil
         if let downloaded {
-            if previewing { preview = downloaded }
+            request?.present(downloaded, in: $preview)
             if saving { export(downloaded) }
             return
         }
@@ -160,7 +161,7 @@ struct MediaView: View {
             do {
                 let file = try await MediaCache.shared.file(url: url, name: attachment.name, client: client)
                 downloaded = file
-                if previewing { preview = file }
+                request?.present(file, in: $preview)
                 if saving { export(file) }
             } catch { self.error = error.isOffline ? "Offline" : "Couldn’t open this file." }
             downloading = false

@@ -2,7 +2,32 @@ import SwiftUI
 import QuickLook
 #if os(iOS)
 import AVKit
+#else
+import Quartz
 #endif
+
+/// Quick Look has one panel per Mac app. A download replacing its contents must not
+/// reopen a dismissed panel or supersede a newer request from another row.
+@MainActor
+struct PreviewRequest {
+    #if os(macOS)
+    private static var latest: UUID?
+    private static var visible: Bool {
+        QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
+    }
+    private let id = UUID()
+    private let replacing = Self.visible
+
+    init() { Self.latest = id }
+    #endif
+
+    func present(_ file: URL, in preview: Binding<URL?>) {
+        #if os(macOS)
+        guard Self.latest == id, !replacing || Self.visible else { return }
+        #endif
+        preview.wrappedValue = file
+    }
+}
 
 extension View {
     /// Opens a downloaded file. On iPhone a photo or video opens in `MediaModal`, because

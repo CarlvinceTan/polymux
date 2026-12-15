@@ -360,6 +360,7 @@ struct HubLetter: View {
     /// Saves a file somewhere Quick Look can read it, under the name it arrived with.
     private func open(_ part: String, _ letter: HubMailMessage) {
         guard let file = letter.files.first(where: { $0.part == part }) else { return }
+        let request = PreviewRequest()
         Task {
             guard let data = await mail.file(envelope, part: part) else {
                 mail.issue = "Couldn’t open \(file.name)."
@@ -368,7 +369,7 @@ struct HubLetter: View {
             let folder = FileManager.default.temporaryDirectory.appending(path: "hub-mail-\(UUID().uuidString)", directoryHint: .isDirectory)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let path = folder.appending(path: URL(filePath: file.name).lastPathComponent)
-            if (try? data.write(to: path)) != nil { opening = path }
+            if (try? data.write(to: path)) != nil { request.present(path, in: $opening) }
         }
     }
 }
