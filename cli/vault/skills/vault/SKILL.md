@@ -14,7 +14,7 @@ MCP server: every command is one short-lived process, and the vault is opened
 and closed on each call.
 
 The CLI is installed as `vault` on `PATH` (a wrapper around
-`~/code/proj/polymux-vault/bin/vault`). On another device, resolve its installed
+`~/code/proj/polymux/cli/vault/bin/vault`). On another device, resolve its installed
 CLI path.
 
 ## Database location and iCloud Drive

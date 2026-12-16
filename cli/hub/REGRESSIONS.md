@@ -6,7 +6,7 @@ Moved from cstack on 2026-11-12.
 
 ### R-hub-1: stale binary on PATH made `hub` look dead
 - **symptom / scenario:** Plain `hub` exited 0 with no output; the real CLI at
-  `~/code/proj/polymux-hub/bin/hub` worked. Cause: `target/release/hub` was built when
+  `~/code/proj/polymux/cli/hub/bin/hub` worked. Cause: `target/release/hub` was built when
   the repo lived at `~/code/hub`, and the rebuild guard in `bin/hub` compares
   mtimes, so moving the directory never triggered a rebuild.
 - **guard:** `bin/hub` must rebuild when the resolved repo path changes, not just

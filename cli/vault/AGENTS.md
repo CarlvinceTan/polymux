@@ -13,7 +13,7 @@
 - `browser/install.sh`, `browser/uninstall.sh`: install or remove its host manifest.
 - `rust/cdp.rs` and `rust/passkey.rs`: browser CDP and passkey support.
 - `bin/vault`: builds the release binary when absent or stale, then executes it.
-- `skills/vault/`: the agent skill (`SKILL.md`, `references/`, `scripts/`). cstack links it from here (`source = "~/code/proj/polymux-vault/skills/vault"`); make skill changes in this repo on `dev`.
+- `skills/vault/`: the agent skill (`SKILL.md`, `references/`, `scripts/`). cstack links it from here (`source = "~/code/proj/polymux/cli/vault/skills/vault"`); make skill changes in this repo on `dev`.
 - `src/mcp.ts` and `src/tools.ts`: retained optional MCP stdio adapter and tools.
 - `src/vault.ts`: previous TypeScript `.kdbx` implementation.
 

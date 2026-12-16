@@ -16,7 +16,7 @@ Moved from cstack on 2026-11-12.
   (`<...>/skills/vault`) instead of leaving it, while still refusing foreign
   files and links.
 - **verify:** `cargo test` (6 pass) and `vault skills install` reports `relinked`
-  for Claude/Codex/Antigravity; every link resolves to `~/code/proj/polymux-vault`.
+  for Claude/Codex/Antigravity; every link resolves to `~/code/proj/polymux/cli/vault`.
 - **status:** retired (2026-12-10): `vault skills` was removed from the Rust and bun CLIs; cstack's `sync.py` installs the skill
 
 ### R-vault-1: never print vault contents
