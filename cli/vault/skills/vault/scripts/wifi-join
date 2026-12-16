@@ -1,0 +1,33 @@
+#!/bin/zsh
+# wifi-join SSID: switch this Mac's Wi-Fi to SSID silently (no UI, no focus change).
+#
+#   wifi-join "My iPhone"          # an iPhone hotspot (password: vault entry "iPhone hotspot", or $WIFI_JOIN_VAULT_ENTRY)
+#   wifi-join "Home Wi-Fi"         # any saved network (password from the System keychain)
+#
+# Why it's built this way: the Wi-Fi daemon only lets Apple's own code join a
+# network. `networksetup -setairportnetwork` and any binary you compile fail
+# with -3900 (tmpErr), even as root, and signing it doesn't help (tested
+# 2026-11-15: unsigned, Apple Development and Developer ID all -3900). Running
+# the Swift source through Apple's `swift` interpreter works (~9 s per call,
+# it compiles each time). The hotspot SSID uses a curly apostrophe (U+2019).
+set -euo pipefail
+ssid=${1:?usage: wifi-join SSID}
+here=${0:A:h}
+vsudo=${VSUDO:-$(command -v vsudo || echo "$HOME/.local/bin/vsudo")}
+
+password() {
+  if [[ $ssid == *iPhone* ]]; then
+    vault get "${WIFI_JOIN_VAULT_ENTRY:-iPhone hotspot}" --field password | python3 -I -c 'import sys,json;print(json.load(sys.stdin)["password"])'
+  else
+    "$vsudo" security find-generic-password -D "AirPort network password" -a "$ssid" -w /Library/Keychains/System.keychain
+  fi
+}
+
+password | swift "$here/wifi-join.swift" "$ssid"
+for i in {1..15}; do
+  sleep 2
+  ip=$(ipconfig getifaddr en0 || true)
+  if [[ $ssid == *iPhone* ]]; then [[ $ip == 172.20.10.* ]] && break
+  else [[ -n $ip && $ip != 172.20.10.* ]] && break; fi
+done
+echo "en0 ip: ${ip:-none}"

@@ -1,0 +1,109 @@
+#!/usr/bin/env -S python3 -I
+"""Print verification codes that arrived recently, by SMS/iMessage and email.
+
+Usage: recent-codes [MINUTES]   (default 15)
+
+Sources: Messages on this Mac (~/Library/Messages/chat.db; SMS from the phone
+is forwarded here) and every himalaya account. Emails are read with --preview,
+so nothing is marked as read. WhatsApp/Telegram are not covered (use `hub`).
+"""
+import concurrent.futures as cf
+import datetime as dt
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+
+if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip())
+    sys.exit(0)
+try:
+    MIN = float(sys.argv[1]) if len(sys.argv) > 1 else 15
+except ValueError:
+    sys.exit(__doc__.strip())
+SINCE = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=MIN)
+CODE = re.compile(r"(?<![\w.,/:-])(?:\d{4,8}|\d{3}[- ]\d{3}|[A-Z0-9]{4}-[A-Z0-9]{4})(?![\w.,/:-])")
+HINT = re.compile(r"code|verif|otp|one[- ]time|sign[- ]?in|log[- ]?in|security|confirm|2fa|passcode", re.I)
+
+
+def codes(text):
+    return list(dict.fromkeys(CODE.findall(text or "")))[:4]
+
+
+def body_from_attributed(blob):
+    # Newer macOS stores the text in an NSAttributedString archive only.
+    if not blob or b"NSString" not in blob:
+        return ""
+    raw = blob.split(b"NSString", 1)[1][5:]
+    n, raw = (raw[0], raw[1:]) if raw[0] != 0x81 else (int.from_bytes(raw[1:3], "little"), raw[3:])
+    return raw[:n].decode("utf-8", "ignore")
+
+
+def sms():
+    db = os.path.expanduser("~/Library/Messages/chat.db")
+    if not os.path.exists(db):
+        return []
+    apple = int((SINCE - dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)).total_seconds() * 1e9)
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    rows = con.execute(
+        "select m.date, coalesce(h.id,'?'), m.text, m.attributedBody from message m"
+        " left join handle h on h.ROWID=m.handle_id where m.is_from_me=0 and m.date>=? order by m.date",
+        (apple,),
+    ).fetchall()
+    out = []
+    for d, who, text, ab in rows:
+        text = text or body_from_attributed(ab)
+        when = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=d / 1e9)
+        out.append((when, f"sms {who}", " ".join(text.split())[:140], codes(text)))
+    return out
+
+
+def himalaya(*args):
+    r = subprocess.run(["himalaya", *args], capture_output=True, text=True, timeout=60)
+    return r.stdout
+
+
+def accounts():
+    try:
+        return [a["name"] for a in json.loads(himalaya("account", "list", "-o", "json"))]
+    except Exception:
+        return []
+
+
+def mail(acct):
+    out = []
+    try:
+        envs = json.loads(himalaya("envelope", "list", "--account", acct, "--page-size", "15", "-o", "json"))
+    except Exception as e:
+        return [(SINCE, f"mail {acct}", f"(could not list: {e})", [])]
+    for e in envs:
+        try:
+            when = dt.datetime.strptime(e["date"], "%Y-%m-%d %H:%M%z")
+        except Exception:
+            continue
+        if when < SINCE:
+            continue
+        sender = (e.get("from") or {}).get("addr") or "?"
+        subj = e.get("subject") or ""
+        body = himalaya("message", "read", "--account", acct, "--preview", "--no-headers", e["id"])
+        found = codes(subj) or [c for c in codes(body) if HINT.search(subj + body)]
+        out.append((when, f"mail {acct} #{e['id']} {sender}", subj[:140], found))
+    return out
+
+
+def main():
+    rows = sms()
+    with cf.ThreadPoolExecutor(8) as pool:
+        for r in pool.map(mail, accounts()):
+            rows += r
+    if not rows:
+        print(f"nothing received in the last {MIN:g} min")
+        return
+    for when, src, text, found in sorted(rows):
+        mark = "  CODE " + ", ".join(found) if found else ""
+        print(f"{when.astimezone():%H:%M:%S}  {src}{mark}\n          {text}")
+
+
+main()
