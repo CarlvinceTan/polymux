@@ -116,6 +116,11 @@ func TestCommandEnvironmentIsTrusted(t *testing.T) {
 	}
 	defer p.Close()
 	env := p.Env("bot")
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if value, ok := env[name]; !ok || value != "" {
+			t.Fatalf("%s = %q (present=%t), want an explicit empty exclusion", name, value, ok)
+		}
+	}
 	bundle, err := os.ReadFile(env["SSL_CERT_FILE"])
 	if err != nil {
 		t.Fatal("no CA bundle for commands", err)

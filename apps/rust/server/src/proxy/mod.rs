@@ -148,6 +148,10 @@ impl Proxy {
         for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
             env.insert(name.to_owned(), address.clone());
         }
+        // An inherited exclusion would bypass the proxy and leave references unfilled.
+        for name in ["NO_PROXY", "no_proxy"] {
+            env.insert(name.to_owned(), String::new());
+        }
         env.insert(
             "NODE_EXTRA_CA_CERTS".to_owned(),
             self.ca_file.to_string_lossy().into_owned(),
@@ -994,6 +998,19 @@ mod tests {
                 .join("\n")
                 .contains("x-api-key: {{secret:key}}")
         );
+    }
+
+    #[tokio::test]
+    async fn clears_inherited_no_proxy() {
+        let proxy = started("http://127.0.0.1:1".to_owned()).await;
+        let env = proxy.env("bot");
+        for name in ["NO_PROXY", "no_proxy"] {
+            assert_eq!(
+                env.get(name).map(String::as_str),
+                Some(""),
+                "{name} must be explicitly empty so exceptions cannot bypass the proxy"
+            );
+        }
     }
 
     #[tokio::test]

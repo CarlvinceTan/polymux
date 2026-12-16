@@ -93,6 +93,8 @@ func (p *Proxy) Env(owner string) map[string]string {
 	address := "http://polymux:" + p.token(owner) + "@" + p.listener.Addr().String()
 	env := map[string]string{
 		"HTTPS_PROXY": address, "https_proxy": address, "HTTP_PROXY": address, "http_proxy": address,
+		// An inherited exclusion would bypass the proxy and leave references unfilled.
+		"NO_PROXY": "", "no_proxy": "",
 		"NODE_EXTRA_CA_CERTS": p.caFile, "NODE_USE_ENV_PROXY": "1",
 	}
 	if p.bundle != "" {
