@@ -156,7 +156,7 @@ func TestRustServeImportStoppedPiG(t *testing.T) {
 	rustBin := os.Getenv("POLYMUX_RUST_SERVER")
 	worker := os.Getenv("POLYMUX_OCTET_HOST")
 	if goBin == "" || rustBin == "" || worker == "" {
-		t.Fatal("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST to native binaries")
+		t.Skip("set POLYMUX_GO_SERVER, POLYMUX_RUST_SERVER, and POLYMUX_OCTET_HOST to native binaries")
 	}
 	const (
 		cutoverPrompt = "Prompt after cutover."

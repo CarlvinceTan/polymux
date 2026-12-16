@@ -103,6 +103,9 @@ func syncLogin(id, title, password string, revision int) string {
 // TestRustServeVaultSync compares PUT and GET /vault/sync, then has a Go server and a Rust
 // server share one folder: each joins the other's vault, sees its entries, edits and deletes.
 func TestRustServeVaultSync(t *testing.T) {
+	if os.Getenv("POLYMUX_RUST_SERVER") == "" || os.Getenv("POLYMUX_OCTET_HOST") == "" {
+		t.Skip("set POLYMUX_RUST_SERVER and POLYMUX_OCTET_HOST")
+	}
 	const password = "shared-password"
 	t.Run("routes", func(t *testing.T) {
 		var logs [2][]string
