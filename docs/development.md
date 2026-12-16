@@ -3,6 +3,8 @@
 The development channel follows `dev`; it is separate from public `stable-v*` releases.
 Client delivery is push-based but switched off until you opt in. Pushing `dev` always runs validation. With the repository variable `DEV_DELIVERY` set to `true`, the same push also builds the Mac app for the Dev channel and publishes it to the `dev-updates` feed. Setting `IOS_RUNNER` as well uploads the iPhone build to TestFlight from that self-hosted Mac. Without the variable, delivery stays manual (dispatch `dev.yml`).
 
+Signing, notarization, TestFlight upload and `dev-updates` publication are additionally gated by the repository variable `RUST_DELIVERY`. While it is unset, a passing `dev` push still runs the checks and compiles the Mac app with the Rust server and worker, but skips the signing and upload jobs. Set `RUST_DELIVERY` to `true` in Settings → Secrets and variables → Actions → Variables after verifying a Rust candidate to re-enable delivery.
+
 ## Promote to main
 
 Promote through a `dev` → `main` pull request using a merge commit. The **Verified dev promotion** check requires the exact `dev` push's Tests, Site and Skills runs to pass. It also checks that the PR merge tree matches the tested tree and that `dev` includes `main`. Enable auto-merge on the PR to merge when its required checks pass. Website promotion does not wait for TestFlight or Mac signing and notarization.
@@ -246,17 +248,18 @@ Use the shared entrypoints rather than duplicating build commands:
 
 | Command | Purpose |
 | --- | --- |
-| `scripts/test.sh server [args...]` | Go tests with the required SQLite tag. |
+| `scripts/test.sh server [args...]` | Rust server crate tests (`cargo test --locked`); arguments are forwarded. |
+| `scripts/test.sh go [args...]` | Go reference server and parity eval tests with the required SQLite tag. |
 | `scripts/test.sh packages [args...]` | Standalone Go module tests with the workspace disabled. |
 | `scripts/test.sh swift [args...]` | Swift package tests; filters and other arguments are forwarded. |
 | `scripts/test.sh tools` | Script regression tests, without contacting deployment services. |
-| `scripts/test.sh all` | All four suites; select an explicit suite to pass arguments. |
+| `scripts/test.sh all` | All suites, Rust and Go; select an explicit suite to pass arguments. |
 | `scripts/check.sh [macos\|ios\|all]` | Compile without launching, with no index store. A new worktree's build folder starts from the dev checkout's resolved packages (an APFS clone, so it costs no disk). Shares the build lock with app runners and packaging. |
 | `scripts/prune.sh [--apply] [--days n]` | Remove build output from agent worktrees idle for n days (default 2); a dry run unless `--apply`. Rarely needed by hand: `wt` does this after every start and finish. |
 | `scripts/run.sh --server` | A server with throwaway data; also used by `make run` in `apps/server`. |
-| `scripts/run.sh --fixture <flags>` | An isolated fixture app without building or launching the Go server. |
+| `scripts/run.sh --fixture <flags>` | An isolated fixture app without building or launching the server. |
 | `scripts/run.sh --fresh` | The app as a new install: no server is started, so it runs its own under a launchd job of that instance's. |
-| `scripts/run-e2e.sh [flows...]` | Shared UI flows, driven by Cua. Fixture-only selections skip the Go server. A `// @fresh` line runs the flow on `run.sh --fresh`, which opens on the first-run welcome once its server is up. A `// @second-server` line starts another live server and gives the flow `SECOND_LINK`, a pairing link to it; `// @linked-job` links that server with the first and runs it under launchd. Every flow gets `ADDRESS`, the instance's own server, which works as a provider that refuses every model request. |
+| `scripts/run-e2e.sh [flows...]` | Shared UI flows, driven by Cua. Fixture-only selections skip the server. A `// @fresh` line runs the flow on `run.sh --fresh`, which opens on the first-run welcome once its server is up. A `// @second-server` line starts another live server and gives the flow `SECOND_LINK`, a pairing link to it; `// @linked-job` links that server with the first and runs it under launchd. Every flow gets `ADDRESS`, the instance's own server, which works as a provider that refuses every model request. |
 | `scripts/e2e.py [--changed [base]] [--jobs n] [--dry-run] [flows...]` | The fast way to run flows: builds once, starts the Cua daemon if it's down, gives each real-server flow a fresh server, and retries failures alone. It paces itself for throughput: it starts from the last run's pace, adds jobs while flows stay close to their best times, holds when they slow, drops after a failure and waits while the machine is busy. If nothing passes it stops early. `--jobs n` holds it at n. `--changed` picks flows from `e2e/areas.json`. |
 | `scripts/sim.sh out.png [flags...]` | A fresh simulator and renamed app, deleted after capture. |
 

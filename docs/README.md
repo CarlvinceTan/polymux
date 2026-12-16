@@ -4,7 +4,7 @@ Start here for a quick map of Polymux and its documentation. These docs explain 
 
 ## The big picture
 
-Polymux is a native macOS and iOS client for AI agents running on your own Go server. The server runs agents and owns the data; the app connects to it through a shared API. The website is a separate project, not the app client.
+Polymux is a native macOS and iOS client for AI agents running on your own server. The Rust server runs agents and owns the data; the app connects to it through a shared API. The Go server remains as the parity reference for evals and benchmarks. The website is a separate project, not the app client.
 
 Read [Architecture](architecture.md) first for the boundaries every change must respect.
 
@@ -15,7 +15,8 @@ Paths below are relative to the repository root.
 | Directory | What lives here |
 | --- | --- |
 | [`apps/Polymux/`](../apps/Polymux/) | SwiftUI app, platform integrations, and app-specific tests. Start with `Sources/Views/` for screens. |
-| [`apps/server/`](../apps/server/) | Go server and CLI. `cmd/polymux/` is the entry point; `internal/` contains the implementation; `evals/` checks agent behaviour; `bench/` scores quality, speed and cost against a real model. |
+| [`apps/rust/`](../apps/rust/) | Rust server, Octet worker, and shared crates that ship as Polymux. `server/` is the CLI and HTTP server; `runtime/` builds the worker; parity evals live beside the Go reference in `apps/server/evals/`. |
+| [`apps/server/`](../apps/server/) | Go reference server and CLI, kept on `dev` for parity evals and benchmarks. `evals/` checks agent behaviour against both servers; `bench/` scores quality, speed and cost against a real model. |
 | [`apps/site/`](../apps/site/) | Public website and user-facing documentation. |
 | [`packages/`](../packages/) | Reusable Go backend modules (`runtime`, `memory`, `vault`, `search`) and shared Swift app code. See [Backend packages](packages.md) for backend usage and boundaries. |
 | [`contracts/`](../contracts/) | Shared API schema and code generation for the server and clients. |

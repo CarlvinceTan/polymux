@@ -1,10 +1,12 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 1 ]; then
-    echo "usage: sh apps/rust/runtime/build.sh BUILD_DIRECTORY" >&2
-    exit 2
-fi
+profile=debug
+case "$#" in
+  1) ;;
+  2) [ "$2" = --release ] || { echo "usage: sh apps/rust/runtime/build.sh BUILD_DIRECTORY [--release]" >&2; exit 2; }; profile=release ;;
+  *) echo "usage: sh apps/rust/runtime/build.sh BUILD_DIRECTORY [--release]" >&2; exit 2 ;;
+esac
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 mkdir -p -- "$1"
@@ -19,7 +21,7 @@ if [ "$(git -C "$source" rev-parse HEAD)" != "$revision" ]; then
     echo "expected Octet $revision in $source" >&2
     exit 1
 fi
-if [ -n "$(git -C "$source" ls-files --others --exclude-standard)" ]; then
+if [ -n "$(git -C "$source" ls-files --others --exclude-standard -- . ':(exclude)crates/polymux-runtime')" ]; then
     echo "Octet source has untracked files; use a fresh build directory" >&2
     exit 1
 fi
@@ -38,6 +40,10 @@ cp "$here"/src/*.rs "$source/crates/polymux-runtime/src/"
 mkdir -p "$source/crates/polymux-runtime/tests"
 cp "$here"/tests/*.json "$source/crates/polymux-runtime/tests/"
 export CARGO_TARGET_DIR="$build/target"
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo build --locked --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
-printf '%s\n' "$CARGO_TARGET_DIR/debug/polymux-runtime"
+if [ "$profile" = release ]; then
+    cargo build --locked --release --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
+else
+    export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+    cargo build --locked --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
+fi
+printf '%s\n' "$CARGO_TARGET_DIR/$profile/polymux-runtime"

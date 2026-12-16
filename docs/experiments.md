@@ -5,7 +5,7 @@ Experimental work lives on `experimental/*` branches so `dev` and `main` stay fr
 | Branch | About |
 | --- | --- |
 | `experimental/dreaming` | Ambient ingestion through an attention filter, short-lived impressions, and dreaming that turns goals and references into ideas, replayed over past repository days. See [Proactivity](proactivity.md). |
-| `experimental/rust` | Ports Polymux to Rust in parity-tested slices, starting with Octet as a replacement for embedded PiG. No default changes yet. |
+| `experimental/rust` | Earlier Rust port experiment; the Rust server is now the default on `dev` and `main`. |
 
 Add a row when you start a new experimental branch, and remove it when the branch is merged or deleted.
 

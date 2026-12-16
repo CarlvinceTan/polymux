@@ -130,7 +130,7 @@ print(value if isinstance(value, str) else json.dumps(value))' "$@"''')
         self.assertEqual((self.state / "sha").read_text().strip(), "old")
         result = self.deploy(SHA="next-sha", UI_ONLY="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("diff --quiet old next-sha -- apps/server packages/runtime packages/memory packages/search packages/vault scripts go.work go.work.sum",
+        self.assertIn("diff --quiet old next-sha -- apps/rust scripts",
                       (self.home / "calls").read_text())
         self.assertNotIn("install", (self.home / "calls").read_text())
 

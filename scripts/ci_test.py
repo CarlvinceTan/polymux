@@ -19,8 +19,9 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(all(affected([path])[name] for name in ("server", "swift", "plugins")))
 
     def test_component_inputs_include_tests_locks_and_deletions(self):
-        for path in ("apps/server/internal/example_test.go", "go.work.sum", "packages/runtime/runtime.go",
-                     "packages/memory/memory_test.go", "packages/vault/go.mod", "packages/search/search_test.go"):
+        for path in ("apps/server/internal/example_test.go", "apps/rust/server/src/main.rs", "go.work.sum",
+                     "packages/runtime/runtime.go", "packages/memory/memory_test.go", "packages/vault/go.mod",
+                     "packages/search/search_test.go"):
             self.assertEqual(affected([path]), {"server": True, "swift": False, "plugins": False, "site": False})
         for path in ("Package.resolved", "apps/Polymux/Info.plist", "packages/AvatarKit/removed.swift"):
             self.assertEqual(affected([path]), {"server": False, "swift": True, "plugins": False, "site": False})

@@ -33,7 +33,7 @@ HOPELESS = 6
 BUSY = 1.6
 CROWDED = 2.2
 RESULT = re.compile(r"^\s*(ok|FAIL)\s+(\S+\.js)\b(?:.*?\(([\d.]+)s)?")
-APP_SOURCES = ("apps/Polymux/", "apps/server/", "packages/", "contracts/", "Package.swift", "go.work", "scripts/run")
+APP_SOURCES = ("apps/Polymux/", "apps/rust/", "apps/server/", "packages/", "contracts/", "Package.swift", "go.work", "scripts/run")
 
 
 def matches(path, pattern):
@@ -225,9 +225,13 @@ def build():
     shutil.rmtree(app, ignore_errors=True)
     app.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([str(ROOT / "scripts/check.sh"), "macos", str(app)], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-    server = ROOT / ".build/e2e-server"
-    subprocess.run(["go", "build", "-tags", "sqlite_fts5", "-o", str(server), "./cmd/polymux"], cwd=ROOT / "apps/server",
-                   check=True, stderr=subprocess.DEVNULL)
+    staged = ROOT / ".build/e2e-bin"
+    shutil.rmtree(staged, ignore_errors=True)
+    env = dict(os.environ, POLYMUX_SERVER_OUT=str(staged), POLYMUX_SERVER_PROFILE="debug")
+    subprocess.run([str(ROOT / "scripts/build.sh"), "server"], cwd=ROOT, env=env, check=True, stderr=subprocess.DEVNULL)
+    os.replace(staged / "polymux", ROOT / ".build/e2e-server")
+    os.replace(staged / "polymux-runtime", ROOT / ".build/e2e-runtime")
+    shutil.rmtree(staged, ignore_errors=True)
 
 
 def main():

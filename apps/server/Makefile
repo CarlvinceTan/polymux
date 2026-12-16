@@ -7,7 +7,7 @@ tools:
 	swift build --product media-text --package-path ../..
 
 test:
-	../../scripts/test.sh server -race ./...
+	../../scripts/test.sh go -race ./...
 
 run:
 	../../scripts/run.sh --server

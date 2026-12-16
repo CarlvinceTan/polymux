@@ -109,6 +109,7 @@ jobs:
         with:
           go-version-file: apps/server/go.mod
           cache-dependency-path: apps/server/go.sum
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build signed app
         run: scripts/build.sh macos
 

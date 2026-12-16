@@ -15,7 +15,7 @@ Download the macOS disk image from the [Releases page](/releases/). Open it, dra
 ## Requirements
 
 - **Mac download:** an Apple silicon Mac running macOS 27.
-- **Build from source:** Xcode 27 for the client; Go 1.27.4, Git, and a C compiler for the server. Xcode’s command-line tools provide the compiler on macOS.
+- **Build from source:** Xcode 27 for the client; Rust (Cargo), Go 1.27.4 (plugins and the Go reference), Git, and a C compiler for the server. Xcode’s command-line tools provide the compiler on macOS.
 
 ## The Mac app
 
@@ -90,7 +90,7 @@ The `.dmg` is saved in the current directory. Open it and drag Polymux to Applic
 
 ### Linux
 
-Linux runs the server from the CLI; there is no desktop app. With Go, Git, and a C compiler installed, clone the source as above and run:
+Linux runs the server from the CLI; there is no desktop app. With Rust (Cargo), Git, and a C compiler installed, clone the source as above and run:
 
 ```sh
 ./scripts/build.sh server

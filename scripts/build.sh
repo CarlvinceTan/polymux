@@ -136,11 +136,29 @@ dmg() (
   echo "$OUT"
 )
 
-# Host-platform Go server, stamped with its commit for `polymux version`.
+# Host-platform Rust server and its Octet worker, stamped with this commit for `polymux version`.
 server() {
-  mkdir -p "$DIST/server"
+  out=${POLYMUX_SERVER_OUT:-"$DIST/server"}
+  profile=${POLYMUX_SERVER_PROFILE:-release}
+  case $profile in debug|release) ;; *) echo "Invalid server profile: $profile" >&2; return 2 ;; esac
+  mkdir -p "$out"
   SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
-  (cd "$ROOT/apps/server" && go build -tags sqlite_fts5 -ldflags "-X main.buildSHA=$SHA" -o "$DIST/server/polymux" ./cmd/polymux)
+  (
+    cd "$ROOT/apps/rust/server"
+    if [ "$profile" = release ]; then
+      POLYMUX_BUILD_SHA="$SHA" cargo build --locked --release
+    else
+      POLYMUX_BUILD_SHA="$SHA" cargo build --locked
+    fi
+  ) || return 1
+  cp "$ROOT/apps/rust/server/target/$profile/polymux-server-fixture" "$out/polymux" || return 1
+  octet=${POLYMUX_OCTET_DIR:-"$ROOT/.build/octet"}
+  if [ "$profile" = release ]; then
+    worker=$(sh "$ROOT/apps/rust/runtime/build.sh" "$octet" --release) || return 1
+  else
+    worker=$(sh "$ROOT/apps/rust/runtime/build.sh" "$octet") || return 1
+  fi
+  cp "$worker" "$out/polymux-runtime"
 }
 
 case ${1:-all} in

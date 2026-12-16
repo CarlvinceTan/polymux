@@ -22,6 +22,7 @@ sign_app() (
   for item in "$1/Contents/Helpers/polymux-computer-use" \
     "$1/Contents/Helpers/cua-driver" \
     "$1/Contents/Helpers/Polymux Server.app/Contents/MacOS/cua-driver" \
+    "$1/Contents/Helpers/Polymux Server.app/Contents/MacOS/polymux-runtime" \
     "$1/Contents/Helpers/Polymux Server.app" \
     "$1/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
     "$1/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \

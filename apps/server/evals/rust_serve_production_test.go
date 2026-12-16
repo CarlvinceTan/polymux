@@ -87,9 +87,14 @@ func TestRustServeProduction(t *testing.T) {
 		t.Fatalf("production serve did not start: %s", strings.Join(startup, "\n"))
 	}
 	joined := strings.Join(startup, "\n")
+	// A binary with its worker beside it starts the roster; a lone binary serves reads.
+	mode := "bootstrap"
+	if _, err := os.Stat(filepath.Join(filepath.Dir(binary), "polymux-runtime")); err == nil {
+		mode = "octet"
+	}
 	for _, want := range []string{
 		fmt.Sprintf("msg=\"Polymux is listening\" address=127.0.0.1:%d", port),
-		"mode=bootstrap",
+		"mode=" + mode,
 		fmt.Sprintf("device TLS listener ready\" address=0.0.0.0:%d", port+2),
 		"public HTTP listener ready\" address=127.0.0.1:",
 	} {

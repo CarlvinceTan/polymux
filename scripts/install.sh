@@ -39,6 +39,10 @@ install_server() {
   install -m 0755 "$ROOT/dist/server/polymux" "$BIN/polymux"
   # What is installed must be exactly what was just built.
   cmp -s "$ROOT/dist/server/polymux" "$BIN/polymux" || { echo "Installed server differs from the new build"; return 1; }
+  if [ -f "$ROOT/dist/server/polymux-runtime" ]; then
+    install -m 0755 "$ROOT/dist/server/polymux-runtime" "$BIN/polymux-runtime"
+    cmp -s "$ROOT/dist/server/polymux-runtime" "$BIN/polymux-runtime" || { echo "Installed worker differs from the new build"; return 1; }
+  fi
 }
 
 install_app() {
