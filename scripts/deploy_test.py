@@ -43,9 +43,21 @@ class DeployTests(unittest.TestCase):
         esac''')
         if not shutil.which("plutil"):
             # Stand in for the macOS plutil field reads, including JSON on stdin.
-            self.tool("plutil", '''exec python3 -c 'import functools, json, sys
-source = sys.stdin if sys.argv[-1] == "-" else open(sys.argv[-1])
-print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(source)))' "$@"''')
+            self.tool("plutil", '''exec python3 -c 'import json, sys
+args = sys.argv[1:]
+if len(args) < 4 or args[0] != "-extract":
+    sys.exit(1)
+try:
+    stream = sys.stdin if args[-2:] == ["-o", "-"] and args[-1] == "-" else open(args[-1])
+except OSError:
+    sys.exit(1)
+try:
+    value = json.load(stream)
+    for part in args[1].split("."):
+        value = value[part]
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)
+print(value if isinstance(value, str) else json.dumps(value))' "$@"''')
         self.tool("shlock", 'touch "$2"')
         # The old server is reachable unless a test sets CURL_EXIT.
         self.tool("curl", 'exit "${CURL_EXIT:-0}"')
@@ -151,7 +163,7 @@ print(functools.reduce(lambda v, k: v[k], sys.argv[1].split("."), json.load(sour
             touch "$HOME/unloaded"
             case "${LATE_CHANGE:-}" in
               seal) rm "$HOME/.polymux/data/maintenance" ;;
-              transcript) /usr/bin/sqlite3 "$HOME/.polymux/data/polymux.db" "INSERT INTO sessions VALUES('octet:late')" ;;
+              transcript) python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO sessions VALUES (?)", ("octet:late",)); c.commit()' "$HOME/.polymux/data/polymux.db" ;;
             esac ;;
           bootstrap) touch "$HOME/restored" ;;
           print)
