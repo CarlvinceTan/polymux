@@ -888,7 +888,17 @@ fn free_space(dir: &Path) -> i64 {
 }
 
 fn supervised() -> bool {
-    std::env::var_os("INVOCATION_ID").is_some_and(|v| !v.is_empty())
+    if std::env::var_os("INVOCATION_ID").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::host::supervised()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 pub(super) fn seal_cipher(

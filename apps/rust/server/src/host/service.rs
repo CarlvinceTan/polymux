@@ -33,6 +33,20 @@ const PASSED: &[&str] = &[
     "POLYMUX_TUNNEL",
 ];
 
+/// Go's `supervised`: this server's launchd job will start it again after it exits.
+#[cfg(target_os = "macos")]
+pub(super) fn supervised() -> bool {
+    supervised_with(|name| env::var(name).ok())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn supervised_with<F: Fn(&str) -> Option<String>>(lookup: F) -> bool {
+    let label = lookup("POLYMUX_HOST_LABEL")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| LABEL.to_owned());
+    lookup("XPC_SERVICE_NAME").as_deref() == Some(label.as_str())
+}
+
 pub(super) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     const USAGE: &str = "usage: polymux host install|remove|update|forget|delete";
     let action = args.next().ok_or(USAGE)?;
@@ -485,24 +499,35 @@ fn remove_all(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Go's `forgetMoved` glob: `glob(dir) + ".moved-*"`, with glob characters
-/// escaped in the data folder's path.
+/// Go's `forgetMoved` glob: `glob(dir) + ".moved-*"`, matching entries beside
+/// the data folder literally, even when its path contains glob characters.
 fn moved_copies(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut pattern = Vec::new();
-    for &byte in dir.as_os_str().as_bytes() {
-        if matches!(byte, b'\\' | b'*' | b'?' | b'[') {
-            pattern.push(b'\\');
-        }
-        pattern.push(byte);
-    }
-    pattern.extend_from_slice(b".moved-*");
-    let last = pattern.iter().rposition(|&byte| byte == b'/');
-    let (dir_bytes, file_bytes): (&[u8], &[u8]) = match last {
-        Some(0) => (b"/", &pattern[1..]),
-        Some(index) => (&pattern[..index], &pattern[index + 1..]),
-        None => (b".", &pattern[..]),
+    let bytes = dir.as_os_str().as_bytes();
+    let (dir_path, prefix) = if bytes.is_empty() {
+        (PathBuf::from("."), b".moved-".to_vec())
+    } else if bytes.iter().all(|&byte| byte == b'/') {
+        (PathBuf::from(dir), b".moved-".to_vec())
+    } else if bytes.last() == Some(&b'/') {
+        (PathBuf::from(dir), b".moved-".to_vec())
+    } else {
+        let name = match bytes.iter().rposition(|&byte| byte == b'/') {
+            Some(index) => {
+                let parent = if index == 0 {
+                    b"/" as &[u8]
+                } else {
+                    &bytes[..index]
+                };
+                (
+                    PathBuf::from(OsStr::from_bytes(parent)),
+                    &bytes[index + 1..],
+                )
+            }
+            None => (PathBuf::from("."), bytes),
+        };
+        let mut prefix = name.1.to_vec();
+        prefix.extend_from_slice(b".moved-");
+        (name.0, prefix)
     };
-    let dir_path = PathBuf::from(OsStr::from_bytes(dir_bytes));
     let Ok(entries) = fs::read_dir(&dir_path) else {
         return Ok(Vec::new());
     };
@@ -510,22 +535,10 @@ fn moved_copies(dir: &Path) -> Result<Vec<PathBuf>> {
         .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
         .collect();
     names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    let file = file_bytes.strip_suffix(b"*").unwrap_or(file_bytes);
-    let mut prefix = Vec::with_capacity(file.len());
-    let mut index = 0;
-    while index < file.len() {
-        if file[index] == b'\\' && index + 1 < file.len() {
-            prefix.push(file[index + 1]);
-            index += 2;
-        } else {
-            prefix.push(file[index]);
-            index += 1;
-        }
-    }
     let mut matches = Vec::new();
     for name in names {
         if name.as_bytes().starts_with(&prefix) {
-            matches.push(if dir_bytes == b"." {
+            matches.push(if dir_path == Path::new(".") {
                 PathBuf::from(&name)
             } else {
                 dir_path.join(&name)
@@ -732,6 +745,46 @@ mod tests {
         fs::write(&service.plist, xml).unwrap();
         assert!(service.installed());
         assert_eq!(service.binary().unwrap(), "/tmp/polymux");
+    }
+
+    #[test]
+    fn moved_copies_handle_glob_characters_in_parent_directories() {
+        let temp = Temp::new("moved-parent");
+        let base = temp.0.join("user[1]*?\\x");
+        let dir = base.join("data");
+        let old = base.join("data.moved-one");
+        let sibling = base.join("data1.moved-other");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(moved_copies(&dir).unwrap(), vec![old]);
+    }
+
+    #[test]
+    fn supervised_matches_the_launchd_label() {
+        let lookup = |values: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                values
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert!(supervised_with(lookup(&[(
+            "XPC_SERVICE_NAME",
+            "com.flarehq.polymux.server"
+        )])));
+        assert!(supervised_with(lookup(&[
+            ("POLYMUX_HOST_LABEL", "com.flarehq.polymux.server.test.1"),
+            ("XPC_SERVICE_NAME", "com.flarehq.polymux.server.test.1"),
+        ])));
+        assert!(!supervised_with(lookup(&[
+            ("POLYMUX_HOST_LABEL", "com.flarehq.polymux.server.test.1"),
+            ("XPC_SERVICE_NAME", "com.flarehq.polymux.server"),
+        ])));
+        assert!(!supervised_with(lookup(&[(
+            "POLYMUX_HOST_LABEL",
+            "com.flarehq.polymux.server.test.1"
+        )])));
     }
 
     #[test]

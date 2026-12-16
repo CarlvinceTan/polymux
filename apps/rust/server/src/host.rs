@@ -19,6 +19,11 @@ mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn supervised() -> bool {
+    service::supervised()
+}
+
 pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     if env::var("POLYMUX_RUST_HOST_FIXTURE").as_deref() == Ok("1") {
         return fixture(args).await;
