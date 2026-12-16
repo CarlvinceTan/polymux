@@ -241,20 +241,6 @@ struct PluginSwitcher: View {
     }
 }
 
-/// Which ends of a vertical scroller have more past them, so a row at rest is never faded.
-struct ScrollEdges: Equatable {
-    var above = false
-    var below = false
-
-    init() {}
-
-    init(_ geometry: ScrollGeometry) {
-        let furthest = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height
-        above = geometry.contentOffset.y + geometry.contentInsets.top > 1
-        below = furthest - geometry.contentOffset.y > 1
-    }
-}
-
 #if os(macOS)
 /// Fades the sidebar's list into its surface where more lies past an end, as the chat does under its header and composer.
 struct SidebarFade: View {
