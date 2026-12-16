@@ -232,9 +232,29 @@ func TestRustHostProduction(t *testing.T) {
 		copyExecutable(t, worker, filepath.Join(filepath.Dir(f.helper), "polymux-runtime"))
 		rustVersion := version(t, f)
 		if rustVersion == goVersion {
-			t.Fatal("test needs two distinct builds for the update")
+			// Same build stamp: move the Rust helper to a new app path so the
+			// plist still names the old helper and update must install the new path.
+			updated := filepath.Join(f.home, "Polymux Updated.app", "Contents", "Helpers", "Polymux Server.app", "Contents", "MacOS", "polymux")
+			if err := os.MkdirAll(filepath.Dir(updated), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			copyExecutable(t, rustBin, updated)
+			copyExecutable(t, worker, filepath.Join(filepath.Dir(updated), "polymux-runtime"))
+			ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
+			cmd := exec.CommandContext(ctx, updated, "host", "update")
+			cmd.Env = f.env
+			out, err := cmd.CombinedOutput()
+			cancel()
+			if err != nil {
+				t.Fatalf("host update to a new helper path: %v: %s", err, out)
+			}
+			program := hostCommand(t, "/usr/bin/plutil", "-extract", "ProgramArguments.0", "raw", "-o", "-", filepath.Join(f.agents, f.label+".plist"))
+			if program != updated {
+				t.Fatalf("update kept program %q, want %q", program, updated)
+			}
+		} else {
+			mustRun(t, f, "update")
 		}
-		mustRun(t, f, "update")
 		if newPID := launchdPIDOf(t, f); newPID == pid {
 			t.Fatal("update did not restart the helper")
 		}
