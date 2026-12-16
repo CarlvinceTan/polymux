@@ -14,11 +14,19 @@ use std::{
 };
 use tokio::time::{Instant, sleep};
 
+mod service;
 mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
+    if env::var("POLYMUX_RUST_HOST_FIXTURE").as_deref() == Ok("1") {
+        return fixture(args).await;
+    }
+    service::run(args).await
+}
+
+async fn fixture(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     const USAGE: &str = "expected host install, remove, or update";
     let action = args.next().ok_or(USAGE)?;
     if args.next().is_some() {

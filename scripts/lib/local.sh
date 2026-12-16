@@ -5,9 +5,9 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 BIN=${POLYMUX_BIN_DIR:-"$HOME/.local/bin"}
 APP=${POLYMUX_APP_DIR:-/Applications}/Polymux.app
-LABEL=com.flarehq.polymux.server
+LABEL=${POLYMUX_HOST_LABEL:-com.flarehq.polymux.server}
 BUNDLE=com.flarehq.polymux.app
-AGENTS="$HOME/Library/LaunchAgents"
+AGENTS=${POLYMUX_HOST_DIR:-"$HOME/Library/LaunchAgents"}
 PLIST="$AGENTS/$LABEL.plist"
 HOME_DIR="$HOME/.polymux"
 LIB="$HOME/Library"
