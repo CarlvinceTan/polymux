@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/store"
+	"github.com/MichaelKinsy/PiG/ai"
 )
 
 func TestClientHubRelaysToReportingDevice(t *testing.T) {
@@ -156,5 +158,151 @@ func TestClientPresenceNeedsCheckIns(t *testing.T) {
 	}
 	if _, err := hub.pick("phone", "home"); err == nil {
 		t.Fatal("picked a device that stopped checking in")
+	}
+}
+
+func TestComputerControlNeverFallsBackToAnotherDevice(t *testing.T) {
+	var hub clientHub
+	allowed := []string{"computer"}
+	hub.report("studio", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: allowed})
+	hub.report("laptop", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: allowed})
+	studio, _ := hub.attach("studio")
+	laptop, _ := hub.attach("laptop")
+	defer hub.detach("studio", studio)
+	defer hub.detach("laptop", laptop)
+
+	if id, err := hub.pick("studio", "computer"); err != nil || id != "studio" {
+		t.Fatalf("named device = %q, %v", id, err)
+	}
+	if _, err := hub.pick("", "computer"); err == nil {
+		t.Fatal("computer control picked a device nobody named")
+	}
+	if _, err := hub.pick("phone", "computer"); err == nil {
+		t.Fatal("computer control fell back to another device when the named one was unknown")
+	}
+	// A named device that turned it off is refused, even though another one allows it.
+	hub.report("studio", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{}})
+	if id, err := hub.pick("studio", "computer"); err == nil {
+		t.Fatalf("control went to %q after the named device turned it off", id)
+	}
+}
+
+func TestComputerControlIsMacOnlyAndNeedsKnownPermissions(t *testing.T) {
+	base := contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}}
+	if !validClient(base) {
+		t.Fatal("a Mac can allow computer control")
+	}
+	phone := base
+	phone.Platform = "ios"
+	if validClient(phone) {
+		t.Fatal("a phone claimed computer control")
+	}
+	granted := base
+	granted.Permissions = []string{"accessibility", "screenRecording"}
+	if !validClient(granted) {
+		t.Fatal("known permissions were refused")
+	}
+	granted.Permissions = []string{"fullDisk"}
+	if validClient(granted) {
+		t.Fatal("an unknown permission was accepted")
+	}
+}
+
+func TestComputerControlGetsLongerThanASensorRead(t *testing.T) {
+	if timeoutFor("computer") <= timeoutFor("location") {
+		t.Fatal("computer control should wait longer than a location read")
+	}
+}
+
+// A Mac that allows computer control is driven end to end: the model names it, the request reaches it,
+// and a screenshot answer bigger than the usual 1 MiB limit comes back as a picture.
+func TestControlComputerReturnsABigScreenshot(t *testing.T) {
+	s := &Server{}
+	s.clients.report("local", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := s.clients.attach("local")
+	defer s.clients.detach("local", stream)
+	picture := strings.Repeat("A", 2<<20)
+	go func() {
+		request := <-stream
+		body := `{"output":"Screenshot taken.","images":[{"data":"` + picture + `","mimeType":"image/png"}]}`
+		r := httptest.NewRequest("POST", "/client/requests/"+request.ID, strings.NewReader(body))
+		r.SetPathValue("id", request.ID)
+		s.answerClient(httptest.NewRecorder(), r)
+	}()
+	tool := &clientTool{server: s, capability: "computer"}
+	result, err := tool.Execute(t.Context(), "", json.RawMessage(`{"device":"this device","tool":"get_screen_size","args":{}}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content = %d parts, want text and a picture", len(result.Content))
+	}
+	if image, ok := result.Content[1].(ai.ImageContent); !ok || len(image.Data) != len(picture) {
+		t.Fatalf("picture = %T", result.Content[1])
+	}
+}
+
+func TestControlComputerMustNameAnAllowedMac(t *testing.T) {
+	s := &Server{}
+	tool := &clientTool{server: s, capability: "computer"}
+	if _, err := tool.Execute(t.Context(), "", json.RawMessage(`{"device":"x","tool":"list_apps"}`), nil); err == nil || !strings.Contains(err.Error(), "Settings > Connections") {
+		t.Fatalf("no Mac allows it: %v", err)
+	}
+	s.clients.report("local", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := s.clients.attach("local")
+	defer s.clients.detach("local", stream)
+	for _, args := range []string{`{"tool":"list_apps"}`, `{"device":"Studio","tool":"list_apps"}`} {
+		_, err := tool.Execute(t.Context(), "", json.RawMessage(args), nil)
+		if err == nil || !strings.Contains(err.Error(), "this device") {
+			t.Fatalf("%s: error %v should list the choices", args, err)
+		}
+	}
+}
+
+// Two computer-control requests for one Mac never run together, so a click and the typing after it keep their order.
+func TestComputerRequestsRunOneAtATime(t *testing.T) {
+	var hub clientHub
+	hub.report("mac", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := hub.attach("mac")
+	defer hub.detach("mac", stream)
+	results := make(chan error, 2)
+	for _, id := range []string{"first", "second"} {
+		go func() {
+			_, err := hub.call(t.Context(), "mac", contract.ClientRequest{ID: id, Capability: "computer", Input: `{}`})
+			results <- err
+		}()
+	}
+	first := <-stream
+	select {
+	case other := <-stream:
+		t.Fatalf("%s was sent while %s was still running", other.ID, first.ID)
+	case <-time.After(300 * time.Millisecond):
+	}
+	hub.answer("mac", first.ID, contract.ClientResult{})
+	second := <-stream
+	hub.answer("mac", second.ID, contract.ClientResult{})
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Every relayed request says when the server stops waiting, so a device that wakes late can drop it.
+func TestRelayedRequestsCarryAnExpiry(t *testing.T) {
+	var hub clientHub
+	hub.report("mac", contract.ClientState{Platform: "macos", Timezone: "Asia/Manila", Capabilities: []string{"computer"}})
+	stream, _ := hub.attach("mac")
+	defer hub.detach("mac", stream)
+	go func() {
+		_, _ = hub.call(t.Context(), "mac", contract.ClientRequest{ID: "r", Capability: "computer", Input: `{}`})
+	}()
+	request := <-stream
+	if request.ExpiresAt == nil {
+		t.Fatal("no expiry")
+	}
+	left := time.Until(time.UnixMilli(*request.ExpiresAt))
+	if left < clientTimeout || left > clientDelivery+computerTimeout+time.Second {
+		t.Fatalf("expires in %v, want about the delivery and answer time", left)
 	}
 }

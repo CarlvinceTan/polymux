@@ -87,15 +87,18 @@ public struct ClientState: Codable, Hashable, Sendable {
     public var platform: String
     public var timezone: String
     public var capabilities: [String]
+    public var permissions: [String]?
 
     public init(
         platform: String = "",
         timezone: String = "",
-        capabilities: [String] = []
+        capabilities: [String] = [],
+        permissions: [String]? = nil
     ) {
         self.platform = platform
         self.timezone = timezone
         self.capabilities = capabilities
+        self.permissions = permissions
     }
 }
 
@@ -108,28 +111,47 @@ public struct ClientRequest: Codable, Hashable, Sendable {
     public var id: String
     public var capability: String
     public var input: String
+    public var expiresAt: Int64?
 
     public init(
         id: String = "",
         capability: String = "",
-        input: String = ""
+        input: String = "",
+        expiresAt: Int64? = nil
     ) {
         self.id = id
         self.capability = capability
         self.input = input
+        self.expiresAt = expiresAt
     }
 }
 
 public struct ClientResult: Codable, Hashable, Sendable {
     public var output: String?
     public var error: String?
+    public var images: [ClientImage]?
 
     public init(
         output: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        images: [ClientImage]? = nil
     ) {
         self.output = output
         self.error = error
+        self.images = images
+    }
+}
+
+public struct ClientImage: Codable, Hashable, Sendable {
+    public var data: String
+    public var mimeType: String
+
+    public init(
+        data: String = "",
+        mimeType: String = ""
+    ) {
+        self.data = data
+        self.mimeType = mimeType
     }
 }
 
@@ -2122,6 +2144,7 @@ public struct VaultItem: Codable, Hashable, Sendable {
     public var codes: [VaultCode]
     public var revision: Int64
     public var removed: [String]
+    public var origins: [String]?
 
     public init(
         id: String = "",
@@ -2131,7 +2154,8 @@ public struct VaultItem: Codable, Hashable, Sendable {
         fields: [String: String] = [:],
         codes: [VaultCode] = [],
         revision: Int64 = 0,
-        removed: [String] = []
+        removed: [String] = [],
+        origins: [String]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -2141,6 +2165,7 @@ public struct VaultItem: Codable, Hashable, Sendable {
         self.codes = codes
         self.revision = revision
         self.removed = removed
+        self.origins = origins
     }
 }
 
@@ -2160,6 +2185,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
     public var kind: String
     public var title: String
     public var origin: String
+    public var origins: [String]?
     public var fields: [String]
     public var revision: Int64
 
@@ -2168,6 +2194,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
         kind: String = "",
         title: String = "",
         origin: String = "",
+        origins: [String]? = nil,
         fields: [String] = [],
         revision: Int64 = 0
     ) {
@@ -2175,6 +2202,7 @@ public struct VaultSummary: Codable, Hashable, Sendable {
         self.kind = kind
         self.title = title
         self.origin = origin
+        self.origins = origins
         self.fields = fields
         self.revision = revision
     }
@@ -2269,11 +2297,10 @@ public struct Provider: Codable, Hashable, Sendable {
     public var baseURL: String
     public var headers: [String: String]?
     public var sessionHeader: String?
-    public var status: String?
-    public var keyHint: String?
     public var enabled: Bool
     public var order: Int64
     public var models: [ProviderModel]
+    public var connections: [ProviderConnection]
 
     public init(
         id: String = "",
@@ -2282,11 +2309,10 @@ public struct Provider: Codable, Hashable, Sendable {
         baseURL: String = "",
         headers: [String: String]? = nil,
         sessionHeader: String? = nil,
-        status: String? = nil,
-        keyHint: String? = nil,
         enabled: Bool = false,
         order: Int64 = 0,
-        models: [ProviderModel] = []
+        models: [ProviderModel] = [],
+        connections: [ProviderConnection] = []
     ) {
         self.id = id
         self.type = type
@@ -2294,11 +2320,32 @@ public struct Provider: Codable, Hashable, Sendable {
         self.baseURL = baseURL
         self.headers = headers
         self.sessionHeader = sessionHeader
-        self.status = status
-        self.keyHint = keyHint
         self.enabled = enabled
         self.order = order
         self.models = models
+        self.connections = connections
+    }
+}
+
+public struct ProviderConnection: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var enabled: Bool
+    public var status: String?
+    public var keyHint: String?
+
+    public init(
+        id: String = "",
+        name: String = "",
+        enabled: Bool = false,
+        status: String? = nil,
+        keyHint: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.status = status
+        self.keyHint = keyHint
     }
 }
 
@@ -3675,5 +3722,44 @@ public struct HubMailSent: Codable, Hashable, Sendable {
         draft: HubMailDraft? = nil
     ) {
         self.draft = draft
+    }
+}
+
+public struct VaultFill: Codable, Hashable, Sendable {
+    public var origin: String
+    public var fields: [String]
+
+    public init(
+        origin: String = "",
+        fields: [String] = []
+    ) {
+        self.origin = origin
+        self.fields = fields
+    }
+}
+
+public struct VaultRelease: Codable, Hashable, Sendable {
+    public var username: String?
+    public var password: String?
+    public var code: String?
+
+    public init(
+        username: String? = nil,
+        password: String? = nil,
+        code: String? = nil
+    ) {
+        self.username = username
+        self.password = password
+        self.code = code
+    }
+}
+
+public struct DeviceVaultFill: Codable, Hashable, Sendable {
+    public var enabled: Bool
+
+    public init(
+        enabled: Bool = false
+    ) {
+        self.enabled = enabled
     }
 }

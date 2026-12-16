@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -75,7 +76,9 @@ type Config struct {
 	// Ticket returns this server's tunnel ticket, waiting at most the given time; nil disables it.
 	Ticket    func(time.Duration) string
 	PublicURL string
-	// BackgroundTimeout defaults to the normal turn limit when unset.
+	// TurnSilence defaults to ten minutes when unset.
+	TurnSilence time.Duration
+	// BackgroundTimeout defaults to TurnSilence when unset.
 	BackgroundTimeout time.Duration
 	GroupCaps         *GroupCaps
 	VaultKeys         vaultstore.Keys
@@ -184,6 +187,9 @@ func New(ctx context.Context, s *store.Store, c Config) (*Server, error) {
 		url := acp.RegistryURL
 		if testing.Testing() {
 			url = ""
+		}
+		if testRegistryURL != "" {
+			url = testRegistryURL
 		}
 		c.Registry = acp.NewRegistry(filepath.Join(c.DataDir, "external-agents"), url)
 	}
@@ -497,10 +503,11 @@ func (s *Server) network(w http.ResponseWriter, r *http.Request) {
 	}
 	name, _ := os.Hostname()
 	online := s.clients.online()
-	peers, restricted, merged, title := []device.Peer{}, []device.Pairing{}, []string{}, ""
+	peers, restricted, merged, title, icon := []device.Peer{}, []device.Pairing{}, []string{}, "", ""
 	if s.config.Devices != nil {
 		store := s.config.Devices.Store()
 		title, _ = store.NetworkName(r.Context())
+		icon, _ = store.NetworkIcon(r.Context())
 		if listed, err := store.Peers(r.Context()); err == nil {
 			peers = listed
 		}
@@ -514,6 +521,7 @@ func (s *Server) network(w http.ResponseWriter, r *http.Request) {
 	for i := range devices {
 		if devices[i].ID == host {
 			devices[i].Name = name
+			devices[i].System = hostSystem()
 		}
 	}
 	if host != "" && !slices.Contains(online, host) {
@@ -521,7 +529,7 @@ func (s *Server) network(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]any{
 		"server": map[string]any{
-			"id": s.config.ServerID, "name": name, "network": title, "build": s.config.BuildSHA,
+			"id": s.config.ServerID, "name": name, "network": title, "icon": icon, "build": s.config.BuildSHA,
 			"platform": runtime.GOOS, "role": "server",
 		},
 		"devices":    devices,
@@ -544,7 +552,7 @@ func (s *Server) renameDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "not_found", "Device pairing is unavailable.")
 		return
 	}
-	var input struct{ Name, Client string }
+	var input struct{ Name, Client, System string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
 		fail(w, 400, "invalid", "Send a device name.")
 		return
@@ -552,6 +560,9 @@ func (s *Server) renameDevice(w http.ResponseWriter, r *http.Request) {
 	if err := s.config.Devices.Rename(r.Context(), self, strings.TrimSpace(input.Name)); err != nil {
 		fail(w, 400, "invalid", err.Error())
 		return
+	}
+	if input.System != "" {
+		_ = s.config.Devices.Store().SetSystem(r.Context(), self, strings.TrimSpace(input.System))
 	}
 	if err := s.config.Devices.Store().Claim(r.Context(), self, input.Client); err != nil {
 		fail(w, 500, "invalid", "Couldn't save this device's ID.")
@@ -646,6 +657,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PATCH /network/devices/self", s.renameDevice)
 	s.mux.HandleFunc("PATCH /network/devices/{id}", s.labelDevice)
 	s.mux.HandleFunc("DELETE /network/devices/{id}", s.removeDevice)
+	s.mux.HandleFunc("PUT /network/devices/{id}/vault-fill", s.setVaultFill)
 	s.networkRoutes()
 	s.moveRoutes()
 	s.mux.HandleFunc("GET /agents", func(w http.ResponseWriter, r *http.Request) {
@@ -699,6 +711,10 @@ func (s *Server) routes() {
 type invalidProfile string
 
 func (e invalidProfile) Error() string { return string(e) }
+
+// testRegistryURL moves the ACP registry to a loopback stand-in. It is empty except in a binary built with the
+// polymux_test_gateway tag (test_registry.go), so no production build can redirect the registry.
+var testRegistryURL string
 
 var errProfile = invalidProfile("Invalid agent profile.")
 
@@ -818,7 +834,7 @@ func (s *Server) autoModel() (provider, model string, err error) {
 		return provider, model, nil
 	}
 	for _, p := range s.settings.Providers() {
-		if !p.Enabled {
+		if !providers.Usable(p) {
 			continue
 		}
 		if preferred := providers.Preferred(p.Type); preferred != "" && s.enabledModel(p.ID, preferred) {
@@ -1049,7 +1065,12 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) (contract.Thread
 	return t, true
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return decodeUpTo(w, r, v, 1<<20)
+}
+
+// decodeUpTo reads one JSON object of at most limit bytes.
+func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
@@ -1491,7 +1512,10 @@ func (s *Server) reply(ctx, turn context.Context, a *actor, id string) contract.
 }
 
 func (s *Server) execute(ctx, turn context.Context, a *actor, work store.Work) contract.Message {
-	timeout := 10 * time.Minute
+	timeout := s.config.TurnSilence
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
 	if work.Trigger == contract.RunTriggerReview {
 		var done context.CancelFunc
 		turn, done = context.WithTimeout(turn, 2*time.Minute)
@@ -1972,6 +1996,8 @@ func (s *Server) turnSession(runCtx, writeCtx context.Context, a *actor, work st
 	if scopeErr != nil {
 		err = errors.Join(err, scopeErr)
 	}
+	// A changed skill list reloads the session too.
+	configJSON = append(configJSON, strings.Join(d.Skills, "\n")...)
 	chat := a.threadID
 	if chat == "" {
 		chat = a.id
@@ -2029,9 +2055,13 @@ func (s *Server) turnSession(runCtx, writeCtx context.Context, a *actor, work st
 				d.Scope = run.ConversationID
 				d.Ephemeral, d.Automatic = true, true
 			}
+			d.Worker = work.Trigger == contract.RunTriggerChild || work.Trigger == contract.RunTriggerTask
 		} else if a.threadID != "" {
 			path, pathErr = s.Store.GroupSession(runCtx, a.threadID, a.id)
 			d.Scope = a.threadID
+			if task, taskErr := s.Store.IsTask(runCtx, a.threadID); taskErr == nil {
+				d.Worker = task
+			}
 		} else {
 			path, pathErr = s.Store.Session(runCtx, a.id)
 		}
@@ -2220,4 +2250,27 @@ func redactError(detail string) string {
 		detail = strings.ToValidUTF8(detail[:1024], "")
 	}
 	return detail
+}
+
+// hostSystem names the OS this server runs on, such as "macOS 26.1" or "Ubuntu 24.04".
+func hostSystem() string {
+	switch runtime.GOOS {
+	case "darwin":
+		if out, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
+			return "macOS " + strings.TrimSpace(string(out))
+		}
+		return "macOS"
+	case "linux":
+		if data, err := os.ReadFile("/etc/os-release"); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if value, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
+					return strings.Trim(value, `"`)
+				}
+			}
+		}
+		return "Linux"
+	case "windows":
+		return "Windows"
+	}
+	return runtime.GOOS
 }

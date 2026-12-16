@@ -140,10 +140,22 @@
             "enum": [
               "location",
               "home",
-              "alarms"
+              "alarms",
+              "computer"
             ]
           },
           "description": "Connections the user allowed on this device."
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "accessibility",
+              "screenRecording"
+            ]
+          },
+          "description": "What this device's Polymux app has been granted in System Settings, which decides what the server can control on it."
         }
       },
       "required": [
@@ -166,6 +178,10 @@
         "input": {
           "type": "string",
           "description": "JSON-encoded tool arguments."
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Unix milliseconds after which the server has stopped waiting; the device must not run the request then."
         }
       },
       "required": [
@@ -184,9 +200,33 @@
         },
         "error": {
           "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClientImage"
+          },
+          "description": "Pictures the device took, such as screenshots."
         }
       },
       "required": []
+    },
+    "ClientImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A base64 picture a device sends back.",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mimeType"
+      ]
     },
     "Settings": {
       "type": "object",
@@ -2704,6 +2744,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "maxItems": 20
         }
       },
       "required": [
@@ -2733,6 +2781,13 @@
         "origin": {
           "type": "string"
         },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-swift-optional": true
+        },
         "fields": {
           "type": "array",
           "items": {
@@ -2748,6 +2803,7 @@
         "kind",
         "title",
         "origin",
+        "origins",
         "fields",
         "revision"
       ]
@@ -2876,7 +2932,8 @@
         "baseURL",
         "enabled",
         "order",
-        "models"
+        "models",
+        "connections"
       ],
       "properties": {
         "id": {
@@ -2903,15 +2960,6 @@
           "type": "string",
           "x-go-value": true
         },
-        "status": {
-          "type": "string",
-          "x-go-value": true,
-          "description": "How the provider is signed in, set by the server: oauth or api_key; empty when it has no credential."
-        },
-        "keyHint": {
-          "type": "string",
-          "x-go-value": true
-        },
         "enabled": {
           "type": "boolean"
         },
@@ -2924,6 +2972,44 @@
           "items": {
             "$ref": "#/$defs/ProviderModel"
           }
+        },
+        "connections": {
+          "type": "array",
+          "description": "The accounts or API keys this provider is used through, in the order they are tried.",
+          "items": {
+            "$ref": "#/$defs/ProviderConnection"
+          }
+        }
+      }
+    },
+    "ProviderConnection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One API key or signed-in account of a provider.",
+      "required": [
+        "id",
+        "name",
+        "enabled"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "What the person called it; empty until named."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "x-go-value": true,
+          "description": "How it is signed in, set by the server: oauth or api_key; empty when it has no credential."
+        },
+        "keyHint": {
+          "type": "string",
+          "x-go-value": true
         }
       }
     },
@@ -4750,6 +4836,61 @@
         }
       },
       "required": []
+    },
+    "VaultFill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "username",
+              "password",
+              "code"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "origin",
+        "fields"
+      ]
+    },
+    "VaultRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "DeviceVaultFill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
     }
   },
   "oneOf": [
@@ -5068,6 +5209,31 @@
     },
     "ANY /plugins/hub/api/{path...}": {
       "description": "The Hub plugin's API: status, chats, sync, media, logins, links, broadcasts and mail. Its types are the Hub definitions here; docs/plugins.md lists the routes."
+    },
+    "POST /vault/items/{id}/fill": {
+      "request": {
+        "$ref": "#/$defs/VaultFill"
+      },
+      "response": {
+        "$ref": "#/$defs/VaultRelease"
+      },
+      "authentication": "Paired device holding the owner-granted vault-fill grant, over TLS or loopback, non-browser. Returns only the requested fields, and only when origin exactly matches the entry's saved origin or one of its extra origins (HTTPS; HTTP only on localhost or 127.0.0.1; no wildcards or domain matching). More than 10 requests a minute or 100 a day locks the grant until the owner turns it on again. Every request is audited without values.",
+      "errors": {
+        "vault_fill_grant": "403: this device has no vault-fill grant.",
+        "vault_fill_locked": "429 when this request went past a limit, 403 afterwards: the grant is locked until the owner turns it on again.",
+        "vault_fill_origin": "403: the origin doesn't match the entry's origin or extra origins.",
+        "vault_fill_unbound": "403: the entry has no saved origin.",
+        "vault_fill_invalid": "400: origin isn't a bare HTTPS (or local HTTP) origin, or fields aren't a non-empty subset of username, password, code.",
+        "vault_fill_field": "404: a requested field has no value on this entry.",
+        "vault_transport": "403: not TLS or loopback."
+      }
+    },
+    "PUT /network/devices/{id}/vault-fill": {
+      "request": {
+        "$ref": "#/$defs/DeviceVaultFill"
+      },
+      "status": 204,
+      "authentication": "Owner credential only (the server's own devices/local-token). Turning the grant on clears a lock and restarts the limits. Pairing never grants vault-fill."
     }
   }
 }

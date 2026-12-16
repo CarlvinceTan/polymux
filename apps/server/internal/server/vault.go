@@ -38,6 +38,7 @@ func (s *Server) vaultRoutes() {
 		})
 	}
 	mount("POST /vault/import", s.importVault)
+	mount("POST /vault/items/{id}/fill", s.fillVault)
 	mount("POST /vault/cards/{id}/save", s.saveVaultCard)
 	mount("POST /vault/cards/{id}/import", s.importVaultCard)
 	mount("GET /vault", func(w http.ResponseWriter, r *http.Request) {

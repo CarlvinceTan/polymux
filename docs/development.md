@@ -1,7 +1,7 @@
 # Development delivery
 
 The development channel follows `dev`; it is separate from public `stable-v*` releases.
-Client delivery is push-based but switched off until you opt in. Pushing `dev` always runs validation. With the repository variable `DEV_DELIVERY` set to `true`, the same push also builds the Mac Nightly and publishes it to the `dev-updates` feed. Setting `IOS_RUNNER` as well uploads the iPhone build to TestFlight from that self-hosted Mac. Without the variable, delivery stays manual (dispatch `dev.yml`).
+Client delivery is push-based but switched off until you opt in. Pushing `dev` always runs validation. With the repository variable `DEV_DELIVERY` set to `true`, the same push also builds the Mac app for the Dev channel and publishes it to the `dev-updates` feed. Setting `IOS_RUNNER` as well uploads the iPhone build to TestFlight from that self-hosted Mac. Without the variable, delivery stays manual (dispatch `dev.yml`).
 
 ## Promote to main
 
@@ -58,11 +58,13 @@ Both clients use the existing `com.flarehq.polymux.app` identifier. The Mac deve
 https://github.com/CarlvinceTan/polymux/releases/download/dev-updates/appcast.xml
 ```
 
-**Nightly:** `.github/workflows/nightly.yml` runs at 03:00 UTC and dispatches `dev.yml` on `dev` with `ios=false` only when `dev` has moved past the commit in the `dev-updates` release notes. Scheduled runs start from the default branch. Nightly publishes a signed ZIP for the Mac app updater, not a separate installer. The site's Desktop tab uses the tagged `main` release; its installer is labelled Beta until `1.0.0`. The Phone tab exposes `VITE_TESTFLIGHT_URL` only when it's a TestFlight join link; set it after Apple approves a build and a public link is enabled.
+**Scheduled Dev builds:** `.github/workflows/nightly.yml` runs at 03:00 UTC and dispatches `dev.yml` on `dev` with `ios=false` only when `dev` has moved past the commit in the `dev-updates` release notes. Scheduled runs start from the default branch. The Dev channel publishes a signed ZIP for the Mac app updater, not a separate installer. The site's Desktop tab uses the tagged `main` release; its installer is labelled Beta until `1.0.0`. The Phone tab exposes `VITE_TESTFLIGHT_URL` only when it's a TestFlight join link; set it after Apple approves a build and a public link is enabled.
 
 The repository and Mac prerelease downloads are public. TestFlight access is controlled separately by tester groups. To share the same build externally, add it to a private external group in App Store Connect, submit it for TestFlight App Review when required, and invite testers by email. Builds previously uploaded as internal-only cannot be added to external groups.
 
 Development delivery runs are serialized. `scripts/dev-version.py` sets the iOS build number to the `dev` commit count (shown as `0.4.0 (190)`), so local and CI uploads never collide; the script defaults to the same number. The Mac build number stays monotonic across workflow runs and reruns. Do not rewrite `dev` history or upload an arbitrary larger iOS build. Build `1.0.1` was the first manual upload; every later iOS build must exceed it.
+
+`scripts/build.sh dmg` lays out the release disk image's Finder window without Finder: `scripts/lib/dmg-layout.py` writes its `.DS_Store` (window size, icon positions, background), and `apps/Polymux/Installer/background.swift` draws the committed `Background.tiff` to the same geometry. Rerun the Swift script after changing either; `scripts/dmg_test.py` checks they match. Finder always draws icon labels black over a background picture, so the art stays light.
 
 Native validation and delivery use GitHub's [`xcode-27` preview runner](https://github.com/actions/runner-images/issues/14404) and select its latest stable Xcode for the required macOS/iOS 27 SDKs. The `macos-26` image only provides Xcode 26. Do not lower deployment targets or execute public PR code on the server to work around SDK availability.
 
@@ -107,7 +109,7 @@ The iOS build uses automatic signing: with the API key, Xcode creates and manage
 
 ## First Mac installation
 
-Install the signed, notarized Mac app from the website. In **Settings → Updates**, choose **Nightly** under **App update channel** to use the development feed for future checks. Verify a second build updates the same app through Sparkle. Switching back to **Stable** does not downgrade the installed app or cancel an update already in progress.
+Install the signed, notarized Mac app from the website. In **Settings → Versions**, choose **Dev** under **Client channel** to use the development feed for future checks. Verify a second build updates the same app through Sparkle. Switching back to **Stable** does not downgrade the installed app or cancel an update already in progress.
 
 ## Server deployment
 
@@ -155,7 +157,7 @@ POLYMUX_TEST_TOKEN_FILE=/path/to/test/data/devices/local-token \
 Several comma-separated test addresses exercise the same server through multiple
 providers. Never point these checks at a personal installation.
 
-On the server Mac, run `scripts/deploy.sh setup` from a checkout once. The launch agent polls `dev` every 30 seconds from its own `~/.polymux/src` checkout. The **Server channel** in Settings → Updates picks what it follows: Nightly is `dev`, and Stable is the latest published release. Stable never moves a server backwards, so switching to it waits for the next release newer than the running build. Nightly requires a successful `server` check on the candidate commit and does not run pull-request code on the server.
+On the server Mac, run `scripts/deploy.sh setup` from a checkout once. The launch agent polls `dev` every 30 seconds from its own `~/.polymux/src` checkout. The **Server channel** in Settings → Versions picks what it follows: Dev is `dev`, and Stable is the latest published release. Stable never moves a server backwards, so switching to it waits for the next release newer than the running build. The Dev channel requires a successful `server` check on the candidate commit and does not run pull-request code on the server.
 
 - `~/.polymux/deploy/sha` records the last successfully applied commit, not failed CI candidates.
 - If there are no server/build-script changes, it advances that marker without restarting.
@@ -165,7 +167,7 @@ On the server Mac, run `scripts/deploy.sh setup` from a checkout once. The launc
 - To retry a quarantined commit after diagnosing it, remove that marker deliberately and run `~/.local/bin/polymux-deploy`. Prefer pushing a fixed commit.
 - Logs: `~/.polymux/logs/deploy.log` and `~/.polymux/logs/launchd.log`.
 
-The existing installer takes data backups; the deployer retains the newest ten. Rollback restores **only the binary**, not data. Schema changes must remain backward compatible with the previous binary or have a separately approved recovery plan.
+The installer takes data backups as APFS clones and keeps the newest ten. Rollback restores **only the binary**, not data. Schema changes must remain backward compatible with the previous binary or have a separately approved recovery plan.
 
 ## Safe update handoff
 
@@ -231,6 +233,15 @@ Keep SSH or another independent coding route available if the app/server fails. 
 
 Enable the repository's Git hooks once per clone with `git config core.hooksPath .githooks`. The pre-commit hook allows commits only on `dev` (or a detached worktree) and runs `scripts/docs_check.py`, which fails when `README.md`, `AGENTS.md`, `DESIGN.md` or `docs/` link to or name files that no longer exist, or when `docs/README.md` omits a guide. The pre-push hook allows pushing only `dev`. Hooks are local, so CI repeats the docs check on every push and pull request.
 
+### Merging into dev
+
+Work in a worktree made by `wt start <name>` (from the `dev` checkout) and merge it with `wt finish`, run from that worktree. [`.cstack/wt.conf`](../.cstack/wt.conf) holds the rules: the worktree is on a detached HEAD, and the checks listed there (`scripts/check.sh all` and every `scripts/test.sh` suite) must pass before `dev` moves.
+
+- The checks run before `dev` is locked, so agents test in parallel and the lock is held only for the rebase and fast-forward. If `dev` moved while they ran, `wt` rebases and checks again; let it run, and don't start a second `wt finish`.
+- Uncommitted files in the `dev` checkout block a merge only when it changes those same files.
+- `wt finish` moves local `dev` and removes the worktree; it does not push. Experimental branches stay out of `dev` ([experiments](experiments.md)).
+- After every start and finish, `wt` removes worktrees idle for two days that have nothing unmerged or uncommitted, and deletes the build output named in [`.cstack/worktree-builds`](../.cstack/worktree-builds) from idle ones that still hold work. `wt list` shows them all.
+
 Use the shared entrypoints rather than duplicating build commands:
 
 | Command | Purpose |
@@ -240,7 +251,8 @@ Use the shared entrypoints rather than duplicating build commands:
 | `scripts/test.sh swift [args...]` | Swift package tests; filters and other arguments are forwarded. |
 | `scripts/test.sh tools` | Script regression tests, without contacting deployment services. |
 | `scripts/test.sh all` | All four suites; select an explicit suite to pass arguments. |
-| `scripts/check.sh [macos\|ios\|all]` | Compile without launching. Shares the build lock with app runners and packaging. |
+| `scripts/check.sh [macos\|ios\|all]` | Compile without launching, with no index store. A new worktree's build folder starts from the dev checkout's resolved packages (an APFS clone, so it costs no disk). Shares the build lock with app runners and packaging. |
+| `scripts/prune.sh [--apply] [--days n]` | Remove build output from agent worktrees idle for n days (default 2); a dry run unless `--apply`. Rarely needed by hand: `wt` does this after every start and finish. |
 | `scripts/run.sh --server` | A server with throwaway data; also used by `make run` in `apps/server`. |
 | `scripts/run.sh --fixture <flags>` | An isolated fixture app without building or launching the Go server. |
 | `scripts/run.sh --fresh` | The app as a new install: no server is started, so it runs its own under a launchd job of that instance's. |
@@ -256,7 +268,7 @@ Simulator capture creates a device from an available iPhone hardware/runtime pai
 
 Outstanding manual checks include live theme-switch colour refresh, the scroll-to-latest pill's final appearance, and Quick Look file contents. Simulator pairing is not physical-iPhone coverage; cross-machine ticket pairing and restart recovery require separate native checks outside normal CI.
 
-CI selects native jobs from changed inputs, including shared scripts/contracts. Site-only changes skip native compilation, while the server job still reports a successful check for the deployer's exact-commit requirement. Manual and release validation runs the full selection. Releases reuse the test and site workflows, and Sparkle signing uses the package resolved by the app build. Title validation has one workflow.
+CI selects native jobs from changed inputs, including shared scripts/contracts. Site-only changes skip native compilation, while the server job still reports a successful check for the deployer's exact-commit requirement. Manual and release validation runs the full selection. Releases reuse the test and site workflows, and Sparkle signing uses the package resolved by the app build. A push to `main` whose tree equals the merged `dev` head, with that commit's Tests, Site and Skills push runs passed and covering the previous `main`, skips the native, plugin and site jobs (`scripts/ci.py` using `promotion.reusable`); the server job still reports success, and any doubt falls back to a full run. `go vet` runs in its own job beside the server tests. The AvatarKit C client check runs in the `swift` job after `swift test`, which already built it; the macOS job runs only `scripts/test-avatar.sh --reuse-build render`. Run `scripts/test-avatar.sh` with no mode to do both locally. Title validation has one workflow.
 
 The remaining tooling work is targeted: add client-facing maintenance status; generator inputs should be pinned before regenerating reference assets; and the polling watcher should be replaced only if measured overhead warrants another dependency.
 

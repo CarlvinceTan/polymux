@@ -50,6 +50,7 @@ const (
 	keyKind     = "polymux.kind"
 	keyRevision = "polymux.revision"
 	keyUsage    = "polymux.codes"
+	keyOrigins  = "polymux.origins"
 	keyPasskey  = "KPEX_PASSKEY_USERNAME"
 )
 
@@ -217,7 +218,18 @@ func entryItem(entry *gokeepasslib.Entry) Item {
 	if title == "" {
 		title = "Untitled"
 	}
-	return Item{ID: entryID(entry), Kind: kind, Title: title, URL: url, Fields: fields, Codes: codes, Revision: revisionOf(entry)}
+	return Item{ID: entryID(entry), Kind: kind, Title: title, URL: url, Fields: fields, Codes: codes, Revision: revisionOf(entry), Origins: entryOrigins(entry)}
+}
+
+// entryOrigins drops anything that is not an exact origin, such as a hand edit in another app.
+func entryOrigins(entry *gokeepasslib.Entry) []string {
+	origins := []string{}
+	for _, line := range strings.Split(value(entry, keyOrigins), "\n") {
+		if exact, err := StrictOrigin(strings.TrimSpace(line)); err == nil && !slices.Contains(origins, exact) {
+			origins = append(origins, exact)
+		}
+	}
+	return origins
 }
 
 // applyItem writes the fields of item that differ from before, the entry's previous view.
@@ -248,6 +260,10 @@ func applyItem(entry *gokeepasslib.Entry, before, item Item) {
 			data = nil
 		}
 		setValue(entry, keyUsage, string(data), false)
+	}
+	// nil keeps the saved list; an empty list clears it.
+	if item.Origins != nil && !slices.Equal(item.Origins, before.Origins) {
+		setValue(entry, keyOrigins, strings.Join(item.Origins, "\n"), false)
 	}
 	if item.Kind != before.Kind || value(entry, keyKind) != "" {
 		setValue(entry, keyKind, item.Kind, false)

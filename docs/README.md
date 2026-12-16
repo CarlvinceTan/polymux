@@ -49,6 +49,6 @@ Generated output is separate from source: `.build/` holds caches and local build
 ## Working on a change
 
 - Read [`AGENTS.md`](../AGENTS.md) for repository conventions, test commands, and safe isolated runs.
-- For UI work, read [`DESIGN.md`](../DESIGN.md) for Polymux policies and [cdesign](../.agents/skills/cdesign/SKILL.md) for general design rules.
+- For UI work, read [`DESIGN.md`](../DESIGN.md) for Polymux policies and the `cdesign` skill, installed from cstack, for general design rules.
 - For the product introduction and requirements, see the [root README](../README.md).
 - User-facing documentation lives in [`apps/site/src/content/docs/`](../apps/site/src/content/docs/); this folder is for understanding and developing the repository.

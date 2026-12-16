@@ -368,6 +368,43 @@ func (s *Store) Withdraw(ctx context.Context, thread string) error {
 }
 
 func (s *Store) recoverRuns(ctx context.Context) error {
+	if err := s.recoverActiveRuns(ctx); err != nil {
+		return err
+	}
+	if err := s.recoverJobs(ctx); err != nil {
+		return err
+	}
+	return s.reconcilePeers(ctx)
+}
+
+func (s *Store) recoverJobs(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM jobs WHERE state='running'`)
+	if err != nil {
+		return err
+	}
+	var jobs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if err := s.Finish(ctx, job); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) recoverActiveRuns(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT data FROM runs WHERE status IN('running','resuming','waiting_input','waiting_peer')`)
 	if err != nil {
 		return err
@@ -451,30 +488,7 @@ func (s *Store) recoverRuns(ctx context.Context) error {
 			return err
 		}
 	}
-	rows, err = s.DB.QueryContext(ctx, `SELECT id FROM jobs WHERE state='running'`)
-	if err != nil {
-		return err
-	}
-	var jobs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		jobs = append(jobs, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, job := range jobs {
-		if err := s.Finish(ctx, job); err != nil {
-			return err
-		}
-	}
-	return s.reconcilePeers(ctx)
+	return nil
 }
 
 func (s *Store) Deliver(ctx context.Context, delivery contract.PeerDelivery, work Work, wake bool) (contract.PeerDelivery, error) {
@@ -1009,11 +1023,6 @@ func resumeReady(ctx context.Context, q rowQuery, run contract.Run) bool {
 	if run.Attempt > 1 || run.ToolID != nil || runningTool(run.Tools) {
 		return false
 	}
-	db, ok := openDurable(ctx, q)
-	if !ok {
-		return false
-	}
-	defer db.Close()
 	var path string
 	var err error
 	if run.ConversationID == run.AgentID {
@@ -1021,8 +1030,22 @@ func resumeReady(ctx context.Context, q rowQuery, run contract.Run) bool {
 	} else {
 		err = q.QueryRowContext(ctx, `SELECT path FROM group_sessions WHERE thread_id=? AND agent_id=?`, run.ConversationID, run.AgentID).Scan(&path)
 	}
+	if err != nil {
+		return false
+	}
+	if file, ok := strings.CutPrefix(path, "octet:"); ok {
+		// Experimental Rust worker: the session is append-only JSONL. A saved
+		// tool result or a tool-free turn can continue; an open tool cannot.
+		info, statErr := os.Stat(file)
+		return statErr == nil && info.Size() > 0
+	}
+	db, ok := openDurable(ctx, q)
+	if !ok {
+		return false
+	}
+	defer db.Close()
 	raw, found := strings.CutPrefix(path, "durable:")
-	if err != nil || !found {
+	if !found {
 		return false
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)

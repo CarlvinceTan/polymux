@@ -389,7 +389,12 @@ func advertise(ctx context.Context, dir string, port int, ips []string) (func(),
 	if err != nil {
 		return nil, fmt.Errorf("bonjour identity: %w", err)
 	}
-	return link.Advertise(ctx, instanceName(instance), port, ips, bonjourTXT(identity.PublicKey))
+	name := instanceName(instance)
+	// Evals that run a server beside a real one need an instance name no other host holds.
+	if override := os.Getenv("POLYMUX_BONJOUR_INSTANCE"); override != "" && os.Getenv("POLYMUX_KEYCHAIN_BACKEND") == "file" {
+		name = override
+	}
+	return link.Advertise(ctx, name, port, ips, bonjourTXT(identity.PublicKey))
 }
 
 func shouldAdvertise(bind net.IP, noMDNS bool) bool {

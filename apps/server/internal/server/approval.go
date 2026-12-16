@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +18,13 @@ import (
 )
 
 // approvalTimeout is how long a gate's question waits for a person before the call is declined.
-const approvalTimeout = 10 * time.Minute
+// POLYMUX_APPROVAL_TIMEOUT_MS shortens it, for tests that wait it out.
+var approvalTimeout = func() time.Duration {
+	if millis, err := strconv.Atoi(os.Getenv("POLYMUX_APPROVAL_TIMEOUT_MS")); err == nil && millis > 0 {
+		return time.Duration(millis) * time.Millisecond
+	}
+	return 10 * time.Minute
+}()
 
 type approvalWait struct{ answer chan string }
 

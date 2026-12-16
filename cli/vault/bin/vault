@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+# resolve symlinks so the CLI also works when linked onto PATH
+SELF=$(realpath "$0" 2>/dev/null || readlink -f "$0")
+DIR=$(cd "$(dirname "$SELF")/.." && pwd)
+BIN="$DIR/target/release/vault"
+stale() { for f in "$DIR/Cargo.toml" "$DIR"/rust/*.rs; do [ "$f" -nt "$BIN" ] && return 0; done; return 1; }
+if [ ! -x "$BIN" ] || stale; then
+  cargo build --release --quiet --manifest-path "$DIR/Cargo.toml"
+fi
+export VAULT_REPO_ROOT="$DIR"
+exec "$BIN" "$@"

@@ -1,0 +1,162 @@
+# Polymux's copy of keepass 0.15.0 (see README.md): binaries, hardware-key support, dev
+# dependencies and the crate's own unit tests are left out; polymux-vault tests the behaviour.
+
+[package]
+edition = "2018"
+rust-version = "1.89"
+name = "keepass"
+version = "0.15.0"
+authors = ["Stefan Seemayer <stefan@seemayer.de>"]
+build = false
+include = [
+    "src/",
+    "README.md",
+    "LICENSE",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "KeePass .kdbx database file parser"
+homepage = "https://github.com/sseemayer/keepass-rs"
+documentation = "https://docs.rs/keepass"
+readme = "README.md"
+keywords = [
+    "keepass",
+    "kdbx",
+    "kdb",
+    "password",
+]
+categories = [
+    "parser-implementations",
+    "security",
+]
+license = "MIT"
+repository = "https://github.com/sseemayer/keepass-rs"
+
+[features]
+_merge = []
+default = []
+save_kdbx4 = []
+
+[lib]
+doctest = false
+test = false
+name = "keepass"
+path = "src/lib.rs"
+
+
+[dependencies.aes]
+version = "0.9"
+
+[dependencies.base64]
+version = "0.23"
+
+[dependencies.block-modes]
+version = "0.9"
+
+[dependencies.byteorder]
+version = "1"
+
+[dependencies.cbc]
+version = "0.2"
+
+[dependencies.chacha20]
+version = "0.10"
+
+[dependencies.chrono]
+version = "0.4.23"
+features = [
+    "serde",
+    "clock",
+    "std",
+]
+default-features = false
+
+[dependencies.cipher]
+version = "0.5"
+features = [
+    "block-padding",
+    "alloc",
+]
+
+[dependencies.flate2]
+version = "1"
+
+[dependencies.getrandom]
+version = "0.4"
+features = ["std"]
+
+[dependencies.hex]
+version = "0.4"
+
+[dependencies.hex-literal]
+version = "1"
+
+[dependencies.hmac]
+version = "0.13"
+
+[dependencies.hybrid-array]
+version = "0.4"
+
+[dependencies.indexmap]
+version = "2"
+features = ["serde"]
+
+[dependencies.quick-xml]
+version = "0.42"
+features = ["serialize"]
+
+[dependencies.rust-argon2]
+version = "3.0"
+
+[dependencies.salsa20]
+version = "0.11"
+
+[dependencies.secrecy]
+version = "0.10.3"
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dependencies.sha2]
+version = "0.11"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.twofish]
+version = "0.8"
+
+[dependencies.uuid]
+version = "1.18.1"
+features = [
+    "v4",
+    "serde",
+]
+
+[dependencies.zeroize]
+version = "1"
+features = ["zeroize_derive"]
+
+[lints.clippy]
+cast_lossless = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+missing_panics_doc = "deny"
+unwrap_used = "deny"
+
+[lints.clippy.cargo]
+level = "warn"
+priority = -1
+
+[lints.rust]
+missing_docs = "warn"
+rust_2018_idioms = "warn"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = ["cfg(tarpaulin_include)"]

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keep this Mac's server on its update channel, chosen in Settings: Nightly is the newest dev
+# Keep this Mac's server on its update channel, chosen in Settings: Dev is the newest dev
 # commit whose server tests passed in CI, and Stable is the latest published release.
 # Usage: scripts/deploy.sh setup   once, from a checkout; it then runs every 30 seconds
 #        polymux-deploy            one deploy pass, as the login job runs it
@@ -61,25 +61,23 @@ ci() {
     --jq '.check_runs[0] | if . == null or .status != "completed" then "pending" else .conclusion end'
 }
 
+save_rollback() (
+  current="$BIN/polymux"
+  previous="$STATE/polymux.prev"
+  [ -f "$current" ] && [ -x "$current" ] || return 1
+  [ ! -L "$previous" ] && { [ ! -e "$previous" ] || [ -f "$previous" ]; } || return 1
+  staged=$(mktemp "$STATE/.polymux.prev.XXXXXX") || return 1
+  trap 'rm -f "$staged"' EXIT
+  trap 'exit 1' HUP INT TERM
+  cp -p "$current" "$staged" && [ ! -L "$staged" ] && [ -f "$staged" ] && [ -x "$staged" ] &&
+    cmp -s "$current" "$staged" && mv -f "$staged" "$previous"
+)
+
 rollback() {
-  [ -f "$STATE/polymux.prev" ] || return 1
-  # Only a sealed candidate can be replaced; never roll back over newly admitted work.
   . "$SRC/scripts/lib/drain.sh"
   LABEL=$SERVER
   PLIST="$AGENTS/$SERVER.plist"
-  DRAIN_ID=$(cat "$HOME/.polymux/data/maintenance" 2>/dev/null) || return 1
-  DRAIN_URL="http://127.0.0.1:7337"
-  DRAIN_BINARY="$STATE/polymux.prev"
-  # A server that already stopped can't take new work, so only a reachable one needs sealing first.
-  if curl -s -o /dev/null --max-time 2 "$DRAIN_URL/health"; then
-    "$DRAIN_BINARY" drain --url "$DRAIN_URL" --id "$DRAIN_ID" || return 1
-    launchctl bootout "$DOMAIN/$SERVER" || return 1
-  else
-    launchctl bootout "$DOMAIN/$SERVER" 2>/dev/null || true
-  fi
-  install -m 0755 "$STATE/polymux.prev" "$BIN/polymux" || return 1
-  launchctl bootstrap "$DOMAIN" "$PLIST" || return 1
-  verify_server && resume_drain
+  rollback_server "$STATE/polymux.prev" "$BIN/polymux" "$HOME/.polymux/data" "http://127.0.0.1:7337"
 }
 
 deploy() {
@@ -114,7 +112,15 @@ deploy() {
     if [ -n "$last" ] && git -C "$SRC" diff --quiet "$last" "$sha" -- apps/server packages/runtime packages/memory packages/search packages/vault scripts go.work go.work.sum; then
       log "No server changes in $sha"
     else
-      cp "$BIN/polymux" "$STATE/polymux.prev" 2>/dev/null || true
+      rollback_saved=0
+      if [ -e "$BIN/polymux" ] || [ -L "$BIN/polymux" ] ||
+         [ -e "$AGENTS/$SERVER.plist" ] || [ -L "$AGENTS/$SERVER.plist" ] || [ -n "$last" ]; then
+        if ! save_rollback; then
+          log "Deferred $sha: could not save and verify the current server for rollback"
+          return 1
+        fi
+        rollback_saved=1
+      fi
       result=0
       "$SRC/scripts/install.sh" server || result=$?
       if [ "$result" = 75 ]; then
@@ -125,7 +131,7 @@ deploy() {
         log "Deployed $sha"
       else
         echo "$sha" >"$STATE/failed-sha"
-        if rollback; then
+        if [ "$rollback_saved" = 1 ] && rollback; then
           log "Failed $sha, rolled back; commit quarantined"
         else
           log "Failed $sha; rollback is unhealthy, manual recovery required"
@@ -133,8 +139,6 @@ deploy() {
         return 1
       fi
     fi
-    # install.sh backs up data on every deploy; keep the newest ten.
-    ls -1dt "$HOME/.polymux/backups"/data-* 2>/dev/null | tail -n +11 | while read -r dir; do rm -rf "$dir"; done
     # The next pass runs this commit's deploy script.
     if [ -f "$SRC/scripts/deploy.sh" ]; then install -S -m 0755 "$SRC/scripts/deploy.sh" "$BIN/polymux-deploy"; fi
   fi

@@ -6,9 +6,14 @@ struct SettingsNav: View {
     @State private var query = ""
     @State private var chosen: String?
     @State private var hovered: String?
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Matches the macOS Settings sidebar width.
     static let width: CGFloat = 200
+    /// A row's inset and the gap after its icon, shared by the search field so both columns line up.
+    static let rowInset: CGFloat = 10
+    static let iconGap: CGFloat = 9
 
     private var text: String { query.trimmingCharacters(in: .whitespaces) }
     private var results: [SettingsEntry] { SettingsEntry.all.filter { $0.matches(text) } }
@@ -22,6 +27,8 @@ struct SettingsNav: View {
                         row(SettingsEntry(tab: tab), selected: category == tab) { category = tab }
                     }
                 }
+                // The highlight slides to the chosen tab.
+                .animation(Motion.move.unless(reduceMotion), value: category)
                 Spacer(minLength: 0)
             } else if results.isEmpty {
                 Text("No results.").foregroundStyle(.muted)
@@ -36,13 +43,14 @@ struct SettingsNav: View {
                             }
                         }
                     }
+                    .animation(Motion.move.unless(reduceMotion), value: chosen)
                 }
                 .scrollIndicators(.never)
             }
         }
         .padding(.horizontal, 10)
-        // The search field lines up with the pane's first section title.
-        .padding(.top, 4)
+        // The search field lines up with the pane's header row.
+        .padding(.top, 20)
         .padding(.bottom, 12)
         .frame(width: Self.width)
         .onChange(of: text.isEmpty) { _, empty in if empty { chosen = nil } }
@@ -50,14 +58,14 @@ struct SettingsNav: View {
 
     private var search: some View {
         HStack(spacing: PanelStyle.rowInset) {
-            PanelSearch("Search settings", text: $query)
+            PanelSearch("Search settings", text: $query, glyph: 22)
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.muted)
                     .accessibilityLabel("Clear settings search").help("Clear search")
             }
         }
-        .padding(.horizontal, PanelStyle.headingInset)
+        .padding(.horizontal, Self.rowInset)
         .frame(height: 36)
         .glassEffect(.regular, in: Capsule())
     }
@@ -65,7 +73,7 @@ struct SettingsNav: View {
     /// A tab, or a found section with its tab beneath, as System Settings lists results.
     private func row(_ entry: SettingsEntry, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: Self.iconGap) {
                 TabIcon(tab: entry.tab)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.title).lineLimit(1)
@@ -76,11 +84,18 @@ struct SettingsNav: View {
             }
             .font(.body)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, Self.rowInset)
             .padding(.vertical, 3)
             .background {
-                RoundedRectangle(cornerRadius: PanelStyle.rowRadius)
-                    .fill(.primary.opacity(selected ? PanelStyle.selectedTint : hovered == entry.id ? PanelStyle.hoverTint : 0))
+                ZStack {
+                    if selected {
+                        RoundedRectangle(cornerRadius: PanelStyle.rowRadius)
+                            .fill(.primary.opacity(PanelStyle.selectedTint))
+                            .matchedGeometryEffect(id: "selection", in: selection)
+                    } else if hovered == entry.id {
+                        RoundedRectangle(cornerRadius: PanelStyle.rowRadius).fill(.primary.opacity(PanelStyle.hoverTint))
+                    }
+                }
             }
             .contentShape(Rectangle())
         }
@@ -90,6 +105,62 @@ struct SettingsNav: View {
         }
         .accessibilityLabel(entry.isTab ? entry.title : "\(entry.title), \(entry.tab.title)")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// iPhone's Settings home: search above a grouped list of tabs that push into their pane.
+struct SettingsList: View {
+    @Binding var category: SettingsTab
+    let open: () -> Void
+    @State private var query = ""
+
+    private var text: String { query.trimmingCharacters(in: .whitespaces) }
+    private var entries: [SettingsEntry] {
+        text.isEmpty ? SettingsTab.allCases.map { SettingsEntry(tab: $0) } : SettingsEntry.all.filter { $0.matches(text) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                PanelSearch("Search settings", text: $query)
+                    .padding(.horizontal, PanelStyle.headingInset)
+                    .frame(height: 40)
+                    .glassEffect(.regular, in: Capsule())
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            Section {
+                ForEach(entries) { entry in
+                    Button {
+                        category = entry.tab
+                        open()
+                    } label: {
+                        HStack(spacing: 12) {
+                            TabIcon(tab: entry.tab)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.title).lineLimit(1)
+                                if !entry.isTab {
+                                    Text(entry.tab.title).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.muted)
+                        }
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry.isTab ? entry.title : "\(entry.title), \(entry.tab.title)")
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .panelRow()
+                }
+            }
+            if entries.isEmpty {
+                Text("No results.").foregroundStyle(.muted).frame(maxWidth: .infinity).listRowBackground(Color.clear)
+            }
+        }
+        .settingsForm()
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -197,6 +268,9 @@ struct SettingsEntry: Identifiable {
         switch tab {
         case .general:
             add("Appearance", ["Theme", "Light", "Dark", "Switcher badges"])
+            #if os(macOS)
+            add("Startup", ["Launch at login"])
+            #endif
             add("Notifications", ["Allow notifications"])
             #if os(macOS)
             add("Permissions", ["System permissions", "Manage permissions"] + Permissions.shared.all.map(\.title))
@@ -217,9 +291,11 @@ struct SettingsEntry: Identifiable {
             add("Generation", ["Image", "Video"])
         case .updates:
             #if os(macOS)
-            add("Updates", ["Check automatically", "App update channel", "Stable", "Nightly"])
+            add("Client", ["Version", "Check automatically", "Client channel", "Stable", "Dev"])
+            #else
+            add("Client", ["Version"])
             #endif
-            add("Version", ["Server channel", "Nightly", "Stable"])
+            add("Server", ["Version", "Server channel", "Updates", "Automatic", "Manual", "Stable", "Dev"])
         case .shortcuts:
             add("Shortcuts", AppShortcutAction.allCases.map(\.title))
         case .vault, .plugins: break

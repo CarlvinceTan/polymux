@@ -252,6 +252,13 @@ struct AppRoot: View {
         .neutralBackground()
         // Decodes the avatars the first frame shows, while the session is still loading.
         .task { await Task.detached(priority: .userInitiated) { preloadMascots() }.value }
+        .task {
+            #if DEBUG && os(macOS)
+            if let flag = CommandLine.arguments.firstIndex(of: "--verify-computer"), flag + 1 < CommandLine.arguments.count {
+                await ComputerBridge.verify(CommandLine.arguments[flag + 1])
+            }
+            #endif
+        }
         .task(id: address) {
             #if DEBUG
             guard !CommandLine.arguments.contains("--verify-approval"),
@@ -474,12 +481,19 @@ struct ConnectionView: View {
     private var network: NetworkInfo? { networkStore?.value }
     private var providers: [Provider] { providerStore?.providers ?? [] }
     @State private var networkPage = SettingsTab.verifiesPage ? UserDefaults.standard.string(forKey: "serverAddress") : nil
+    @State private var tabOpen: Bool
     @State private var joining = false
+    @State private var adding = false
     @State private var providerTarget: ProviderTarget?
     @State private var pluginTarget: String?
     @State private var arrangingPlugins = false
     @State private var editingMedia: MediaKind?
+    @State private var nav = PageNav()
+    /// Bumped on each page opened, so a page reopened mid-transition starts fresh.
+    @State private var opened = 0
+    @State private var crumb: PageCrumb?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var scheme
 
     init(pool: SessionPool, settings: SettingsStore?, client: APIClient?,
          join: @escaping (URL) async throws -> Void, joinIssue: String?, joined: Binding<String?>,
@@ -492,75 +506,186 @@ struct ConnectionView: View {
         _joined = joined
         _category = category
         self.onClose = onClose
+        // A pairing failure or UI check opens its tab straight away.
+        _tabOpen = State(initialValue: (SettingsTab.verifying != nil && !CommandLine.arguments.contains("--verify-settings-list"))
+            || joinIssue != nil || CommandLine.arguments.contains("--verify-settings-tab"))
     }
 
     var body: some View {
-        // One container, so returning from a sub-view doesn't refetch over optimistic edits.
-        ZStack {
-            if let joined {
-                JoinChoice(pool: pool, joined: joined) {
-                    self.joined = nil
-                    onClose()
+        Group {
+            if compact {
+                VStack(spacing: 0) {
+                    header
+                    if listing {
+                        SettingsList(category: $category) { tabOpen = true }
+                    } else {
+                        pane
+                    }
                 }
-            } else if joining {
-                AddDevice(client: client, onBack: { joining = false }) { link in
-                    try await join(link)
-                    if joined == nil { onClose() }
-                }
-            } else if let target = providerTarget {
-                ProviderEditor(client: client, original: target.provider, onBack: { providerTarget = nil }) {
-                    providerStore?.accept($0)
-                    Task { await settings?.refresh() }
-                }
-            } else if let pluginTarget {
-                PluginDetail(name: pluginTarget) { self.pluginTarget = nil }
-            } else if arrangingPlugins, let plugins {
-                PluginLayoutEditor(store: plugins) { arrangingPlugins = false }
-            } else if let kind = editingMedia, let settings {
-                MediaOrderView(kind: kind, store: settings, providers: providers, onBack: { editingMedia = nil })
-            } else if let networkPage, let server = pool.servers.devices.first(where: { $0.address == networkPage }) {
-                NetworkPage(pool: pool, server: server) { self.networkPage = nil }
             } else {
-                settingsPanel
+                HStack(spacing: 0) {
+                    SettingsNav(category: $category)
+                        // The join question is answered before moving on.
+                        .disabled(joined != nil)
+                    Divider()
+                    VStack(spacing: 0) {
+                        header
+                        pane
+                    }
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PanelSurface.color(scheme))
+        .environment(\.pageNav, nav)
+        .onPreferenceChange(PageCrumbs.self) { crumb = $0 }
+        .preference(key: PanelHeight.self, value: PanelSize.maximumHeight)
+        .preference(key: PanelWidth.self, value: PanelSize.width + SettingsNav.width)
+        .onChange(of: category) { reset() }
+        #if os(macOS)
+        .allowsWindowActivationEvents()
+        #endif
         .task(id: client?.id) { await networkStore?.refresh() }
     }
 
-    private var settingsPanel: some View {
-        PanelView(category.title, onClose: onClose, header: compact ? AnyView(compactTabs) : nil,
-                  scrollUnder: false, width: PanelSize.width + SettingsNav.width, height: PanelSize.maximumHeight,
-                  closeLabel: "Close Settings") {
-            HStack(spacing: 0) {
-                if !compact {
-                    SettingsNav(category: $category)
-                    Divider()
+    /// One container, so returning from a sub-view doesn't refetch over optimistic edits.
+    private var pane: some View {
+        let page = opened
+        // A page's callbacks act only while it is still the open one, so a late save can't close the next page.
+        func back(_ change: @escaping () -> Void) -> () -> Void {
+            { nav.pop { if opened == page { change() } } }
+        }
+        return ZStack {
+            Group {
+                if let joined {
+                    JoinChoice(pool: pool, joined: joined) {
+                        self.joined = nil
+                        onClose()
+                    }
+                } else if joining {
+                    AddDevice(client: client, onBack: back { joining = false }) { link in
+                        try await join(link)
+                        if joined == nil { onClose() }
+                    }
+                } else if adding {
+                    AddDevice(client: client, onBack: back { adding = false })
+                } else if let target = providerTarget {
+                    ProviderEditor(client: client, original: target.provider, onBack: back { providerTarget = nil }) {
+                        providerStore?.accept($0)
+                        Task { await settings?.refresh() }
+                    }
+                } else if let pluginTarget {
+                    PluginDetail(name: pluginTarget, onBack: back { self.pluginTarget = nil })
+                } else if arrangingPlugins, let plugins {
+                    PluginLayoutEditor(store: plugins, onBack: back { arrangingPlugins = false })
+                } else if let kind = editingMedia, let settings {
+                    MediaOrderView(kind: kind, store: settings, providers: providers, onBack: back { editingMedia = nil })
+                } else if let networkPage, let server = pool.servers.devices.first(where: { $0.address == networkPage }) {
+                    NetworkPage(pool: pool, server: server, onBack: back { self.networkPage = nil })
                 }
+            }
+            .id(opened)
+            if !subpage {
                 settingsPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.hidden)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 16) }
+                    .columnFade()
+                    .background(PanelSurface.color(scheme))
+                    .panelDismiss(onClose: onClose)
+                    .pageSlide(nav)
             }
         }
-        .panelDismiss(onClose: onClose)
+        .clipped()
+    }
+
+    private var subpage: Bool {
+        joined != nil || joining || adding || providerTarget != nil || pluginTarget != nil || arrangingPlugins
+            || editingMedia != nil || networkPage.map { address in pool.servers.devices.contains { $0.address == address } } == true
+    }
+
+    /// The tab, then the page inside it, like a breadcrumb; the page's own back and buttons sit beside it.
+    private var header: some View {
+        let page = subpage ? crumb : nil
+        let enabled = page?.enabled ?? true
+        let title = listing ? "Settings" : page?.title ?? category.title
+        // On iPhone a tab's own page goes back to the list of tabs.
+        let hasBack = page?.back != nil || (compact && tabOpen && !subpage)
+        return HStack(spacing: 10) {
+            if let back = page?.back {
+                PanelNavButton(symbol: "chevron.left", label: "Back", enabled: enabled) { nav.pop { back() } }
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            } else if hasBack {
+                PanelNavButton(symbol: "chevron.left", label: "Back") { tabOpen = false }
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+            HStack(spacing: 8) {
+                if !listing { TabIcon(tab: category) }
+                if page != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.muted)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+                ZStack(alignment: .leading) {
+                    Text(title)
+                        .font(.headline).lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                        .id(title)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: nav.back ? -12 : 12)),
+                                                removal: .opacity.animation(Motion.quick)))
+                }
+            }
+            Spacer(minLength: 8)
+            if let accessory = page?.accessory {
+                PanelNavButton(symbol: accessory.symbol, label: accessory.label, enabled: enabled, action: accessory.action)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+            PanelNavButton(symbol: "xmark", label: "Close Settings", enabled: enabled) {
+                if let close = page?.close { close() } else { onClose() }
+            }
+        }
+        .frame(minHeight: 44)
+        // The icon sits over the section icons below; Back and Close sit at the cards' edges.
+        .padding(.leading, !hasBack && !listing ? PanelStyle.formInset + 10 : PanelStyle.formInset)
+        .padding(.trailing, PanelStyle.formInset)
+        .padding(.vertical, 16)
+        .motion(Motion.page, value: page)
+    }
+
+    private func open(_ change: @escaping () -> Void) {
+        nav.push {
+            opened += 1
+            change()
+        }
+    }
+
+    /// Back to the tab's own page, as switching tabs does.
+    private func reset() {
+        nav.cancel()
+        opened += 1
+        joining = false
+        adding = false
+        providerTarget = nil
+        pluginTarget = nil
+        arrangingPlugins = false
+        editingMedia = nil
+        networkPage = nil
     }
 
     private var compact: Bool { sizeClass == .compact }
 
-    /// iPhone keeps tabs on top; the sidebar column needs a regular width.
-    private var compactTabs: some View {
-        ScrollView(.horizontal) {
-            PillPicker("Settings tab", selection: $category,
-                       options: SettingsTab.allCases.map { ($0.title, $0) })
-        }
-        .edgeFade()
-        .scrollIndicators(.hidden)
-        .padding(.horizontal, 14)
-    }
+    /// iPhone lists the tabs as rows before one is opened.
+    private var listing: Bool { compact && !tabOpen && !subpage }
 
     @ViewBuilder private var settingsPane: some View {
         switch category {
         case .vault: VaultSettings()
         case .network:
-            NetworkSettings(pool: pool, joinIssue: joinIssue, open: { networkPage = $0 }, join: { joining = true })
-        case .plugins: PluginSettings(open: { pluginTarget = $0 }, arrange: { arrangingPlugins = true })
+            NetworkSettings(pool: pool, joinIssue: joinIssue, open: { id in open { networkPage = id } }, join: { open { joining = true } },
+                            add: client == nil ? nil : { open { adding = true } })
+        case .plugins: PluginSettings(open: { name in open { pluginTarget = name } }, arrange: { open { arrangingPlugins = true } })
         default: settingsForm
         }
     }
@@ -574,8 +699,8 @@ struct ConnectionView: View {
                     VoicePane(store: settings, providers: providers)
                 }
             case .models:
-                ProviderSettings(client: client, settings: settings) { providerTarget = ProviderTarget(provider: $0) }
-                if let settings { MediaSettings(store: settings) { editingMedia = $0 } }
+                ProviderSettings(client: client, settings: settings) { provider in open { providerTarget = ProviderTarget(provider: provider) } }
+                if let settings { MediaSettings(store: settings) { kind in open { editingMedia = kind } } }
             case .vault, .plugins, .network: EmptyView()
             case .updates: UpdatesSettings(network: network, settings: settings)
             case .shortcuts: ShortcutsSettings()
@@ -605,6 +730,19 @@ struct ConnectionView: View {
             Section { Text(issue).font(.footnote).foregroundStyle(.muted) }
                 .panelRow()
         }
+        #if os(macOS)
+        Section {
+            Toggle("Launch at login", isOn: Binding(get: { LoginItem.shared.enabled }, set: { LoginItem.shared.set($0) }))
+                .accessibilityLabel("Launch at login")
+            if let issue = LoginItem.shared.issue {
+                Text(issue).font(.footnote).foregroundStyle(.muted)
+            }
+        } header: {
+            SectionHeader("Startup", symbol: "power", tint: .green)
+        }
+        .panelRow()
+        .onAppear { LoginItem.shared.refresh() }
+        #endif
         Section {
             Toggle("Allow notifications", isOn: Binding(get: { Notifications.shared.enabled },
                 set: { enabled in
@@ -679,10 +817,7 @@ struct ConnectionView: View {
                 }
             }
         } header: {
-            SectionHeader("Permissions", symbol: "hand.raised.fill") {
-                Button("Manage") { GrantWindow.shared.show() }
-                    .accessibilityLabel("Manage permissions")
-            }
+            SectionHeader("Permissions", symbol: "hand.raised.fill")
         }
         .panelRow()
         .task(id: permissions.client?.id) { await permissions.refresh() }
@@ -703,7 +838,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     static var allCases: [SettingsTab] {
         #if os(macOS)
-        [.general, .models, .voice, .network, .vault, .plugins, .updates, .shortcuts]
+        [.general, .models, .voice, .network, .vault, .plugins, .shortcuts, .updates]
         #else
         [.general, .models, .voice, .network, .vault, .plugins, .updates]
         #endif
@@ -711,12 +846,13 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String { rawValue.capitalized }
+    var title: String { self == .updates ? "Versions" : rawValue.capitalized }
 
     /// UI checks open Settings at launch: --verify-network, or its page with --verify-network-page;
-    /// --verify-voice opens the Voice tab.
+    /// --verify-voice opens the Voice tab; --verify-settings-list and --verify-settings-tab open the iPhone list and a tab page.
     static var verifying: SettingsTab? {
         #if DEBUG
+        if CommandLine.arguments.contains("--verify-settings-list") || CommandLine.arguments.contains("--verify-settings-tab") { return .general }
         if CommandLine.arguments.contains("--verify-voice") { return .voice }
         return CommandLine.arguments.contains("--verify-network") || verifiesPage ? .network : nil
         #else
@@ -748,7 +884,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .general, .models, .updates, .shortcuts: .gray
+        case .general, .updates, .shortcuts: .gray
+        case .models: .purple
         case .voice: .pink
         case .network, .vault: .blue
         case .plugins: .orange

@@ -1,0 +1,539 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hyper::{HeaderMap, Uri, header::HeaderName};
+use polymux_providers::{Keychain, active};
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
+
+pub(crate) mod route;
+
+/// A bot's own model and the policy that sends a request elsewhere when it cannot answer.
+#[derive(Clone, Debug)]
+pub(crate) struct Chain {
+    pub key_dir: PathBuf,
+    /// The connection and model the bot is pinned to.
+    pub own: (String, String),
+    pub level: String,
+    pub policy: crate::octet::fallback::Policy,
+    /// The entry this turn stays on until it fails.
+    pub current: Option<String>,
+}
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Model {
+    pub url: String,
+    pub model: String,
+    key_env: String,
+    key_file: String,
+    pub headers: HashMap<String, String>,
+    pub session_header: String,
+    pub context_window: u64,
+    pub provider_diagnostics: bool,
+    pub image_input: bool,
+    #[serde(rename = "providerCAFile")]
+    provider_ca_file: String,
+    #[serde(skip)]
+    pub configured_https: bool,
+    #[serde(skip)]
+    registry_key: Option<RegistryKey>,
+    /// A signed-in provider, whose endpoint and credential come from the sign-in.
+    #[serde(skip)]
+    pub route: Option<route::Route>,
+    /// Where requests go when this model cannot answer.
+    #[serde(skip)]
+    pub chain: Option<Chain>,
+    /// The reasoning level a custom endpoint is asked for.
+    #[serde(skip)]
+    pub thinking: Option<String>,
+}
+
+impl Model {
+    pub(crate) fn load(dir: &Path, registered: impl FnOnce() -> Result<Self>) -> Result<Self> {
+        let mut config: Self = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(dir.join("model.json"))
+        {
+            Ok(file) => {
+                if !file.metadata()?.is_file() {
+                    return Err("model configuration must be a regular file".into());
+                }
+                let mut bytes = Vec::new();
+                file.take(8193).read_to_end(&mut bytes)?;
+                if bytes.len() > 8192 {
+                    return Err("invalid model configuration".into());
+                }
+                serde_json::from_slice(&bytes).map_err(|_| "invalid model configuration")?
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if ["POLYMUX_MODEL_URL", "POLYMUX_MODEL", "POLYMUX_MODEL_KEY"]
+                    .iter()
+                    .any(|name| nonempty_env(name).is_some())
+                {
+                    Self::default()
+                } else {
+                    match std::fs::symlink_metadata(dir.join("model.json")) {
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => registered()?,
+                        _ => return Err(err.into()),
+                    }
+                }
+            }
+            Err(err) => return Err(err.into()),
+        };
+        config.validate_profile()?;
+        if config.registry_key.is_some() || config.route.is_some() {
+            return Ok(config);
+        }
+        if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
+            if config.configured_https && url != config.url {
+                return Err("POLYMUX_MODEL_URL cannot override a configured HTTPS provider".into());
+            }
+            config.provider_diagnostics &= url == config.url;
+            config.image_input &= url == config.url;
+            config.url = url;
+        }
+        if let Some(model) = nonempty_env("POLYMUX_MODEL") {
+            config.image_input &= model == config.model;
+            config.model = model;
+        }
+        if config.model.is_empty() {
+            config.model = "openai/gpt-6.1-sol".into();
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn validate_profile(&mut self) -> Result<()> {
+        let config = self;
+        if !config.key_env.is_empty()
+            && !config
+                .key_env
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_uppercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+        {
+            return Err("model keyEnv must name an existing environment variable".into());
+        }
+        if !config.key_file.is_empty() && !Path::new(&config.key_file).is_absolute() {
+            return Err("model keyFile must be an absolute path".into());
+        }
+        if config
+            .headers
+            .iter()
+            .any(|(name, value)| name.len() > 256 || value.is_empty() || value.len() > 1024)
+            || HeaderMap::<hyper::header::HeaderValue>::try_from(&config.headers).is_err()
+            || (!config.session_header.is_empty()
+                && (config.session_header.len() > 256
+                    || config.session_header.parse::<HeaderName>().is_err()))
+        {
+            return Err("invalid model headers".into());
+        }
+        if !config.url.is_empty() {
+            let url: Uri = config.url.parse().map_err(|_| {
+                if config.registry_key.is_some() {
+                    "invalid registry provider URL"
+                } else {
+                    "invalid model.json provider URL"
+                }
+            })?;
+            config.configured_https = url.scheme_str() == Some("https");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn registered(
+        data: &Path,
+        key_dir: &Path,
+        store: &polymux_store::Store,
+        agent: &str,
+    ) -> Result<Self> {
+        let definition = store
+            .agent_model(agent)
+            .map_err(|_| "serve registry model requires a persisted Go agent definition")?;
+        let settings = polymux_settings::Store::open(&data.join("settings.json"))?;
+        Self::registered_agent(key_dir, &definition, &settings.providers())
+    }
+
+    pub(crate) fn registered_agent(
+        key_dir: &Path,
+        definition: &polymux_store::Agent,
+        providers: &[polymux_settings::Provider],
+    ) -> Result<Self> {
+        let (provider_id, model_id) = definition
+            .chat_model()
+            .ok_or("serve registry model requires a pinned provider and model")?;
+        let mut model = Self::connection(
+            key_dir,
+            providers,
+            provider_id,
+            model_id,
+            definition.reasoning(),
+            false,
+        )?;
+        let (mode, steps) = definition.fallback_policy();
+        model.chain = Some(Chain {
+            key_dir: key_dir.to_owned(),
+            own: (provider_id.to_owned(), model_id.to_owned()),
+            level: definition.reasoning().to_owned(),
+            policy: crate::octet::fallback::Policy {
+                mode: mode.to_owned(),
+                steps: steps
+                    .into_iter()
+                    .map(|(p, m, r)| (p.to_owned(), m.to_owned(), r.to_owned()))
+                    .collect(),
+            },
+            current: None,
+        });
+        Ok(model)
+    }
+
+    /// One model of one connection: Go registers each enabled connection as its own endpoint, and a chat names it by
+    /// that ID. A level of "" or "off" asks for no reasoning.
+    pub(crate) fn connection(
+        key_dir: &Path,
+        providers: &[polymux_settings::Provider],
+        provider_id: &str,
+        model_id: &str,
+        reasoning: &str,
+        fit: bool,
+    ) -> Result<Self> {
+        let mut matching = providers.iter().filter(|provider| {
+            active(provider)
+                .is_some_and(|connections| connections.iter().any(|c| c.id == provider_id))
+        });
+        let provider = matching
+            .next()
+            .filter(|p| p.kind == "custom" || route::KINDS.contains(&p.kind.as_str()))
+            .ok_or(
+                "serve registry model requires a configured custom OpenAI-compatible provider",
+            )?;
+        let signed_in = provider.kind != "custom";
+        // Go registers each enabled connection as an endpoint, and the agent names that ID.
+        if matching.next().is_some()
+            || providers
+                .iter()
+                .filter_map(active)
+                .flatten()
+                .filter(|connection| connection.id == provider_id)
+                .count()
+                != 1
+        {
+            return Err(
+                "serve registry model requires one enabled connection with the provider ID".into(),
+            );
+        }
+
+        let mut matching = provider
+            .models
+            .0
+            .iter()
+            .flatten()
+            .filter(|model| model.id == model_id);
+        let model = matching
+            .next()
+            .filter(|model| {
+                let tags = model.tags.0.as_deref().unwrap_or_default();
+                model.enabled && tags.iter().all(|tag| tag == "text")
+            })
+            .ok_or("serve registry model requires an enabled text-only model")?;
+        if matching.next().is_some() {
+            return Err("serve registry model requires a unique model ID".into());
+        }
+
+        let mut names = HashSet::new();
+        let mut headers = HashMap::new();
+        for (name, value) in provider.headers.0.iter().flatten() {
+            check_registry_header(name, &mut names)?;
+            headers.insert(name.clone(), value.clone());
+        }
+        if !provider.session_header.is_empty() {
+            check_registry_header(&provider.session_header, &mut names)?;
+        }
+        let context_window = u64::try_from(model.context_window).unwrap_or_default();
+        if signed_in {
+            // The sign-in is read and refreshed at each request, not here.
+            return Ok(Self {
+                model: model_id.to_owned(),
+                headers,
+                session_header: provider.session_header.clone(),
+                context_window,
+                route: Some(
+                    route::Route::new(&provider.kind, model_id, provider_id, key_dir)?
+                        .with_reasoning(reasoning),
+                ),
+                ..Self::default()
+            });
+        }
+        Ok(Self {
+            url: provider.base_url.trim_end_matches('/').to_owned(),
+            model: model_id.to_owned(),
+            headers,
+            session_header: provider.session_header.clone(),
+            context_window,
+            thinking: Some(if fit {
+                fit_level(&model.reasoning.0, reasoning)
+            } else {
+                reasoning.to_owned()
+            })
+            .filter(|level| !matches!(level.as_str(), "" | "off")),
+            registry_key: Some(RegistryKey {
+                directory: key_dir.into(),
+                id: provider_id.into(),
+            }),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn provider_ca(&self) -> Result<Option<String>> {
+        if self.provider_ca_file.is_empty() {
+            return Ok(None);
+        }
+        if !self.configured_https || !Path::new(&self.provider_ca_file).is_absolute() {
+            return Err(
+                "providerCAFile requires a configured HTTPS provider and an absolute path".into(),
+            );
+        }
+        const MAX_CA: usize = 16 << 10;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&self.provider_ca_file)?;
+        let info = file.metadata()?;
+        if !info.is_file()
+            || info.permissions().mode() & 0o022 != 0
+            || info.uid() != 0 && info.uid() != unsafe { libc::geteuid() }
+        {
+            return Err("provider CA must be a regular PEM file owned by the server user or root and not writable by others".into());
+        }
+        let mut bytes = Vec::new();
+        file.take((MAX_CA + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.is_empty() || bytes.len() > MAX_CA {
+            return Err("invalid provider CA PEM size".into());
+        }
+        let mut pem = String::new();
+        for item in rustls_pemfile::read_all(&mut bytes.as_slice()) {
+            let rustls_pemfile::Item::X509Certificate(der) = item? else {
+                return Err("provider CA file must contain only certificates".into());
+            };
+            if !x509_parser::parse_x509_certificate(&der).is_ok_and(|(rest, _)| rest.is_empty()) {
+                return Err("invalid provider CA certificate".into());
+            }
+            pem.push_str("-----BEGIN CERTIFICATE-----\n");
+            STANDARD.encode_string(&der, &mut pem);
+            pem.push_str("\n-----END CERTIFICATE-----\n");
+        }
+        if pem.is_empty() {
+            return Err("provider CA file contains no certificates".into());
+        }
+        Ok(Some(pem))
+    }
+
+    pub(crate) fn key(&self) -> Result<Zeroizing<String>> {
+        if let Some(key) = &self.registry_key {
+            return key.read();
+        }
+        if let Some(key) = nonempty_env("POLYMUX_MODEL_KEY").or_else(|| nonempty_env(&self.key_env))
+        {
+            return Ok(Zeroizing::new(key));
+        }
+        if self.key_file.is_empty() {
+            return Err("serve Octet requires a model credential".into());
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.key_file)?;
+        let info = file.metadata()?;
+        if !info.is_file() || info.permissions().mode() & 0o077 != 0 {
+            return Err("model key file must be a private regular file".into());
+        }
+        let mut text = Zeroizing::new(String::new());
+        file.take(8193).read_to_string(&mut text)?;
+        let key = text.trim();
+        if text.len() > 8192 || key.is_empty() || key.len() > 4096 || key.contains(['\r', '\n']) {
+            return Err("invalid model key file".into());
+        }
+        Ok(Zeroizing::new(key.to_owned()))
+    }
+}
+
+pub(crate) fn check_registry_header(name: &str, names: &mut HashSet<String>) -> Result<()> {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+            | "host"
+            | "connection"
+            | "content-length"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-type"
+            | "accept"
+            | "te"
+            | "trailer"
+            | "expect"
+    ) || !names.insert(lower)
+    {
+        return Err("unsupported or duplicate serve registry provider header".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raw_registry_key(directory: &Path, id: &str) -> Result<Zeroizing<String>> {
+    RegistryKey {
+        directory: directory.into(),
+        id: id.to_owned(),
+    }
+    .read()
+}
+
+struct RegistryKey {
+    directory: PathBuf,
+    id: String,
+}
+
+impl RegistryKey {
+    fn read(&self) -> Result<Zeroizing<String>> {
+        let keys = Keychain::new(&self.directory);
+        let key = self.read_scoped(&keys, &format!("{}#auth", self.id))?;
+        // Go stores simple API keys of up to CHUNK bytes raw, with no whitespace normalization.
+        if key.is_empty()
+            || key.len() > polymux_providers::CHUNK
+            || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err("invalid scoped provider API key".into());
+        }
+        Ok(key)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Zeroizing<String>> {
+        match std::fs::symlink_metadata(keys.file(manifest)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(
+                    "serve registry model does not support structured provider credentials".into(),
+                );
+            }
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(keys.file(&self.id))
+            .map_err(|_| "serve registry model requires a scoped provider API key")?;
+        let info = file.metadata()?;
+        if !info.is_file()
+            || info.permissions().mode() & 0o077 != 0
+            || info.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(
+                "serve registry provider API key must be an owner-only regular file".into(),
+            );
+        }
+        let mut key = Zeroizing::new(String::new());
+        file.take(polymux_providers::CHUNK as u64 + 1)
+            .read_to_string(&mut key)
+            .map_err(|_| "invalid scoped provider API key")?;
+        Ok(key)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Zeroizing<String>> {
+        use std::{
+            ffi::{c_char, c_void},
+            ptr::{null, null_mut},
+        };
+
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" {
+            fn SecKeychainFindGenericPassword(
+                keychains: *const c_void,
+                service_len: u32,
+                service: *const c_char,
+                account_len: u32,
+                account: *const c_char,
+                password_len: *mut u32,
+                password: *mut *mut c_void,
+                item: *mut *mut c_void,
+            ) -> i32;
+        }
+
+        let service = polymux_providers::SERVICE;
+        let account = keys.account(manifest);
+        // Ask for no password or item reference. Only a confirmed absence permits the raw key.
+        let status = unsafe {
+            SecKeychainFindGenericPassword(
+                null(),
+                service.len() as u32,
+                service.as_ptr().cast(),
+                u32::try_from(account.len()).map_err(|_| "invalid provider account")?,
+                account.as_ptr().cast(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        const ITEM_NOT_FOUND: i32 = -25300;
+        match status {
+            ITEM_NOT_FOUND => {}
+            0 => {
+                return Err(
+                    "serve registry model does not support structured provider credentials".into(),
+                );
+            }
+            _ => return Err("could not check the scoped provider credential type".into()),
+        }
+        let raw = Zeroizing::new(
+            keys.get_scoped(&self.id)
+                .map_err(|_| "serve registry model requires a scoped provider API key")?,
+        );
+        let text = std::str::from_utf8(&raw).map_err(|_| "invalid scoped provider API key")?;
+        Ok(Zeroizing::new(text.to_owned()))
+    }
+}
+
+fn nonempty_env(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Go's `ClampThinkingLevel` for a custom endpoint's model: it supports off, minimal, low, medium and high when it
+/// declares a level above off (high when it declares none), and the nearest supported level answers any other.
+fn fit_level(declared: &Option<Vec<String>>, level: &str) -> String {
+    const RANK: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if level.is_empty() {
+        return String::new();
+    }
+    let levels = declared.as_deref().filter(|levels| !levels.is_empty());
+    let reasons = levels.is_none_or(|levels| {
+        levels
+            .iter()
+            .any(|l| RANK.contains(&l.as_str()) && l != "off")
+    });
+    let supported: &[&str] = if reasons { &RANK[..5] } else { &RANK[..1] };
+    if supported.contains(&level) {
+        return level.to_owned();
+    }
+    let Some(requested) = RANK.iter().position(|l| *l == level) else {
+        return supported[0].to_owned();
+    };
+    RANK[requested..]
+        .iter()
+        .chain(RANK[..requested].iter().rev())
+        .find(|candidate| supported.contains(candidate))
+        .unwrap_or(&supported[0])
+        .to_string()
+}

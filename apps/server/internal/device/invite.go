@@ -17,6 +17,10 @@ func (s *Store) IssueInvite(ctx context.Context) (string, error) {
 
 // IssueGrant is IssueInvite for a device whose role, stable ID or name is already known.
 func (s *Store) IssueGrant(ctx context.Context, grant Grant) (string, error) {
+	// Pairing only creates an ordinary device or a peer; vault fill is the owner's to grant later.
+	if grant.Role != "" && grant.Role != RolePeer {
+		return "", errors.New("invitations cannot carry that role")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err

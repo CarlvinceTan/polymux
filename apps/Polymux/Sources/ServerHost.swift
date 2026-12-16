@@ -13,7 +13,7 @@ enum SetupDefaults {
     static var pending: Bool {
         #if DEBUG
         // Fixture runs are fresh by design; only the explicit check opens setup.
-        if CommandLine.arguments.contains("--verify-fixture") { return false }
+        if CommandLine.arguments.contains("--verify-fixture") || CommandLine.arguments.contains("--verify-settings-list") || CommandLine.arguments.contains("--verify-settings-tab") { return false }
         if Bundle.main.bundleIdentifier?.hasSuffix(".fixture") == true { return false }
         #endif
         return fresh && !UserDefaults.standard.bool(forKey: "onboarding.completed")
@@ -121,6 +121,18 @@ final class ServerHost {
         defer { changing = false }
         issue = await run("forget") ? nil : "Couldn’t delete the old copy."
         leftover = Self.oldCopy
+    }
+
+    /// Stops this Mac's server and erases its data, for good.
+    func delete() async -> Bool {
+        guard !changing else { return false }
+        changing = true
+        defer { changing = false }
+        let done = await run("delete")
+        issue = done ? nil : "Couldn’t delete the server on this Mac."
+        running = Self.job.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        leftover = Self.oldCopy
+        return done
     }
 
     func start() async {

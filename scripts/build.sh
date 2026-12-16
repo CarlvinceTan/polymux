@@ -15,6 +15,8 @@ DIST="$ROOT/dist"
 . "$ROOT/scripts/lib/sign.sh"
 # shellcheck source=lib/server-app.sh
 . "$ROOT/scripts/lib/server-app.sh"
+# shellcheck source=lib/cua-driver.sh
+. "$ROOT/scripts/lib/cua-driver.sh"
 
 # Sparkle compares CFBundleVersion, so derive a monotonic build number from the
 # marketing version (0.4.0 -> 4000, 0.4.10 -> 4010, 1.0.0 -> 1000000).
@@ -51,7 +53,9 @@ stage_macos() {
   symbols
   # The app runs this copy itself on a Mac with no other server.
   server
+  fetch_cua_driver
   server_app "$DIST/server/polymux" "$DIST/macos/Polymux.app"
+  computer_helpers "$DIST/macos/Polymux.app"
   if [ -n "${POLYMUX_FEED_URL:-}" ]; then
     plist="$DIST/macos/Polymux.app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :SUFeedURL $POLYMUX_FEED_URL" "$plist"
@@ -94,12 +98,33 @@ dmg() (
   [ -d "$APP" ] || { echo "Build the app first: scripts/build.sh macos" >&2; exit 1; }
   VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
   OUT="$DIST/macos/Polymux-$VERSION-arm64.dmg"
-  STAGE=$(mktemp -d "${TMPDIR:-/tmp}/polymux-dmg.XXXXXX")
-  trap 'rm -rf "$STAGE"' EXIT
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/polymux-dmg.XXXXXX")
+  STAGE="$WORK/stage" IMAGE="$WORK/layout.dmg" VOLUME="$WORK/mount" DISK=
+  cleanup_dmg() {
+    if [ -n "$DISK" ] || [ -d "$VOLUME" ]; then
+      diskutil eject "${DISK:-$VOLUME}" >/dev/null 2>&1 || {
+        echo "Could not eject the temporary disk image at $WORK." >&2
+        return 1
+      }
+    fi
+    rm -rf "$WORK"
+  }
+  trap cleanup_dmg EXIT
+  mkdir -p "$STAGE/.background"
   ditto "$APP" "$STAGE/Polymux.app"
   ln -s /Applications "$STAGE/Applications"
+  cp "$ROOT/apps/Polymux/Installer/Background.tiff" "$STAGE/.background/"
   rm -f "$OUT"
-  if ! diskutil image create from --volumeName "Polymux $VERSION" --format UDZO "$STAGE" "$OUT"; then
+  # diskutil leaves .DS_Store out of a folder, so the window layout is written
+  # into a writable copy of the volume before it is compressed.
+  diskutil image create from --volumeName "Polymux $VERSION" --format RAW "$STAGE" "$IMAGE"
+  diskutil image attach --nobrowse --mountPoint "$VOLUME" --plist "$IMAGE" >"$WORK/attach.plist"
+  DISK=$(/usr/libexec/PlistBuddy -c 'Print :system-entities:0:dev-entry' "$WORK/attach.plist")
+  [ -d "$VOLUME/Polymux.app" ] || { echo "The disk image did not mount." >&2; exit 1; }
+  python3 "$ROOT/scripts/lib/dmg-layout.py" "$VOLUME/.DS_Store" "Polymux $VERSION"
+  diskutil eject "$DISK" >/dev/null
+  DISK=
+  if ! diskutil image create from --format UDZO "$IMAGE" "$OUT"; then
     rm -f "$OUT"
     exit 1
   fi

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,14 +21,15 @@ import (
 )
 
 func runDevice(args []string) error {
-	if len(args) == 0 || args[0] != "pair" && args[0] != "list" && args[0] != "revoke" {
-		return errors.New("usage: polymux-server device pair|list|revoke [-data path] [-url https://IP:7339] [-agent ID] [-id ID] [-listen IP:7337] [-remote URL]")
+	if len(args) == 0 || !slices.Contains([]string{"pair", "list", "revoke", "vault-fill", "fills"}, args[0]) {
+		return errors.New("usage: polymux-server device pair|list|revoke|vault-fill|fills [-data path] [-url https://IP:7339] [-agent ID] [-id ID] [-off] [-listen IP:7337] [-remote URL]")
 	}
 	flags := flag.NewFlagSet("device", flag.ContinueOnError)
 	dir := flags.String("data", os.Getenv("POLYMUX_DATA_DIR"), "server data directory")
 	address := flags.String("url", "", "pinned TLS device listener")
 	agent := flags.String("agent", "", "agent the linked app works with")
-	id := flags.String("id", "", "device to revoke")
+	id := flags.String("id", "", "device to revoke, or to change or list vault fill for")
+	off := flags.Bool("off", false, "with vault-fill, turn the grant off")
 	listen := flags.String("listen", os.Getenv("POLYMUX_LISTEN"), "running server's API listener, asked for transport addresses (defaults to 127.0.0.1:7337)")
 	remote := flags.String("remote", "", "user-entered pairing address")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -99,6 +101,24 @@ func runDevice(args []string) error {
 			return err
 		}
 		fmt.Println("Device revoked; active connections close on the next heartbeat or call.")
+	case "vault-fill":
+		if *id == "" {
+			return errors.New("choose a device with -id")
+		}
+		if err := s.SetVaultFill(ctx, *id, !*off); err != nil {
+			return err
+		}
+		if *off {
+			fmt.Println("Vault fill turned off for this device.")
+		} else {
+			fmt.Println("Vault fill turned on for this device; its limits start afresh.")
+		}
+	case "fills":
+		fills, err := s.Fills(ctx, *id, 200)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(fills)
 	}
 	return nil
 }

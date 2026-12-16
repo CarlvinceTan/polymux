@@ -1,0 +1,24 @@
+package ai
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestGoldenNames(t *testing.T) {
+	out := map[string]map[string]string{}
+	for _, g := range GeneratedModels {
+		for _, m := range GetBuiltinModels(g.Provider) {
+			if m.DisplayName == "" {
+				continue
+			}
+			if out[g.Provider] == nil {
+				out[g.Provider] = map[string]string{}
+			}
+			out[g.Provider][m.ID] = m.DisplayName
+		}
+	}
+	raw, _ := json.Marshal(out)
+	os.WriteFile(os.Getenv("NAMES_OUT"), raw, 0o644)
+}

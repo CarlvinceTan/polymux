@@ -1,0 +1,12 @@
+#!/bin/sh
+# Rust hub CLI. Builds the release binary on first use, then execs it.
+set -eu
+# resolve symlinks so the CLI also works when linked onto PATH
+SELF=$(realpath "$0" 2>/dev/null || readlink -f "$0")
+DIR=$(cd "$(dirname "$SELF")/.." && pwd)
+BIN="$DIR/target/release/hub"
+if [ ! -x "$BIN" ] || [ "$DIR/Cargo.toml" -nt "$BIN" ] || find "$DIR/rust" -name '*.rs' -newer "$BIN" | grep -q .; then
+  cargo build --release --quiet --manifest-path "$DIR/Cargo.toml"
+fi
+export HUB_REPO_ROOT="$DIR"
+exec "$BIN" "$@"

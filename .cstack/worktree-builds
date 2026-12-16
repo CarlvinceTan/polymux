@@ -1,0 +1,8 @@
+# Regenerable build output `wt tidy` may delete from an idle agent worktree (the dev checkout is never touched).
+# Benchmark results, locks and instance data under .build/ are not listed, so they are kept.
+.build/xcode-*
+.build/repositories
+.build/checkouts
+.build/artifacts
+.build/out
+.build/index-build

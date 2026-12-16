@@ -5,13 +5,28 @@ import (
 	"os"
 	"sort"
 	"testing"
+
+	"github.com/CarlvinceTan/polymux/apps/server/internal/acptest"
 )
 
 // Eval scenarios require: go test -tags sqlite_fts5 ./evals/...
 // Without the tag, Start skips each scenario with an EVAL SKIP line.
 
 func TestMain(m *testing.M) {
+	if os.Getenv(acptest.Env) == "1" {
+		acptest.Serve()
+		os.Exit(0)
+	}
+	if err := startKeychainGuard(); err != nil {
+		fmt.Println("keychain guard:", err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	if calls := guardCalls(); calls != "" {
+		fmt.Printf("EVAL FAIL: the evals called security (Keychain):\n%s\n", calls)
+		code = 1
+	}
+	stopKeychainGuard()
 	evalMu.Lock()
 	rows := append([]evalLine(nil), evalRows...)
 	evalMu.Unlock()

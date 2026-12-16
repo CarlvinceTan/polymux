@@ -1,0 +1,52 @@
+package ai
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestGoldenRefusals(t *testing.T) {
+	bodies := []string{
+		"", "plain words", "{}", "[]", "null", "false", "0", "\"quoted\"", "[1,2]", "[\"a\",{\"b\":null}]",
+		"{\"message\":\"flat\"}", "{\"error\":{\"message\":\"in envelope\",\"code\":\"c\",\"type\":\"t\",\"param\":null}}",
+		"{\"error\":\"a string\"}", "{\"error\":null,\"message\":\"top\"}", "{\"error\":{}}", "{\"error\":{\"code\":\"only\"}}",
+		"{\"error\":{\"message\":5}}", "{\"error\":{\"message\":{\"deep\":[1,2.50,1e21,1e-7,-0]}}}", "{\"error\":{\"message\":\"\"}}",
+		"{\"b\":1,\"2\":2,\"a\":3,\"1\":4,\"b\":5}", "{\"error\":{\"message\":\"caf\u00e9 \\u00e9 \\ud83d\\ude00 <&>\"}}",
+		"{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"anthropic style\"}}",
+		"{\"error\":{\"message\":\"codex style\",\"code\":\"bad\"}}", "{\"error\":{\"code\":\"usage_not_included\",\"plan_type\":\"Plus\"}}",
+		"{\"error\":{\"message\":true}}", "{\"error\":{\"message\":[1,[2,3],null]}}", "{\"detail\":\"x\"}", "  {\"message\" : \"spaced\"}  ",
+		"{\"message\":\"unterminated",
+		"{\"error\":{\"message\":\"" + strings.Repeat("caf\u00e9 ", 700) + "\"}}",
+		"{\"error\":{\"message\":\"x\",\"extra\":\"" + strings.Repeat("e", 4100) + "\"}}",
+	}
+	type row struct {
+		API      string `json:"api"`
+		Provider string `json:"provider"`
+		Status   int    `json:"status"`
+		Body     string `json:"body"`
+		Text     string `json:"text"`
+	}
+	var rows []row
+	texts := map[int]string{400: "Bad Request", 413: "Request Entity Too Large", 422: "Unprocessable Entity"}
+	for _, status := range []int{400, 413, 422} {
+		for _, body := range bodies {
+			raw := []byte(body)
+			rows = append(rows,
+				row{"openai-completions", "custom", status, body, openAIHTTPError(status, raw).Error()},
+				row{"openai-responses", "openai", status, body, openAIHTTPError(status, raw, "OpenAI API error").Error()},
+				row{"openai-responses", "xai", status, body, openAIHTTPError(status, raw, "xai API error").Error()},
+				row{"anthropic-messages", "anthropic", status, body, anthHTTPError(status, raw).Error()},
+				row{"openai-codex-responses", "openai-codex", status, body, codexHTTPError(status, texts[status], raw).Error()},
+			)
+		}
+	}
+	out, err := json.MarshalIndent(rows, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("GOLDEN_OUT"), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

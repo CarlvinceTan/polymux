@@ -35,9 +35,11 @@ type Harness struct {
 	Store        *store.Store
 	Runtime      *agentruntime.DurableRuntime
 	closeStorage func() error
-	defs         []agentruntime.Definition
-	effects      map[string]*atomic.Int32
-	extras       map[string][]agent.AgentTool
+
+	newFactory func(dir, endpoint, model string) server.Factory
+	defs       []agentruntime.Definition
+	effects    map[string]*atomic.Int32
+	extras     map[string][]agent.AgentTool
 
 	backgroundTimeout time.Duration
 	window            int
@@ -57,6 +59,8 @@ type Options struct {
 	Summary func(*ChatRequest) Response
 	// Window is the model context window in tokens; compaction scenarios set a small one.
 	Window int
+	// Factory replaces the durable runtime for an experimental backend.
+	Factory func(dir, endpoint, model string) server.Factory
 }
 
 // compactWindow is small enough that the eval prompt and tools trigger compaction.
@@ -93,6 +97,7 @@ func Start(t *testing.T, opts Options) *Harness {
 
 		backgroundTimeout: opts.BackgroundTimeout,
 		window:            opts.Window,
+		newFactory:        opts.Factory,
 	}
 	if h.window == 0 {
 		h.window = agentruntime.DefaultWindow
@@ -142,35 +147,43 @@ func (h *Harness) open() {
 		}
 		h.die(err.Error())
 	}
-	storage, closeStorage, err := agentruntime.NewDurableStorage(h.Dir)
-	if err != nil {
-		db.Close()
-		h.die(err.Error())
-	}
-	runtime, err := agentruntime.NewDurable(context.Background(), h.Dir, h.Emulator.URL, evalModel, evalKey, agentruntime.Client{Window: h.window}, storage)
-	if err != nil {
-		closeStorage()
-		db.Close()
-		h.die(err.Error())
+	var factory server.Factory
+	if h.newFactory != nil {
+		factory = h.newFactory(h.Dir, h.Emulator.URL, evalModel)
+	} else {
+		storage, closeStorage, err := agentruntime.NewDurableStorage(h.Dir)
+		if err != nil {
+			db.Close()
+			h.die(err.Error())
+		}
+		runtime, err := agentruntime.NewDurable(context.Background(), h.Dir, h.Emulator.URL, evalModel, evalKey, agentruntime.Client{Window: h.window}, storage)
+		if err != nil {
+			closeStorage()
+			db.Close()
+			h.die(err.Error())
+		}
+		h.Runtime, h.closeStorage, factory = runtime, closeStorage, runtime
 	}
 	api, err := server.New(context.Background(), db, server.Config{
 		DataDir:     h.Dir,
 		Model:       evalModel,
 		Definitions: h.definitions(),
-		Factory:     runtime,
+		Factory:     factory,
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 
 		BackgroundTimeout: h.backgroundTimeout,
 	})
 	if err != nil {
-		runtime.Close()
-		closeStorage()
+		if h.Runtime != nil {
+			_ = h.Runtime.Close()
+		}
+		if h.closeStorage != nil {
+			_ = h.closeStorage()
+		}
 		db.Close()
 		h.die(err.Error())
 	}
 	h.Store = db
-	h.Runtime = runtime
-	h.closeStorage = closeStorage
 	h.API = api
 	h.HTTP = httptest.NewServer(api)
 }
@@ -195,9 +208,16 @@ func (h *Harness) Restart() {
 	h.t.Helper()
 	h.HTTP.Close()
 	_ = h.API.Close()
-	_ = h.Runtime.Close()
-	_ = h.closeStorage()
+	if h.Runtime != nil {
+		_ = h.Runtime.Close()
+		h.Runtime = nil
+	}
+	if h.closeStorage != nil {
+		_ = h.closeStorage()
+		h.closeStorage = nil
+	}
 	_ = h.Store.Close()
+	h.Store = nil
 	h.open()
 }
 

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -41,7 +42,7 @@ func (k hostKey) account() string {
 func (k hostKey) path() string { return filepath.Join(k.dir, "credentials.key") }
 
 func (k hostKey) load() ([]byte, error) {
-	if runtime.GOOS != "darwin" {
+	if useFile() {
 		info, err := os.Lstat(k.path())
 		if err != nil {
 			return nil, err
@@ -63,7 +64,7 @@ func (k hostKey) load() ([]byte, error) {
 }
 
 func (k hostKey) save(key []byte) error {
-	if runtime.GOOS != "darwin" {
+	if useFile() {
 		return writePrivate(k.path(), key)
 	}
 	// The interactive protocol keeps the key out of argv and process listings.
@@ -75,7 +76,7 @@ func (k hostKey) save(key []byte) error {
 func keychain(input string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/security", args...)
+	cmd := exec.CommandContext(ctx, securityBin(), args...)
 	cmd.Stdin = strings.NewReader(input)
 	return cmd.Output()
 }
@@ -156,4 +157,18 @@ func (s *sealer) open(id string, sealed []byte, value any) error {
 		return errors.Join(errLocked, err)
 	}
 	return json.Unmarshal(plain, value)
+}
+
+// useFile keeps the key in a file where there is no Keychain, and wherever
+// POLYMUX_KEYCHAIN_BACKEND=file or a test binary asks for no Keychain use.
+func useFile() bool { return runtime.GOOS != "darwin" || fileBackend() }
+
+func fileBackend() bool { return os.Getenv("POLYMUX_KEYCHAIN_BACKEND") == "file" || testing.Testing() }
+
+// securityBin is the Keychain tool; POLYMUX_SECURITY_BIN replaces it only with the file backend.
+func securityBin() string {
+	if p := os.Getenv("POLYMUX_SECURITY_BIN"); p != "" && fileBackend() {
+		return p
+	}
+	return "/usr/bin/security"
 }

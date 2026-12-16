@@ -292,6 +292,9 @@ func (s *Store) EditWith(ctx context.Context, item Item, removed []string, compl
 		if item.Codes == nil {
 			item.Codes = previous.Codes
 		}
+		if item.Origins == nil {
+			item.Origins = previous.Origins
+		}
 		for i := range item.Codes {
 			if item.Codes[i].Value != "" {
 				continue

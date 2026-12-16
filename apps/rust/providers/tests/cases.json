@@ -1,0 +1,2722 @@
+{
+ "kinds": [
+  "",
+  " google",
+  "OPENAI",
+  "OpenAI",
+  "amazon-bedrock",
+  "ant-ling",
+  "anthropic",
+  "azure",
+  "baseten",
+  "cerebras",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
+  "custom",
+  "deepseek",
+  "elevenlabs",
+  "fireworks",
+  "gemini",
+  "gemini ",
+  "github-copilot",
+  "google",
+  "google-vertex",
+  "groq",
+  "huggingface",
+  "kimi-coding",
+  "lmstudio",
+  "meta",
+  "minimax",
+  "minimax-cn",
+  "mistral",
+  "moonshotai",
+  "moonshotai-cn",
+  "nvidia",
+  "ollama",
+  "openai",
+  "openai-codex",
+  "opencode",
+  "opencode-go",
+  "openrouter",
+  "qwen-token-plan",
+  "qwen-token-plan-cn",
+  "qwen-token-plan-individual",
+  "radius",
+  "together",
+  "unknown",
+  "vercel-ai-gateway",
+  "xai",
+  "xiaomi",
+  "xiaomi-token-plan-ams",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "zai",
+  "zai-coding-cn"
+ ],
+ "keyHint": [
+  "",
+  "a",
+  "abcd",
+  "123456789012",
+  "1234567890123",
+  "abcd-private-wxyz",
+  "short-key",
+  "sk-proj-你好世界-private-再见朋友",
+  "😀😁😂key😃😄😅😆",
+  "éxtra wide characters here",
+  "line\nbreak inside",
+  "tab\tinside\there",
+  "quote\"and\\slash inside value",
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "  spaces  around  ",
+  "combining é vs é prefix",
+  "\u0000\u0001nul bytes at the start"
+ ],
+ "hashes": [
+  "",
+  "abc",
+  "com.polymux.provider/p1",
+  "settings:one#auth",
+  "你好世界",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "/var/folders/b4/polymux/data",
+  "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ ],
+ "keychains": [
+  {
+   "dir": "/tmp/polymux-data",
+   "id": "p1"
+  },
+  {
+   "dir": "/tmp/polymux-data/",
+   "id": "p1"
+  },
+  {
+   "dir": "/tmp//polymux-data",
+   "id": "p1"
+  },
+  {
+   "dir": "/tmp/polymux/./data",
+   "id": "p1"
+  },
+  {
+   "dir": "/tmp/polymux/other/../data",
+   "id": "p1"
+  },
+  {
+   "dir": "/tmp/polymux-data",
+   "id": "settings:one#auth"
+  },
+  {
+   "dir": "/tmp/polymux-data",
+   "id": "p1~0011223344556677"
+  },
+  {
+   "dir": "/tmp/polymux-data",
+   "id": ""
+  },
+  {
+   "dir": "/tmp/polymux-data",
+   "id": "你好"
+  },
+  {
+   "dir": "/private/tmp/polymux-data",
+   "id": "p1"
+  }
+ ],
+ "migrate": [
+  {
+   "name": "two-accounts-and-two-custom",
+   "providers": [
+    {
+     "id": "one",
+     "type": "deepseek",
+     "name": "Work",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "shared",
+       "tags": [
+        "text"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "mine",
+     "type": "custom",
+     "name": "Mine",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "two",
+     "type": "deepseek",
+     "name": "Personal",
+     "enabled": false,
+     "order": 2,
+     "models": [
+      {
+       "id": "shared",
+       "tags": [
+        "text"
+       ],
+       "enabled": true
+      },
+      {
+       "id": "extra",
+       "tags": [],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "also",
+     "type": "custom",
+     "name": "Also",
+     "enabled": true,
+     "order": 3,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "already-migrated-stays",
+   "providers": [
+    {
+     "id": "p",
+     "type": "deepseek",
+     "name": "DeepSeek",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [
+      {
+       "id": "p",
+       "name": "Work",
+       "enabled": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "legacy-joins-migrated-type",
+   "providers": [
+    {
+     "id": "p",
+     "type": "deepseek",
+     "name": "DeepSeek",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [
+      {
+       "id": "p",
+       "name": "Work",
+       "enabled": true
+      }
+     ]
+    },
+    {
+     "id": "q",
+     "type": "deepseek",
+     "name": "Second",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "standalone-duplicates",
+   "providers": [
+    {
+     "id": "o1",
+     "type": "ollama",
+     "name": "Local",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "o2",
+     "type": "ollama",
+     "name": "Lab",
+     "enabled": false,
+     "order": 1,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "l1",
+     "type": "lmstudio",
+     "name": "Studio",
+     "enabled": true,
+     "order": 2,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "c1",
+     "type": "custom",
+     "name": "Proxy",
+     "enabled": true,
+     "order": 3,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "tied-orders-keep-list-order",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 4,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "b",
+     "type": "openai",
+     "name": "B",
+     "enabled": true,
+     "order": 4,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "c",
+     "type": "anthropic",
+     "name": "C",
+     "enabled": true,
+     "order": 4,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "d",
+     "type": "deepseek",
+     "name": "D",
+     "enabled": true,
+     "order": 4,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "reversed-orders",
+   "providers": [
+    {
+     "id": "late",
+     "type": "deepseek",
+     "name": "Late",
+     "enabled": true,
+     "order": 9,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "early",
+     "type": "deepseek",
+     "name": "Early",
+     "enabled": true,
+     "order": -3,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "middle",
+     "type": "groq",
+     "name": "Middle",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "both-off-merge-ready",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": false,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "b",
+     "type": "deepseek",
+     "name": "B",
+     "enabled": false,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "off-then-on-merge",
+   "providers": [
+    {
+     "id": "a",
+     "type": "groq",
+     "name": "A",
+     "enabled": false,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "b",
+     "type": "groq",
+     "name": "B",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "catalogue-type-merges",
+   "providers": [
+    {
+     "id": "e1",
+     "type": "elevenlabs",
+     "name": "Voice",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "scribe_v3",
+       "tags": [
+        "stt"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "e2",
+     "type": "elevenlabs",
+     "name": "Backup",
+     "enabled": true,
+     "order": 1,
+     "models": [
+      {
+       "id": "scribe_v3",
+       "tags": [
+        "stt"
+       ],
+       "enabled": true
+      },
+      {
+       "id": "eleven_v4",
+       "tags": [
+        "tts"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "unknown-type-merges",
+   "providers": [
+    {
+     "id": "u1",
+     "type": "bogus",
+     "name": "One",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "u2",
+     "type": "bogus",
+     "name": "Two",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "duplicate-ids-remap",
+   "providers": [
+    {
+     "id": "same",
+     "type": "deepseek",
+     "name": "First",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "same",
+     "type": "deepseek",
+     "name": "Second",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "migrated-and-legacy-mixed",
+   "providers": [
+    {
+     "id": "legacy",
+     "type": "openai",
+     "name": "Legacy",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "modern",
+     "type": "anthropic",
+     "name": "Anthropic",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": [
+      {
+       "id": "modern",
+       "name": "Key",
+       "enabled": true
+      },
+      {
+       "id": "modern~1",
+       "name": "Second",
+       "enabled": false
+      }
+     ]
+    },
+    {
+     "id": "legacy2",
+     "type": "openai",
+     "name": "Legacy two",
+     "enabled": false,
+     "order": 2,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "models-union-order",
+   "providers": [
+    {
+     "id": "a",
+     "type": "xai",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "grok-4.7",
+       "tags": [
+        "text",
+        "vision"
+       ],
+       "enabled": true
+      },
+      {
+       "id": "only-a",
+       "tags": [
+        "image-gen"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "b",
+     "type": "xai",
+     "name": "B",
+     "enabled": true,
+     "order": 1,
+     "models": [
+      {
+       "id": "grok-4.7",
+       "tags": [
+        "text"
+       ],
+       "enabled": false
+      },
+      {
+       "id": "only-b",
+       "tags": [
+        "text"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "single-provider-untouched",
+   "providers": [
+    {
+     "id": "solo",
+     "type": "anthropic",
+     "name": "Anthropic",
+     "enabled": true,
+     "order": 7,
+     "models": [
+      {
+       "id": "claude-opus-4-8",
+       "tags": [
+        "text",
+        "vision"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": [],
+     "headers": {
+      "X-Test": "yes"
+     },
+     "baseURL": "https://example.test/v1",
+     "sessionHeader": "X-Session"
+    }
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "name": "one-enabled",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p",
+      "name": "",
+      "enabled": true
+     },
+     {
+      "id": "p~2",
+      "name": "Key",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "provider-off",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": false,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p",
+      "name": "",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "no-connections",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": []
+   }
+  },
+  {
+   "name": "all-off",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p",
+      "name": "",
+      "enabled": true
+     },
+     {
+      "id": "p~2",
+      "name": "",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "middle-enabled",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p~1",
+      "name": "A",
+      "enabled": false
+     },
+     {
+      "id": "p~2",
+      "name": "B",
+      "enabled": true
+     },
+     {
+      "id": "p~3",
+      "name": "C",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "first-enabled-wins",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p~9",
+      "name": "Nine",
+      "enabled": true
+     },
+     {
+      "id": "p~1",
+      "name": "One",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "status-carried",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "p~1",
+      "name": "One",
+      "enabled": true,
+      "status": "rate-limited",
+      "keyHint": "abcd••••wxyz"
+     }
+    ]
+   }
+  }
+ ],
+ "names": [
+  {
+   "name": "none-yet",
+   "label": "API key",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": []
+   }
+  },
+  {
+   "name": "gap-in-names",
+   "label": "API key",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "a",
+      "name": "API key 2",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "account-label",
+   "label": "Google",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "a",
+      "name": "Google 1",
+      "enabled": true
+     },
+     {
+      "id": "b",
+      "name": "Google 3",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "empty-label",
+   "label": "",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": true,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "a",
+      "name": " 1",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "off-provider",
+   "label": "API key",
+   "provider": {
+    "id": "p",
+    "type": "deepseek",
+    "name": "",
+    "enabled": false,
+    "order": 0,
+    "models": [],
+    "connections": [
+     {
+      "id": "a",
+      "name": "API key 1",
+      "enabled": false
+     }
+    ]
+   }
+  }
+ ],
+ "levels": [
+  {
+   "name": "builtin-and-unlisted",
+   "providers": [
+    {
+     "id": "p",
+     "type": "deepseek",
+     "name": "DeepSeek",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "deepseek-v4-pro",
+       "tags": [],
+       "enabled": false
+      },
+      {
+       "id": "unlisted",
+       "tags": [],
+       "enabled": false
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "local-server",
+   "providers": [
+    {
+     "id": "p",
+     "type": "custom",
+     "name": "Mine",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "local",
+       "tags": [],
+       "enabled": false
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "declared-levels-kept",
+   "providers": [
+    {
+     "id": "p",
+     "type": "custom",
+     "name": "Mine",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "local",
+       "tags": [],
+       "enabled": false,
+       "reasoning": [
+        "low",
+        "medium",
+        "xhigh"
+       ]
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "gemini-name",
+   "providers": [
+    {
+     "id": "p",
+     "type": "gemini",
+     "name": "Gemini",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "gemini-3.8-flash",
+       "tags": [],
+       "enabled": false
+      },
+      {
+       "id": "gemini-embedding-001",
+       "tags": [],
+       "enabled": false
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "empty-replaced",
+   "providers": [
+    {
+     "id": "p",
+     "type": "ollama",
+     "name": "Local",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "llama",
+       "tags": [],
+       "enabled": false,
+       "reasoning": []
+      }
+     ],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "catalogue-and-builtin",
+   "providers": [
+    {
+     "id": "p",
+     "type": "anthropic",
+     "name": "Anthropic",
+     "enabled": true,
+     "order": 0,
+     "models": [
+      {
+       "id": "claude-opus-4-8",
+       "tags": [],
+       "enabled": false,
+       "reasoning": [
+        "off"
+       ]
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "e",
+     "type": "elevenlabs",
+     "name": "ElevenLabs",
+     "enabled": true,
+     "order": 1,
+     "models": [
+      {
+       "id": "scribe_v3",
+       "tags": [
+        "stt"
+       ],
+       "enabled": true
+      }
+     ],
+     "connections": []
+    },
+    {
+     "id": "u",
+     "type": "bogus",
+     "name": "Unknown",
+     "enabled": true,
+     "order": 2,
+     "models": [
+      {
+       "id": "m",
+       "tags": [],
+       "enabled": false
+      }
+     ],
+     "connections": []
+    }
+   ]
+  }
+ ],
+ "modelLists": [
+  {
+   "name": "openai-fresh",
+   "provider": "openai",
+   "credential": "nil",
+   "previous": []
+  },
+  {
+   "name": "openai-key",
+   "provider": "openai",
+   "credential": "api_key",
+   "previous": []
+  },
+  {
+   "name": "openai-oauth",
+   "provider": "openai",
+   "credential": "oauth",
+   "previous": []
+  },
+  {
+   "name": "anthropic-fresh",
+   "provider": "anthropic",
+   "credential": "api_key",
+   "previous": []
+  },
+  {
+   "name": "gemini-fresh",
+   "provider": "gemini",
+   "credential": "nil",
+   "previous": []
+  },
+  {
+   "name": "google-type",
+   "provider": "google",
+   "credential": "api_key",
+   "previous": []
+  },
+  {
+   "name": "xai-image-gen-kept",
+   "provider": "xai",
+   "credential": "api_key",
+   "previous": [
+    {
+     "id": "grok-4.7",
+     "tags": [
+      "text",
+      "image-gen"
+     ],
+     "enabled": true
+    }
+   ]
+  },
+  {
+   "name": "deepseek-earlier-off",
+   "provider": "deepseek",
+   "credential": "nil",
+   "previous": [
+    {
+     "id": "deepseek-v4-pro",
+     "tags": [
+      "text"
+     ],
+     "enabled": false
+    }
+   ]
+  },
+  {
+   "name": "media-models-survive",
+   "provider": "openai",
+   "credential": "api_key",
+   "previous": [
+    {
+     "id": "gpt-image-1",
+     "tags": [
+      "image-gen"
+     ],
+     "enabled": true
+    },
+    {
+     "id": "gpt-4o-transcribe",
+     "tags": [
+      "stt"
+     ],
+     "enabled": true
+    },
+    {
+     "id": "text-embedding-3-small",
+     "tags": [
+      "embed"
+     ],
+     "enabled": true
+    },
+    {
+     "id": "gpt-4o-chat-only",
+     "tags": [
+      "text"
+     ],
+     "enabled": true
+    }
+   ]
+  },
+  {
+   "name": "duplicates-in-previous",
+   "provider": "deepseek",
+   "credential": "nil",
+   "previous": [
+    {
+     "id": "deepseek-v4-pro",
+     "tags": [
+      "text"
+     ],
+     "enabled": false
+    },
+    {
+     "id": "deepseek-v4-pro",
+     "tags": [
+      "text",
+      "vision"
+     ],
+     "enabled": true
+    }
+   ]
+  },
+  {
+   "name": "context-window-refreshed",
+   "provider": "groq",
+   "credential": "api_key",
+   "previous": [
+    {
+     "id": "openai/gpt-oss-120b",
+     "tags": [
+      "text"
+     ],
+     "enabled": true,
+     "contextWindow": 12345
+    }
+   ]
+  },
+  {
+   "name": "unknown-earlier-media",
+   "provider": "groq",
+   "credential": "nil",
+   "previous": [
+    {
+     "id": "retired-tts",
+     "tags": [
+      "tts"
+     ],
+     "enabled": true
+    },
+    {
+     "id": "retired-text",
+     "tags": [
+      "text"
+     ],
+     "enabled": true
+    }
+   ]
+  },
+  {
+   "name": "copilot-filtered-api-key",
+   "provider": "github-copilot",
+   "credential": "api_key",
+   "previous": []
+  },
+  {
+   "name": "copilot-filtered-nil",
+   "provider": "github-copilot",
+   "credential": "nil",
+   "previous": []
+  },
+  {
+   "name": "copilot-filtered-oauth",
+   "provider": "github-copilot",
+   "credential": "oauth",
+   "previous": []
+  },
+  {
+   "name": "bedrock-key",
+   "provider": "amazon-bedrock",
+   "credential": "api_key",
+   "previous": []
+  },
+  {
+   "name": "empty-type-credential",
+   "provider": "openai",
+   "credential": "empty",
+   "previous": []
+  },
+  {
+   "name": "tags-order-preserved",
+   "provider": "anthropic",
+   "credential": "api_key",
+   "previous": [
+    {
+     "id": "claude-opus-4-8",
+     "tags": [
+      "vision",
+      "image-gen",
+      "text"
+     ],
+     "enabled": true
+    }
+   ]
+  }
+ ],
+ "credentials": [
+  {
+   "name": "short-key",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "a-key",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "prefixed": "settings:one"
+    },
+    {
+     "delete": "one"
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "long-unicode-key",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "key-at-chunk-edge",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    }
+   ]
+  },
+  {
+   "name": "key-over-chunk-edge",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "key-splitting-a-character",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa你bbbbbbbbbbbbbbbbbbbb",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "sign-in-round-trip",
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": "refresh",
+      "access": "toktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktoktok",
+      "expires": 123
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "delete": "one"
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "sign-in-then-key-then-env",
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": "refresh",
+      "access": "access",
+      "expires": 42
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "replacement-key",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "",
+      "extra": 0,
+      "env": {
+       "GOOGLE_CLOUD_PROJECT": "project"
+      }
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "credential-with-extra",
+   "steps": [
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "short",
+      "extra": 1
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "short",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "credential-with-raw-fields",
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "access": "a",
+      "availableModelIds": "[\"a\",\"b\"]",
+      "gatewayConfig": "{\"tiers\":[\"a\"],\"n\":1.5}"
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "modify": {
+      "type": "api_key",
+      "key": "later",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "all-fields",
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "k",
+      "extra": 0,
+      "env": {
+       "B": "2",
+       "A": "1"
+      },
+      "refresh": "r",
+      "access": "a",
+      "expires": 9,
+      "projectId": "p",
+      "accountId": "acct",
+      "enterpriseUrl": "https://ent.test",
+      "scope": "chat read"
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "empty-credential",
+   "steps": [
+    {
+     "modify": {
+      "type": "",
+      "key": "",
+      "extra": 0
+     }
+    },
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    }
+   ]
+  },
+  {
+   "name": "html-in-a-value",
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": " x",
+      "access": "a<b>&c"
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "seed-bare-key-then-sign-in",
+   "seed": {
+    "one": "legacy-key"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": "r",
+      "access": "a"
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "fail-first-write",
+   "failAt": 1,
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "access": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+     }
+    }
+   ]
+  },
+  {
+   "name": "fail-second-write",
+   "failAt": 2,
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "access": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+     }
+    }
+   ]
+  },
+  {
+   "name": "fail-last-chunk",
+   "failAt": 4,
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "access": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+     }
+    }
+   ]
+  },
+  {
+   "name": "fail-publish",
+   "failAt": 5,
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "access": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+     }
+    }
+   ]
+  },
+  {
+   "name": "fail-then-retry",
+   "failAt": 2,
+   "steps": [
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": "new",
+      "access": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+     }
+    },
+    {
+     "resetWrites": true
+    },
+    {
+     "modify": {
+      "type": "oauth",
+      "key": "",
+      "extra": 0,
+      "refresh": "retry",
+      "access": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+     }
+    },
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "manifest-generation-bad",
+   "seed": {
+    "one#auth": "zz23456789abcdef:1"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "manifest-count-bad",
+   "seed": {
+    "one#auth": "0123456789abcdef:0"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "manifest-no-colon",
+   "seed": {
+    "one#auth": "0123456789abcdef"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "manifest-uppercase-generation",
+   "seed": {
+    "one#auth": "ABCDEF0123456789:1",
+    "one#auth.ABCDEF0123456789.0": "{\"type\":\"api_key\",\"key\":\"up-case\"}"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    }
+   ]
+  },
+  {
+   "name": "manifest-missing-chunk",
+   "seed": {
+    "one#auth": "0123456789abcdef:2",
+    "one#auth.0123456789abcdef.0": "{\"type\":\"api_key\",\"key\":\"k\"}"
+   },
+   "steps": [
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "manifest-broken-json",
+   "seed": {
+    "one#auth": "0123456789abcdef:1",
+    "one#auth.0123456789abcdef.0": "{not json"
+   },
+   "steps": [
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "manifest-wrong-types",
+   "seed": {
+    "one#auth": "0123456789abcdef:1",
+    "one#auth.0123456789abcdef.0": "{\"type\":3}"
+   },
+   "steps": [
+    {
+     "read": true
+    }
+   ]
+  },
+  {
+   "name": "manifest-null-document",
+   "seed": {
+    "one#auth": "0123456789abcdef:1",
+    "one#auth.0123456789abcdef.0": "null"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    }
+   ]
+  },
+  {
+   "name": "manifest-case-folded-fields",
+   "seed": {
+    "one#auth": "0123456789abcdef:1",
+    "one#auth.0123456789abcdef.0": "{\"TYPE\":\"api_key\",\"Key\":\"folded\",\"EXPIRES\":0}"
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    }
+   ]
+  },
+  {
+   "name": "empty-value-secret",
+   "seed": {
+    "one": ""
+   },
+   "steps": [
+    {
+     "read": true
+    },
+    {
+     "describe": "one"
+    },
+    {
+     "delete": "one"
+    }
+   ]
+  },
+  {
+   "name": "delete-nothing",
+   "steps": [
+    {
+     "delete": "gone"
+    },
+    {
+     "read": true
+    }
+   ]
+  }
+ ],
+ "codecs": [
+  {
+   "name": "null",
+   "doc": "null"
+  },
+  {
+   "name": "array",
+   "doc": "[]"
+  },
+  {
+   "name": "array-values",
+   "doc": "[1,2]"
+  },
+  {
+   "name": "true",
+   "doc": "true"
+  },
+  {
+   "name": "number",
+   "doc": "3"
+  },
+  {
+   "name": "string",
+   "doc": "\"hi\""
+  },
+  {
+   "name": "empty-object",
+   "doc": "{}"
+  },
+  {
+   "name": "empty-with-space",
+   "doc": " \n\t "
+  },
+  {
+   "name": "truncated",
+   "doc": "{"
+  },
+  {
+   "name": "truncated-object",
+   "doc": "{\"type\":\"api_key\""
+  },
+  {
+   "name": "not-json",
+   "doc": "{not json"
+  },
+  {
+   "name": "trailing-garbage",
+   "doc": "{\"type\":\"api_key\"}}"
+  },
+  {
+   "name": "bad-escape",
+   "doc": "{\"a\":\"\\x\"}"
+  },
+  {
+   "name": "leading-space-ok",
+   "doc": "  {\"type\":\"api_key\",\"key\":\"k\"}"
+  },
+  {
+   "name": "double-negated",
+   "doc": "--3"
+  },
+  {
+   "name": "nul-in-string",
+   "doc": "{\"type\":\"api_key\",\"key\":\"a\\u0000b\"}"
+  },
+  {
+   "name": "folded-names",
+   "doc": "{\"TYPE\":\"api_key\",\"Key\":\"folded\",\"EXPIRES\":0}"
+  },
+  {
+   "name": "title-type",
+   "doc": "{\"Type\":\"oauth\"}"
+  },
+  {
+   "name": "title-key",
+   "doc": "{\"Key\":\"k\",\"type\":\"api_key\"}"
+  },
+  {
+   "name": "snake-key",
+   "doc": "{\"api_key\":\"k\"}"
+  },
+  {
+   "name": "oauth-empty",
+   "doc": "{\"type\":\"oauth\"}"
+  },
+  {
+   "name": "number-type",
+   "doc": "{\"type\":3,\"expires\":1}"
+  },
+  {
+   "name": "bool-type",
+   "doc": "{\"type\":true}"
+  },
+  {
+   "name": "upper-oauth",
+   "doc": "{\"type\":\"OAUTH\"}"
+  },
+  {
+   "name": "string-number-type",
+   "doc": "{\"type\":\"3\"}"
+  },
+  {
+   "name": "null-type",
+   "doc": "{\"type\":null,\"key\":\"k\"}"
+  },
+  {
+   "name": "duplicate-type",
+   "doc": "{\"type\":\"api_key\",\"type\":\"oauth\"}"
+  },
+  {
+   "name": "legacy-apikey",
+   "doc": "{\"apiKey\":\"x\",\"type\":\"api_key\"}"
+  },
+  {
+   "name": "key-number",
+   "doc": "{\"key\":3}"
+  },
+  {
+   "name": "env-number",
+   "doc": "{\"env\":3}"
+  },
+  {
+   "name": "env-value-number",
+   "doc": "{\"env\":{\"q\":3}}"
+  },
+  {
+   "name": "env-value-array",
+   "doc": "{\"env\":{\"q\":[1],\"r\":2}}"
+  },
+  {
+   "name": "key-and-env-bad",
+   "doc": "{\"key\":3,\"env\":4}"
+  },
+  {
+   "name": "scope-object",
+   "doc": "{\"scope\":{}}"
+  },
+  {
+   "name": "refresh-array",
+   "doc": "{\"refresh\":[[]]}"
+  },
+  {
+   "name": "key-bad-before-type",
+   "doc": "{\"type\":3,\"key\":4}"
+  },
+  {
+   "name": "raw-available",
+   "doc": "{\"availableModelIds\":5}"
+  },
+  {
+   "name": "raw-gateway",
+   "doc": "{\"gatewayConfig\":\"x\"}"
+  },
+  {
+   "name": "null-available",
+   "doc": "{\"availableModelIds\":null,\"type\":\"api_key\"}"
+  },
+  {
+   "name": "null-gateway",
+   "doc": "{\"gatewayConfig\":null,\"type\":\"api_key\",\"key\":\"k\"}"
+  },
+  {
+   "name": "strict-oauth-access",
+   "doc": "{\"type\":\"oauth\",\"access\":3}"
+  },
+  {
+   "name": "key-expires-nine",
+   "doc": "{\"type\":\"api_key\",\"expires\":9,\"key\":\"k\"}"
+  },
+  {
+   "name": "key-expires-zero",
+   "doc": "{\"type\":\"api_key\",\"expires\":0}"
+  },
+  {
+   "name": "key-expires-minus-zero",
+   "doc": "{\"type\":\"api_key\",\"expires\":-0}"
+  },
+  {
+   "name": "key-expires-e-two",
+   "doc": "{\"type\":\"api_key\",\"expires\":1e2}"
+  },
+  {
+   "name": "key-expires-one-zero",
+   "doc": "{\"type\":\"api_key\",\"expires\":1.0}"
+  },
+  {
+   "name": "key-expires-string",
+   "doc": "{\"type\":\"api_key\",\"expires\":\"5\"}"
+  },
+  {
+   "name": "key-expires-fraction",
+   "doc": "{\"type\":\"api_key\",\"expires\":1.5}"
+  },
+  {
+   "name": "key-expires-big-e",
+   "doc": "{\"type\":\"api_key\",\"expires\":1e21}"
+  },
+  {
+   "name": "key-expires-neg-inf",
+   "doc": "{\"type\":\"api_key\",\"expires\":-1e400}"
+  },
+  {
+   "name": "key-expires-inf",
+   "doc": "{\"type\":\"api_key\",\"expires\":1e400}"
+  },
+  {
+   "name": "key-expires-over-safe",
+   "doc": "{\"type\":\"api_key\",\"expires\":9007199254740993}"
+  },
+  {
+   "name": "key-expires-u64",
+   "doc": "{\"type\":\"api_key\",\"expires\":18446744073709551615}"
+  },
+  {
+   "name": "key-expires-max-i64",
+   "doc": "{\"type\":\"api_key\",\"expires\":9223372036854775807}"
+  },
+  {
+   "name": "key-expires-true",
+   "doc": "{\"type\":\"api_key\",\"expires\":true}"
+  },
+  {
+   "name": "key-expires-null",
+   "doc": "{\"type\":\"api_key\",\"expires\":null}"
+  },
+  {
+   "name": "key-expires-object",
+   "doc": "{\"type\":\"api_key\",\"expires\":{\"deep\":1},\"key\":\"k\"}"
+  },
+  {
+   "name": "key-expires-array",
+   "doc": "{\"type\":\"api_key\",\"expires\":[1]}"
+  },
+  {
+   "name": "key-expires-string-one-zero",
+   "doc": "{\"type\":\"api_key\",\"expires\":\"1.0\"}"
+  },
+  {
+   "name": "oauth-expires-five",
+   "doc": "{\"type\":\"oauth\",\"expires\":5}"
+  },
+  {
+   "name": "oauth-expires-minus-zero",
+   "doc": "{\"type\":\"oauth\",\"expires\":-0}"
+  },
+  {
+   "name": "oauth-expires-e-two",
+   "doc": "{\"type\":\"oauth\",\"expires\":1e2}"
+  },
+  {
+   "name": "oauth-expires-one-zero",
+   "doc": "{\"type\":\"oauth\",\"expires\":1.0}"
+  },
+  {
+   "name": "oauth-expires-fraction",
+   "doc": "{\"type\":\"oauth\",\"expires\":1.5}"
+  },
+  {
+   "name": "oauth-expires-big-e",
+   "doc": "{\"type\":\"oauth\",\"expires\":1e21}"
+  },
+  {
+   "name": "oauth-expires-inf",
+   "doc": "{\"type\":\"oauth\",\"expires\":1e400}"
+  },
+  {
+   "name": "oauth-expires-neg-inf",
+   "doc": "{\"type\":\"oauth\",\"expires\":-1e400}"
+  },
+  {
+   "name": "oauth-expires-over-safe",
+   "doc": "{\"type\":\"oauth\",\"expires\":9007199254740993}"
+  },
+  {
+   "name": "oauth-expires-u64",
+   "doc": "{\"type\":\"oauth\",\"expires\":18446744073709551615}"
+  },
+  {
+   "name": "oauth-expires-two-e60",
+   "doc": "{\"type\":\"oauth\",\"expires\":1152921504606846976}"
+  },
+  {
+   "name": "oauth-expires-string-five",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"5\"}"
+  },
+  {
+   "name": "oauth-expires-string-space",
+   "doc": "{\"type\":\"oauth\",\"expires\":\" 5 \"}"
+  },
+  {
+   "name": "oauth-expires-string-hex",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"0x10\"}"
+  },
+  {
+   "name": "oauth-expires-string-empty",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"\"}"
+  },
+  {
+   "name": "oauth-expires-string-abc",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"abc\"}"
+  },
+  {
+   "name": "oauth-expires-true",
+   "doc": "{\"type\":\"oauth\",\"expires\":true}"
+  },
+  {
+   "name": "oauth-expires-false",
+   "doc": "{\"type\":\"oauth\",\"expires\":false}"
+  },
+  {
+   "name": "oauth-expires-null",
+   "doc": "{\"type\":\"oauth\",\"expires\":null}"
+  },
+  {
+   "name": "oauth-expires-object",
+   "doc": "{\"type\":\"oauth\",\"expires\":{\"deep\":1},\"aa\":1}"
+  },
+  {
+   "name": "oauth-expires-array",
+   "doc": "{\"type\":\"oauth\",\"expires\":[5]}"
+  },
+  {
+   "name": "oauth-expires-empty-array",
+   "doc": "{\"type\":\"oauth\",\"expires\":[]}"
+  },
+  {
+   "name": "oauth-expires-duplicate",
+   "doc": "{\"type\":\"oauth\",\"expires\":5,\"expires\":1.5}"
+  },
+  {
+   "name": "oauth-expires-zero",
+   "doc": "{\"type\":\"oauth\",\"expires\":0}"
+  },
+  {
+   "name": "oauth-drops-key-env",
+   "doc": "{\"type\":\"oauth\",\"key\":\"k\",\"apiKey\":\"x\",\"env\":{\"a\":\"1\"}}"
+  },
+  {
+   "name": "oauth-convenience",
+   "doc": "{\"type\":\"oauth\",\"projectId\":3,\"accountId\":\"a\",\"enterpriseUrl\":[],\"scope\":\"s\"}"
+  },
+  {
+   "name": "oauth-key-object",
+   "doc": "{\"type\":\"oauth\",\"key\":{\"deep\":1}}"
+  },
+  {
+   "name": "oauth-empty-tokens",
+   "doc": "{\"type\":\"oauth\",\"access\":\"\",\"refresh\":\"\"}"
+  },
+  {
+   "name": "oauth-empty-access",
+   "doc": "{\"type\":\"oauth\",\"access\":\"\",\"refresh\":\"r\"}"
+  },
+  {
+   "name": "oauth-int-keys",
+   "doc": "{\"type\":\"oauth\",\"expires\":5,\"2\":\"two\",\"10\":\"ten\"}"
+  },
+  {
+   "name": "oauth-duplicate-int",
+   "doc": "{\"2\":\"a\",\"type\":\"oauth\",\"10\":\"b\",\"2\":\"c\"}"
+  },
+  {
+   "name": "extras-then-key",
+   "doc": "{\"type\":\"api_key\",\"aa\":1,\"key\":\"k\"}"
+  },
+  {
+   "name": "env-doc-order-extra",
+   "doc": "{\"type\":\"api_key\",\"zz\":1,\"aa\":2,\"env\":{\"Q\":\"1\"},\"key\":\"k\"}"
+  },
+  {
+   "name": "env-unordered",
+   "doc": "{\"env\":{\"b\":\"1\",\"a\":\"2\"},\"type\":\"api_key\",\"key\":\"k\"}"
+  },
+  {
+   "name": "env-duplicate",
+   "doc": "{\"env\":{\"a\":\"1\",\"b\":\"2\",\"a\":\"3\"},\"type\":\"api_key\"}"
+  },
+  {
+   "name": "env-null",
+   "doc": "{\"env\":null,\"type\":\"api_key\",\"key\":\"k\"}"
+  },
+  {
+   "name": "env-empty-doc",
+   "doc": "{\"env\":{},\"type\":\"api_key\"}"
+  },
+  {
+   "name": "duplicate-key",
+   "doc": "{\"key\":\"a\",\"type\":\"x\",\"key\":\"b\"}"
+  },
+  {
+   "name": "custom-all",
+   "doc": "{\"type\":\"custom\",\"key\":\"k\",\"zz\":1,\"aa\":2,\"env\":{\"Q\":\"1\"}}"
+  },
+  {
+   "name": "spacey",
+   "doc": "{\"type\":\"api_key\" , \"key\" : \"k\" , \"extra\" : 1e21}"
+  },
+  {
+   "name": "index-lookalikes",
+   "doc": "{\"2\":\"x\",\"007\":\"y\",\"01\":\"z\",\"type\":\"api_key\"}"
+  },
+  {
+   "name": "max-index-key",
+   "doc": "{\"4294967294\":\"a\",\"4294967295\":\"b\",\"type\":\"api_key\"}"
+  },
+  {
+   "name": "empty-key",
+   "doc": "{\"\":{\"a\":1},\"\":2,\"type\":\"api_key\"}"
+  },
+  {
+   "name": "near-miss-name",
+   "doc": "{\"type\":\"api_key\",\"key\":\"k\",\"key2\":\"v2\"}"
+  },
+  {
+   "name": "oauth-then-extras",
+   "doc": "{\"type\":\"oauth\",\"aa\":1,\"zz\":2}"
+  },
+  {
+   "name": "oauth-zz-first",
+   "doc": "{\"type\":\"oauth\",\"zz\":2,\"aa\":1}"
+  },
+  {
+   "name": "oauth-fraction-extra",
+   "doc": "{\"type\":\"oauth\",\"expires\":1.5,\"aa\":1,\"zz\":2}"
+  },
+  {
+   "name": "extra-verbatim-number",
+   "doc": "{\"type\":\"api_key\",\"extra\":1e21,\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-duplicate-inner",
+   "doc": "{\"type\":\"api_key\",\"extra\" : { \"b\" : 1.50 , \"a\" : 2 , \"a\" : 3 },\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-string-escapes",
+   "doc": "{\"type\":\"api_key\",\"extra\":\"a\\u0026b\\u003cc\\u2028\\u0001\\u007f\",\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-html-chars",
+   "doc": "{\"type\":\"api_key\",\"extra\":\"<x>& \",\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-amp",
+   "doc": "{\"type\":\"api_key\",\"extra\":\"a&b\",\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-lone-surrogate",
+   "doc": "{\"type\":\"api_key\",\"extra\":\"\\ud800x\",\"key\":\"k\"}"
+  },
+  {
+   "name": "unicode-key",
+   "doc": "{\"type\":\"api_key\",\"é\":\"1\",\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-null",
+   "doc": "{\"type\":\"api_key\",\"extra\":null,\"key\":\"k\"}"
+  },
+  {
+   "name": "extra-empty-object",
+   "doc": "{\"type\":\"api_key\",\"extra\":{},\"key\":\"k\"}"
+  },
+  {
+   "name": "key-surrogate",
+   "doc": "{\"type\":\"api_key\",\"key\":\"\\ud800\"}"
+  },
+  {
+   "name": "key-html-chars",
+   "doc": "{\"type\":\"api_key\",\"key\":\"a<b>&c\\nd\"}"
+  },
+  {
+   "name": "key-unicode",
+   "doc": "{\"type\":\"api_key\",\"key\":\"éü\"}"
+  },
+  {
+   "name": "key-del",
+   "doc": "{\"type\":\"api_key\",\"key\":\"a\\u007fb\"}"
+  },
+  {
+   "name": "oauth-secret-chars",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"a\\u0026b\",\"aa\":1}"
+  },
+  {
+   "name": "oauth-expires-mixed-escape",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"a\\nb&<>\"}"
+  },
+  {
+   "name": "oauth-expires-raw-chars",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"<&> \"}"
+  },
+  {
+   "name": "oauth-expires-surrogate",
+   "doc": "{\"type\":\"oauth\",\"expires\":\"\\ud800x\"}"
+  },
+  {
+   "name": "oauth-expires-key-order",
+   "doc": "{\"type\":\"oauth\",\"expires\":{\"b\":1,\"1\":2},\"aa\":1}"
+  },
+  {
+   "name": "oauth-expires-nested-magic",
+   "doc": "{\"type\":\"oauth\",\"expires\":{\"a\":1.50,\"b\":1e21,\"c\":-0,\"d\":1e400}}"
+  },
+  {
+   "name": "extra-raw-del",
+   "doc": "{\"type\":\"api_key\",\"extra\":\"ab\",\"key\":\"k\"}"
+  },
+  {
+   "name": "key-raw-sep",
+   "doc": "{\"type\":\"api_key\",\"key\":\"a b\"}"
+  },
+  {
+   "name": "extra-nested-html",
+   "doc": "{\"type\":\"api_key\",\"extra\":{\"n\":\"<x>&\"},\"key\":\"k\"}"
+  }
+ ],
+ "fresh": [
+  {
+   "name": "plain-key",
+   "type": "api_key",
+   "key": "k"
+  },
+  {
+   "name": "key-and-env",
+   "type": "api_key",
+   "key": "k",
+   "env": {
+    "GOOGLE_CLOUD_PROJECT": "project"
+   }
+  },
+  {
+   "name": "env-unordered-no-extras",
+   "type": "api_key",
+   "key": "k",
+   "env": {
+    "B": "2",
+    "A": "1"
+   }
+  },
+  {
+   "name": "env-and-extras",
+   "type": "api_key",
+   "key": "k",
+   "env": {
+    "B": "2",
+    "A": "1"
+   },
+   "extras": {
+    "x": "1",
+    "availableModelIds": "[]"
+   }
+  },
+  {
+   "name": "oauth-fresh-expires",
+   "type": "oauth",
+   "key": "",
+   "refresh": "r",
+   "access": "a",
+   "expires": 5
+  },
+  {
+   "name": "oauth-fresh-no-expires",
+   "type": "oauth",
+   "key": "",
+   "access": "a"
+  },
+  {
+   "name": "oauth-extras-int",
+   "type": "oauth",
+   "key": "",
+   "extras": {
+    "2": "\"x\"",
+    "10": "\"y\""
+   }
+  },
+  {
+   "name": "oauth-shadow-type",
+   "type": "oauth",
+   "key": "",
+   "extras": {
+    "type": "\"x\""
+   }
+  },
+  {
+   "name": "custom-extras",
+   "type": "custom",
+   "key": "",
+   "extras": {
+    "b": "1",
+    "a": "2"
+   }
+  },
+  {
+   "name": "custom-extra-raw",
+   "type": "custom",
+   "key": "",
+   "extras": {
+    "nested": "{\"text\": \"<&\", \"numbers\": [1.50]}"
+   }
+  },
+  {
+   "name": "custom-extras-int",
+   "type": "custom",
+   "key": "",
+   "extras": {
+    "10": "\"x\"",
+    "2": "\"y\""
+   }
+  },
+  {
+   "name": "custom-extras-ordered",
+   "type": "custom",
+   "key": "",
+   "extras": {
+    "beta": "1",
+    "alpha": "2",
+    "gamma": "3"
+   }
+  },
+  {
+   "name": "empty-type-extras",
+   "type": "",
+   "key": "",
+   "extras": {
+    "a": "1"
+   }
+  },
+  {
+   "name": "shadow-key-extra",
+   "type": "api_key",
+   "key": "",
+   "extras": {
+    "key": "\"k2\""
+   }
+  },
+  {
+   "name": "shadow-expires-oauth",
+   "type": "oauth",
+   "key": "",
+   "extras": {
+    "expires": "9"
+   }
+  },
+  {
+   "name": "all-fields",
+   "type": "oauth",
+   "key": "k",
+   "env": {
+    "B": "2",
+    "A": "1"
+   },
+   "refresh": "r",
+   "access": "a",
+   "expires": 9,
+   "projectId": "p",
+   "accountId": "acct",
+   "enterpriseUrl": "https://ent.test",
+   "scope": "chat read"
+  },
+  {
+   "name": "available-gateway-no-extras",
+   "type": "custom",
+   "key": "",
+   "availableModelIds": "[]",
+   "gatewayConfig": "{\"a\":1}"
+  },
+  {
+   "name": "oauth-available",
+   "type": "oauth",
+   "key": "",
+   "access": "a",
+   "availableModelIds": "[]"
+  },
+  {
+   "name": "empty-env",
+   "type": "api_key",
+   "key": "k",
+   "env": {},
+   "extras": {
+    "x": "1"
+   }
+  },
+  {
+   "name": "no-fields",
+   "type": "",
+   "key": ""
+  },
+  {
+   "name": "oauth-all-zero",
+   "type": "oauth",
+   "key": ""
+  }
+ ],
+ "registry": [
+  {
+   "name": "valid-list",
+   "providers": [
+    {
+     "id": "p2",
+     "type": "openai",
+     "name": "Test",
+     "enabled": true,
+     "order": 7,
+     "models": [
+      {
+       "id": "text",
+       "tags": [
+        "text",
+        "vision"
+       ],
+       "enabled": true
+      },
+      {
+       "id": "off",
+       "tags": [],
+       "enabled": false
+      }
+     ],
+     "connections": [
+      {
+       "id": "p2",
+       "name": "",
+       "enabled": true
+      }
+     ],
+     "headers": {
+      "X-Test": "yes"
+     },
+     "baseURL": "https://example.test/v1",
+     "sessionHeader": "X-Session"
+    },
+    {
+     "id": "disabled",
+     "type": "deepseek",
+     "name": "",
+     "enabled": false,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ],
+   "setKey": {
+    "connection": "p2",
+    "key": "p2-secret-never-persist"
+   }
+  },
+  {
+   "name": "empty-id",
+   "providers": [
+    {
+     "id": "",
+     "type": "deepseek",
+     "name": "X",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "duplicate-id",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": []
+    },
+    {
+     "id": "a",
+     "type": "groq",
+     "name": "B",
+     "enabled": true,
+     "order": 1,
+     "models": [],
+     "connections": []
+    }
+   ]
+  },
+  {
+   "name": "authorization-header",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "Authorization": "secret"
+     }
+    }
+   ]
+  },
+  {
+   "name": "proxy-header-case",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "PROXY-Authorization": "s"
+     }
+    }
+   ]
+  },
+  {
+   "name": "x-api-key-header",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "X-API-Key": "s"
+     }
+    }
+   ]
+  },
+  {
+   "name": "api-key-header",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "api-key": "s"
+     }
+    }
+   ]
+  },
+  {
+   "name": "goog-key-header",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "x-goog-api-key": "s"
+     }
+    }
+   ]
+  },
+  {
+   "name": "harmless-header",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [],
+     "headers": {
+      "X-Session-Id": "ok",
+      "X-Test": "1"
+     }
+    }
+   ],
+   "setKey": {
+    "connection": "a",
+    "key": "k"
+   }
+  },
+  {
+   "name": "empty-list",
+   "providers": []
+  },
+  {
+   "name": "unknown-connection",
+   "providers": [
+    {
+     "id": "a",
+     "type": "deepseek",
+     "name": "A",
+     "enabled": true,
+     "order": 0,
+     "models": [],
+     "connections": [
+      {
+       "id": "a",
+       "name": "",
+       "enabled": true
+      }
+     ]
+    }
+   ],
+   "setKey": {
+    "connection": "missing",
+    "key": "k"
+   }
+  }
+ ]
+}

@@ -24,6 +24,8 @@ import (
 const (
 	clientDelivery = 5 * time.Second
 	clientTimeout  = 30 * time.Second
+	// Driving a Mac can mean launching an app or waiting on a page, so it gets longer than a sensor read.
+	computerTimeout = 3 * time.Minute
 	// A dropped network can leave a stream looking open, so presence also needs a recent check-in.
 	clientPresence = 30 * time.Second
 )
@@ -31,6 +33,7 @@ const (
 // clientHub keeps what each client device reports and relays tool calls to it.
 type clientHub struct {
 	mu      sync.Mutex
+	locks   map[string]*sync.Mutex
 	devices map[string]*clientDevice
 	calls   map[string]*clientCall
 	last    string
@@ -122,7 +125,7 @@ func (h *clientHub) allowed() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := []string{}
-	for _, capability := range []string{"location", "home", "alarms"} {
+	for _, capability := range []string{"location", "home", "alarms", "computer"} {
 		for _, d := range h.devices {
 			if slices.Contains(d.state.Capabilities, capability) {
 				out = append(out, capability)
@@ -167,7 +170,8 @@ func (h *clientHub) detach(id string, stream chan contract.ClientRequest) {
 }
 
 // pick prefers the device the user sent from, then the most recently seen connected one.
-// Location never falls back: it must describe the device the user is on.
+// Location and computer control never fall back: location must describe the device the user is on,
+// and control must act on the device it was aimed at, never on another one that also allows it.
 func (h *clientHub) pick(preferred, capability string) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -177,11 +181,14 @@ func (h *clientHub) pick(preferred, capability string) (string, error) {
 	if ready(h.devices[preferred]) {
 		return preferred, nil
 	}
-	if sender := h.devices[preferred]; sender != nil && capability == "location" {
+	if sender := h.devices[preferred]; sender != nil && (capability == "location" || capability == "computer") {
 		if !slices.Contains(sender.state.Capabilities, capability) {
-			return "", errors.New("the device the user is on hasn't allowed location; ask them to turn on Location under Settings > Connections on it")
+			return "", fmt.Errorf("that device hasn't allowed %s; ask its user to turn it on under Settings > Connections on it", capability)
 		}
-		return "", errors.New("the device the user is on isn't connected; ask them to open Polymux on it")
+		return "", errors.New("that device isn't connected; ask its user to open Polymux on it")
+	}
+	if capability == "computer" {
+		return "", errors.New("name the device to control; computer control never falls back to another one")
 	}
 	best := ""
 	for id, d := range h.devices {
@@ -195,8 +202,40 @@ func (h *clientHub) pick(preferred, capability string) (string, error) {
 	return best, nil
 }
 
+// serialize makes a device's computer-control requests run one after another, since a click and the
+// typing after it must not race. Other capabilities answer independently.
+func (h *clientHub) serialize(ctx context.Context, id, capability string) (func(), error) {
+	if capability != "computer" {
+		return func() {}, nil
+	}
+	h.mu.Lock()
+	if h.locks == nil {
+		h.locks = map[string]*sync.Mutex{}
+	}
+	lock := h.locks[id]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		h.locks[id] = lock
+	}
+	h.mu.Unlock()
+	acquired := make(chan struct{})
+	go func() { lock.Lock(); close(acquired) }()
+	select {
+	case <-acquired:
+		return lock.Unlock, nil
+	case <-ctx.Done():
+		go func() { <-acquired; lock.Unlock() }()
+		return nil, ctx.Err()
+	}
+}
+
 // call sends a request to the device and waits for its answer.
 func (h *clientHub) call(ctx context.Context, id string, request contract.ClientRequest) (contract.ClientResult, error) {
+	release, err := h.serialize(ctx, id, request.Capability)
+	if err != nil {
+		return contract.ClientResult{}, err
+	}
+	defer release()
 	h.mu.Lock()
 	d := h.devices[id]
 	if !d.present() {
@@ -215,6 +254,9 @@ func (h *clientHub) call(ctx context.Context, id string, request contract.Client
 		delete(h.calls, request.ID)
 		h.mu.Unlock()
 	}()
+	// A device that wakes late must not run what the server has already given up on.
+	expires := time.Now().Add(clientDelivery + timeoutFor(request.Capability)).UnixMilli()
+	request.ExpiresAt = &expires
 	select {
 	case stream <- request:
 	case <-time.After(clientDelivery):
@@ -225,7 +267,7 @@ func (h *clientHub) call(ctx context.Context, id string, request contract.Client
 	select {
 	case result := <-done:
 		return result, nil
-	case <-time.After(clientTimeout):
+	case <-time.After(timeoutFor(request.Capability)):
 		return contract.ClientResult{}, errors.New("the device did not answer in time; it may be asleep or offline")
 	case <-ctx.Done():
 		return contract.ClientResult{}, ctx.Err()
@@ -247,6 +289,14 @@ func (h *clientHub) answer(id, request string, result contract.ClientResult) boo
 	return true
 }
 
+// timeoutFor is how long a device gets to answer a capability's request.
+func timeoutFor(capability string) time.Duration {
+	if capability == "computer" {
+		return computerTimeout
+	}
+	return clientTimeout
+}
+
 func validClient(state contract.ClientState) bool {
 	if state.Platform != contract.ClientStatePlatformIos && state.Platform != contract.ClientStatePlatformMacos {
 		return false
@@ -258,7 +308,22 @@ func validClient(state contract.ClientState) bool {
 		return false
 	}
 	for _, c := range state.Capabilities {
-		if c != "location" && c != "home" && c != "alarms" {
+		switch c {
+		case "location", "home", "alarms":
+		case "computer":
+			// Only a Mac can be driven here.
+			if state.Platform != contract.ClientStatePlatformMacos {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if len(state.Permissions) > 2 {
+		return false
+	}
+	for _, p := range state.Permissions {
+		if p != "accessibility" && p != "screenRecording" {
 			return false
 		}
 	}
@@ -278,6 +343,7 @@ func (s *Server) reportClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state.Capabilities = slices.Compact(append([]string{}, slices.Sorted(slices.Values(state.Capabilities))...))
+	state.Permissions = slices.Compact(slices.Sorted(slices.Values(state.Permissions)))
 	s.clients.report(clientID(r.Context()), state)
 	write(w, 200, state)
 }
@@ -332,7 +398,8 @@ func (s *Server) answerClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result contract.ClientResult
-	if !decode(w, r, &result) {
+	// A screenshot answer is far larger than a sensor reading.
+	if !decodeUpTo(w, r, &result, 24<<20) {
 		return
 	}
 	if !s.clients.answer(clientID(r.Context()), r.PathValue("id"), result) {
@@ -414,6 +481,8 @@ func (t *clientTool) Name() string {
 		return "control_home"
 	case "alarms":
 		return "manage_alarms"
+	case "computer":
+		return "control_computer"
 	}
 	return "get_location"
 }
@@ -423,6 +492,8 @@ func (t *clientTool) Label() string {
 		return "Control Home"
 	case "alarms":
 		return "Manage alarms"
+	case "computer":
+		return "Control computer"
 	}
 	return "Get location"
 }
@@ -448,6 +519,12 @@ func (t *clientTool) Schema() ai.ToolSchema {
 		properties["value"] = map[string]any{"type": "number", "description": "For set: power and lock use 1 (on, locked) or 0; brightness 0–100; temperature in °C"}
 		properties["scene"] = map[string]any{"type": "string", "description": "Scene ID, for scene"}
 		required = []string{"action"}
+	case "computer":
+		description = "See and operate apps on one of the user's Macs, which must allow it under Settings > Connections. Name the device in device. tool is a Computer Use tool such as list_windows, get_window_state or click, and args are its arguments; screenshots come back as images. The device refuses anything outside the Computer Use allowlist. This never falls back to another Mac."
+		properties["device"] = map[string]any{"type": "string", "description": "The Mac's name, as shown under Settings > Network"}
+		properties["tool"] = map[string]any{"type": "string", "description": "The Computer Use tool to run"}
+		properties["args"] = map[string]any{"type": "object", "description": "That tool's arguments"}
+		required = []string{"device", "tool"}
 	case "alarms":
 		description = "Manage alarms on the user's iPhone. They ring like Clock alarms, at the phone's local time. list shows the alarms Polymux set; set adds one; cancel removes one by ID."
 		properties["action"] = map[string]any{"type": "string", "enum": []string{"list", "set", "cancel"}}
@@ -460,12 +537,26 @@ func (t *clientTool) Schema() ai.ToolSchema {
 	return ai.ToolSchema{Name: t.Name(), Description: description, Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "required": required}}
 }
 func (t *clientTool) Execute(ctx context.Context, _ string, args json.RawMessage, _ agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
-	if len(args) > 4096 || !json.Valid(args) {
+	limit := 4096
+	if t.capability == "computer" {
+		limit = 16384
+	}
+	if len(args) > limit || !json.Valid(args) {
 		return agent.AgentToolResult{}, errors.New("invalid arguments")
 	}
 	preferred := ""
 	if state, _ := ctx.Value(turnKey{}).(*turnState); state != nil {
 		preferred = state.work.DeviceID
+	}
+	if t.capability == "computer" {
+		var named struct {
+			Device string `json:"device"`
+		}
+		_ = json.Unmarshal(args, &named)
+		var err error
+		if preferred, err = t.server.computerTarget(ctx, named.Device); err != nil {
+			return agent.AgentToolResult{}, err
+		}
 	}
 	id, err := t.server.clients.pick(preferred, t.capability)
 	if err != nil {
@@ -481,5 +572,40 @@ func (t *clientTool) Execute(ctx context.Context, _ string, args json.RawMessage
 	if result.Error != nil {
 		return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: untrusted.Wrap(source, *result.Error)}}, IsError: true}, nil
 	}
-	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "From " + source + ":\n" + untrusted.Wrap(source, value(result.Output))}}}, nil
+	content := []ai.ToolResultMessageContent{ai.TextContent{Text: "From " + source + ":\n" + untrusted.Wrap(source, value(result.Output))}}
+	for _, image := range result.Images {
+		if len(content) > maxClientImages || image.Data == "" || !strings.HasPrefix(image.MimeType, "image/") {
+			continue
+		}
+		content = append(content, ai.ImageContent{Data: image.Data, MimeType: image.MimeType})
+	}
+	return agent.AgentToolResult{Content: content}, nil
+}
+
+// maxClientImages caps how many pictures one device answer adds to the model's context.
+const maxClientImages = 4
+
+// computerTarget is the id of the Mac a computer-control call names, among those listening that allow
+// it. Anything else is an error that lists the choices, so the model asks instead of guessing.
+func (s *Server) computerTarget(ctx context.Context, name string) (string, error) {
+	choices := []string{}
+	for _, id := range s.clients.online() {
+		state, _ := s.clients.state(id)
+		if !slices.Contains(state.Capabilities, "computer") {
+			continue
+		}
+		label := s.deviceName(ctx, id)
+		if name != "" && (strings.EqualFold(label, name) || id == name) {
+			return id, nil
+		}
+		choices = append(choices, label)
+	}
+	slices.Sort(choices)
+	if len(choices) == 0 {
+		return "", errors.New("no Mac that is connected allows computer control; ask the user to turn on Computer under Settings > Connections on it")
+	}
+	if name == "" {
+		return "", fmt.Errorf("name the Mac to control in device; connected and allowed: %s", strings.Join(choices, ", "))
+	}
+	return "", fmt.Errorf("no allowed Mac is named %q; connected and allowed: %s", name, strings.Join(choices, ", "))
 }

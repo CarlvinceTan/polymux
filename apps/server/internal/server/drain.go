@@ -187,7 +187,7 @@ func (s *Server) drain(w http.ResponseWriter, r *http.Request) {
 	status := a.status()
 	switch input.Action {
 	case "begin":
-	case "seal":
+	case "seal", "confirm":
 		// A failed finalization must block activation even after its goroutine returned.
 		err := s.Store.DB.QueryRowContext(r.Context(), `SELECT
 			(SELECT count(*) FROM jobs WHERE state='running') +
@@ -196,7 +196,7 @@ func (s *Server) drain(w http.ResponseWriter, r *http.Request) {
 			s.respond(w, nil, err)
 			return
 		}
-		if a.active == 0 && status.Blocked == 0 {
+		if input.Action == "seal" && a.active == 0 && status.Blocked == 0 {
 			a.state = "ready"
 			status.State = "ready"
 		}
@@ -210,7 +210,7 @@ func (s *Server) drain(w http.ResponseWriter, r *http.Request) {
 		}
 		status = a.status()
 	default:
-		fail(w, 400, "invalid_request", "Choose begin, seal, or cancel.")
+		fail(w, 400, "invalid_request", "Choose begin, seal, confirm, or cancel.")
 		return
 	}
 	status.Build, status.Instance = s.config.BuildSHA, s.instance

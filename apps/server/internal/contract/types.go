@@ -35,6 +35,7 @@ type ClientState struct {
 	Platform     string   `json:"platform"`
 	Timezone     string   `json:"timezone"`
 	Capabilities []string `json:"capabilities"`
+	Permissions  []string `json:"permissions,omitempty"`
 }
 
 const (
@@ -46,11 +47,18 @@ type ClientRequest struct {
 	ID         string `json:"id"`
 	Capability string `json:"capability"`
 	Input      string `json:"input"`
+	ExpiresAt  *int64 `json:"expiresAt,omitempty"`
 }
 
 type ClientResult struct {
-	Output *string `json:"output,omitempty"`
-	Error  *string `json:"error,omitempty"`
+	Output *string       `json:"output,omitempty"`
+	Error  *string       `json:"error,omitempty"`
+	Images []ClientImage `json:"images,omitempty"`
+}
+
+type ClientImage struct {
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
 }
 
 type Settings struct {
@@ -1026,6 +1034,7 @@ type VaultItem struct {
 	Codes    []VaultCode       `json:"codes"`
 	Revision int64             `json:"revision"`
 	Removed  []string          `json:"removed"`
+	Origins  []string          `json:"origins,omitempty"`
 }
 
 const (
@@ -1044,6 +1053,7 @@ type VaultSummary struct {
 	Kind     string   `json:"kind"`
 	Title    string   `json:"title"`
 	Origin   string   `json:"origin"`
+	Origins  []string `json:"origins"`
 	Fields   []string `json:"fields"`
 	Revision int64    `json:"revision"`
 }
@@ -1085,17 +1095,24 @@ type ProviderModel struct {
 }
 
 type Provider struct {
-	ID            string            `json:"id"`
-	Type          string            `json:"type"`
-	Name          string            `json:"name"`
-	BaseURL       string            `json:"baseURL"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	SessionHeader string            `json:"sessionHeader,omitempty"`
-	Status        string            `json:"status,omitempty"`
-	KeyHint       string            `json:"keyHint,omitempty"`
-	Enabled       bool              `json:"enabled"`
-	Order         int               `json:"order"`
-	Models        []ProviderModel   `json:"models"`
+	ID            string               `json:"id"`
+	Type          string               `json:"type"`
+	Name          string               `json:"name"`
+	BaseURL       string               `json:"baseURL"`
+	Headers       map[string]string    `json:"headers,omitempty"`
+	SessionHeader string               `json:"sessionHeader,omitempty"`
+	Enabled       bool                 `json:"enabled"`
+	Order         int                  `json:"order"`
+	Models        []ProviderModel      `json:"models"`
+	Connections   []ProviderConnection `json:"connections"`
+}
+
+type ProviderConnection struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Status  string `json:"status,omitempty"`
+	KeyHint string `json:"keyHint,omitempty"`
 }
 
 type ProviderOption struct {
@@ -1642,4 +1659,19 @@ type HubMailDraft struct {
 
 type HubMailSent struct {
 	Draft *HubMailDraft `json:"draft,omitempty"`
+}
+
+type VaultFill struct {
+	Origin string   `json:"origin"`
+	Fields []string `json:"fields"`
+}
+
+type VaultRelease struct {
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
+	Code     *string `json:"code,omitempty"`
+}
+
+type DeviceVaultFill struct {
+	Enabled bool `json:"enabled"`
 }

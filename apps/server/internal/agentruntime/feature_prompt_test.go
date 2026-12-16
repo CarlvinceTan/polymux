@@ -100,3 +100,11 @@ func TestVoiceOnlyInDirectChat(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerPrompt(t *testing.T) {
+	d := Definition{Worker: true, Prompt: "Be Linus.", Agent: contract.Agent{Role: "Maintainer"}}
+	got := d.SystemPrompt()
+	if strings.Contains(got, DefaultVoice) || strings.Contains(got, "Be Linus.") || !strings.Contains(got, "Maintainer") {
+		t.Fatalf("worker prompt keeps the bot persona: %q", got)
+	}
+}

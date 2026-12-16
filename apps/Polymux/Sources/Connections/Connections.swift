@@ -14,7 +14,10 @@ final class Connections {
     #if os(iOS)
     static let available = ["location", "home", "alarms"]
     #else
-    static let available = ["location"]
+    /// A Mac that runs its own server controls itself through the server, so only other Macs offer "computer".
+    static var available: [String] {
+        ["location"] + (ComputerBridge.supported && !Permissions.shared.hostsServer ? ["computer"] : [])
+    }
     #endif
 
     /// One server's connection to this device.
@@ -31,7 +34,27 @@ final class Connections {
     private var links: [String: Link] = [:]
     private let defaults = UserDefaults.standard
 
-    var enabled: Set<String> { grants[current] ?? [] }
+    var enabled: Set<String> { allowed(current) }
+
+    /// What the user allowed, plus Computer control, which is on by default once this Mac has granted the app
+    /// Accessibility and Screen Recording, until the user turns it off.
+    private func allowed(_ address: String) -> Set<String> {
+        var result = grants[address] ?? []
+        #if os(macOS)
+        if computerOnByDefault(address) { result.insert("computer") }
+        #endif
+        return result
+    }
+
+    #if os(macOS)
+    private func offKey(_ address: String) -> String { "connections.off.\(address)" }
+
+    private func computerOnByDefault(_ address: String) -> Bool {
+        guard Self.available.contains("computer"), !(defaults.stringArray(forKey: offKey(address)) ?? []).contains("computer") else { return false }
+        let status = Permissions.local()
+        return status.accessibility && status.screenRecording
+    }
+    #endif
 
     private init() {
         let center = NotificationCenter.default
@@ -74,10 +97,19 @@ final class Connections {
                 return
             }
             grants[current, default: []].insert(capability)
+            #if os(macOS)
+            if capability == "computer" { defaults.set([], forKey: offKey(current)) }
+            #endif
         } else {
             grants[current, default: []].remove(capability)
+            #if os(macOS)
+            if capability == "computer" { defaults.set(["computer"], forKey: offKey(current)) }
+            #endif
+            #if os(macOS)
+            if capability == "computer" { await ComputerBridge.shared.stop() }
+            #endif
         }
-        defaults.set(enabled.sorted(), forKey: key(current))
+        defaults.set((grants[current] ?? []).sorted(), forKey: key(current))
         issue = nil
         report(current)
     }
@@ -86,6 +118,7 @@ final class Connections {
         switch capability {
         case "home": "Home"
         case "alarms": "Alarms"
+        case "computer": "Computer"
         default: "Location"
         }
     }
@@ -96,8 +129,18 @@ final class Connections {
         #else
         let platform = ClientStatePlatform.macos
         #endif
+        #if os(macOS)
+        // What this Mac's app has been granted decides what a server can control on it.
+        let local = Self.available.contains("computer") ? Permissions.local() : nil
+        let permissions = local.map { status in
+            [status.accessibility ? "accessibility" : nil, status.screenRecording ? "screenRecording" : nil].compactMap { $0 }
+        }
+        #else
+        let permissions: [String]? = nil
+        #endif
         return ClientState(platform: platform, timezone: TimeZone.current.identifier,
-                           capabilities: (grants[address] ?? []).filter(Self.available.contains).sorted())
+                           capabilities: allowed(address).filter(Self.available.contains).sorted(),
+                           permissions: permissions)
     }
 
     private func report(_ address: String) {
@@ -146,12 +189,22 @@ final class Connections {
     private func run(_ request: ClientRequest, _ client: APIClient, _ address: String) async {
         var result = ClientResult()
         do {
-            guard grants[address]?.contains(request.capability) == true else {
+            // The server stopped waiting, and a retry may be running, so this must not act late.
+            if let expires = request.expiresAt, Date.now.timeIntervalSince1970 * 1000 > Double(expires) {
+                throw ConnectionError("This request expired before the device ran it.")
+            }
+            guard allowed(address).contains(request.capability) else {
                 throw ConnectionError("\(Self.title(request.capability)) is turned off on this device.")
             }
             let output: Data
             switch request.capability {
             case "location": output = try await Locator.shared.current()
+            #if os(macOS)
+            case "computer":
+                let answer = try await ComputerBridge.shared.run(request.input)
+                try? await client.answerClient(id: request.id, result: answer)
+                return
+            #endif
             #if os(iOS)
             case "home": output = try await HomeBridge.shared.run(command(request))
             case "alarms": output = try await AlarmBridge.run(command(request))
@@ -172,6 +225,13 @@ final class Connections {
     private static func authorize(_ capability: String) async throws {
         switch capability {
         case "location": try await Locator.shared.authorize()
+        #if os(macOS)
+        case "computer":
+            let status = Permissions.local()
+            guard status.accessibility, status.screenRecording else {
+                throw ConnectionError("Grant Accessibility and Screen Recording to Polymux first, under Permissions.")
+            }
+        #endif
         #if os(iOS)
         case "home": try await HomeBridge.shared.authorize()
         case "alarms": try await AlarmBridge.authorize()

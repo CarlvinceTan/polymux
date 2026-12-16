@@ -21,8 +21,7 @@ private struct NetworkRow: View {
 
     private var content: some View {
         HStack(spacing: PanelStyle.headingInset) {
-            Image(systemName: local ? "laptopcomputer" : "server.rack")
-                .font(.title3)
+            NetworkIcon(icon: store?.value?.server.icon, fallback: local ? "laptopcomputer" : "server.rack")
                 .foregroundStyle(.muted)
                 .accessibilityHidden(true)
                 .overlay(alignment: .bottomTrailing) {
@@ -60,6 +59,8 @@ struct NetworkSettings: View {
     let joinIssue: String?
     let open: (String) -> Void
     let join: () -> Void
+    /// Pairs another device with the network in use; nil without one.
+    var add: (() -> Void)? = nil
     @State private var deletingCopy = false
 
     private var networks: [ServerDevice] { pool.servers.devices.filter { $0.denied != true } }
@@ -72,6 +73,18 @@ struct NetworkSettings: View {
                 }
                 ForEach(networks) { server in
                     NetworkRow(server: server, store: pool.sessions[server.address]?.network) { open(server.address) }
+                }
+                if let add {
+                    Button(action: add) {
+                        HStack {
+                            Text("Add device")
+                            Spacer()
+                            Image(systemName: "qrcode").foregroundStyle(.muted)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add device")
                 }
             } header: {
                 SectionHeader("Networks", symbol: "network", tint: .blue) {
@@ -155,6 +168,8 @@ struct NetworkPage: View {
     @State private var choosing: MoveServer.Kind?
     @State private var transfer: Transfer?
     @State private var leaving = false
+    @State private var deleting = false
+    @Environment(\.pageNav) private var nav
 
     private struct Transfer {
         let kind: MoveServer.Kind
@@ -186,9 +201,9 @@ struct NetworkPage: View {
             if let managing {
                 DeviceView(device: managing, renames: !restricted(managing),
                            status: restricted(managing) ? .unknown : status(managing), server: managing.id == network?.host,
-                           onBack: { self.managing = nil }, save: { rename(managing, to: $0) }) { manage(managing) }
+                           onBack: { nav.pop { self.managing = nil } }, save: { rename(managing, to: $0) }) { manage(managing) }
             } else if adding {
-                AddDevice(client: session?.client, onBack: { adding = false })
+                AddDevice(client: session?.client, onBack: { nav.pop { adding = false } })
             } else if let transfer, let id = transfer.target.serverID {
                 MoveServer(kind: transfer.kind, sourceName: title, source: session?.client, network: store,
                            target: NetworkInfo.Peer(id: id, name: transfer.target.title), finished: session == nil) {
@@ -205,7 +220,7 @@ struct NetworkPage: View {
 
     private var page: some View {
         PanelView(title, onClose: { close() }, onBack: back,
-                  accessory: PanelAccessory(symbol: "plus", label: "Add device") { adding = true }) {
+                  accessory: PanelAccessory(symbol: "plus", label: "Add device") { nav.push { adding = true } }) {
             Form {
                 Section {
                     SettingsField(title: "Name", text: $name, prompt: server.title)
@@ -228,6 +243,11 @@ struct NetworkPage: View {
                     }
                 }
                 .panelRow()
+                NetworkIconPicker(current: network?.server.icon,
+                                  fallback: server.address == ServerHost.address ? "laptopcomputer" : "server.rack") { icon in
+                    Task { await store?.setIcon(icon) }
+                }
+                .disabled(unreachable)
                 Section {
                     devices
                 } header: {
@@ -254,7 +274,18 @@ struct NetworkPage: View {
                 }
                 .disabled(others.isEmpty)
                 .panelRow()
-                if server.address != ServerHost.address {
+                if server.address == ServerHost.address, ServerHost.shared.available {
+                    Section {
+                        Button("Delete server", role: .destructive) { deleting = true }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                            .disabled(ServerHost.shared.changing)
+                    } footer: {
+                        if let issue = ServerHost.shared.issue { Text(issue).font(.footnote).foregroundStyle(.muted) }
+                    }
+                    .panelRow()
+                } else if server.address != ServerHost.address {
                     Section {
                         Button("Leave \(title)", role: .destructive) { leaving = true }
                             .buttonStyle(.borderless)
@@ -268,6 +299,18 @@ struct NetworkPage: View {
             .task { await session?.plugins.loadTransports() }
         }
         .panelDismiss(onClose: { close() })
+        .alert("Delete \(title)?", isPresented: $deleting) {
+            Button("Delete", role: .destructive) {
+                Task {
+                    guard await ServerHost.shared.delete() else { return }
+                    pool.remove(server.address)
+                    onBack()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This stops the server on this Mac and erases its chats and data. It can’t be undone.")
+        }
         .alert("Leave \(title)?", isPresented: $leaving) {
             Button("Leave", role: .destructive) {
                 pool.remove(server.address)
@@ -280,7 +323,7 @@ struct NetworkPage: View {
     }
 
     private func choice(_ kind: MoveServer.Kind) -> some View {
-        PanelView(kind == .move ? "Move server" : "Merge network", onClose: { close() }, onBack: { choosing = nil }) {
+        PanelView(kind == .move ? "Move server" : "Merge network", onClose: { close() }, onBack: { nav.pop { choosing = nil } }) {
             Form {
                 Section {
                     ForEach(others) { target in
@@ -306,7 +349,7 @@ struct NetworkPage: View {
             Text("Offline").foregroundStyle(.muted).frame(maxWidth: .infinity)
         }
         ForEach((network?.devices ?? []).sorted { $0.id == network?.current && $1.id != network?.current }) { device in
-            Button { managing = device } label: {
+            Button { nav.push { managing = device } } label: {
                 HStack(spacing: 10) {
                     StatusDot(state: status(device))
                     VStack(alignment: .leading, spacing: 2) {
@@ -316,7 +359,9 @@ struct NetworkPage: View {
                                 Text("This device").font(.subheadline).foregroundStyle(.muted).lineLimit(1)
                             }
                         }
-                        Text(detail(device)).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                        if !detail(device).isEmpty {
+                            Text(detail(device)).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").foregroundStyle(.muted)
@@ -328,14 +373,14 @@ struct NetworkPage: View {
             .accessibilityLabel(device.title)
             .accessibilityValue(details(device))
             .appMenu {
-                Button("Rename", systemImage: "pencil") { managing = device }
+                Button("Rename", systemImage: "pencil") { nav.push { managing = device } }
                 if removable(device) {
                     Button("Remove", systemImage: "trash", role: .destructive) { remove(device) }
                 }
             }
         }
         ForEach(network?.restricted ?? []) { device in
-            Button { managing = device } label: {
+            Button { nav.push { managing = device } } label: {
                 LabeledContent(device.title) {
                     Image(systemName: "chevron.right").foregroundStyle(.muted)
                 }
@@ -352,7 +397,7 @@ struct NetworkPage: View {
         if restricted(device) {
             LabeledContent("Access") {
                 Button("Allow") {
-                    managing = nil
+                    nav.pop { managing = nil }
                     Task { await store?.allow(device) }
                 }
                 .buttonStyle(.bordered)
@@ -361,7 +406,7 @@ struct NetworkPage: View {
             }
         } else if removable(device) {
             Button("Remove", role: .destructive) {
-                managing = nil
+                nav.pop { managing = nil }
                 remove(device)
             }
             .buttonStyle(.borderless)
@@ -384,14 +429,16 @@ struct NetworkPage: View {
     }
 
     private func start(_ kind: MoveServer.Kind) {
-        if others.count == 1, let only = others.first { begin(kind, only) } else { choosing = kind }
+        if others.count == 1, let only = others.first { begin(kind, only) } else { nav.push { choosing = kind } }
     }
 
     private func begin(_ kind: MoveServer.Kind, _ target: ServerDevice) {
         Task {
             guard await pool.link(server.address, to: target.address) else { return }
-            choosing = nil
-            transfer = Transfer(kind: kind, target: target)
+            nav.push {
+                choosing = nil
+                transfer = Transfer(kind: kind, target: target)
+            }
         }
     }
 
@@ -413,7 +460,7 @@ struct NetworkPage: View {
 
     /// What a device row shows under its name.
     private func detail(_ device: NetworkInfo.Device) -> String {
-        [status(device).title, device.title != device.name ? device.name : nil]
+        [device.system.flatMap { $0.isEmpty ? nil : $0 }, device.title != device.name ? device.name : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
 

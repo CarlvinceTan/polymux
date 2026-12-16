@@ -4,16 +4,18 @@ import PolymuxKit
 struct ProviderLoginView: View {
     let option: ProviderOption
     let provider: String?
+    let connection: String?
     let onBack: () -> Void
     let connected: (Provider) -> Void
     @Environment(\.panelClose) private var close
     @State private var signIn: ProviderSignIn
     @State private var answer = ""
 
-    init(client: APIClient, option: ProviderOption, provider: String?, onBack: @escaping () -> Void,
+    init(client: APIClient, option: ProviderOption, provider: String?, connection: String? = nil, onBack: @escaping () -> Void,
          connected: @escaping (Provider) -> Void) {
         self.option = option
         self.provider = provider
+        self.connection = connection
         self.onBack = onBack
         self.connected = connected
         _signIn = State(initialValue: ProviderSignIn(client: client))
@@ -66,6 +68,12 @@ struct ProviderLoginView: View {
                             .autocorrectionDisabled()
                             .onSubmit(submit)
                             .disabled(signIn.sending)
+                            if prompt.type == LoginPromptType.secret, let page = KeyPage.url(for: option.type) {
+                                Link(destination: page) {
+                                    Label("Get a key", systemImage: "arrow.up.right.square")
+                                }
+                                .accessibilityLabel("Get an API key from \(option.name)")
+                            }
                         }
                     }
                     .panelRow()
@@ -88,7 +96,7 @@ struct ProviderLoginView: View {
             }
         }
         .panelDismiss(onClose: { close() })
-        .task { await signIn.connect(option: option, provider: provider) }
+        .task { await signIn.connect(option: option, provider: provider, connection: connection) }
         .onChange(of: signIn.state?.prompt?.id) { answer = "" }
         .onChange(of: signIn.state?.provider) { _, provider in
             if let provider { connected(provider) }
@@ -111,4 +119,24 @@ struct ProviderLoginView: View {
         UIPasteboard.general.string = text
         #endif
     }
+}
+
+/// Where each provider hands out API keys.
+enum KeyPage {
+    private static let pages: [String: String] = [
+        "openai": "https://platform.openai.com/api-keys",
+        "anthropic": "https://console.anthropic.com/settings/keys",
+        "gemini": "https://aistudio.google.com/apikey",
+        "openrouter": "https://openrouter.ai/keys",
+        "xai": "https://console.x.ai",
+        "deepseek": "https://platform.deepseek.com/api_keys",
+        "mistral": "https://console.mistral.ai/api-keys",
+        "groq": "https://console.groq.com/keys",
+        "together": "https://api.together.ai/settings/api-keys",
+        "fireworks": "https://app.fireworks.ai/settings/users/api-keys",
+        "cerebras": "https://cloud.cerebras.ai",
+        "huggingface": "https://huggingface.co/settings/tokens",
+    ]
+
+    static func url(for type: String) -> URL? { pages[type].flatMap(URL.init(string:)) }
 }

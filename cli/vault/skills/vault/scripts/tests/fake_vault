@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Minimal in-memory stand-in for the `vault` CLI, backed by $FAKE_VAULT (a JSON file), for apply tests."""
+import json, os, sys
+
+path = os.environ["FAKE_VAULT"]
+db = json.load(open(path))
+a = sys.argv[1:]
+
+
+def save():
+    json.dump(db, open(path, "w"))
+
+
+def title_arg():
+    return a[1]
+
+
+cmd = a[0]
+if cmd == "path":
+    print(json.dumps({"path": os.environ["FAKE_VAULT_FILE"]}))
+elif cmd == "list":
+    with_notes = "--include-notes" in a  # like the real CLI, notes only on request
+    print(json.dumps({"entries": [dict({"title": t, "username": e.get("username"), "url": e.get("url"), "hasPassword": bool(e.get("password"))},
+                                       **({"notes": e.get("notes", "")} if with_notes else {})) for t, e in db.items()]}))
+elif cmd == "get":
+    e = db.get(title_arg())
+    if not e:
+        sys.exit("not found")
+    if len(a) > 2:
+        f = a[3]
+        key = {"totp-seed": "totpSeed"}.get(f, f)
+        val = {"totp-seed": e.get("totp_seed"), "notes": e.get("notes"), "url": e.get("url"), "username": e.get("username")}[f]
+        print(json.dumps({"title": a[1], key: val}))
+    else:
+        print(json.dumps({"title": a[1], "username": e.get("username"), "password": e.get("password")}))
+elif cmd == "recovery-codes":
+    print(json.dumps({"title": a[1], "codes": db[a[1]].get("recovery", [])}))
+elif cmd == "fields":
+    print(json.dumps({"title": a[1], "fields": db[a[1]].get("fields", {})}))
+elif cmd == "delete":
+    del db[title_arg()]; save()
+elif cmd == "put":
+    e = db.setdefault(a[1], {"recovery": [], "fields": {}})
+    i = 2
+    while i < len(a):
+        f = a[i]
+        if f == "--password-stdin":
+            e["password"] = sys.stdin.read()
+        else:
+            v = a[i + 1]; i += 1
+            if f == "--recovery-code": e["recovery"].append(v)
+            elif f in ("--field", "--secret-field"): k, _, val = v.partition("="); e["fields"][k] = val
+            else: e[f[2:].replace("-", "_")] = v
+        i += 1
+    save()
+else:
+    sys.exit(f"unsupported {cmd}")

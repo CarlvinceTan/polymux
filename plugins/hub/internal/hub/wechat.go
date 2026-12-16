@@ -518,7 +518,7 @@ func (w *wechat) spawnRelay(ctx context.Context, token string) error {
 func (w *wechat) ensureRelay(ctx context.Context) error {
 	if w.bearer() == "" {
 		// The plugin environment carries no USER.
-		if account, err := user.Current(); err == nil {
+		if account, err := user.Current(); err == nil && !fileBackend() {
 			if output, err := keychain("", "find-generic-password", "-a", account.Username, "-s", wechatToken, "-w"); err == nil {
 				w.setBearer(strings.TrimSpace(string(output)))
 			}

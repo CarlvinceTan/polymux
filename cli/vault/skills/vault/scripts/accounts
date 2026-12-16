@@ -1,0 +1,721 @@
+#!/usr/bin/env python3
+"""accounts: audit of vault accounts, a naming plan, a plan applier, and the one safe way to write the vault.
+
+audit  classify every entry, rank what to change, flag duplicates and stale entries, count password reuse
+names  propose `Service - Label` titles and merges as a plan; --apply PLAN executes an approved one
+put    create or update one entry; delete removes one. Both first copy the vault file to
+       ~/.cache/accounts/backups and verify the copy, and refuse to write if that fails.
+No secret is ever printed. Passwords are compared by salted in-memory hashes.
+"""
+import argparse, datetime, hashlib, json, os, re, shutil, socket, subprocess, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+# The user's own config (their sites and email labels): kept in their home, never in a repository.
+SITES = os.path.expanduser("~/.polymux-hub/sites.json")
+LABELS = os.environ.get("ACCOUNTS_LABELS") or os.path.expanduser("~/.polymux-hub/labels.json")
+CACHE = os.path.expanduser("~/.cache/accounts/tfa.json")
+BACKUPS = os.path.expanduser("~/.cache/accounts/backups")
+DIRECTORY = "https://2fa.directory/api/v3/tfa.json"
+
+SECOND_LEVEL = {"com", "co", "org", "net", "gov", "edu", "ac"}
+ALIASES = {  # names used as titles with no url in the vault
+    "google": "google.com", "apple": "apple.com", "microsoft": "live.com", "github": "github.com",
+    "x": "x.com", "tiktok": "tiktok.com", "instagram": "instagram.com", "notion": "notion.so",
+    "amazon": "amazon.com", "steam": "steampowered.com", "discord": "discord.com",
+    "chatgpt": "chatgpt.com", "replit": "replit.com", "xero": "xero.com", "unimelb": "unimelb.edu.au",
+    "adobe": "adobe.com", "paypal": "paypal.com", "facebook": "facebook.com", "anki": "ankiweb.net",
+}
+DOMAIN_EQUIV = {"live.com": "microsoft.com", "microsoftonline.com": "microsoft.com",
+                "chatgpt.com": "openai.com", "amazon.com.au": "amazon.com", "protonmail.com": "proton.me",
+                "apple.com": "apple.com"}
+CATEGORIES = [  # (category, weight, regex on domain); first match wins
+    ("identity", 25, r"^(google|apple|microsoft|live|proton|outlook)\."),
+    ("dev/cloud", 20, r"(github|supabase|vercel|cloudflare|openrouter|huggingface|backblaze|spaceship|twilio|replit|openai|chatgpt|notion|ente|alibabacloud|ycombinator|z\.ai|cursor|commandcode)"),
+    ("money", 25, r"(commbank|westpac|wise|paypal|xero|airwallex|saasu|qantas|singpass|gov\.|immi)"),
+    ("messaging/social", 15, r"(facebook|instagram|discord|linkedin|beeper|tiktok|^x\.com|whatsapp|telegram)"),
+]
+TITLE_OK = re.compile(r"^[^()]+ - [^()]+$")
+DUP_SUFFIX = re.compile(r"\s*\(\d+\)$")
+
+
+# ---------- vault access ----------
+
+def vault_json(*args, check=True):
+    r = subprocess.run(["vault", *args], capture_output=True, text=True)
+    if r.returncode:
+        if check:
+            sys.exit(f"vault {args[0]} failed: {r.stderr.strip() or 'no output'}")
+        return None
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def vault_path():
+    return vault_json("path")["path"]
+
+
+def read_entry(title):
+    """Everything an entry holds, for hashing, merging and moving. Secrets stay in memory."""
+    g = vault_json("get", title) or {}
+    one = lambda f, k: (vault_json("get", title, "--field", f, check=False) or {}).get(k)
+    rec = vault_json("recovery-codes", title, check=False) or {}
+    return {"title": title, "username": g.get("username"), "password": g.get("password") or "",
+            "url": one("url", "url"), "notes": one("notes", "notes") or "",
+            "totp_seed": one("totp-seed", "totpSeed"), "recovery": rec.get("codes") or [],
+            "fields": (vault_json("fields", title, check=False) or {}).get("fields") or {}}
+
+
+# ---------- identifying the service ----------
+
+def registrable(host):
+    host = (host or "").lower().split(":")[0]
+    parts = host.split(".")
+    if len(parts) <= 2:
+        return host
+    keep = 3 if parts[-2] in SECOND_LEVEL and len(parts[-1]) == 2 else 2
+    return ".".join(parts[-keep:])
+
+
+def domain_of(entry):
+    url = entry.get("url")
+    if url:
+        return registrable(urlparse(url if "//" in url else "//" + url).hostname)
+    title = entry["title"]
+    m = re.match(r"^([\w.-]+\.[a-z]{2,})\b", title)
+    if m:
+        return registrable(m.group(1))
+    name = re.split(r"\s+[-(]|\s*\(", title, maxsplit=1)[0].strip().lower()
+    return ALIASES.get(name, "")
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def load_sites():
+    return {k: v for k, v in load_json(SITES, {}).items() if not k.startswith("_")}
+
+
+def load_directory(offline):
+    try:
+        if not offline and (not os.path.exists(CACHE) or time.time() - os.path.getmtime(CACHE) > 7 * 86400):
+            os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+            req = urllib.request.Request(DIRECTORY, headers={"User-Agent": "accounts-audit"})
+            data = urllib.request.urlopen(req, timeout=20).read()
+            json.loads(data)
+            with open(CACHE, "wb") as f:
+                f.write(data)
+        with open(CACHE) as f:
+            return {v["domain"]: v["tfa"] for _, v in json.load(f)}
+    except Exception as e:
+        print(f"note: 2fa directory unavailable ({e}); unknown sites are marked 'check'", file=sys.stderr)
+        return {}
+
+
+def support(domain, sites, directory):
+    """(totp, email, note, tier): True, False or None (check)."""
+    for d in (domain, DOMAIN_EQUIV.get(domain)):
+        s = sites.get(d)
+        if s and s.get("totp") is not None:
+            return s["totp"], s.get("email"), s.get("note", ""), s.get("tier", 1)
+    tier = (sites.get(domain) or {}).get("tier", 1)
+    tfa = directory.get(domain)
+    if tfa is None:
+        return None, None, "", tier
+    return ("totp" in tfa), ("email" in tfa), "", tier
+
+
+# ---------- audit ----------
+
+def looks_like_codes(notes):
+    toks = re.findall(r"^\s*(?:\d+[.)]\s*)?([A-Za-z0-9-]{6,12})\s*$", notes or "", re.M)
+    return len(toks) >= 4
+
+
+def duplicate_groups(entries):
+    groups = {}
+    for e in entries:
+        d = domain_of(e)
+        if d and e.get("hasPassword") is not None:
+            key = (DOMAIN_EQUIV.get(d, d), (e.get("username") or "").lower())
+            groups.setdefault(key, []).append(e["title"])
+    return [v for v in groups.values() if len(v) > 1]
+
+
+def analyse(entries, sites, directory, passkey_rps, shared_rx=()):
+    salt = os.urandom(16)
+
+    def pw_hash(e):
+        r = subprocess.run(["vault", "get", e["title"]], capture_output=True, text=True)
+        pw = json.loads(r.stdout).get("password", "") if r.returncode == 0 and r.stdout.strip() else ""
+        return hashlib.sha256(salt + pw.encode()).hexdigest() if pw else ""
+
+    with ThreadPoolExecutor(6) as ex:
+        secrets = list(ex.map(pw_hash, entries))
+    by_hash = {}
+    for e, h in zip(entries, secrets):
+        if h:
+            by_hash.setdefault(h, []).append(e["title"])
+    dups = {t for g in duplicate_groups(entries) for t in g}
+
+    rows = []
+    for e, h in zip(entries, secrets):
+        notes = e.get("notes") or ""
+        dom = domain_of(e)
+        totp_ok, email_ok, site_note, tier = support(dom, sites, directory)
+        has_pw, has_totp = e.get("hasPassword", False), e.get("hasTotp", False)
+        recovery = e.get("hasRecoveryCodes", False) or looks_like_codes(notes)
+        f = {
+            "password": has_pw, "totp": has_totp, "recovery": recovery,
+            "passkey": bool(dom and dom in passkey_rps) or bool(re.search(r"passkey", notes, re.I)),
+            "sms": bool(re.search(r"\bsms\b|text message|phone number|\+\d{6,}", notes, re.I)),
+            "federated": bool(re.search(r"sign.?in with (google|apple|microsoft|facebook)|(google|apple) sign.?in", notes, re.I)),
+        }
+        reused = len(by_hash.get(h, [])) > 1 if h else False
+        cat, weight = "other", 0
+        for name, w, rx in CATEGORIES:
+            if re.search(rx, dom or e["title"].lower()):
+                cat, weight = name, w
+                break
+        stale_note = bool(re.search(r"not created|abandoned|unused|obsolete", notes, re.I))
+        kind = "account" if dom or has_pw and e.get("url") else "secret"
+        if not has_pw and recovery and not has_totp and not e.get("url"):
+            kind = "secret"
+
+        shared = bool(re.search("|".join(shared_rx), e.get("username") or "", re.I)) if shared_rx else False
+        m2 = re.search(r"^2fa:\s*(off|on|forced)\b", notes, re.I | re.M)
+        twofa = m2.group(1).lower() if m2 else None
+        todo, gap = [], 0
+        if kind == "account" and not stale_note:
+            phone_bound = f["sms"] or (f["passkey"] and not has_pw) or (f["federated"] and not has_pw)
+            if shared and phone_bound:
+                todo.append("SHARED account tied to one person's phone or passkey: "
+                            + ("" if has_pw else "set a vault password, and ")
+                            + "replace the phone with vault TOTP or email codes if a second factor is forced"); gap += 70
+            elif f["federated"] and not has_pw:
+                todo.append("move off 'Sign in with ...' to a vault password"); gap += 20
+            elif f["passkey"] and not has_pw:
+                todo.append("passkey only: set a vault password if the site offers one"); gap += 15
+            elif f["sms"] and not has_totp:
+                todo.append("site forces SMS: it depends on the phone, make sure Messages forwarding works" if totp_ok is False
+                            else "SMS second factor: vault TOTP or email codes would not depend on the phone"); gap += 30 if totp_ok is False else 10
+            if twofa in ("on", "forced") and not recovery:
+                todo.append("2FA is " + twofa + ": save recovery codes in the vault notes"); gap += 20
+            elif twofa is None and has_totp and not recovery:
+                todo.append("check whether 2FA is enforced and note `2fa: off|on|forced` in the entry"); gap += 5
+            if not has_pw and not f["federated"] and not f["passkey"]:
+                todo.append("no password stored"); gap += 30
+            if e["title"] in dups:
+                todo.append("duplicate entry: merge"); gap += 15
+        if kind == "account" and tier >= 3:
+            weight = max(weight, 30)
+        rows.append({
+            "title": e["title"], "domain": dom, "username": e.get("username"), "kind": kind, "category": cat,
+            "factors": [k for k, v in f.items() if v], "site": {"totp": totp_ok, "email": email_ok},
+            "site_note": site_note, "todo": todo, "stale_note": stale_note, "duplicate": e["title"] in dups,
+            "reused": reused, "twofa": twofa, "tier": tier,
+            "score": (weight + gap) if gap and kind == "account" else 0,
+        })
+    return rows, by_hash
+
+
+# ---------- stale evidence ----------
+
+def mail_accounts():
+    """himalaya account name -> email address, read from its config (no passwords)."""
+    cfg = os.path.expanduser("~/.config/himalaya/config.toml")
+    out, cur = {}, None
+    try:
+        for line in open(cfg):
+            m = re.match(r"\[accounts\.([^\].]+)\]", line)
+            if m:
+                cur = m.group(1)
+            m = re.match(r'email\s*=\s*"([^"]+)"', line)
+            if m and cur:
+                out[cur] = m.group(1).lower()
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def last_mail(domain, accounts):
+    """Date of the newest message from the domain in the given himalaya accounts, or '' if none in a year."""
+    since = (datetime.date.today() - datetime.timedelta(days=365)).isoformat()
+    for acct in accounts:
+        r = subprocess.run(["himalaya", "envelope", "list", "-a", acct, "--page-size", "1", "-o", "json",
+                            "from", domain, "and", "after", since], capture_output=True, text=True)
+        try:
+            hits = json.loads(r.stdout)
+        except ValueError:
+            continue
+        if hits:
+            return hits[0]["date"][:10]
+    return ""
+
+
+def resolves(host):
+    try:
+        socket.getaddrinfo(host, 443)
+        return True
+    except socket.gaierror:
+        return False
+
+
+def stale_report(entries, rows, retired, use_mail):
+    by_title = {r["title"]: r for r in rows}
+    mailbox = {v: k for k, v in mail_accounts().items()}
+    all_accts = list(mailbox.values())
+    jobs, out = [], {}
+
+    def ev(title, text):
+        out.setdefault(title, []).append(text)
+
+    names = [n.strip().lower() for n in retired if n.strip()]
+    for e in entries:
+        r = by_title[e["title"]]
+        hay = " ".join(filter(None, [e["title"], e.get("url") or "", e.get("notes") or ""])).lower()
+        for n in names:
+            if re.search(rf"\b{re.escape(n)}\b", hay):
+                ev(e["title"], f"matches retired/removed '{n}'")
+        if r["stale_note"]:
+            ev(e["title"], "its notes say it was not created, abandoned or unused")
+        if r["duplicate"]:
+            ev(e["title"], "duplicate of another entry for the same site and login")
+        if r["kind"] == "account" and r["domain"] and "." in r["domain"] and not e.get("url", "").startswith("http://localhost"):
+            jobs.append((e, r))
+
+    def check(job):
+        e, r = job
+        host = urlparse(e["url"]).hostname if e.get("url") else r["domain"]
+        res = []
+        if not resolves(host) and not resolves(r["domain"]):
+            res.append(f"domain {r['domain']} no longer resolves")
+        if use_mail and r["category"] != "identity":
+            uname = (e.get("username") or "").lower()
+            accts = [mailbox[uname]] if uname in mailbox else all_accts
+            if not last_mail(r["domain"], accts):
+                res.append(f"no mail from {r['domain']} in over a year ({'its mailbox' if uname in mailbox else 'any mailbox'})")
+        return e["title"], res
+
+    with ThreadPoolExecutor(8) as ex:
+        for title, res in ex.map(check, jobs):
+            for x in res:
+                ev(title, x)
+
+    proposals = []
+    for title, evidence in out.items():
+        only_dup = all(x.startswith("duplicate") for x in evidence)
+        if only_dup:
+            action = "merge (see `accounts names`)"
+        elif any("retired" in x or "not created" in x or "resolves" in x for x in evidence):
+            action = "delete entry; close account first only if it still exists (needs explicit approval per account)"
+        else:
+            action = "keep unless the user confirms they no longer use it"
+        proposals.append({"title": title, "evidence": evidence, "action": action})
+    return sorted(proposals, key=lambda p: p["title"].lower())
+
+
+# ---------- naming ----------
+
+def brand_for(domain, sites):
+    s = sites.get(domain) or sites.get(DOMAIN_EQUIV.get(domain, ""))
+    if s and s.get("name"):
+        return s["name"]
+    first = domain.split(".")[0] if domain else ""
+    return first[:1].upper() + first[1:] if first else ""
+
+
+def label_for(username, service, rules):
+    u = (username or "").strip()
+    for rule in rules:
+        if re.search(rule["match"], u, re.I):
+            lab = rule["label"]
+            same = service.lower().split()[0].startswith(lab.lower())
+            return ("Student" if same else lab), f"email {u} is {lab}"
+    if re.fullmatch(r"@[\w.-]+:[\w.-]+", u):
+        return "Matrix", f"Matrix ID {u}"
+    if "@" in u and not re.fullmatch(r"[^@\s]+@[\w-]+(\.[\w-]+)+", u):
+        return "Alt", f"login '{u.split('@')[0]}@...' is not an email and may hold a password; fix the entry's username"
+    if re.fullmatch(r"\+?[\d ]{8,}", u) and u.startswith("+"):
+        return "Phone", f"phone-number login {u}"
+    if re.fullmatch(r"\d{8,}", u):
+        return u[-4:], f"login is a number; last 4 digits {u[-4:]}"
+    if "@" in u:
+        return u.split("@")[0], f"unmapped email {u}; its local part"
+    return (u or "Main"), (f"username {u}" if u else "no username")
+
+
+def propose_names(entries, sites, rules, brand_over):
+    """One account (or one merged group) per service is titled just `Service`; with two or more, `Service - Label`."""
+    sites = {**sites, **{k: {**sites.get(k, {}), "name": v} for k, v in brand_over.items()}}
+    name2dom = {v["name"].lower(): k for k, v in sites.items() if v.get("name")}
+    by_title = {e["title"]: e for e in entries}
+    in_group = {t: g for g in duplicate_groups(entries) for t in g}
+
+    def service_label(e):
+        """(service, label, why) or (None, None, reason)."""
+        base = DUP_SUFFIX.sub("", e["title"])
+        dom = domain_of(e)
+        if not e.get("hasPassword") and not (e.get("username") or "").strip():
+            return None, None, "no password or username: a stored secret, not an account"
+        if TITLE_OK.match(base):
+            if not dom:
+                return None, None, "stored secret, not an account"
+            service, _, label = base.partition(" - ")
+            return service, label, "title already names the label"
+        m = re.match(r"^(.+?)\s*\(([^()]*)\)$", base)
+        title_name = (m.group(1) if m else base).strip()
+        is_domain = bool(re.match(r"^[\w.-]+\.[a-z]{2,}$", title_name))
+        if dom and (is_domain or title_name.lower() in ALIASES or sites.get(dom, {}).get("name", "").lower() == title_name.lower()):
+            service = brand_for(dom, sites)
+        else:
+            first, _, rest = title_name.partition(" ")
+            fd = ALIASES.get(first.lower()) or name2dom.get(first.lower())
+            if rest and fd and not re.search(r"\bkey\b|token|passcode|\(", rest, re.I):
+                return brand_for(fd, sites), rest, "label from the title"
+            return None, None, "no known service in the title"
+        if not (e.get("username") or "").strip():
+            return None, None, "no username to label it by (a stored secret?)"
+        label, why = label_for(e.get("username"), service, rules)
+        return service, label, why
+
+    plan = {"renames": [], "merges": [], "unchanged": [], "unclear": []}
+    units, done = [], set()
+    for e in entries:
+        t = e["title"]
+        if t in done:
+            continue
+        if re.search(r"not created|abandoned|unused|obsolete", e.get("notes") or "", re.I):
+            plan["unclear"].append({"title": t, "why": "notes say it is unused or not created; handled as stale in `audit --stale`"})
+            done.add(t)
+            continue
+        members = [by_title[x] for x in in_group.get(t, [t])]
+        done.update(m["title"] for m in members)
+        for m in sorted(members, key=lambda x: (bool(DUP_SUFFIX.search(x["title"])), len(x["title"]))):
+            service, label, why = service_label(m)
+            if service:
+                break
+        if not service:
+            plan["unclear"].append({"title": t, "why": why})
+        else:
+            units.append({"members": [m["title"] for m in members], "service": service, "label": label, "why": why})
+
+    count = {}
+    for u in units:
+        count[u["service"].lower()] = count.get(u["service"].lower(), 0) + 1
+    taken = set()
+    for u in units:
+        if count[u["service"].lower()] == 1:
+            target, note = u["service"], "only account for this service, so no label"
+        else:
+            target, note = f"{u['service']} - {u['label']}", u["why"]
+        n = 2
+        while target in taken:
+            target, note = f"{u['service']} - {u['label']} {n}", f"{u['why']}; label already used, so numbered"
+            n += 1
+        taken.add(target)
+        if len(u["members"]) > 1:
+            plan["merges"].append({"new_title": target, "from": u["members"], "why": f"same site and login; {note}"})
+        elif target != u["members"][0]:
+            plan["renames"].append({"old": u["members"][0], "new": target, "why": note})
+        else:
+            plan["unchanged"].append(target)
+    return plan
+
+
+# ---------- merging and applying ----------
+
+def merged_content(sources):
+    """Union of the sources' fields. Differences in secrets are kept as protected extra fields, never dropped."""
+    def score(s):
+        return (bool(s["totp_seed"]), bool(s["recovery"]), bool(s["notes"]), not DUP_SUFFIX.search(s["title"]), -len(s["title"]))
+    ordered = sorted(sources, key=score, reverse=True)
+    main = ordered[0]
+    m = {"username": main["username"], "password": main["password"], "url": main["url"], "totp_seed": main["totp_seed"],
+         "recovery": [], "notes": "", "fields": dict(main["fields"]), "secret_fields": {}, "conflicts": []}
+    seen_notes = []
+    for i, s in enumerate(ordered):
+        for c in s["recovery"]:
+            if c not in m["recovery"]:
+                m["recovery"].append(c)
+        if s["notes"] and s["notes"] not in seen_notes:
+            seen_notes.append(s["notes"])
+        if i == 0:
+            continue
+        if s["password"] and s["password"] != m["password"]:
+            m["secret_fields"][f"old-password-{i}"] = s["password"]
+            m["conflicts"].append(f"password differs in '{s['title']}'; kept as old-password-{i}")
+        if s["totp_seed"] and not m["totp_seed"]:
+            m["totp_seed"] = s["totp_seed"]
+        elif s["totp_seed"] and s["totp_seed"] != m["totp_seed"]:
+            m["secret_fields"][f"old-totp-seed-{i}"] = s["totp_seed"]
+            m["conflicts"].append(f"TOTP seed differs in '{s['title']}'; kept as old-totp-seed-{i}")
+        if s["url"] and s["url"] != m["url"]:
+            urls = set(filter(None, m["fields"].get("urls", "").split())) | {s["url"]}
+            m["fields"]["urls"] = " ".join(sorted(urls))
+        for k, v in s["fields"].items():
+            m["fields"].setdefault(k, v)
+        if not m["username"]:
+            m["username"] = s["username"]
+    m["notes"] = "\n\n".join(seen_notes)
+    return m
+
+
+def vault_put(title, m):
+    put_entry(title, username=m.get("username"), url=m.get("url"), notes=m.get("notes"), totp_seed=m.get("totp_seed"),
+              recovery_codes=m["recovery"], fields=[f"{k}={v}" for k, v in m["fields"].items()],
+              secret_fields=[f"{k}={v}" for k, v in m["secret_fields"].items()],
+              password_stdin=m["password"] or None)
+
+
+def verify_moved(title, m):
+    got = read_entry(title)
+    ok = (got["password"] == m["password"] and (got["totp_seed"] or "") == (m["totp_seed"] or "")
+          and set(m["recovery"]) <= set(got["recovery"]) and (got["username"] or "") == (m["username"] or ""))
+    if not ok:
+        sys.exit(f"verification of '{title}' failed; nothing was deleted. The backup is in {BACKUPS}.")
+
+
+KDBX_MAGIC = bytes.fromhex("03d9a29a")
+KEEP_BACKUPS = 200
+
+
+class BackupError(RuntimeError):
+    pass
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def backup_vault():
+    """Copy the real vault file (through the iCloud symlink) to BACKUPS/<timestamp>.kdbx and verify
+    the copy: same size and hash as the source, and a KeePass header. Raises BackupError otherwise."""
+    try:
+        src = os.path.realpath(vault_path())
+        os.makedirs(BACKUPS, exist_ok=True)
+        dest = os.path.join(BACKUPS, f"{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.kdbx")
+        shutil.copy2(src, dest)
+        os.chmod(dest, 0o600)
+        with open(dest, "rb") as f:
+            magic = f.read(4)
+        if os.path.getsize(dest) != os.path.getsize(src) or os.path.getsize(dest) == 0:
+            raise BackupError(f"backup {dest} has a different size than {src}")
+        if magic != KDBX_MAGIC:
+            raise BackupError(f"backup {dest} does not start with a KeePass header")
+        if _sha(dest) != _sha(src):
+            raise BackupError(f"backup {dest} differs from {src}")
+    except BackupError:
+        raise
+    except Exception as e:
+        raise BackupError(f"could not back up the vault: {e}")
+    for old in sorted(os.listdir(BACKUPS))[:-KEEP_BACKUPS]:
+        os.remove(os.path.join(BACKUPS, old))
+    return dest
+
+
+def vault_write(*args, input=None):
+    """The only way this skill changes the vault (put, delete): back up and verify first, refuse to
+    write when that fails. Returns the backup path."""
+    try:
+        backup = backup_vault()
+    except BackupError as e:
+        sys.exit(f"refusing to write to the vault: {e}")
+    r = subprocess.run(["vault", *args], input=input, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"vault {args[0]} failed: {r.stderr.strip() or 'no output'}. The backup is {backup}.")
+    return backup
+
+
+def read_notes(title):
+    """An entry's notes as plain text. `vault get --field notes` returns JSON; never write that back."""
+    got = vault_json("get", title, "--field", "notes", check=False) or {}
+    return plain_notes(got.get("notes") or "")
+
+
+def plain_notes(text):
+    """Unwrap notes that were wrapped in the JSON `vault get` prints, so they are never stored twice."""
+    while text.lstrip().startswith("{"):
+        try:
+            d, end = json.JSONDecoder().raw_decode(text.lstrip())
+        except ValueError:
+            break
+        if not (isinstance(d, dict) and isinstance(d.get("notes"), str)):
+            break
+        text = d["notes"] + text.lstrip()[end:]
+    return text
+
+
+def put_entry(title, *, notes=None, append_notes=None, password_stdin=None, username=None, url=None,
+              totp_seed=None, recovery_codes=(), fields=(), secret_fields=()):
+    """Create or update one entry through vault_write. `fields` are NAME=VALUE strings."""
+    args = ["put", title]
+    if append_notes:
+        old = read_notes(title)
+        notes = (old + "\n" if old else "") + plain_notes(append_notes)
+    for flag, val in (("--username", username), ("--url", url), ("--notes", plain_notes(notes) if notes else None),
+                      ("--totp-seed", totp_seed)):
+        if val:
+            args += [flag, val]
+    for c in recovery_codes:
+        args += ["--recovery-code", c]
+    for v in fields:
+        args += ["--field", v]
+    for v in secret_fields:
+        args += ["--secret-field", v]
+    if password_stdin is not None:
+        args.append("--password-stdin")
+    return vault_write(*args, input=password_stdin)
+
+
+def apply_plan(plan, yes):
+    steps = [(r["old"], [r["old"]], r["new"]) for r in plan.get("renames", [])]
+    steps += [(None, m["from"], m["new_title"]) for m in plan.get("merges", [])]
+    deletes = plan.get("delete_entries", [])
+    if not (steps or deletes):
+        sys.exit("plan has no renames, merges or delete_entries")
+    existing = {e["title"] for e in vault_json("list")["entries"]}
+    for _, srcs, new in steps:
+        missing = [s for s in srcs if s not in existing]
+        if missing:
+            sys.exit(f"entries not found: {missing}. Re-run `accounts names` for a fresh plan.")
+        if new in existing and new not in srcs:
+            sys.exit(f"'{new}' already exists; fix the plan.")
+    for d in deletes:
+        if d not in existing:
+            sys.exit(f"delete_entries: '{d}' not found")
+    print(f"{len(plan.get('renames', []))} renames, {len(plan.get('merges', []))} merges, {len(deletes)} entry deletions")
+    if not yes:
+        sys.exit("dry run only; pass --yes once the user has approved this plan")
+    for _, srcs, new in steps:
+        sources = [read_entry(s) for s in srcs]
+        m = merged_content(sources)
+        vault_put(new, m)
+        verify_moved(new, m)
+        for s in srcs:
+            if s != new:
+                vault_write("delete", s)
+        print(f"ok: {' + '.join(srcs)} -> {new}" + (f"  [{'; '.join(m['conflicts'])}]" if m["conflicts"] else ""))
+    for d in deletes:
+        vault_write("delete", d)
+        print(f"deleted entry: {d}")
+
+
+# ---------- reports ----------
+
+def report_audit(rows, by_hash, entries, top, stale):
+    accounts = [r for r in rows if r["kind"] == "account"]
+    n = len(accounts)
+    print(f"{len(rows)} entries: {n} accounts, {len(rows) - n} stored secrets (not accounts)\n")
+    print(f"TOTP in vault: {sum('totp' in r['factors'] for r in accounts)}/{n}; recovery codes saved: "
+          f"{sum('recovery' in r['factors'] for r in accounts)}; SMS noted: {sum('sms' in r['factors'] for r in accounts)}; "
+          f"federated: {sum('federated' in r['factors'] for r in accounts)}\n")
+    print(f"Top {top} to change (score = importance + gap)")
+    sup = {True: "yes", False: "no", None: "check"}
+    ranked = sorted((r for r in rows if r["score"]), key=lambda r: (-r["score"], -r["tier"], r["title"]))[:top]
+    for i, r in enumerate(ranked, 1):
+        print(f"{i:>2}. {r['title']}  [{r['category']}, score {r['score']}]")
+        print(f"      has: {','.join(r['factors']) or '-'} | site TOTP: {sup[r['site']['totp']]}, email codes: {sup[r['site']['email']]}")
+        print(f"      do: {'; '.join(r['todo'])}" + (f"\n      note: {r['site_note']}" if r["site_note"] else ""))
+    print("\nDuplicates (same site and login)")
+    for g in duplicate_groups(entries):
+        print("  - " + " | ".join(g))
+    reused = [v for v in by_hash.values() if len(v) > 1]
+    print(f"\nPassword reuse (information only, intentional): {len(reused)} groups covering {sum(len(v) for v in reused)} entries; largest {max(map(len, reused), default=0)}")
+    if stale is not None:
+        print("\nLikely stale (evidence; nothing is changed)")
+        for p in stale:
+            print(f"  - {p['title']}\n      evidence: {'; '.join(p['evidence'])}\n      proposal: {p['action']}")
+
+
+def report_names(plan):
+    print(f"{len(plan['renames'])} renames, {len(plan['merges'])} merges, {len(plan['unchanged'])} already fine, {len(plan['unclear'])} unclear\n")
+    print("Renames: old -> new  (why)")
+    for r in plan["renames"]:
+        print(f"  {r['old']}  ->  {r['new']}   ({r['why']})")
+    print("\nMerges (secrets are unioned, never dropped)")
+    for m in plan["merges"]:
+        print(f"  {' + '.join(m['from'])}  ->  {m['new_title']}   ({m['why']})" + "".join(f"\n      CONFLICT: {c}" for c in m.get("conflicts", [])))
+    print("\nUnclear (left alone; name them by hand)")
+    for u in plan["unclear"]:
+        print(f"  {u['title']}   ({u['why']})")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="accounts", description="Audit vault accounts and tidy their names.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("audit", help="classify entries, rank what to change, flag duplicates, count password reuse")
+    a.add_argument("--json", action="store_true")
+    a.add_argument("--top", type=int, default=15)
+    a.add_argument("--offline", action="store_true", help="use the cached 2fa directory only")
+    a.add_argument("--stale", action="store_true", help="add likely-stale accounts with evidence")
+    a.add_argument("--mail", action="store_true", help="with --stale, search himalaya for mail in the last year (slow)")
+    a.add_argument("--retired", default="", help="with --stale, comma-separated names of retired projects or removed tools")
+    w = sub.add_parser("put", help="create or update one entry (backs up the vault first; the only way to write)")
+    w.add_argument("title")
+    w.add_argument("--username"); w.add_argument("--url"); w.add_argument("--totp-seed")
+    w.add_argument("--notes", help="replace the notes with this plain text")
+    w.add_argument("--append-notes", help="add a line to the existing notes")
+    w.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    w.add_argument("--recovery-code", action="append", default=[])
+    w.add_argument("--field", action="append", default=[], metavar="NAME=VALUE")
+    w.add_argument("--secret-field", action="append", default=[], metavar="NAME=VALUE")
+    d = sub.add_parser("delete", help="delete one entry (backs up the vault first); only with the user's approval")
+    d.add_argument("title")
+    n = sub.add_parser("names", help="propose Service - Label titles and merges; --apply PLAN executes an approved plan")
+    n.add_argument("--write", metavar="PLAN", help="save the plan as JSON for review")
+    n.add_argument("--apply", metavar="PLAN", help="apply an approved plan: backup, write, verify, then delete the old entries")
+    n.add_argument("--yes", action="store_true", help="with --apply, confirm the user approved it")
+    args = p.parse_args()
+
+    if args.cmd == "put":
+        pw = sys.stdin.read().rstrip("\n") if args.password_stdin else None
+        print("backup:", put_entry(args.title, notes=args.notes, append_notes=args.append_notes, password_stdin=pw,
+                                   username=args.username, url=args.url, totp_seed=args.totp_seed,
+                                   recovery_codes=args.recovery_code, fields=args.field, secret_fields=args.secret_field))
+        return
+    if args.cmd == "delete":
+        print("backup:", vault_write("delete", args.title))
+        return
+    if args.cmd == "names" and args.apply:
+        with open(args.apply) as f:
+            apply_plan(json.load(f), args.yes)
+        return
+    entries = vault_json("list", "--include-notes")["entries"]
+    sites = load_sites()
+    if args.cmd == "names":
+        labels = load_json(LABELS, {})
+        if not labels:
+            sys.exit(f"no label rules at {LABELS}; see the skill for the format")
+        plan = propose_names(entries, sites, labels.get("email_labels", []), labels.get("brands", {}))
+        for m in plan["merges"]:
+            ms = merged_content([read_entry(t) for t in m["from"]])
+            m["conflicts"] = ms["conflicts"]
+        report_names(plan)
+        if args.write:
+            with open(args.write, "w") as f:
+                json.dump({**plan, "delete_entries": []}, f, indent=1, ensure_ascii=False)
+            print(f"\nplan saved to {args.write}")
+        return
+    pk = (vault_json("passkey", "list", check=False) or {}).get("passkeys", [])
+    shared_rx = load_json(LABELS, {}).get("shared", [])
+    rows, by_hash = analyse(entries, sites, load_directory(args.offline), {registrable(x.get("rpId", "")) for x in pk}, shared_rx)
+    stale = stale_report(entries, rows, args.retired.split(","), args.mail) if args.stale else None
+    if args.json:
+        json.dump({"rows": rows, "duplicates": duplicate_groups(entries), "stale": stale,
+                   "reused": [v for v in by_hash.values() if len(v) > 1]}, sys.stdout, indent=1)
+    else:
+        report_audit(rows, by_hash, entries, args.top, stale)
+
+
+if __name__ == "__main__":
+    main()

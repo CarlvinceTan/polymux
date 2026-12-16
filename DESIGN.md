@@ -1,7 +1,7 @@
 # Polymux UI
 
 Polymux-specific requirements for all UI work. Apply unless instructed otherwise.
-Read and follow the [cdesign skill](.agents/skills/cdesign/SKILL.md) for general UI rules before any component, style, layout, colour, or motion work. The rules below take precedence where they differ.
+For general UI rules, read the `cdesign` skill, installed from cstack when available. The rules below take precedence where they differ.
 
 ## Responsiveness
 
