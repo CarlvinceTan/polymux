@@ -2,6 +2,8 @@ name: Development updates
 
 # A push to dev builds the Mac Nightly (and the iPhone build when IOS_RUNNER is set) once the repository
 # variable DEV_DELIVERY is "true". Until then delivery stays manual; see docs/development.md.
+# Signing, TestFlight upload and dev-updates publication stay off until RUST_DELIVERY is "true";
+# build and test jobs still run while it is unset.
 on:
   push:
     branches: [dev]
@@ -80,7 +82,7 @@ jobs:
 
   ios:
     # IOS_RUNNER names a self-hosted Mac signed in to Xcode, so no App Store Connect key is needed.
-    if: inputs.ios || (github.event_name == 'push' && vars.IOS_RUNNER != '')
+    if: vars.RUST_DELIVERY == 'true' && (inputs.ios || (github.event_name == 'push' && vars.IOS_RUNNER != ''))
     needs: [verified, version]
     runs-on: ${{ vars.IOS_RUNNER || 'xcode-27' }}
     environment: development
@@ -133,6 +135,7 @@ jobs:
         with:
           go-version-file: apps/server/go.mod
           cache-dependency-path: apps/server/go.sum
+      - uses: dtolnay/rust-toolchain@stable
       - name: Compile the Mac app and server
         run: scripts/build.sh macos-stage
       - name: Archive staged bundle and symbols
@@ -149,6 +152,7 @@ jobs:
 
   macos:
     needs: [verified, version, macos-stage]
+    if: vars.RUST_DELIVERY == 'true'
     runs-on: xcode-27
     environment: development
     permissions:

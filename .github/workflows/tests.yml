@@ -49,10 +49,15 @@ jobs:
           cache-dependency-path: |
             apps/server/go.sum
             packages/*/go.sum
-      - name: Test (race, evals included)
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.server == 'true'
+      - name: Test Rust server
+        if: needs.changes.outputs.server == 'true'
+        run: scripts/test.sh server
+      - name: Test Go reference (race, evals included)
         if: needs.changes.outputs.server == 'true'
         run: |
-          scripts/test.sh server -race -count=1 -timeout=600s ./...
+          scripts/test.sh go -race -count=1 -timeout=600s ./...
           scripts/test.sh packages -race -count=1 -timeout=600s ./...
       - name: Verification fixture
         if: needs.changes.outputs.server == 'true'

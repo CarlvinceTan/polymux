@@ -109,7 +109,7 @@ deploy() {
   else
     git -C "$SRC" checkout --quiet --force --detach "$sha"
     # Commits that leave the server alone don't restart it.
-    if [ -n "$last" ] && git -C "$SRC" diff --quiet "$last" "$sha" -- apps/server packages/runtime packages/memory packages/search packages/vault scripts go.work go.work.sum; then
+    if [ -n "$last" ] && git -C "$SRC" diff --quiet "$last" "$sha" -- apps/rust scripts; then
       log "No server changes in $sha"
     else
       rollback_saved=0

@@ -15,6 +15,10 @@ server_app() {
   rm -rf "$bundle"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" || return 1
   cp "$1" "$bundle/Contents/MacOS/polymux" || return 1
+  runtime="$(dirname -- "$1")/polymux-runtime"
+  if [ -f "$runtime" ]; then
+    cp "$runtime" "$bundle/Contents/MacOS/polymux-runtime" || return 1
+  fi
   # Plugins find this next to the server, and it runs under the server's grants.
   if [ -n "${CUA_DRIVER:-}" ]; then
     cp "$CUA_DRIVER" "$bundle/Contents/MacOS/cua-driver" || return 1

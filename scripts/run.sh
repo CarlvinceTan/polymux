@@ -173,13 +173,20 @@ fi
 
 # scripts/e2e.py builds once, so its many instances skip straight to copying the result.
 build_server() {
-  if [ -n "${POLYMUX_E2E_PREBUILT:-}" ]; then cp "$ROOT/.build/e2e-server" "$STATE/polymux"; return; fi
-  (cd "$ROOT/apps/server" && exec python3 "$ROOT/scripts/lib/locked.py" "$STATE/server-build.lock" -- \
-    go build -tags sqlite_fts5 -o "$STATE/polymux.new" ./cmd/polymux) &
+  if [ -n "${POLYMUX_E2E_PREBUILT:-}" ]; then
+    cp "$ROOT/.build/e2e-server" "$STATE/polymux"
+    if [ -f "$ROOT/.build/e2e-runtime" ]; then cp "$ROOT/.build/e2e-runtime" "$STATE/polymux-runtime"; fi
+    return
+  fi
+  rm -rf "$STATE/server-build"
+  (POLYMUX_SERVER_OUT="$STATE/server-build" POLYMUX_SERVER_PROFILE=debug \
+    exec python3 "$ROOT/scripts/lib/locked.py" "$STATE/server-build.lock" -- "$ROOT/scripts/build.sh" server) &
   BUILD_PID=$!
   if ! wait "$BUILD_PID"; then BUILD_PID=; return 1; fi
   BUILD_PID=
-  mv "$STATE/polymux.new" "$STATE/polymux"
+  mv "$STATE/server-build/polymux" "$STATE/polymux"
+  mv "$STATE/server-build/polymux-runtime" "$STATE/polymux-runtime"
+  rm -rf "$STATE/server-build"
 }
 
 build_app() {
@@ -309,7 +316,7 @@ ENV
 fingerprint() {
   if [ "$PLATFORM" = Darwin ]; then format='-f'; template='%m %z %N'
   else format='-c'; template='%Y %s %n'; fi
-  find "$@" -type f -not -path '*/.build/*' -not -path '*/xcuserdata/*' -not -name '.DS_Store' \
+  find "$@" -type f -not -path '*/.build/*' -not -path '*/target/*' -not -path '*/xcuserdata/*' -not -name '.DS_Store' \
     -exec stat "$format" "$template" {} + 2>/dev/null | sort | cksum
 }
 
@@ -342,7 +349,7 @@ else
 fi
 echo "Press Ctrl-C to stop and delete it."
 
-fingerprint "$ROOT/apps/server" "$ROOT/packages/runtime" "$ROOT/packages/memory" "$ROOT/packages/search" "$ROOT/packages/vault" "$ROOT/go.work" "$ROOT/go.work.sum" >"$STATE/server.stamp"
+fingerprint "$ROOT/apps/rust" >"$STATE/server.stamp"
 fingerprint "$ROOT/apps/Polymux" "$ROOT/packages" "$ROOT/Package.swift" >"$STATE/app.stamp"
 input=1
 while :; do
@@ -357,7 +364,7 @@ while :; do
     continue
   fi
   if [ -z "$against" ] && [ "$fixture" = 0 ] && { [ "$watch" = 1 ] || [ "$command" != a ]; } && \
-    { [ "$watch" = 0 ] || changed "$STATE/server.stamp" "$ROOT/apps/server" "$ROOT/packages/runtime" "$ROOT/packages/memory" "$ROOT/packages/search" "$ROOT/packages/vault" "$ROOT/go.work" "$ROOT/go.work.sum"; }; then
+    { [ "$watch" = 0 ] || changed "$STATE/server.stamp" "$ROOT/apps/rust"; }; then
     echo "Rebuilding server"
     if build_server; then halt server; start_server; echo "Server restarted"; else echo "Server build failed; fix it and reload again"; fi
   fi
