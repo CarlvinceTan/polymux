@@ -48,7 +48,7 @@ args = sys.argv[1:]
 if len(args) < 4 or args[0] != "-extract":
     sys.exit(1)
 try:
-    stream = sys.stdin if args[-2:] == ["-o", "-"] and args[-1] == "-" else open(args[-1])
+    stream = sys.stdin if args[-1] == "-" else open(args[-1])
 except OSError:
     sys.exit(1)
 try:
