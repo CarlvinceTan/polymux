@@ -641,9 +641,10 @@ The deploy test stages its candidate without the production installer.
 as its bundled helper. The app runs `host install`; launchd executes the
 embedded Rust binary directly. The test checks sealed authenticated
 readiness, the app's cached chat, owner activation, and a completed API
-chat turn. The Rust host commands require an explicit fixture opt-in and
-isolated temp paths. Release app installation and production provider parity
-remain unverified.
+chat turn. The Rust host commands keep a test-only fixture mode behind
+`POLYMUX_RUST_HOST_FIXTURE=1`; without it they run the production launchd
+commands from Go's `internal/host` and `cmd/polymux/host.go`. Release app
+installation and production provider parity remain unverified.
 
 `TestRustServeAppUpdate` starts with embedded Go, swaps in build-stamped
 Rust at the same helper path, and relaunches the same disposable Debug app.
