@@ -1,0 +1,11 @@
+diff --git a/apps/rust/store/src/recovery/group.rs b/apps/rust/store/src/recovery/group.rs
+--- a/apps/rust/store/src/recovery/group.rs
++++ b/apps/rust/store/src/recovery/group.rs
+@@ -337,5 +337,6 @@
+         if saved != request || message.thread_id != thread {
+             return Ok(Some(crate::DirectAdmission::Conflict));
+         }
+-        Ok(Some(crate::DirectAdmission::Replayed(data)))
++        // Planted bug: even an identical client retry is rejected as a collision.
++        Ok(Some(crate::DirectAdmission::Conflict))
+     }

@@ -1,0 +1,8 @@
+{
+  "name": "polymux-tear",
+  "private": true,
+  "type": "module",
+  "description": "Tear sweep for Polymux: frame assertions and models. See guide.md.",
+  "scripts": { "test": "bun test frames" },
+  "devDependencies": { "@anomaly/tear": "0.3.1" }
+}

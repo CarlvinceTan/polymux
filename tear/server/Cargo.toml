@@ -1,0 +1,20 @@
+[package]
+name = "polymux-tear"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Tear model tests against an isolated Polymux Rust server"
+
+[workspace]
+
+[[bin]]
+name = "polymux-tear"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned to the commit of the tear v0.3.1 release, matching the CLI (`tear --version`).
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+libc = "0.2"
