@@ -106,9 +106,8 @@ test('the connection map shows wide example breadth and marks Hub groups as an o
   assert.equal(map.querySelectorAll('.hub .connection-group').length, 2, 'Only Hub groups sit behind the optional plugin.');
   assert.match(map.querySelector('.connection-plugin').textContent, /Optional Hub plugin/);
   assert.match(section.textContent, /optional Hub plugin/);
-  // The service count must match the bridges Hub ships, plus WeChat through its relay.
-  const bridges = readFileSync(resolve(siteRoot, '../../plugins/hub/internal/hub/bridges.go'), 'utf8').match(/\{platform: [^,]+, name: "([^"]+)"/g);
-  assert.match(map.querySelector('.hub .connection-group header span').textContent, new RegExp(`^${bridges.length + 1} services$`));
+  // Frozen: 12 bridges plus WeChat through its relay. The Hub plugin source lives on the hub-plugin branch.
+  assert.match(map.querySelector('.hub .connection-group header span').textContent, /^13 services$/);
   const setup = document.querySelector('#how-it-works');
   assert.match(setup.textContent, /own server.*local model.*recurring work.*optional Permissions plugin/s);
 });

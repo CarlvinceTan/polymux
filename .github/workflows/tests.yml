@@ -95,12 +95,15 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: plugins/go.mod
-          cache-dependency-path: plugins/go.sum
+          cache-dependency-path: plugins/go.mod
       - name: Vet
         working-directory: plugins
         run: GOWORK=off go vet ./...
       - name: Test (race)
         run: scripts/test.sh plugins -race -count=1 -timeout=600s ./...
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test Rust plugins
+        run: scripts/test.sh plugins-rust
 
   contracts:
     runs-on: ubuntu-latest
@@ -116,7 +119,7 @@ jobs:
       - run: scripts/test.sh tools
       - name: Shell and workflow checks
         run: |
-          shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh plugins/scripts/*.sh plugins/hub/prepare.sh
+          shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh plugins/scripts/*.sh
           GOWORK=off go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   swift:

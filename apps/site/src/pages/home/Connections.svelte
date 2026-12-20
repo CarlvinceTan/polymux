@@ -24,7 +24,7 @@
   type Item = {name: string; app?: AppId; src?: string; glyph?: string; color?: string};
   type Group = {name: string; detail: string; items: Item[]};
 
-  // Bridges in plugins/hub/internal/hub/bridges.go, plus WeChat through its relay.
+  // 12 Hub bridges (bridges.go on the hub-plugin branch), plus WeChat through its relay.
   const hubServices = 13;
 
   const tools: Group[] = [

@@ -25,8 +25,10 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(affected([path]), {"server": True, "swift": False, "plugins": False, "site": False})
         for path in ("Package.resolved", "apps/Polymux/Info.plist", "packages/AvatarKit/removed.swift"):
             self.assertEqual(affected([path]), {"server": False, "swift": True, "plugins": False, "site": False})
-        for path in ("plugins/hub/main.go", "plugins/go.sum", "plugins/scripts/package.sh"):
+        for path in ("plugins/permissions/plugin.json", "plugins/go.mod", "plugins/scripts/package.sh"):
             self.assertEqual(affected([path]), {"server": False, "swift": False, "plugins": True, "site": False})
+        for path in ("apps/rust/permissions/src/main.rs", "apps/rust/plugins/Cargo.lock", "apps/rust/canvas/Cargo.toml"):
+            self.assertTrue(affected([path])["plugins"])
 
     def test_dev_combines_promotion_and_latest_push_changes(self):
         event = {"ref": "refs/heads/dev", "before": "prev"}
@@ -35,7 +37,6 @@ class SelectionTests(unittest.TestCase):
             ([], ["apps/server/main.go"], {"server"}),  # An earlier push is still part of the promotion.
             (["apps/site/src/main.ts"], ["apps/Polymux/Info.plist"], {"swift", "site"}),
             (["plugins/index.json"], [], {"plugins", "site"}),
-            (["plugins/hub/internal/hub/bridges.go"], [], {"plugins", "site"}),
             ([], ["apps/server/go.mod"], {"server", "plugins"}),
             ([], ["docs/development.md"], set()),
         ]
