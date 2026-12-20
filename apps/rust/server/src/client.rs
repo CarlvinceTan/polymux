@@ -518,7 +518,7 @@ impl Clients {
             .and_then(|auth| auth.device_name(&id))
             .unwrap_or_else(|| "this device".into());
         let quoted = serde_json::to_string(&name).ok()?;
-        let local = now.to_zoned(zone(&state.timezone)?);
+        let local = now.to_zoned_datetime(zone(&state.timezone)?);
         let time = format!(
             "{} {} {}",
             local.strftime("%A"),

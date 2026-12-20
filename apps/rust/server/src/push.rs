@@ -740,12 +740,13 @@ mod tests {
         let key = tokio_rustls::rustls::pki_types::PrivateKeyDer::from(
             tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
-        let mut config = tokio_rustls::rustls::ServerConfig::builder_with_protocol_versions(&[
-            &tokio_rustls::rustls::version::TLS13,
-        ])
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.der().clone()], key)
-        .unwrap();
+        let mut config =
+            tokio_rustls::rustls::ServerConfig::builder_with_provider(crate::tls::provider())
+                .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.der().clone()], key)
+                .unwrap();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
 

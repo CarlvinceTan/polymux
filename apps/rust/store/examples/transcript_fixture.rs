@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         db.save_group_session("group", "b", "shared.jsonl")?;
         match db.save_group_session("group", "missing", "rejected.jsonl") {
             Err(Error::SqliteFailure(err, _))
-                if err.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY => {}
+                if err.extended_code.get() == SQLITE_CONSTRAINT_FOREIGNKEY => {}
             other => return Err(format!("expected foreign key refusal, got {other:?}").into()),
         }
         db.add_cleanup("transcript", "z.jsonl")?;

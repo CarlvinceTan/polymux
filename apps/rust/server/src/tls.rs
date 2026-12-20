@@ -23,6 +23,13 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+/// The ring crypto provider every TLS config uses.
+// rustls deprecates ring for lacking post-quantum key exchange; leaving it is a separate change.
+#[allow(deprecated)]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 #[cfg(unix)]
 pub(crate) fn issue(host: &str) -> Result<polymux_store::Identity> {
     // Go refuses an identity that names no host, because no device could trust it.
@@ -78,10 +85,10 @@ pub(crate) fn open(mut ca_pem: &[u8], mut key_pem: &[u8]) -> Result<TlsAcceptor>
     );
     let issuer = LeafIssuer::new(ca, &key)?;
     issuer.certificate(OffsetDateTime::now_utc)?;
-    let mut config =
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(issuer));
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(issuer));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

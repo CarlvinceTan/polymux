@@ -77,15 +77,13 @@ impl Authority {
             rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
         let sign = rustls::crypto::ring::sign::any_ecdsa_type(&key)?;
-        let mut config = ServerConfig::builder_with_protocol_versions(&[
-            &rustls::version::TLS12,
-            &rustls::version::TLS13,
-        ])
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(Single(CertifiedKey::new(
-            vec![leaf, self.ca.clone()],
-            sign,
-        ))));
+        let mut config = ServerConfig::builder_with_provider(crate::tls::provider())
+            .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Single(CertifiedKey::new(
+                vec![leaf, self.ca.clone()],
+                sign,
+            ))));
         // Go forces the tunnelled connection to speak HTTP/1.1.
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Arc::new(config))

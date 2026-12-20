@@ -34,7 +34,7 @@ pub(crate) fn next_routine_fire(due: i64, interval: i64, timezone: Option<&str>,
     let Ok(ts) = Timestamp::from_second(due) else {
         return elapsed;
     };
-    let mut local = ts.to_zoned(zone.clone());
+    let mut local = ts.to_zoned_datetime(zone.clone());
     if local.timestamp().as_second() > now {
         return local.timestamp().as_second();
     }
@@ -207,7 +207,7 @@ impl Spec {
         // Go starts at the next whole second strictly after the given time.
         let mut t = Timestamp::from_second(after + 1)
             .ok()?
-            .to_zoned(zone.clone());
+            .to_zoned_datetime(zone.clone());
         let mut added = false;
         let limit = i64::from(t.year()) + 5;
         'wrap: loop {
@@ -276,7 +276,7 @@ impl Spec {
     }
 
     // day_holds mirrors cron.dayMatches: two restricted fields match either.
-    fn day_holds(&self, t: &jiff::Zoned) -> bool {
+    fn day_holds(&self, t: &jiff::ZonedDateTime) -> bool {
         let by_day = self.day.holds(field(t.day()));
         let by_week = self.week.holds(weekday(
             i64::from(t.year()),
@@ -303,10 +303,10 @@ fn go_date(
     hour: i8,
     minute: i8,
     second: i8,
-) -> Option<jiff::Zoned> {
+) -> Option<jiff::ZonedDateTime> {
     let clock = civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
     let at = zone.to_ambiguous_timestamp(clock).earlier().ok()?;
-    Some(at.to_zoned(zone.clone()))
+    Some(at.to_zoned_datetime(zone.clone()))
 }
 
 fn field(value: i8) -> u32 {
@@ -314,22 +314,26 @@ fn field(value: i8) -> u32 {
 }
 
 // shift_by adds absolute seconds, like time.Time.Add.
-fn shift_by(zone: &TimeZone, t: &jiff::Zoned, seconds: i64) -> Option<jiff::Zoned> {
+fn shift_by(zone: &TimeZone, t: &jiff::ZonedDateTime, seconds: i64) -> Option<jiff::ZonedDateTime> {
     Some(
         Timestamp::from_second(t.timestamp().as_second() + seconds)
             .ok()?
-            .to_zoned(zone.clone()),
+            .to_zoned_datetime(zone.clone()),
     )
 }
 
 // truncate mirrors time.Time.Truncate for whole-second multiples.
-fn truncate(zone: &TimeZone, t: &jiff::Zoned, seconds: i64) -> Option<jiff::Zoned> {
+fn truncate(zone: &TimeZone, t: &jiff::ZonedDateTime, seconds: i64) -> Option<jiff::ZonedDateTime> {
     let at = t.timestamp().as_second().div_euclid(seconds) * seconds;
-    Some(Timestamp::from_second(at).ok()?.to_zoned(zone.clone()))
+    Some(
+        Timestamp::from_second(at)
+            .ok()?
+            .to_zoned_datetime(zone.clone()),
+    )
 }
 
 // add_days ports AddDate(0, 0, 1): the next wall day at the same clock time.
-fn add_days(zone: &TimeZone, t: &jiff::Zoned) -> Option<jiff::Zoned> {
+fn add_days(zone: &TimeZone, t: &jiff::ZonedDateTime) -> Option<jiff::ZonedDateTime> {
     let (year, month, day) = next_day(
         i64::from(t.year()),
         i64::from(t.month()),
@@ -348,7 +352,7 @@ fn add_days(zone: &TimeZone, t: &jiff::Zoned) -> Option<jiff::Zoned> {
 
 // add_months ports AddDate(0, 1, 0), normalizing day overflow the way Go's
 // Date does: Jan 31 becomes Mar 3 rather than clamping to Feb 28.
-fn add_months(zone: &TimeZone, t: &jiff::Zoned) -> Option<jiff::Zoned> {
+fn add_months(zone: &TimeZone, t: &jiff::ZonedDateTime) -> Option<jiff::ZonedDateTime> {
     let mut year = i64::from(t.year());
     let mut month = i64::from(t.month()) + 1;
     if month > 12 {

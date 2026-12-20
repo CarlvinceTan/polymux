@@ -571,11 +571,11 @@ mod tests {
                     .expect("ed25519 verifies");
             }
             Material::Rsa(_) => {
-                use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+                use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
                 use sha2::Digest as _;
-                let e = BigUint::from_bytes_be(key.string().unwrap());
-                let n = BigUint::from_bytes_be(key.string().unwrap());
-                let public = RsaPublicKey::new(n, e).unwrap();
+                let e = BoxedUint::from_be_slice_vartime(key.string().unwrap());
+                let n = BoxedUint::from_be_slice_vartime(key.string().unwrap());
+                let public = PublicKey::new(n, e).unwrap();
                 match flags {
                     0 => {
                         assert_eq!(algorithm, b"ssh-rsa");

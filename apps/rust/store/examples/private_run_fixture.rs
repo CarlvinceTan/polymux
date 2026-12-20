@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(()) => "saved",
             Err(JournalError::InvalidRun) => "invalid",
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
-                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+                if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {
                 "rollback"
             }

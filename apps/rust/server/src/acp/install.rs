@@ -122,7 +122,7 @@ fn unzip(file: fs::File, dir: &Path) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(file).map_err(|err| err.to_string())?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|err| err.to_string())?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|err| err.to_string())?.into_owned();
         let mode = entry
             .unix_mode()
             .unwrap_or(if entry.is_dir() { 0o755 } else { 0o644 });

@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 chrono = "0.4"
 # A copy of keepass 0.15.0 whose entry fields and attachments keep file order (it used a
 # HashMap, so a saved entry listed its fields in arbitrary order; Go keeps them in order).

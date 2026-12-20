@@ -166,7 +166,9 @@ async fn dial_speech(provider: &str, model: &str, key: &str) -> Result<Box<dyn A
         )
     };
     let roots = load_system_roots().ok_or(())?;
-    let tls_cfg = ClientConfig::builder()
+    let tls_cfg = ClientConfig::builder_with_provider(crate::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| ())?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));

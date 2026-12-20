@@ -8,10 +8,8 @@ use base64::Engine as _;
 use p256::ecdsa::signature::Signer as _;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use rsa::{
-    BigUint, Pkcs1v15Sign, RsaPrivateKey,
-    pkcs1::DecodeRsaPrivateKey as _,
-    pkcs8::DecodePrivateKey as _,
-    traits::{PrivateKeyParts as _, PublicKeyParts as _},
+    BoxedUint, Pkcs1v15Sign, PrivateKey as RsaPrivateKey, pkcs1::DecodeRsaPrivateKey as _,
+    pkcs8::DecodePrivateKey as _, traits::PublicKeyParts as _,
 };
 use sha1::{Digest as _, Sha1};
 use sha2::{Sha256, Sha512};
@@ -53,21 +51,16 @@ macro_rules! encoded_point {
     ($($key:ty),*) => {$(
         impl EncodedPoint for $key {
             fn point(&self) -> Vec<u8> {
-                self.verifying_key().to_encoded_point(false).as_bytes().to_vec()
+                self.verifying_key().to_sec1_point(false).as_bytes().to_vec()
             }
         }
     )*};
 }
-encoded_point!(p256::ecdsa::SigningKey, p384::ecdsa::SigningKey);
-
-impl EncodedPoint for p521::ecdsa::SigningKey {
-    fn point(&self) -> Vec<u8> {
-        p521::ecdsa::VerifyingKey::from(self)
-            .to_encoded_point(false)
-            .as_bytes()
-            .to_vec()
-    }
-}
+encoded_point!(
+    p256::ecdsa::SigningKey,
+    p384::ecdsa::SigningKey,
+    p521::ecdsa::SigningKey
+);
 
 impl Material {
     /// The algorithm name an SSH public key blob starts with.
@@ -88,8 +81,8 @@ impl Material {
         match self {
             Self::Ed25519 { public, .. } => put_string(&mut blob, public),
             Self::Rsa(key) => {
-                put_mpint(&mut blob, &key.e().to_bytes_be());
-                put_mpint(&mut blob, &key.n().to_bytes_be());
+                put_mpint(&mut blob, &key.e_bytes());
+                put_mpint(&mut blob, &key.n_bytes());
             }
             Self::P256(key) => {
                 put_string(&mut blob, b"nistp256");
@@ -282,7 +275,7 @@ fn openssh(raw: &[u8]) -> Option<(Material, String)> {
             }
         }
         b"ssh-rsa" => {
-            let mut next = || cursor.string().map(BigUint::from_bytes_be);
+            let mut next = || cursor.string().map(BoxedUint::from_be_slice_vartime);
             let (n, e, d, _iqmp, p, q) = (next()?, next()?, next()?, next()?, next()?, next()?);
             let key = RsaPrivateKey::from_components(n, e, d, vec![p, q]).ok()?;
             key.validate().ok()?;

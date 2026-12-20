@@ -766,13 +766,12 @@ mod tests {
             let key = rustls::pki_types::PrivateKeyDer::from(
                 rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
             );
-            let config = rustls::ServerConfig::builder_with_protocol_versions(&[
-                &rustls::version::TLS12,
-                &rustls::version::TLS13,
-            ])
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate.clone()], key)
-            .unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(crate::tls::provider())
+                .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.clone()], key)
+                .unwrap();
             ("https", Some(Arc::new(config)), Some(certificate))
         } else {
             ("http", None, None)

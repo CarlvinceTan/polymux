@@ -469,3 +469,92 @@ fn text_node(node: &Handle) -> Option<String> {
 
 /// A `LocalName` helper reserved for future card checks.
 const _: Option<LocalName> = None;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Go's `TestCardIssues`, without its full-document case.
+    #[test]
+    fn card_issues_match_go() {
+        for (source, want) in [
+            (
+                r#"<button class="primary">Save</button><input type="checkbox" class="switch"><input type="range">"#,
+                "",
+            ),
+            (
+                r#"<div class="segmented"><button value="day">Day</button><button value="week">Week</button></div>"#,
+                "",
+            ),
+            (
+                r#"<div class="chart"><canvas id="c"></canvas></div><script>new Chart(c,{type:'line'})</script>"#,
+                "",
+            ),
+            (r#"<img src="data:image/png;base64,AAAA">"#, ""),
+            (r##"<a href="#part">Details</a>"##, ""),
+            (
+                r##"<svg><filter id="f"></filter></svg><div style="filter:url(#f)"></div>"##,
+                "",
+            ),
+            ("<lg-button>Save</lg-button>", "<lg-button> does not exist"),
+            (
+                r#"<img src="https://example.com/a.png">"#,
+                "<img src> must be a data: URL",
+            ),
+            (
+                r#"<script src="https://example.com/a.js"></script>"#,
+                "<script src> is blocked",
+            ),
+            (
+                r#"<script src="data:text/javascript,x"></script>"#,
+                "<script src> is blocked",
+            ),
+            (
+                r#"<iframe src="data:text/html,x"></iframe>"#,
+                "<iframe> is blocked",
+            ),
+            (
+                r#"<a href="https://example.com">Docs</a>"#,
+                "<a href> cannot navigate",
+            ),
+            (
+                r#"<form action="/go"><button>Go</button></form>"#,
+                "<form action> cannot submit",
+            ),
+            (
+                r#"<div style="background:url(https://example.com/a.png)"></div>"#,
+                "external url()",
+            ),
+            (
+                "<style>@import url(data:text/css,x);</style>",
+                "@import is blocked",
+            ),
+            (
+                r#"<span id="a"></span><span id="a"></span>"#,
+                r#"duplicate id "a""#,
+            ),
+            (
+                r#"<div class="segmented"><span>Day</span></div>"#,
+                ".segmented options",
+            ),
+            (
+                r#"<div class="row segmented"><button value="day">Day</button></div>"#,
+                "two or more",
+            ),
+        ] {
+            let issues = card_issues(source).join("; ");
+            if want.is_empty() {
+                assert_eq!(issues, "", "{source}");
+            } else {
+                assert!(issues.contains(want), "{source}: {issues}");
+            }
+        }
+    }
+
+    #[test]
+    fn html_text_skips_hidden_parts() {
+        let source = "<html><head><title>T</title></head><body><style>p{}</style>\
+            <p>Hello <b>world</b></p><script>x()</script><template>no</template></body></html>";
+        assert_eq!(html_text(source), "Hello world");
+    }
+}

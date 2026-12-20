@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(JournalError::Database(rusqlite::Error::InvalidQuery)) => "unowned",
         Err(JournalError::Database(rusqlite::Error::QueryReturnedNoRows)) => "deleted",
         Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _))) => {
-            match code.extended_code {
+            match code.extended_code.get() {
                 rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => "duplicate",
                 rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER => "rollback",
                 _ => return Err(format!("unexpected SQLite error: {code:?}").into()),

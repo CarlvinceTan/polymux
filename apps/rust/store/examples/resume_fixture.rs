@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(JournalError::Decode(_)) => println!("decode"),
             Err(JournalError::InvalidRun) => println!("conflict"),
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(code, _)))
-                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+                if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {
                 println!("trigger");
             }

@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "missing".to_owned()
             }
             Err(JournalError::Database(rusqlite::Error::SqliteFailure(error, _)))
-                if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+                if error.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
             {
                 "trigger".to_owned()
             }
