@@ -137,6 +137,9 @@ struct PluginSwitcher: View {
         #endif
     }
 
+    /// Level with the composer beside it: its centre on the composer controls' centre line, not on their bottom edge.
+    static var bottom: CGFloat { ComposerMetrics.edge - (height - ComposerMetrics.control) / 2 }
+
     private var cell: CGFloat { tabs.isEmpty ? 0 : width / CGFloat(tabs.count) }
     private var index: Int { tabs.firstIndex { $0.id == selection } ?? 0 }
 
@@ -190,7 +193,7 @@ struct PluginSwitcher: View {
             .animation(dragX == nil ? Motion.move.unless(reduceMotion) : Motion.instant, value: lensX)
             .animation(Motion.quick.unless(reduceMotion), value: dragX == nil)
         }
-        .padding(.horizontal, ComposerMetrics.edge).padding(.bottom, ComposerMetrics.edge)
+        .padding(.horizontal, ComposerMetrics.edge).padding(.bottom, Self.bottom)
     }
 
     /// Each entry is an icon over a name; a server's Chats show its network icon and its name.

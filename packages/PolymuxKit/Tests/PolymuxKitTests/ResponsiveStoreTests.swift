@@ -320,6 +320,19 @@ import Testing
         #expect(store.issue == nil)
     }
 
+    @Test func claimedNetworkNameShowsAtOnce() async throws {
+        let rig = try await ResponsiveRig()
+        defer { rig.close() }
+        let store = NetworkStore(client: rig.client, cache: rig.cache)
+        await store.refresh()
+        #expect(store.value?.server.network == nil)
+        // Read again right after a refresh, so a recent read can't hide the new name.
+        try await store.claim("Network 1")
+        #expect(store.value?.server.network == "Network 1")
+        try await store.claim("Network 2")
+        #expect(store.value?.server.network == "Network 1")
+    }
+
     @Test func chatSearchShowsDownloadedAndSemanticResultsBeforeNetwork() async throws {
         let rig = try await ResponsiveRig(holding: ["GET /threads/chat/search"])
         defer { rig.close() }
@@ -533,6 +546,7 @@ private actor ResponsiveBackend {
     private var calls: [String: Int] = [:]
     private var failures: [String: Int] = [:]
     private var offline = false
+    private var networkName: String?
 
     static let createdAvatar: AvatarDesign = {
         var options = AvatarOptions.default
@@ -576,7 +590,14 @@ private actor ResponsiveBackend {
         case "GET /providers":
             data = try JSONEncoder().encode([Provider(id: "provider", name: "Server", headers: ["Authorization": "secret"])])
         case "GET /providers/options": data = try JSONEncoder().encode([ProviderOption(type: "provider", name: "Catalogue")])
-        case "GET /network": data = try JSONEncoder().encode(Self.network)
+        case "GET /network":
+            var network = Self.network
+            network.server.network = networkName
+            data = try JSONEncoder().encode(network)
+        case "PATCH /network":
+            // Only the first name sticks, as with `first`.
+            if networkName == nil { networkName = "Network \(calls[key, default: 0])" }
+            data = Data()
         case "GET /threads/chat/search":
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? ""
             data = try JSONEncoder().encode([SearchHit(message: Self.message("remote-" + query, text: "Semantic result"))])

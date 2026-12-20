@@ -32,7 +32,8 @@ await app.waitFor({ role: "button", name: "Edit API key 1", value: "abcd••�
 await app.click({ role: "checkbox", name: "All models" });
 await app.waitFor({ role: "checkbox", name: "All models", value: "0", timeout_ms: 5000 });
 await app.click({ role: "button", name: "Edit API key 1" });
-await app.waitFor({ role: "textfield", name: "API key", timeout_ms: 5000 });
+await app.waitFor({ role: "textfield", name: "Name", timeout_ms: 5000 });
+if ((await app.query({ role: "textfield", name: "API key" })).length) throw new Error("the saved key can be replaced");
 if ((await app.query({ text: "abcd-private-first-wxyz" })).length) throw new Error("the saved secret was shown");
 await app.typeText("Work", { role: "textfield", name: "Name" });
 if ((await app.query({ role: "checkbox", name: "All models" })).length) throw new Error("provider models moved into the connection editor");

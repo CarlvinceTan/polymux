@@ -36,7 +36,9 @@ await app.click({ role: "button", name: "Edit OpenAI" });
 await app.waitFor({ role: "button", name: "Edit API key 1", timeout_ms: 5000 });
 if ((await app.query({ role: "button", name: "Change API key" })).length) throw new Error("saved key can be replaced");
 await app.waitFor({ text: "prio••••-key", timeout_ms: 5000 });
-await app.click({ role: "button", name: "Add API key" });
+const addKey = { role: "menubutton", name: "Add", exact: true };
+await app.click(addKey);
+app = await pick(app, "API key", addKey);
 await finishKey("second-priority-test-key");
 await app.waitFor({ role: "button", name: "Edit API key 2", timeout_ms: 10000 });
 await app.click({ role: "button", name: "Edit API key 2" });
@@ -44,7 +46,7 @@ await app.waitFor({ role: "textfield", name: "Name", value: "API key 2", timeout
 if ((await app.query({ role: "textfield", name: "API key" })).length) throw new Error("saved key is editable");
 await app.typeText("Work", { role: "textfield", name: "Name" });
 await app.click({ role: "button", name: "Save" });
-await app.waitFor({ role: "button", name: "Add API key", timeout_ms: 5000 });
+await app.waitFor({ ...addKey, timeout_ms: 5000 });
 await app.click({ role: "button", name: "Back" });
 await app.waitFor({ role: "button", name: "Edit OpenAI", value: "2 connections · " + single, timeout_ms: 5000 });
 if ((await app.query({ role: "button", name: "Edit OpenAI" })).length !== 1) throw new Error("accounts created duplicate provider rows");
@@ -104,10 +106,10 @@ await app.click({ role: "button", name: "Back" });
 await app.waitFor({ role: "button", name: "Edit OpenAI", value: single, timeout_ms: 5000 });
 for (const name of ["OpenAI", "Anthropic"]) {
     await app.click({ role: "button", name: "Edit " + name });
-    await app.click({ role: "button", name: "Remove API key 1" });
-    await confirm("Remove");
-    await app.waitFor({ text: "No API keys yet.", timeout_ms: 5000 });
-    await app.click({ role: "button", name: "Back" });
+    // A provider keeps at least one connection: its last key can't be removed, the provider is deleted instead.
+    const [last] = await app.query({ role: "button", name: "Remove API key 1" });
+    if (!last || last.enabled) throw new Error("the only key of " + name + " can be removed");
+    await app.click({ role: "button", name: "Delete", exact: true });
     await app.waitFor({ role: "button", name: "Edit " + name, gone: true, timeout_ms: 5000 });
 }
 await app.click({ role: "button", name: "Close Settings" });

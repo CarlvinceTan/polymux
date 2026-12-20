@@ -19,6 +19,8 @@ final class SessionPool {
     private var active = ""
     private(set) var linking: Set<String> = []
     private var naming: Set<String> = []
+    /// Network names being saved, by server address.
+    private var claims: [String: String] = [:]
     private var following: Set<String> = []
     private(set) var linkIssue: String?
 
@@ -165,16 +167,19 @@ final class SessionPool {
     /// The first device to reach an unnamed server gives it its next free number.
     /// It's kept on the server, so every device shows the same name.
     private func nameNetwork(_ session: AppSession) {
-        guard naming.insert(session.address).inserted else { return }
-        let taken = Set(servers.devices.compactMap(\.network))
-        let number = (1...).first { !taken.contains("Network \($0)") } ?? 1
+        let address = session.address
+        guard naming.insert(address).inserted else { return }
+        // A name still being saved is taken too, so two new networks can't both get it.
+        let taken = Set(servers.devices.compactMap(\.network)).union(claims.values)
+        let name = "Network \((1...).first { !taken.contains("Network \($0)") } ?? 1)"
+        claims[address] = name
         Task {
+            defer { claims[address] = nil }
             do {
-                try await session.client.nameNetwork("Network \(number)", first: true)
-                await session.network.refresh()
+                try await session.network.claim(name)
                 report(session)
             } catch {
-                if error.isOffline { naming.remove(session.address) }
+                if error.isOffline { naming.remove(address) }
             }
         }
     }

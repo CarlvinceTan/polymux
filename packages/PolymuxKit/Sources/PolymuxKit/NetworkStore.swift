@@ -54,6 +54,15 @@ public final class NetworkStore {
         loading = nil
     }
 
+    /// Names a network that has no name yet, then reads back the name the server kept.
+    public func claim(_ network: String) async throws {
+        try await client.nameNetwork(network, first: true)
+        // A read that started before the name was saved, or a recent one, would hide it.
+        while let loading { await loading.value }
+        checkedAt = nil
+        await refresh()
+    }
+
     public func name(_ network: String) async {
         let before = value?.server.network
         guard network != before, pending.insert("name").inserted else { return }

@@ -145,6 +145,10 @@ struct ProviderPage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Edit \(label(connection))")
             .accessibilityValue(connection.keyHint ?? "")
+            Button("Remove", systemImage: "minus.circle") { removal = connection }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.muted)
+                .disabled(provider.connections.count < 2)
+                .accessibilityLabel("Remove \(label(connection))").help("Remove")
             Menu { actions(connection, of: provider) } label: {
                 Image(systemName: "ellipsis").foregroundStyle(.muted).frame(width: 20, height: 20).contentShape(Rectangle())
             }
@@ -364,11 +368,13 @@ struct ConnectionForm: View {
                             .buttonStyle(.bordered)
                             .accessibilityLabel("Reconnect account")
                         }
-                    } else {
-                        SettingsField(title: "API key", text: $key, prompt: connection == nil ? "Enter API key" : "Enter a new key to replace it", secure: true)
-                        if let hint = connection?.keyHint, !hint.isEmpty {
-                            LabeledContent("Current key") { Text(hint).monospaced().foregroundStyle(.muted) }
+                    } else if let connection {
+                        // A saved key is only removed, never replaced: remove it and add a new one instead.
+                        if let hint = connection.keyHint, !hint.isEmpty {
+                            LabeledContent("API key") { Text(hint).monospaced().foregroundStyle(.muted) }
                         }
+                    } else {
+                        SettingsField(title: "API key", text: $key, prompt: "Enter API key", secure: true)
                     }
                 }
                 .panelRow()
@@ -396,9 +402,6 @@ struct ConnectionForm: View {
             if let connection {
                 if label != connection.name {
                     _ = try await client.renameConnection(provider: provider.id, connection: connection.id, name: label)
-                }
-                if !secret.isEmpty {
-                    _ = try await client.setConnectionKey(provider: provider.id, connection: connection.id, key: secret)
                 }
             } else {
                 _ = try await client.addConnection(provider: provider.id, key: secret, name: label.isEmpty ? nil : label)
