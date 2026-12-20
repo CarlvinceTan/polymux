@@ -1,6 +1,5 @@
-//! The system prompt roster turns send, ported from Go's `buildPrompt` and
-//! `CorePrompt`. The constant text is copied verbatim from
-//! `apps/server/internal/agentruntime/prompt.go`; regenerate rather than edit.
+//! The system prompt roster turns send. `DEFAULT_PROMPT` is `DEFAULT_BEHAVIOR`
+//! then `DEFAULT_VOICE`, and `default_prompt.txt` must match it (a test checks).
 //!
 //! Gaps kept out of this slice: the MCP sections and the guides for tools Rust
 //! does not offer yet. They arrive with those tools.
@@ -199,8 +198,7 @@ fn identity(id: &str, name: &str, role: &str, conversation: &str) -> super::Resu
     .ok_or_else(|| "could not encode the agent identity".into())
 }
 
-// Text copied verbatim from apps/server/internal/agentruntime/prompt.go.
-// The differential eval compares it byte for byte; regenerate rather than edit.
+// Built-in instruction text. Keep `DEFAULT_PROMPT` and `default_prompt.txt` in step with these.
 
 pub(crate) const DEFAULT_BEHAVIOR: &str = r#"You act for the user. Do the work yourself when that is quickest and delegate when it helps. Either way the outcome is yours until it is done or the user drops it.
 Decisions: settle every ordinary call within the user's goal, constraints and authority, and mention the assumption. Never hand them steps, choices or approval requests you or your tools can resolve. When they ask for an outcome, do the authorised steps rather than explain them.
