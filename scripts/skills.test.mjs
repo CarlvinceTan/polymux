@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,19 @@ import { checkSkills, folderHash, report } from './skills.mjs';
 const content = 'Skill instructions\n';
 const hash = createHash('sha256').update('SKILL.md').update(content).digest('hex');
 const entry = (ref) => ({ source: 'example/skills', sourceType: 'github', skillPath: 'skills/alpha/SKILL.md', computedHash: hash, ref });
+
+test('Claude discovers this worktree’s skills through a portable link', () => {
+  const link = new URL('../.claude/skills', import.meta.url);
+  assert.equal(readlinkSync(link), '../.agents/skills');
+  assert.equal(realpathSync(link), realpathSync(new URL('../.agents/skills', import.meta.url)));
+});
+
+test('the pinned Rust handbook stays intact and outside skill discovery', () => {
+  const { skills } = JSON.parse(readFileSync(new URL('../skills-lock.json', import.meta.url)));
+  const reference = new URL('../.agents/references/rust-skills/', import.meta.url);
+  assert.equal(folderHash(realpathSync(reference)), skills['rust-skills'].computedHash);
+  assert.ok(!existsSync(new URL('../.agents/skills/rust-skills/SKILL.md', import.meta.url)));
+});
 
 test('compares complete folders with the skill lock hash format', () => {
   const root = mkdtempSync(join(tmpdir(), 'polymux-skills-test-'));
@@ -42,6 +55,21 @@ test('groups fetches by source and ref, detects updates, and removes temporary f
   assert.deepEqual(calls.map(call => call.ref), [undefined, 'v1']);
   assert.ok(calls.every(call => !existsSync(call.destination)));
   assert.equal(JSON.stringify(lock), before);
+});
+
+test('checks a skill that lives at the repository root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'polymux-skills-root-'));
+  try {
+    const lock = { version: 1, skills: { root: { source: 'example/skills', sourceType: 'github', skillPath: 'SKILL.md', computedHash: hash } } };
+    const result = checkSkills(lock, (source, folders, destination) => {
+      assert.equal(folders, null);
+      rmSync(join(destination, '.git'), { recursive: true, force: true });
+      writeFileSync(join(destination, 'SKILL.md'), content);
+    });
+    assert.deepEqual(result, { current: ['root'], outdated: [], errors: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('reports fetch failures and unsupported entries instead of claiming they are current', () => {

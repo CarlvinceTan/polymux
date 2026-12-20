@@ -21,6 +21,11 @@ export function folderHash(root) {
   return hash.digest('hex');
 }
 
+// A skill at the repository root spans the whole tree, which cone sparse-checkout cannot select.
+export function sparseFolders(folders) {
+  return folders.includes('.') ? null : folders;
+}
+
 function checkout(entry, folders, destination) {
   const git = (...args) => execFileSync('git', args, {
     cwd: destination,
@@ -32,7 +37,7 @@ function checkout(entry, folders, destination) {
   git('init', '--quiet');
   git('remote', 'add', 'origin', `https://github.com/${entry.source}.git`);
   git('fetch', '--quiet', '--depth=1', '--filter=blob:none', 'origin', entry.ref || 'HEAD');
-  git('sparse-checkout', 'set', '--cone', '--', ...folders);
+  if (folders) git('sparse-checkout', 'set', '--cone', '--', ...folders);
   git('-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
 }
 
@@ -57,7 +62,7 @@ export function checkSkills(lock, fetch = checkout) {
   for (const entries of groups.values()) {
     const destination = mkdtempSync(join(tmpdir(), 'polymux-skills-'));
     try {
-      const folders = [...new Set(entries.map(([, entry]) => dirname(entry.skillPath)))];
+      const folders = sparseFolders([...new Set(entries.map(([, entry]) => dirname(entry.skillPath)))]);
       fetch(entries[0][1], folders, destination);
       for (const [name, entry] of entries) {
         try {

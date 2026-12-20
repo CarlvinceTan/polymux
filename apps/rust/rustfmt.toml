@@ -1,0 +1,2 @@
+# rustfmt defaults for every crate under apps/rust; each crate's edition comes from its Cargo.toml.
+# Format the runtime crate with `rustfmt --edition 2021 apps/rust/runtime/src/*.rs`.

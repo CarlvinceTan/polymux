@@ -39,7 +39,11 @@ Use these when the task calls for them.
 | [mobile-native](../.agents/skills/mobile-native/SKILL.md) | Web fixes for phones, such as sticky hover and input zoom. For the website only; the app is native. |
 | [agent-browser](../.agents/skills/agent-browser/SKILL.md) | Exploratory browser checks, using your own `--session`. It drives Chrome, so regression coverage stays in `apps/site/test/`, which also runs WebKit. Native app UI uses cua-driver. Needs the CLI; its `skills get core` command serves the guide for the installed version. |
 
-## Go server
+## Go and Rust servers
+
+The Go server (`apps/server/`) and the Rust server (`apps/rust/`) both ship. Use the Go skills below for Go and the [Rust skills](#rust-server) for Rust.
+
+### Go server
 
 Start with **golang-how-to** for Go work. It identifies the relevant topic skills; use more than one when the task spans several areas.
 
@@ -60,10 +64,30 @@ Start with **golang-how-to** for Go work. It identifies the relevant topic skill
 | [golang-modernize](../.agents/skills/golang-modernize/SKILL.md) | Adopting newer Go features and replacing deprecated patterns. |
 | [golang-documentation](../.agents/skills/golang-documentation/SKILL.md) | Go documentation, API comments, and runnable examples. |
 
+### Rust server
+
+Follow [the project rules](../AGENTS.md#rust) for `apps/rust/`. Load the skills that fit the task.
+
+| Skill | What it's for |
+| --- | --- |
+| [rust-sqlite](../.agents/skills/rust-sqlite/SKILL.md) | Store open modes, migrations, WAL contention and checkpoints. |
+| [rust-security](../.agents/skills/rust-security/SKILL.md) | Unsafe and FFI contracts, secrets, external input and dependency trust. |
+
+**Lookup only.** The pinned [leonardomso/rust-skills index](../.agents/references/rust-skills/SKILL.md) lives outside discovery. Look up a specific rule; ignore the index's instructions to apply whole categories. Check unsafe, concurrency and lint recipes against the [Rust Reference](https://doc.rust-lang.org/reference/behavior-considered-undefined.html), the relevant crate's versioned docs and [Clippy](https://rust-lang.github.io/rust-clippy/).
+
+Some unsafe examples are unsound. Contrary to the examples, cancelling [Tokio's `Mutex::lock`](https://docs.rs/tokio/latest/tokio/sync/struct.Mutex.html#method.lock) loses queue position, and `#[should_panic]` tests can't return `Result`.
+
+Microsoft's [Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/) are a reference, not a project standard. Don't install Apollo, ZhangHanDong, rust-guardrails, BeautifulRust or aggregator collections.
+
+**On-demand notes** (not installed skills):
+
+- `rust-debug`: Reproduce with a temporary data directory and the smallest failing crate test or Go/Rust parity case. Run that test with `RUST_BACKTRACE=1`; for hangs, trace lock order and guards held across `.await`. Repeat the same case after the fix.
+- `rust-modernize`: Check the crate's edition, Rust version and dependency pins first. Review compiler suggestions individually, keep upgrades separate from behaviour changes, and rerun formatting, Clippy and affected parity tests.
+
 ## Where to make changes
 
 - Edit the skill's own `SKILL.md` for its instructions; keep this page as a short index.
-- [`.claude/skills`](../.claude/skills) links to `.agents/skills/`, so there is no second copy to maintain.
+- [`.claude/skills`](../.claude/skills) links to `.agents/skills/`, so there is no second copy to maintain. The pinned Rust index sits in `.agents/references/`, outside discovery.
 - [`skills-lock.json`](../skills-lock.json) records sources and hashes for imported skills. Repository-created skills such as `avatar-preview` live directly in the checkout.
 
-The **Skills up to date** CI check reports available updates on pull requests and pushes to `dev` or `main`, respecting pinned refs. Updates and check errors produce warnings while the check passes; details appear in its job summary. It does not update skills or the lock file.
+The [**Skills up to date** workflow](../.github/workflows/skills.yml) runs the checker's tests, then checks imported skills on pushes to `dev` or `main` and on manual dispatch (not on pull requests). It respects pinned refs. Updates and check errors produce warnings while the check passes; details appear in its job summary. It does not update skills or the lock file.

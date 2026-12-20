@@ -104,6 +104,13 @@
       "skillPath": "skills/mobile-native/SKILL.md",
       "computedHash": "f221cea36642168df6d3d6d7f236237cbf1ae669138ff7df07775674223d49ad"
     },
+    "rust-skills": {
+      "source": "leonardomso/rust-skills",
+      "ref": "0e94a9e517cb2539bfd30694f5d785f610c27374",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "994bc683a121e8c4d293a1e17431f58527bd275ef2b13403d8e8c5a8d9ab4089"
+    },
     "svelte-code-writer": {
       "source": "sveltejs/ai-tools",
       "sourceType": "github",
