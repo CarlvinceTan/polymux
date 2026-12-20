@@ -212,7 +212,10 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    #[cfg(not(test))]
     let cli = Cli::parse();
+    #[cfg(test)]
+    let cli = support::parse();
     match cli.command {
         VaultCommand::Path(args) => {
             let location = configured_location();
@@ -464,6 +467,13 @@ fn set_configured_path(config_file: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+#[cfg(test)]
+use support::security;
+
+#[cfg(not(test))]
 fn security(args: &[&str]) -> Result<String> {
     let result = Command::new("/usr/bin/security")
         .args(args)

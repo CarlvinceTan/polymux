@@ -1,10 +1,6 @@
 use serde_json::Value;
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::{Command, Output, Stdio},
-};
+use std::process::Output;
+use super::invoke as vault;
 
 /// Throwaway P-256 PKCS#8 key generated for this test; it protects nothing.
 const TEST_KEY_PEM: &str = "\
@@ -16,51 +12,6 @@ vXYV+TruThDANeanbui9alxILMlVOW/wyK0dVZikRz4+coC715d3YPoa
 ";
 
 const PASSWORD: &str = "passkey-test-password";
-
-/// `vault create` stores the master password in the macOS Keychain, and a temp
-/// HOME has no login keychain; give it one. Neither this keychain nor anything
-/// else here can reach the real vault: HOME and VAULT_FILE both point into the
-/// temp directory.
-fn prepare_keychain(home: &Path) {
-    let keychain = home.join("Library/Keychains/login.keychain-db");
-    fs::create_dir_all(keychain.parent().unwrap()).unwrap();
-    let keychain = keychain.to_str().unwrap();
-    for args in [
-        &["create-keychain", "-p", PASSWORD, keychain][..],
-        &["default-keychain", "-s", keychain][..],
-    ] {
-        let status = Command::new("/usr/bin/security")
-            .env("HOME", home)
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "security {args:?}");
-    }
-}
-
-fn vault(home: &Path, database: &Path, args: &[&str], stdin: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vault"));
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("VAULT_FILE", database)
-        .env("VAULT_PASSWORD", PASSWORD)
-        .args(args)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    if let Some(input) = stdin {
-        let mut handle = child.stdin.take().unwrap();
-        handle.write_all(input.as_bytes()).unwrap();
-        drop(handle);
-    }
-    child.wait_with_output().unwrap()
-}
 
 fn ok(output: &Output) {
     assert!(
@@ -104,7 +55,6 @@ fn imported_passkeys_are_listed_without_private_key_material() {
 
     let home = tempfile::tempdir().unwrap();
     let database = home.path().join("vault.kdbx");
-    prepare_keychain(home.path());
 
     let output = vault(home.path(), &database, &["create", "--password", PASSWORD], None);
     ok(&output);
@@ -203,7 +153,6 @@ fn importing_a_duplicate_credential_id_fails() {
 
     let home = tempfile::tempdir().unwrap();
     let database = home.path().join("vault.kdbx");
-    prepare_keychain(home.path());
 
     let output = vault(home.path(), &database, &["create", "--password", PASSWORD], None);
     ok(&output);
@@ -282,7 +231,6 @@ fn made_passkeys_sign_what_their_public_key_verifies() {
 
     let home = tempfile::tempdir().unwrap();
     let database = home.path().join("vault.kdbx");
-    prepare_keychain(home.path());
     ok(&vault(home.path(), &database, &["create", "--password", PASSWORD], None));
 
     let request = r#"{"rpId": "Example.com", "userName": "alice@example.com", "userHandle": "dXNlci0x"}"#;
@@ -342,7 +290,6 @@ fn made_passkeys_sign_what_their_public_key_verifies() {
 fn excluded_and_several_passkeys_are_handled() {
     let home = tempfile::tempdir().unwrap();
     let database = home.path().join("vault.kdbx");
-    prepare_keychain(home.path());
     ok(&vault(home.path(), &database, &["create", "--password", PASSWORD], None));
 
     let first = r#"{"rpId": "example.com", "userName": "alice", "userHandle": "YQ"}"#;
@@ -392,7 +339,6 @@ fn excluded_and_several_passkeys_are_handled() {
 fn an_imported_passkey_signs_without_the_backed_up_flag() {
     let home = tempfile::tempdir().unwrap();
     let database = home.path().join("vault.kdbx");
-    prepare_keychain(home.path());
     ok(&vault(home.path(), &database, &["create", "--password", PASSWORD], None));
     ok(&vault(
         home.path(),

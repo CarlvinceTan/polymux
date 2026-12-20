@@ -3,31 +3,12 @@
 //! The fixture is synthetic.
 
 use serde_json::Value;
-use std::{fs, path::Path, process::{Command, Output}};
+use std::process::Output;
+use super::vault;
 
 const PASSWORD: &str = "list-test-password";
 const NOTES_SENTINEL: &str = "SENTINEL-NOTES-backup-codes-7731";
 const FIELD_SENTINEL: &str = "SENTINEL-FIELD-4492";
-
-fn prepare_keychain(home: &Path) {
-    let keychain = home.join("Library/Keychains/login.keychain-db");
-    fs::create_dir_all(keychain.parent().unwrap()).unwrap();
-    let keychain = keychain.to_str().unwrap();
-    for args in [&["create-keychain", "-p", PASSWORD, keychain][..], &["default-keychain", "-s", keychain][..]] {
-        assert!(Command::new("/usr/bin/security").env("HOME", home).args(args).status().unwrap().success());
-    }
-}
-
-fn vault(home: &Path, database: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vault"))
-        .env_clear()
-        .env("HOME", home)
-        .env("VAULT_FILE", database)
-        .env("VAULT_PASSWORD", PASSWORD)
-        .args(args)
-        .output()
-        .unwrap()
-}
 
 fn text(output: Output) -> String {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -38,7 +19,6 @@ fn text(output: Output) -> String {
 fn list_and_put_never_print_notes_or_field_values_unless_asked() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    prepare_keychain(home);
     let database = home.join("list.kdbx");
     text(vault(home, &database, &["create", "--password", PASSWORD]));
     let field = format!("memo={FIELD_SENTINEL}");

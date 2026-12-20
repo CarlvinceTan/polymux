@@ -2,38 +2,11 @@
 //! The default JSON shape is unchanged, and the autofill host still parses it.
 
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+use std::process::Output;
+use super::vault;
 
 const PASSWORD: &str = "read-test-password";
 const SEED: &str = "JBSWY3DPEHPK3PXP";
-
-/// `vault create` stores the master password in the macOS Keychain, and a temp HOME has no login
-/// keychain; give it one. HOME and VAULT_FILE both point into the temp directory, so nothing here
-/// can reach the real vault.
-fn prepare_keychain(home: &Path) {
-    let keychain = home.join("Library/Keychains/login.keychain-db");
-    fs::create_dir_all(keychain.parent().unwrap()).unwrap();
-    let keychain = keychain.to_str().unwrap();
-    for args in [&["create-keychain", "-p", PASSWORD, keychain][..], &["default-keychain", "-s", keychain][..]] {
-        let status = Command::new("/usr/bin/security").env("HOME", home).args(args).status().unwrap();
-        assert!(status.success(), "security {args:?}");
-    }
-}
-
-fn vault(home: &Path, database: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vault"))
-        .env_clear()
-        .env("HOME", home)
-        .env("VAULT_FILE", database)
-        .env("VAULT_PASSWORD", PASSWORD)
-        .args(args)
-        .output()
-        .unwrap()
-}
 
 fn ok(output: Output) -> String {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -42,7 +15,6 @@ fn ok(output: Output) -> String {
 
 fn scratch() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    prepare_keychain(dir.path());
     let database = dir.path().join("read.kdbx");
     ok(vault(dir.path(), &database, &["create", "--password", PASSWORD]));
     ok(vault(
