@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CarlvinceTan/polymux/apps/server/internal/chatstyle"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/contract"
 	"github.com/CarlvinceTan/polymux/apps/server/internal/skills"
 )
@@ -104,7 +105,60 @@ func TestVoiceOnlyInDirectChat(t *testing.T) {
 func TestWorkerPrompt(t *testing.T) {
 	d := Definition{Worker: true, Prompt: "Be Linus.", Agent: contract.Agent{Role: "Maintainer"}}
 	got := d.SystemPrompt()
-	if strings.Contains(got, DefaultVoice) || strings.Contains(got, "Be Linus.") || !strings.Contains(got, "Maintainer") {
-		t.Fatalf("worker prompt keeps the bot persona: %q", got)
+	if strings.Contains(got, DefaultVoice) || !strings.Contains(got, "Maintainer") || !strings.Contains(got, "Be Linus.") {
+		t.Fatalf("worker prompt lost the role or the bot's own instructions, or kept the chat voice: %q", got)
+	}
+	if blank := (Definition{Worker: true}).SystemPrompt(); blank != WorkerPrompt("") || strings.Contains(blank, "How you talk") {
+		t.Fatalf("a blank bot should give the plain worker text: %q", blank)
+	}
+}
+
+func TestPromptRulesOnce(t *testing.T) {
+	chat, err := buildPrompt(Definition{Agent: contract.Agent{ID: "a", Name: "A"}}, nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := buildPrompt(Definition{Worker: true, Agent: contract.Agent{ID: "a", Name: "A"}}, nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{DefaultBehavior, DefaultVoice} {
+		if strings.Count(chat, rule) != 1 {
+			t.Fatalf("the combined agent rules should appear once in a chat prompt, got %d", strings.Count(chat, rule))
+		}
+		if strings.Contains(worker, rule) {
+			t.Fatal("a delegated task should not carry the chat agent rules")
+		}
+	}
+	if strings.Count(worker, WorkerPrompt("")) != 1 || strings.Contains(chat, "delegated task for the user's bot") {
+		t.Fatal("worker rules belong to delegated tasks only, once")
+	}
+}
+
+func TestVoiceExamples(t *testing.T) {
+	// Right-hand examples must follow the voice: no assistant tells, and none restates the request.
+	for _, line := range strings.Split(DefaultVoice, "\n") {
+		_, rest, ok := strings.Cut(line, "User: ")
+		if !ok {
+			continue
+		}
+		request, answers, found := strings.Cut(rest, " Wrong: ")
+		_, right, rightFound := strings.Cut(answers, "Right: ")
+		if !found || !rightFound {
+			t.Fatalf("malformed example: %s", line)
+		}
+		request = strings.TrimRight(request, ".?")
+		if label, _ := chatstyle.Tell(right); label != "" {
+			t.Errorf("example for %q has %s: %s", request, label, right)
+		}
+		for _, answer := range strings.Split(right, `" then "`) {
+			answer = strings.Trim(answer, `" `)
+			if strings.Contains(strings.ToLower(answer), strings.ToLower(strings.TrimSpace(request))) {
+				t.Errorf("example answer repeats the request %q: %s", request, answer)
+			}
+		}
+	}
+	if !strings.Contains(DefaultVoice, "Don't echo or paraphrase the request") {
+		t.Fatal("the voice should forbid parroting the request")
 	}
 }

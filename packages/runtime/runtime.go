@@ -34,11 +34,13 @@ type Definition struct {
 	Worktree   string            `json:"-"`
 	ExtraTools []agent.AgentTool `json:"-"`
 	// CodeTools join the MCP tools inside codemode instead of being offered to the model directly.
-	CodeTools  []agent.AgentTool        `json:"-"`
-	Scope      string                   `json:"-"`
-	Intro      bool                     `json:"-"`
-	Ephemeral  bool                     `json:"-"`
-	Automatic  bool                     `json:"-"`
+	CodeTools []agent.AgentTool `json:"-"`
+	Scope     string            `json:"-"`
+	Intro     bool              `json:"-"`
+	Ephemeral bool              `json:"-"`
+	Automatic bool              `json:"-"`
+	// Worker marks a delegated task or subagent, which takes working instructions instead of a chat voice.
+	Worker     bool                     `json:"-"`
 	BeforeTool agent.BeforeToolCallHook `json:"-"`
 	// AfterInner reports how a tool called from inside codemode ended; failed means its outcome is unknown.
 	AfterInner func(ctx context.Context, call, name string, failed bool) `json:"-"`

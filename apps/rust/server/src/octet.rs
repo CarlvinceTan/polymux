@@ -636,6 +636,15 @@ impl Runtime {
         Ok(())
     }
 
+    /// A task thread's turns run as a worker, as Go marks them, whatever started them.
+    fn group_trigger(&self, state: &State, thread: &str, trigger: &str) -> String {
+        if state.lock().unwrap().is_task(thread).unwrap_or(false) {
+            "task".to_owned()
+        } else {
+            trigger.to_owned()
+        }
+    }
+
     /// Builds the prompt and tool schemas one roster turn sends, or the
     /// fixture's request profile when the runtime has no definition.
     fn turn_profile(
@@ -660,6 +669,8 @@ impl Runtime {
             });
         };
         let child = trigger == "child";
+        // A child or a task, including a task thread's turns, is a delegated worker.
+        let worker = matches!(trigger, "child" | "task");
         let group = scope.is_some();
         let direct = !group;
         let has_models = self.has_models();
@@ -763,8 +774,6 @@ impl Runtime {
         };
         let mut names = names;
         names.sort_by_key(|name| go_tool_rank(name));
-        // Go's runtime definition leaves the worker flag out, so a child or a task is told the bot's own instructions.
-        let worker = false;
         let prompt = chat_prompt::build(&chat_prompt::Prompt {
             agent: chat_prompt::Agent {
                 id: &definition.agent.id(),
@@ -1614,7 +1623,8 @@ impl Runtime {
         }
         // A group reply is unvoiced in Go, and introduction turns offer only ask_user.
         self.decide_installed(&state, thread, false, false);
-        let profile = self.turn_profile(Some(thread), None, false, false, false, &work.trigger)?;
+        let trigger = self.group_trigger(&state, thread, &work.trigger);
+        let profile = self.turn_profile(Some(thread), None, false, false, false, &trigger)?;
         self.turn_names = profile.names.clone();
         self.turn = Some(profile);
         if input.create {
@@ -1635,14 +1645,15 @@ impl Runtime {
             Err(error) => Err(error),
         };
         if prepared.is_ok() {
-            let profile =
-                match self.turn_profile(Some(thread), None, false, false, false, &work.trigger) {
-                    Ok(profile) => profile,
-                    Err(error) => {
-                        self.release_transient().await;
-                        return Err(error);
-                    }
-                };
+            let trigger = self.group_trigger(&state, thread, &work.trigger);
+            let profile = match self.turn_profile(Some(thread), None, false, false, false, &trigger)
+            {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.release_transient().await;
+                    return Err(error);
+                }
+            };
             self.turn_names = profile.names.clone();
             self.turn = Some(profile);
         }

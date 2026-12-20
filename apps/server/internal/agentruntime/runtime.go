@@ -56,7 +56,7 @@ type Definition struct {
 // SystemPrompt is the bot's instructions, or the default ones when it has none of its own.
 func (d Definition) SystemPrompt() string {
 	if d.Worker {
-		return WorkerPrompt(d.Agent.Role)
+		return WorkerInstructions(d.Agent.Role, d.Prompt)
 	}
 	if strings.TrimSpace(d.Prompt) != "" {
 		return d.Prompt
@@ -217,6 +217,7 @@ func runtimeDefinition(d Definition) core.Definition {
 		Intro:              d.Intro,
 		Ephemeral:          d.Ephemeral,
 		Automatic:          d.Automatic,
+		Worker:             d.Worker,
 		BeforeTool:         d.BeforeTool,
 		AfterInner:         d.AfterInner,
 		TurnContext:        d.TurnContext,
@@ -250,6 +251,7 @@ func productDefinition(d core.Definition) Definition {
 		Intro:              d.Intro,
 		Ephemeral:          d.Ephemeral,
 		Automatic:          d.Automatic,
+		Worker:             d.Worker,
 		BeforeTool:         d.BeforeTool,
 		AfterInner:         d.AfterInner,
 		TurnContext:        d.TurnContext,
