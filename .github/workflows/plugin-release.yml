@@ -44,11 +44,14 @@ jobs:
       NAME: ${{ needs.plugin.outputs.name }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: plugins/go.mod
-          cache-dependency-path: plugins/go.sum
-      - run: scripts/test.sh plugins "./$NAME/..."
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test plugin
+        run: |
+          case "$NAME" in
+            canvas|permissions) manifest="apps/rust/$NAME/Cargo.toml" ;;
+            *) manifest=apps/rust/plugins/Cargo.toml ;;
+          esac
+          cargo test --locked --manifest-path "$manifest" -p "polymux-$NAME"
       # A plugin that ships other programs beside its service says how to get them.
       - run: |
           if [ -x "plugins/$NAME/prepare.sh" ]; then

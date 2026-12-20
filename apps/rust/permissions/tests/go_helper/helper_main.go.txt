@@ -1,0 +1,32 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+type out struct {
+	Parsed  bool     `json:"parsed"`
+	Texts   []string `json:"texts"`
+	Aliases []string `json:"aliases"`
+	Opaque  bool     `json:"opaque"`
+}
+
+func main() {
+	in := bufio.NewReaderSize(os.Stdin, 1<<26)
+	var lines []string
+	if err := json.NewDecoder(in).Decode(&lines); err != nil {
+		panic(err)
+	}
+	res := make([]out, len(lines))
+	for i, l := range lines {
+		_, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(l), "")
+		s := commands(l)
+		res[i] = out{err == nil, s.texts, s.aliases, s.opaque}
+	}
+	json.NewEncoder(os.Stdout).Encode(res)
+}

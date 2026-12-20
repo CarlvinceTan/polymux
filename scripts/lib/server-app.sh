@@ -7,7 +7,7 @@
 # inside the app, so they run under the app's own grants. Usage: computer_helpers APP
 computer_helpers() {
   mkdir -p "$1/Contents/Helpers" || return 1
-  (cd "$ROOT/plugins" && GOWORK=off go build -o "$1/Contents/Helpers/polymux-computer-use" ./computer-use) || return 1
+  "$ROOT/plugins/scripts/rust-build.sh" computer-use "$1/Contents/Helpers/polymux-computer-use" || return 1
   cp "$CUA_DRIVER" "$1/Contents/Helpers/cua-driver" || return 1
 }
 server_app() {
