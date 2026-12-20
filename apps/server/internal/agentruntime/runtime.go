@@ -178,6 +178,7 @@ func (r *DurableRuntime) openACP(ctx context.Context, d Definition, path string)
 		Env:       d.External.Env,
 		Cwd:       cwd,
 		SessionID: acpSessionID(path),
+		Brief:     WorkerPrompt(d.Agent.Role),
 		Log:       slog.Default(),
 	})
 	if err != nil {

@@ -40,7 +40,9 @@ type Config struct {
 	// SessionID resumes a prior session when the agent supports loading; empty
 	// starts a new one.
 	SessionID string
-	Log       *slog.Logger
+	// Brief is the working rules a new session is told before its first prompt. A loaded session already has it.
+	Brief string
+	Log   *slog.Logger
 }
 
 // Session is one opened conversation with an external ACP agent. It satisfies
@@ -58,6 +60,7 @@ type Session struct {
 	exited  bool
 
 	sessionID   string
+	brief       string
 	loadSession bool
 
 	turnMu  sync.Mutex
@@ -157,6 +160,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		return nil, fmt.Errorf("acp: new session: %w", err)
 	}
 	s.sessionID = created.SessionID
+	s.brief = cfg.Brief
 	return s, nil
 }
 
@@ -171,6 +175,10 @@ func (s *Session) Send(ctx context.Context, m core.Message, emit func(core.Delta
 		return core.Result{}, errors.New("acp: empty prompt")
 	}
 	s.turnMu.Lock()
+	if s.brief != "" {
+		prompt = append([]contentBlock{{Type: "text", Text: s.brief}}, prompt...)
+		s.brief = ""
+	}
 	s.emit = emit
 	s.text.Reset()
 	s.broken = false

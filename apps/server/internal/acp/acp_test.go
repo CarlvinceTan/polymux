@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +66,31 @@ func TestSendStreamsTextAndTools(t *testing.T) {
 	}
 	if !tool || !done {
 		t.Fatalf("tool deltas = %+v", deltas)
+	}
+}
+
+func TestNewSessionIsBriefedOnce(t *testing.T) {
+	for _, test := range []struct{ name, session, first string }{
+		{"new", "", "BRIEF RULES\nfake-agent-echo one"},
+		{"loaded", "known", "fake-agent-echo one"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(acptest.Env, "1")
+			session, err := Open(t.Context(), Config{Command: os.Args[0], Args: []string{"-test.run=^$"}, Cwd: t.TempDir(), SessionID: test.session, Brief: "BRIEF RULES"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+			for _, want := range []string{test.first, "fake-agent-echo two"} {
+				result, err := session.Send(t.Context(), core.Message{Parts: []core.Part{{Kind: "text", Text: pointer(want[strings.Index(want, "fake-agent-echo"):])}}}, func(core.Delta) error { return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasSuffix(result.Text, "\n"+want) {
+					t.Fatalf("reply = %q, want it to end with %q", result.Text, want)
+				}
+			}
+		})
 	}
 }
 

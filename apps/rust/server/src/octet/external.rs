@@ -188,6 +188,11 @@ impl Runtime {
             env: launch.env,
             cwd,
             session_id: String::new(),
+            brief: super::chat_prompt::worker_prompt(
+                self.definition
+                    .as_ref()
+                    .map_or("", |definition| definition.agent.role()),
+            ),
         })
         .await?;
         // Stop cancels this turn by tripping the thread's cancel, which asks the

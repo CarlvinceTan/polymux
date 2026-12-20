@@ -36,6 +36,8 @@ pub(crate) struct Config {
     /// Resumes a prior session when the agent supports loading; empty starts a
     /// new one.
     pub session_id: String,
+    /// The working rules a new session is told before its first prompt.
+    pub brief: String,
 }
 
 /// What one turn reports back to the chat.
@@ -111,6 +113,7 @@ pub(crate) struct Session {
     next: AtomicI64,
     closed: bool,
     session_id: String,
+    brief: Mutex<Option<String>>,
 }
 
 impl Session {
@@ -190,6 +193,7 @@ impl Session {
             next: AtomicI64::new(0),
             closed: false,
             session_id: String::new(),
+            brief: Mutex::new(None),
         };
         let idle = Cancel::default();
         let initialized: InitializeResponse = session
@@ -225,6 +229,9 @@ impl Session {
             )
             .await?;
         session.session_id = created.session_id;
+        if !cfg.brief.is_empty() {
+            *session.brief.lock().unwrap() = Some(cfg.brief.clone());
+        }
         Ok((session, received))
     }
 
@@ -256,6 +263,10 @@ impl Session {
     ) -> Result<String, Failure> {
         if prompt.is_empty() {
             return Err(Failure::Protocol("acp: empty prompt".to_owned()));
+        }
+        let mut prompt = prompt;
+        if let Some(brief) = self.brief.lock().unwrap().take() {
+            prompt.insert(0, json!({"type": "text", "text": brief}));
         }
         {
             let mut turn = self.turn.lock().unwrap();
@@ -605,6 +616,8 @@ mod tests {
     const CREATED: &str = "fake-session";
     /// A prompt containing this makes the fake exit mid-turn.
     const CRASH: &str = "fake-agent-crash";
+    /// A prompt containing this makes the fake answer with the prompt's text blocks.
+    const ECHO: &str = "fake-agent-echo";
     /// A prompt containing this makes the fake stream a chunk, then hold until
     /// session/cancel.
     const WAIT: &str = "fake-agent-wait";
@@ -635,6 +648,7 @@ mod tests {
             env: vec!["POLYMUX_ACP_TEST_AGENT=1".to_owned()],
             cwd: std::env::temp_dir(),
             session_id: session_id.to_owned(),
+            brief: String::new(),
         }
     }
 
@@ -712,6 +726,35 @@ mod tests {
             session.send(blocks("do it"), &Cancel::default()).await,
             Err(Failure::Closed)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_new_session_is_briefed_once() {
+        let mut cfg = config("");
+        cfg.brief = "WORKER RULES".to_owned();
+        let (session, _received) = Session::open(&cfg).await.expect("session");
+        let first = session
+            .send(blocks("fake-agent-echo one"), &Cancel::default())
+            .await
+            .unwrap();
+        assert_eq!(first, "WORKER RULES\nfake-agent-echo one");
+        let second = session
+            .send(blocks("fake-agent-echo two"), &Cancel::default())
+            .await
+            .unwrap();
+        assert_eq!(second, "fake-agent-echo two");
+    }
+
+    #[tokio::test]
+    async fn a_loaded_session_is_not_briefed_again() {
+        let mut cfg = config("known");
+        cfg.brief = "WORKER RULES".to_owned();
+        let (session, _received) = Session::open(&cfg).await.expect("session");
+        let text = session
+            .send(blocks("fake-agent-echo"), &Cancel::default())
+            .await
+            .unwrap();
+        assert_eq!(text, "fake-agent-echo");
     }
 
     #[tokio::test]
@@ -794,7 +837,13 @@ mod tests {
                     if prompt.contains(CRASH) {
                         std::process::exit(1);
                     }
-                    if prompt.contains(WAIT) {
+                    if prompt.contains(ECHO) {
+                        update(
+                            &mut out,
+                            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": prompt}}),
+                        );
+                        respond(&mut out, id, json!({"stopReason": "end_turn"}));
+                    } else if prompt.contains(WAIT) {
                         hold(&mut out, &mut lines, id);
                     } else {
                         prompt_turn(&mut out, &mut lines, id);
