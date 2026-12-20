@@ -141,6 +141,11 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    #[allow(deprecated, reason = "Keep the server's ring provider despite its lack of post-quantum key exchange")]
+    let provider = rustls::crypto::ring::default_provider();
+    provider
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("TLS provider already installed"))?;
     match Cli::parse().command {
         HubCommand::Connections { json } => {
             let list = hub::sort_rows(hub::rows());
