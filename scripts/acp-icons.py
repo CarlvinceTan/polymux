@@ -15,6 +15,7 @@ import urllib.request
 
 REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
 COLOURED = "https://unpkg.com/@lobehub/icons-static-svg@latest/icons/{}-color.svg"
+SVG_DTD = b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
 # Registry IDs whose brand has a coloured Lobe Icons logo that renders in an asset catalog:
 # no currentColor, masks or filters.
 BRANDS = {
@@ -62,7 +63,7 @@ def main() -> int:
             continue
         folder = ASSETS / f"agent-{agent_id}.imageset"
         folder.mkdir(exist_ok=True)
-        (folder / f"{agent_id}.svg").write_bytes(svg)
+        (folder / f"{agent_id}.svg").write_bytes(svg.replace(SVG_DTD, b""))
         contents = json.loads(json.dumps(CONTENTS))
         contents["images"][0]["filename"] = f"{agent_id}.svg"
         if brand:
