@@ -37,9 +37,17 @@ pub(crate) const KINDS: [&str; 9] = [
 /// PiG's wire API, endpoint, headers and capabilities for every model of every
 /// signed-in provider, recorded from the pinned catalogue: a row is the API,
 /// the base URL, the model's own headers (or null) and what the model can do.
-static MODELS: LazyLock<BTreeMap<String, BTreeMap<String, Vec<Value>>>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../tests/oauth-models.json"))
-        .expect("invalid embedded provider models")
+type Models = BTreeMap<String, BTreeMap<String, Vec<Value>>>;
+
+static MODELS: LazyLock<Models> = LazyLock::new(|| {
+    let mut models: Models = serde_json::from_str(include_str!("../../tests/oauth-models.json"))
+        .expect("invalid embedded provider models");
+    let additions: Models = serde_json::from_str(include_str!("routes.json"))
+        .expect("invalid PiG v0.9.5 provider models");
+    for (kind, rows) in additions {
+        models.get_mut(&kind).expect("known provider").extend(rows);
+    }
+    models
 });
 
 /// PiG's User-Agent for requests that are its own.

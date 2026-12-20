@@ -50,6 +50,11 @@ pub(crate) fn connected(providers: &[polymux_settings::Provider], id: &str) -> b
     providers.iter().filter_map(active).flatten().any(|c| c.id == id)
 }
 
+fn chat_model(model: &polymux_settings::ProviderModel) -> bool {
+    let tags = model.tags.0.as_deref().unwrap_or_default();
+    model.enabled && (tags.is_empty() || tags.iter().any(|tag| tag == "text"))
+}
+
 fn auto_model<'a>(
     providers: &'a [polymux_settings::Provider],
     default: (&str, &str),
@@ -58,11 +63,7 @@ fn auto_model<'a>(
     for provider in providers.iter().filter(|p| polymux_providers::usable(p)) {
         let preferred = polymux_providers::preferred(&provider.kind);
         let mut choice = None;
-        for model in provider.models.0.iter().flatten().filter(|m| {
-            m.enabled && !m.tags.0.iter().flatten().any(|tag| {
-                matches!(tag.as_str(), "image-gen" | "video-gen" | "tts" | "stt")
-            })
-        }) {
+        for model in provider.models.0.iter().flatten().filter(|m| chat_model(m)) {
             let pair = (provider.id.as_str(), model.id.as_str());
             if pair == default {
                 return Some(pair);
@@ -155,7 +156,7 @@ impl Model {
             config.model = model;
         }
         if config.model.is_empty() {
-            config.model = "openai/gpt-6.1-sol".into();
+            config.model = "openai/gpt-6.2-sol".into();
         }
         Ok(config)
     }
@@ -317,11 +318,8 @@ impl Model {
             .filter(|model| model.id == model_id);
         let model = matching
             .next()
-            .filter(|model| {
-                let tags = model.tags.0.as_deref().unwrap_or_default();
-                model.enabled && tags.iter().all(|tag| tag == "text")
-            })
-            .ok_or("serve registry model requires an enabled text-only model")?;
+            .filter(|model| chat_model(model))
+            .ok_or("serve registry model requires an enabled text model")?;
         if matching.next().is_some() {
             return Err("serve registry model requires a unique model ID".into());
         }
@@ -335,6 +333,7 @@ impl Model {
         if !provider.session_header.is_empty() {
             check_registry_header(&provider.session_header, &mut names)?;
         }
+        let image_input = model.tags.0.iter().flatten().any(|tag| tag == "vision");
         let context_window = u64::try_from(model.context_window).unwrap_or_default();
         if signed_in {
             // The sign-in is read and refreshed at each request, not here.
@@ -343,6 +342,7 @@ impl Model {
                 headers,
                 session_header: provider.session_header.clone(),
                 context_window,
+                image_input,
                 route: Some(
                     route::Route::new(&provider.kind, model_id, provider_id, key_dir)?
                         .with_reasoning(reasoning),
@@ -356,6 +356,7 @@ impl Model {
             headers,
             session_header: provider.session_header.clone(),
             context_window,
+            image_input,
             thinking: Some(if fit {
                 fit_level(&model.reasoning.0, reasoning)
             } else {
@@ -643,6 +644,54 @@ fn fit_level(declared: &Option<Vec<String>>, level: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fresh_sol_selection_respects_defaults_and_pins() {
+        let meta = polymux_providers::Meta::catalogue();
+        let dir = Path::new(".");
+        for (kind, auth, window) in [
+            ("openai", polymux_providers::AuthKind::ApiKey, 272_000),
+            ("openai-codex", polymux_providers::AuthKind::OAuth, 500_000),
+        ] {
+            let models = polymux_providers::models(&meta, kind, auth, &[]).unwrap();
+            let providers = serde_json::from_value::<Vec<polymux_settings::Provider>>(json!([{
+                "id":"work","type":kind,"enabled":true,"models":models
+            }])).unwrap();
+            let unset = polymux_store::Agent::default();
+            let fresh = Model::for_turn(dir, &unset, &providers, ("", "")).unwrap();
+            assert_eq!(fresh.model, "gpt-6.2-sol");
+            assert!(fresh.route.is_some() && fresh.image_input);
+            assert_eq!(fresh.context_window, window);
+            let old = ("work", "gpt-6.1-sol");
+            assert_eq!(Model::for_turn(dir, &unset, &providers, old).unwrap().model, old.1);
+            let pinned = serde_json::from_value(json!({"provider":"work","model":old.1})).unwrap();
+            let pinned = Model::for_turn(dir, &pinned, &providers, ("work", "gpt-6.2-sol")).unwrap();
+            assert_eq!(pinned.model, old.1);
+            assert!(pinned.image_input);
+        }
+    }
+
+    #[test]
+    fn text_membership_controls_auto_and_pinned_choices() {
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([{
+            "id":"p","type":"custom","enabled":true,"models":[
+                {"id":"blind","enabled":true,"tags":["vision"]},
+                {"id":"off","enabled":false,"tags":["text","vision"]},
+                {"id":"mixed","enabled":true,"tags":["vision","text","image-gen"]},
+                {"id":"plain","enabled":true,"tags":[]}
+            ]
+        }])).unwrap();
+        let dir = Path::new(".");
+        let unset = polymux_store::Agent::default();
+        let fresh = Model::for_turn(dir, &unset, &providers, ("p", "blind")).unwrap();
+        assert_eq!(fresh.model, "mixed");
+        assert!(fresh.image_input && fresh.route.is_none());
+        for id in ["blind", "off"] {
+            let pinned = serde_json::from_value(json!({"provider":"p","model":id})).unwrap();
+            assert!(Model::for_turn(dir, &pinned, &providers, ("", "")).is_err());
+        }
+        assert!(!Model::connection(dir, &providers, "p", "plain", "", false).unwrap().image_input);
+    }
 
     #[test]
     fn unset_follows_settings_but_removed_pins_do_not() {

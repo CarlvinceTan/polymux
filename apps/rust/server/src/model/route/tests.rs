@@ -282,6 +282,28 @@ fn oauth(row: &Value) -> bool {
 }
 
 #[test]
+fn sol_routes_keep_provider_limits_and_auth_separate() {
+    let sol = |kind| route(&json!({"provider":kind,"model":"gpt-6.2-sol","thinking":"minimal"}));
+    let api = sol("openai").shape("test", "", "", false).unwrap();
+    assert_eq!(api.shape.api, "openai-responses");
+    assert_eq!(api.window, 272_000);
+    assert_eq!(api.thinking.as_deref(), Some("low"));
+    assert_eq!(api.max_output_tokens, 128_000);
+    let codex = sol("openai-codex");
+    assert!(codex.shape("test", "", "", false).is_err());
+    let sample = recorded()
+        .into_iter()
+        .find(|row| row["provider"] == "openai-codex" && oauth(row) && !row["refused"].is_string())
+        .unwrap();
+    let signed_in = codex.shape(&token(&sample), "", "", true).unwrap();
+    assert_eq!(signed_in.shape.api, "codex-responses");
+    assert_eq!(signed_in.window, 500_000);
+    assert_eq!(signed_in.thinking.as_deref(), Some("minimal"));
+    assert_eq!(signed_in.max_output_tokens, 128_000);
+    assert!(Route::new("github-copilot", "gpt-6.2-sol", "work", Path::new(".")).is_err());
+}
+
+#[test]
 fn every_recorded_route_is_known() {
     let rows = recorded();
     assert!(rows.len() >= 100);

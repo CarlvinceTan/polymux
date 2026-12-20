@@ -5227,6 +5227,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fallback_and_reset_replace_image_support() {
+        let dir = std::env::temp_dir().join(format!("polymux-vision-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let db = dir.join("test.db");
+        fs::write(&db, []).unwrap();
+        let mut runtime = Runtime::build(
+            &db,
+            std::env::current_exe().unwrap().into_os_string(),
+            "http://127.0.0.1:1".parse().unwrap(),
+            "plain".into(),
+            RequestProfile::default(),
+        ).unwrap();
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([
+            {"id":"own","type":"openai","enabled":true,"models":[
+                {"id":"gpt-6.1-sol","enabled":true,"tags":["text"]}]},
+            {"id":"other","type":"openai-codex","enabled":true,"models":[
+                {"id":"not-chat","enabled":true,"tags":["vision"]},
+                {"id":"gpt-6-sol","enabled":true,"tags":["text"]},
+                {"id":"gpt-6.2-sol","enabled":true,"tags":["text","vision"]}]}
+        ])).unwrap();
+        let entries = fallback::catalogue(&providers).chain(
+            ("own", "gpt-6.1-sol"), "", &fallback::Policy::default(),
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].model, "gpt-6.2-sol");
+        for index in [0, 1, 0] {
+            let entry = &entries[index];
+            let model = crate::model::Model::connection(
+                &dir, &providers, &entry.provider, &entry.model, &entry.level, index != 0,
+            ).unwrap();
+            runtime.retarget(model, false).unwrap();
+            assert_eq!(runtime.model, entry.model);
+            assert_eq!(runtime.image_input, index == 1);
+        }
+        drop(runtime);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn provider_detail_rejects_malformed_frames() {
         let valid = format!("{PROVIDER_400}{{\"message\":\"bounded detail");
         assert_eq!(

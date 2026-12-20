@@ -23,7 +23,44 @@ fn golden() -> Value {
 }
 
 fn meta() -> Meta {
-    Meta::load(include_str!("meta.json")).expect("meta.json")
+    Meta::catalogue()
+}
+
+fn catalogue_golden() -> Value {
+    let mut data = golden();
+    let preferred = |kind: &str, id: &mut Value| {
+        if matches!(kind, "openai" | "openai-codex") {
+            assert_eq!(*id, "gpt-6.1-sol");
+            *id = json!("gpt-6.2-sol");
+        }
+    };
+    for row in data["tables"]["preferred"].as_array_mut().unwrap() {
+        let kind = row["key"].as_str().unwrap().to_owned();
+        preferred(&kind, &mut row["value"]);
+    }
+    let update = |kind: &str, pairs: &mut Value| {
+        for pair in pairs.as_array_mut().into_iter().flatten() {
+            let (old, new) = match (kind, pair["tag"].as_str().unwrap()) {
+                ("gemini", "video-gen") => ("veo-3.1-generate-preview", "gemini-omni-1.2-flash"),
+                ("openai", "text" | "vision") => ("gpt-6.1-sol", "gpt-6.2-sol"),
+                ("openai", "image-gen") => ("gpt-image-2", "gpt-image-2.6-flare"),
+                ("openai", "stt") => ("gpt-4o-transcribe", "gpt-transcribe"),
+                _ => continue,
+            };
+            assert_eq!(pair["id"], old);
+            pair["id"] = json!(new);
+        }
+    };
+    for row in data["tables"]["recommended"].as_array_mut().unwrap() {
+        let kind = row["key"].as_str().unwrap().to_owned();
+        update(&kind, &mut row["value"]);
+    }
+    for row in data["lookups"].as_array_mut().unwrap() {
+        let kind = row["kind"].as_str().unwrap().to_owned();
+        preferred(&kind, &mut row["preferred"]);
+        update(&kind, &mut row["recommended"]);
+    }
+    data
 }
 
 /// Classifies an error message the way the recording labels them, so Go's
@@ -77,7 +114,7 @@ fn list_rows(table: &[(&'static str, &'static [&'static str])]) -> Vec<Value> {
 
 #[test]
 fn tables_match_the_recording() {
-    let want = golden();
+    let want = catalogue_golden();
     let tables = &want["tables"];
     assert_eq!(json!(list_rows(CATALOGUE)), tables["catalogue"]);
     assert_eq!(json!(list_rows(GENERATES)), tables["generates"]);
@@ -103,7 +140,7 @@ fn tables_match_the_recording() {
 #[test]
 fn lookups_match_the_recording() {
     let meta = meta();
-    let golden = golden();
+    let golden = catalogue_golden();
     for row in golden["lookups"].as_array().unwrap() {
         let kind = row["kind"].as_str().unwrap();
         let generates = GENERATES
@@ -247,11 +284,56 @@ fn model_lists_match_the_recording() {
         let previous: Vec<polymux_settings::ProviderModel> =
             serde_json::from_value(case["previous"].clone()).unwrap();
         let listed = models(&meta, kind, auth, &previous).expect("provider metadata");
+        let recorded = one["out"].as_str().unwrap();
+        let expected = match name {
+            "openai-fresh" | "openai-key" | "media-models-survive" => {
+                recorded.replace(r#""id":"gpt-image-2""#, r#""id":"gpt-image-2.6-flare""#)
+                    .replacen(r#"{"id":"gpt-daybreak-blue-latest""#, r#"{"id":"gpt-6.2-sol","tags":["text","vision"],"enabled":true,"contextWindow":272000},{"id":"gpt-daybreak-blue-latest""#,1)
+            }
+            "gemini-fresh" | "google-type" => recorded.replace(
+                r#""id":"veo-3.1-generate-preview""#,
+                r#""id":"gemini-omni-1.2-flash""#,
+            ),
+            _ => recorded.to_owned(),
+        };
         assert_eq!(
-            json!(serde_json::to_string(&listed).unwrap()),
-            one["out"],
+            serde_json::to_string(&listed).unwrap(),
+            expected,
             "models for {name}"
         );
+    }
+}
+
+#[test]
+fn sol_discovery_stays_on_the_supported_routes() {
+    let meta = meta();
+    for (kind, auth, window) in [
+        ("openai", AuthKind::ApiKey, 272000),
+        ("openai-codex", AuthKind::OAuth, 500000),
+    ] {
+        let list = models(&meta, kind, auth, &[]).unwrap();
+        let mut sol = list.into_iter().find(|m| m.id == "gpt-6.2-sol").unwrap();
+        assert!(sol.enabled);
+        assert_eq!(sol.context_window, window);
+        assert_eq!(json!(sol.tags), json!(["text", "vision"]));
+        sol.enabled = false;
+        let refreshed = models(&meta, kind, auth, &[sol]).unwrap();
+        assert!(
+            !refreshed
+                .iter()
+                .find(|m| m.id == "gpt-6.2-sol")
+                .unwrap()
+                .enabled
+        );
+    }
+    for (kind, auth) in [
+        ("openai", AuthKind::OAuth),
+        ("openai-codex", AuthKind::ApiKey),
+    ] {
+        assert!(models(&meta, kind, auth, &[])
+            .unwrap()
+            .iter()
+            .all(|m| m.id != "gpt-6.2-sol"));
     }
 }
 

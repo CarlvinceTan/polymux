@@ -28,7 +28,7 @@ pub const RECOMMENDED: &[(&str, &[(&str, &str)])] = &[
             ("text", "gemini-3.8-flash"),
             ("vision", "gemini-3.8-flash"),
             ("image-gen", "gemini-3.1-flash-image"),
-            ("video-gen", "veo-3.1-generate-preview"),
+            ("video-gen", "gemini-omni-1.2-flash"),
             ("stt", "gemini-3.8-flash"),
             ("tts", "gemini-3.8-flash-tts"),
             ("live", "gemini-3.8-live"),
@@ -38,10 +38,10 @@ pub const RECOMMENDED: &[(&str, &[(&str, &str)])] = &[
     (
         "openai",
         &[
-            ("text", "gpt-6.1-sol"),
-            ("vision", "gpt-6.1-sol"),
-            ("image-gen", "gpt-image-2"),
-            ("stt", "gpt-4o-transcribe"),
+            ("text", "gpt-6.2-sol"),
+            ("vision", "gpt-6.2-sol"),
+            ("image-gen", "gpt-image-2.6-flare"),
+            ("stt", "gpt-transcribe"),
             ("tts", "gpt-4o-mini-tts"),
             ("live", "gpt-realtime"),
             ("embed", "text-embedding-3-small"),
@@ -69,9 +69,9 @@ pub const PREFERRED: &[(&str, &str)] = &[
     ("amazon-bedrock", "us.anthropic.claude-opus-4-6-v1"),
     ("ant-ling", "Ring-2.6-1T"),
     ("anthropic", "claude-opus-4-8"),
-    ("openai", "gpt-6.1-sol"),
+    ("openai", "gpt-6.2-sol"),
     ("azure", "gpt-5.4"),
-    ("openai-codex", "gpt-6.1-sol"),
+    ("openai-codex", "gpt-6.2-sol"),
     ("radius", "balanced"),
     ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     ("deepseek", "deepseek-v4-pro"),
@@ -240,7 +240,15 @@ mod tests {
 static NAMES: std::sync::LazyLock<
     std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 > = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../tests/model-names.json")).unwrap_or_default()
+    type Names = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+    let mut names: Names = serde_json::from_str(include_str!("../tests/model-names.json"))
+        .expect("recorded model names");
+    let updates: Names =
+        serde_json::from_str(include_str!("model-names.json")).expect("PiG v0.9.5 display names");
+    for (provider, models) in updates {
+        names.entry(provider).or_default().extend(models);
+    }
+    names
 });
 
 /// The catalogue's display name for a built-in provider's model (PiG's `DisplayName`), or empty.
@@ -257,6 +265,8 @@ mod name_tests {
 
     #[test]
     fn names_come_from_pigs_catalogue() {
+        assert_eq!(model_name("openai", "gpt-6.2-sol"), "GPT-6.2 Sol");
+        assert_eq!(model_name("openai", "gpt-4"), "GPT-4");
         assert_eq!(model_name("openai", "gpt-6.1-sol"), "GPT-6.1 Sol");
         assert_eq!(model_name("openai", "nothing-like-it"), "");
         assert_eq!(model_name("custom", "gpt-6.1-sol"), "");

@@ -1,0 +1,77 @@
+{
+  "openai": {
+    "gpt-6.2-sol": [
+      "openai-responses",
+      "https://api.openai.com/v1",
+      null,
+      {
+        "compat": {
+          "supportsStrictMode": true,
+          "supportsOpenAIGrammarTools": true,
+          "supportsExplicitPromptCacheMode": true,
+          "supportsToolSearch": true,
+          "supportsAdditionalTools": true,
+          "supportsMidConvoEffort": true,
+          "supportsMidConvoSystemMessages": true
+        },
+        "image": true,
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "map": {
+          "high": "high",
+          "low": "low",
+          "max": "max",
+          "medium": "medium",
+          "minimal": null,
+          "off": null,
+          "xhigh": "xhigh"
+        },
+        "max": 128000,
+        "reasoning": true,
+        "window": 272000
+      }
+    ]
+  },
+  "openai-codex": {
+    "gpt-6.2-sol": [
+      "openai-codex-responses",
+      "https://chatgpt.com/backend-api",
+      null,
+      {
+        "compat": {
+          "supportsOpenAIGrammarTools": true,
+          "supportsToolSearch": true,
+          "supportsAdditionalTools": true,
+          "supportsMidConvoEffort": true,
+          "supportsMidConvoSystemMessages": true
+        },
+        "image": true,
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "map": {
+          "high": "high",
+          "low": "low",
+          "max": "max",
+          "medium": "medium",
+          "minimal": "low",
+          "off": null,
+          "xhigh": "xhigh"
+        },
+        "max": 128000,
+        "reasoning": true,
+        "window": 500000
+      }
+    ]
+  }
+}

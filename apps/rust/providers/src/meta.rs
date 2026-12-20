@@ -99,6 +99,38 @@ impl Meta {
         serde_json::from_str(text)
     }
 
+    /// The recorded catalogue with verified PiG v0.9.5 additions, scoped to their own routes.
+    pub fn catalogue() -> Self {
+        let mut meta =
+            Self::load(include_str!("../tests/meta.json")).expect("embedded provider catalogue");
+        let additions: std::collections::BTreeMap<String, ModelMeta> =
+            serde_json::from_str(include_str!("sol.json")).expect("Sol metadata");
+        for (kind, model) in additions {
+            let provider = meta
+                .providers
+                .iter_mut()
+                .find(|p| p.id == kind)
+                .expect("known provider");
+            // ChatGPT subscriptions use the Codex catalogue, not the API-key route.
+            let excluded: &[AuthKind] = match kind.as_str() {
+                "openai" => &[AuthKind::OAuth, AuthKind::Empty],
+                "openai-codex" => &[AuthKind::ApiKey, AuthKind::Empty],
+                _ => unreachable!(),
+            };
+            for auth in excluded {
+                if !provider.filtered.iter().any(|f| f.credential == auth.key()) {
+                    provider.filtered.push(FilteredModels {
+                        credential: auth.key().to_owned(),
+                        ids: provider.models.iter().map(|m| m.id.clone()).collect(),
+                    });
+                }
+            }
+            let index = provider.models.partition_point(|entry| entry.id < model.id);
+            provider.models.insert(index, model);
+        }
+        meta
+    }
+
     /// The PiG provider a Settings type names, or `None` for a local type.
     pub fn builtin(&self, kind: &str) -> Option<&ProviderMeta> {
         let id = crate::catalogue::builtin_id(kind);

@@ -1,0 +1,33 @@
+{
+  "openai": {
+    "id": "gpt-6.2-sol",
+    "input": [
+      "text",
+      "image"
+    ],
+    "contextWindow": 272000,
+    "thinking": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  "openai-codex": {
+    "id": "gpt-6.2-sol",
+    "input": [
+      "text",
+      "image"
+    ],
+    "contextWindow": 500000,
+    "thinking": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  }
+}
