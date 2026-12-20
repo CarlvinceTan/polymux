@@ -67,6 +67,61 @@ fn word_like(text: &str) -> bool {
     false
 }
 
+// ICU 18 letters, marks and numbers unassigned in Go's Unicode 17.
+// Exclude before NFC and casing: new marks can reorder and new letters can fold to old ones.
+fn unicode18(c: char) -> bool {
+    matches!(c as u32,
+        0x558 | 0x58b..=0x58c | 0x5c8..=0x5c9 | 0xb53..=0xb54 | 0x1ade..=0x1adf |
+        0x1aec..=0x1af0 | 0x208f | 0x209d..=0x209f | 0xa7dd | 0xa7e2 | 0xab6c..=0xab6d |
+        0x107bb..=0x107bf | 0x10ecb..=0x10ecf | 0x10ed9..=0x10eee | 0x10ef0..=0x10ef9 |
+        0x11b0a | 0x11df0..=0x11df1 | 0x1246f | 0x12475..=0x1247f | 0x12550..=0x12686 |
+        0x18cd6..=0x18cda | 0x18d1f..=0x18d20 | 0x18e00..=0x19191 | 0x191a0..=0x191d2 |
+        0x1b123..=0x1b128 | 0x1b168 | 0x1d127..=0x1d128 | 0x1d250..=0x1d252 |
+        0x1d25b..=0x1d25c | 0x1d25f | 0x1d280..=0x1d281 | 0x1d6a6 | 0x1df1f..=0x1df24 |
+        0x1df2b..=0x1df81 | 0x1df90..=0x1df96 | 0x1dfcd..=0x1dfff | 0x2b81e | 0x3d000..=0x3fc3f)
+}
+
+pub(super) fn word_text(text: &str) -> String {
+    use icu_properties::{
+        CodePointMapData,
+        props::{GeneralCategory, GeneralCategoryGroup},
+    };
+
+    let chars: Vec<char> = text
+        .chars()
+        .map(|c| if unicode18(c) { ' ' } else { c })
+        .nfc()
+        .collect();
+    let mut split = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase()
+                    && chars.get(i + 1).is_some_and(char::is_ascii_lowercase))
+            {
+                split.push(' ');
+            }
+        }
+        split.push(c);
+    }
+
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let keep = GeneralCategoryGroup::Letter
+        .union(GeneralCategoryGroup::Mark)
+        .union(GeneralCategoryGroup::Number);
+    let mut words = String::with_capacity(split.len());
+    for c in split.to_lowercase().chars() {
+        if keep.contains(categories.get(c)) {
+            words.push(c);
+        } else if !words.ends_with(' ') {
+            words.push(' ');
+        }
+    }
+    words
+}
+
 /// The text with ICU's word.txt tailoring applied through same-width representative characters.
 fn tailored_word_rules(text: &str) -> String {
     text.chars()

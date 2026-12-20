@@ -165,33 +165,7 @@ fn collect(schema: Option<&Value>, parts: &mut Vec<String>) {
 /// Plain ASCII splits at spaces; other text splits at the word-like segments of ICU's word
 /// breaks, with the dictionaries for Han, kana, Thai, Lao, Khmer and Burmese.
 fn tokenize(text: &str) -> Vec<String> {
-    use unicode_normalization::UnicodeNormalization;
-    let text: Vec<char> = text.nfc().collect();
-    let mut split = String::with_capacity(text.len() + 8);
-    let lower_digit = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    for (n, &c) in text.iter().enumerate() {
-        if n > 0 && c.is_ascii_uppercase() && lower_digit(text[n - 1]) {
-            split.push(' ');
-        } else if n > 0
-            && c.is_ascii_uppercase()
-            && text[n - 1].is_ascii_uppercase()
-            && text.get(n + 1).is_some_and(char::is_ascii_lowercase)
-        {
-            split.push(' ');
-        }
-        split.push(c);
-    }
-    let mut words = String::with_capacity(split.len());
-    let mut separated = false;
-    for c in split.to_lowercase().chars() {
-        if word_char(c) {
-            words.push(c);
-            separated = false;
-        } else if !separated {
-            words.push(' ');
-            separated = true;
-        }
-    }
+    let words = super::words::word_text(text);
     let ascii = words
         .bytes()
         .all(|b| b == b' ' || b.is_ascii_lowercase() || b.is_ascii_digit());
@@ -223,19 +197,6 @@ fn word_segments(text: &str) -> Vec<&str> {
         .filter(|(_, like)| *like)
         .map(|(segment, _)| segment)
         .collect()
-}
-
-/// Go's `unicode.IsLetter`, `IsMark` or `IsNumber`: the general categories L, M and N.
-fn word_char(c: char) -> bool {
-    use icu_properties::{
-        CodePointMapData,
-        props::{GeneralCategory, GeneralCategoryGroup},
-    };
-    let category = CodePointMapData::<GeneralCategory>::new().get(c);
-    GeneralCategoryGroup::Letter
-        .union(GeneralCategoryGroup::Mark)
-        .union(GeneralCategoryGroup::Number)
-        .contains(category)
 }
 
 const STOP_WORDS: [&str; 21] = [
@@ -489,6 +450,15 @@ mod tests {
     }
 
     /// Go's tokens for text written without spaces, and for the scripts ICU keeps whole.
+    #[test]
+    fn unicode18_keeps_legacy_token_boundaries() {
+        for separator in ['\u{558}', '\u{1ade}', '\u{12550}', '\u{1b124}', '\u{3d000}'] {
+            let text = format!("café{separator}mail");
+            assert_eq!(tokenize(&text), ["café", "mail"], "{text}");
+        }
+        assert_eq!(tokenize("cafe\u{301}mail"), ["cafémail"]);
+    }
+
     #[test]
     fn splits_text_into_tokens_as_go_does() {
         let golden: Value = serde_json::from_str(include_str!("tool_search_golden.json")).unwrap();

@@ -34,47 +34,11 @@ fn stem(term: &str) -> String {
     term.to_owned()
 }
 
-/// Splits camelCase boundaries as the two replacements of the tokenizer do.
-fn split_identifiers(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + 8);
-    for (i, c) in chars.iter().enumerate() {
-        if i > 0 {
-            let prev = chars[i - 1];
-            let lower_upper =
-                (prev.is_ascii_lowercase() || prev.is_ascii_digit()) && c.is_ascii_uppercase();
-            let run_end = prev.is_ascii_uppercase()
-                && c.is_ascii_uppercase()
-                && chars
-                    .get(i + 1)
-                    .is_some_and(|next| next.is_ascii_lowercase());
-            if lower_upper || run_end {
-                out.push(' ');
-            }
-        }
-        out.push(*c);
-    }
-    out
-}
-
 /// Go's `searchtext.Tokenize`: NFC text split at identifier boundaries, lowercased, reduced to letters, marks and
 /// numbers, without stop words and plural endings. Plain ASCII splits at spaces; other text splits at the word-like
 /// segments of ICU's word breaks, with the dictionaries for Han, kana, Thai, Lao, Khmer and Burmese.
 pub(crate) fn tokenize(text: &str) -> Vec<String> {
-    use unicode_normalization::UnicodeNormalization as _;
-    let nfc: String = text.nfc().collect();
-    let lowered = split_identifiers(&nfc).to_lowercase();
-    let mut words = String::with_capacity(lowered.len());
-    let mut separated = false;
-    for c in lowered.chars() {
-        if word_char(c) {
-            words.push(c);
-            separated = false;
-        } else if !separated {
-            words.push(' ');
-            separated = true;
-        }
-    }
+    let words = crate::octet::words::word_text(text);
     let ascii = words
         .bytes()
         .all(|b| b == b' ' || b.is_ascii_lowercase() || b.is_ascii_digit());
@@ -101,18 +65,6 @@ pub(crate) fn tokenize(text: &str) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// Go's `unicode.IsLetter`, `IsMark` or `IsNumber`: the general categories L, M and N.
-fn word_char(c: char) -> bool {
-    use icu_properties::{
-        CodePointMapData,
-        props::{GeneralCategory, GeneralCategoryGroup},
-    };
-    GeneralCategoryGroup::Letter
-        .union(GeneralCategoryGroup::Mark)
-        .union(GeneralCategoryGroup::Number)
-        .contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
 fn schema_text(schema: &Value, parts: &mut Vec<String>) {
@@ -288,6 +240,13 @@ pub(crate) fn rank(query: &str, documents: &[Document], limit: usize) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_letters_and_marks_cannot_fold_into_legacy_words() {
+        assert_eq!(tokenize("cafe\u{5c8}\u{301}mail"), ["cafe", "mail"]);
+        assert_eq!(tokenize("send\u{a7dd}mail"), ["send", "mail"]);
+        assert_eq!(tokenize("send\u{277}mail"), ["send\u{277}mail"]);
+    }
 
     #[test]
     fn finds_a_tool_by_its_word() {
