@@ -527,8 +527,7 @@ pub(crate) fn open_database(path: &Path, password: &str) -> Result<Database> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut db = Database::open(&mut file, DatabaseKey::new().with_password(password))
         .context("open KDBX database")?;
-    // keepass only writes KDBX 4.1; 4.1 is a compatible superset of 4.0, so
-    // upgrade 4.0 databases on open or every later save fails.
+    // Preserve the standalone CLI's upgrade to KDBX 4.1 on the next save.
     if matches!(db.config.version, DatabaseVersion::KDB4(0)) {
         db.config.version = DatabaseVersion::KDB4(1);
     }
@@ -843,10 +842,10 @@ fn put(db: &mut Database, args: PutArgs) -> Result<()> {
     if let Some(seed) = args.totp_seed.filter(|v| !v.trim().is_empty()) {
         if seed.to_ascii_lowercase().starts_with("otpauth://") {
             entry.set_protected("otpauth", seed.trim());
-            entry.fields.remove("otp");
+            entry.fields.shift_remove("otp");
         } else {
             entry.set_protected("otp", seed.trim().to_uppercase());
-            entry.fields.remove("otpauth");
+            entry.fields.shift_remove("otpauth");
         }
     }
     if !args.recovery_codes.is_empty() {
@@ -855,7 +854,7 @@ fn put(db: &mut Database, args: PutArgs) -> Result<()> {
     for (name, value, protect) in own {
         match (value.is_empty(), protect) {
             (true, _) => {
-                entry.fields.remove(name);
+                entry.fields.shift_remove(name);
             }
             (false, true) => entry.set_protected(name, value),
             (false, false) => entry.set_unprotected(name, value),
@@ -1087,6 +1086,58 @@ mod tests {
         assert!(!json.contains("hunter2"));
         assert!(!json.contains("SENTINEL-NOTES"));
         assert!(summaries[0].has_notes);
+    }
+
+    #[test]
+    fn saved_vault_preserves_order_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ordered.kdbx");
+        let mut db = Database::new();
+        db.config.version = DatabaseVersion::KDB4(0);
+        {
+            let mut root = db.root_mut();
+            root.add_group().name = "Zulu".into();
+            root.add_group().name = "Alpha".into();
+            root.add_entry().set_unprotected(fields::TITLE, "Second");
+            let mut entry = root.add_entry();
+            entry.set_unprotected(fields::TITLE, "First");
+            entry.set_protected("zeta", "older");
+            entry.set_unprotected("alpha", "plain");
+            entry.set_protected(fields::PASSWORD, "synthetic");
+            for name in ["z.txt", "a.txt"] {
+                entry.add_attachment(name, keepass::db::Value::unprotected(name.as_bytes().to_vec()));
+            }
+            entry.track_changes().set_protected("zeta", "current");
+        }
+
+        for minor in [0, 1] {
+            save_database(&db, &path, "fixture").unwrap();
+            // Check the file before open_database can promote a 4.0 header to 4.1.
+            assert_eq!(&fs::read(&path).unwrap()[8..12], &[minor, 0, 4, 0]);
+            db = open_database(&path, "fixture").unwrap();
+            assert!(matches!(db.config.version, DatabaseVersion::KDB4(1)));
+            let root = db.root();
+            assert_eq!(root.groups().map(|g| g.name.clone()).collect::<Vec<_>>(), ["Zulu", "Alpha"]);
+            assert_eq!(root.entries().map(|e| title_of(&e)).collect::<Vec<_>>(), ["Second", "First"]);
+            let entry = locate(&db, "First").unwrap();
+            assert!(entry.historical(1).is_none());
+            let previous = entry.historical(0).unwrap();
+            for (version, expected) in [(&entry, "current"), (&previous, "older")] {
+                let keys = version.fields.keys().map(String::as_str).collect::<Vec<_>>();
+                assert_eq!(keys, ["Title", "zeta", "alpha", "Password"]);
+                assert!(version.fields["zeta"].is_protected());
+                assert_eq!(version.fields["zeta"].get(), expected);
+                assert!(version.fields[fields::PASSWORD].is_protected());
+                assert_eq!(version.get_password(), Some("synthetic"));
+                assert!(!version.fields["alpha"].is_protected());
+                assert_eq!(version.fields["alpha"].get(), "plain");
+                let files = version.attachments_named().map(|(name, file)| {
+                    assert_eq!(file.data.get().as_slice(), name.as_bytes());
+                    name
+                }).collect::<Vec<_>>();
+                assert_eq!(files, ["z.txt", "a.txt"]);
+            }
+        }
     }
 
     #[test]

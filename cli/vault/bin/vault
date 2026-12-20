@@ -4,7 +4,13 @@ set -eu
 SELF=$(realpath "$0" 2>/dev/null || readlink -f "$0")
 DIR=$(cd "$(dirname "$SELF")/.." && pwd)
 BIN="$DIR/target/release/vault"
-stale() { for f in "$DIR/Cargo.toml" "$DIR"/rust/*.rs; do [ "$f" -nt "$BIN" ] && return 0; done; return 1; }
+stale() {
+  keepass="$DIR/../../apps/rust/keepass"
+  for f in "$DIR/Cargo.toml" "$DIR/Cargo.lock" "$DIR"/rust/*.rs "$keepass/Cargo.toml"; do
+    [ "$f" -nt "$BIN" ] && return 0
+  done
+  [ -d "$keepass/src" ] && [ -n "$(find "$keepass/src" -name '*.rs' -newer "$BIN" -print -quit)" ]
+}
 if [ ! -x "$BIN" ] || stale; then
   cargo build --release --quiet --manifest-path "$DIR/Cargo.toml"
 fi
