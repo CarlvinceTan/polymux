@@ -24,6 +24,7 @@ use tokio::sync::watch;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const OUTPUT_LIMIT: u64 = 128 << 20;
+const OMNI: &str = "gemini-omni-1.2-flash";
 const RETRY: i64 = 30;
 const TICK: i64 = 10;
 
@@ -359,7 +360,7 @@ async fn request(
     let (mut url, mut method, mut headers, mut body) =
         (first.clone(), method, headers.clone(), body.cloned());
     let mut hops = 0;
-    let mut response = loop {
+    let response = loop {
         let mut call = client.request(method.clone(), url.clone());
         for (name, value) in &headers.0 {
             call = call.header(name.as_str(), value.as_str());
@@ -402,18 +403,25 @@ async fn request(
         }
         url = next;
     };
+    read_response(response, limit).await
+}
+
+async fn read_response(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>> {
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         // Provider bodies may echo request headers or credentials.
         return fail(format!("media provider returned HTTP {status}"));
     }
     let broken = || "media response is incomplete or exceeds the output limit";
+    if response.content_length().is_some_and(|size| size > limit) {
+        return fail(broken());
+    }
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| broken())? {
-        data.extend_from_slice(&chunk);
-        if data.len() as u64 > limit {
+        if chunk.len() as u64 > limit - data.len() as u64 {
             return fail(broken());
         }
+        data.extend_from_slice(&chunk);
     }
     Ok(data)
 }
@@ -512,6 +520,89 @@ async fn image(job: &Job, headers: &Headers) -> Result<(Vec<u8>, String)> {
         return fail(invalid());
     }
     Ok((bytes, kind.split(';').next().unwrap_or_default().to_owned()))
+}
+
+// A synchronous, paid Interaction must not follow a redirect or replay a POST.
+async fn omni(job: &Job, headers: &Headers) -> Result<(Vec<u8>, String)> {
+    let incomplete = |_| "media provider request did not complete";
+    let client = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(incomplete)?;
+    let mut call = client.post(format!("{}/interactions", job.base_url));
+    for (name, value) in &headers.0 {
+        call = call.header(name.as_str(), value.as_str());
+    }
+    let response = call
+        .header("Content-Type", "application/json")
+        .body(marshal(
+            &json!({"model": OMNI, "input": job.prompt, "store": false}),
+        )?)
+        .send()
+        .await
+        .map_err(incomplete)?;
+    // Allow one MiB for the interaction envelope in addition to base64 expansion.
+    let data = read_response(response, OUTPUT_LIMIT.div_ceil(3) * 4 + (1 << 20)).await?;
+    Ok((inline_video(&data, OUTPUT_LIMIT)?, "video/mp4".into()))
+}
+
+fn inline_video(data: &[u8], limit: u64) -> Result<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Interaction {
+        status: String,
+        steps: Vec<Step>,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Step {
+        ModelOutput {
+            content: Vec<Content>,
+        },
+        #[serde(other)]
+        Other,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Content {
+        Video {
+            mime_type: String,
+            data: String,
+        },
+        #[serde(other)]
+        Other,
+    }
+    let interaction: Interaction = serde_json::from_slice(data)
+        .map_err(|_| "video provider returned an invalid interaction")?;
+    if interaction.status != "completed" {
+        return fail("video interaction did not complete");
+    }
+    let mut video = None;
+    for step in interaction.steps {
+        let Step::ModelOutput { content } = step else {
+            continue;
+        };
+        for part in content {
+            let Content::Video { mime_type, data } = part else {
+                continue;
+            };
+            if video.is_some()
+                || mime_type != "video/mp4"
+                || data.len() as u64 > limit.div_ceil(3) * 4
+            {
+                return fail("expected one inline MP4 within the output limit");
+            }
+            let bytes = STANDARD.decode(data).map_err(|_| "invalid base64 video")?;
+            if bytes.len() as u64 > limit || detect(&bytes) != "video/mp4" {
+                return fail(
+                    "video provider returned no valid video bytes within the output limit",
+                );
+            }
+            video = Some(bytes);
+        }
+    }
+    video.ok_or_else(|| "video provider returned no inline video".into())
 }
 
 async fn submit_video(job: &Job, headers: &Headers) -> Result<String> {
@@ -779,9 +870,17 @@ pub(crate) async fn execute(
         // A crash or lost response after submission must never create a second paid job.
         job.status = "uncertain".into();
         save_job(&path, &job)?;
-        if kind == "image" {
-            let (bytes, mime) = image(&job, &headers).await.map_err(|error| {
-                format!("image job {id} could not complete; do not resubmit automatically: {error}")
+        let model = job.model.strip_prefix("models/").unwrap_or(&job.model);
+        if kind == "image" || (job.provider_type == "gemini" && model == OMNI) {
+            let result = if kind == "image" {
+                image(&job, &headers).await
+            } else {
+                omni(&job, &headers).await
+            };
+            let (bytes, mime) = result.map_err(|error| {
+                format!(
+                    "{kind} job {id} could not complete; do not resubmit automatically: {error}"
+                )
             })?;
             save_bytes(&dir.join(format!("{id}.bin")), &bytes)?;
             job.status = "ready".into();
@@ -810,6 +909,9 @@ pub(crate) async fn execute(
         "Video is pending and will be attached here automatically. To check status use job_id {id}; do not submit the prompt again."
     ))
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Publishes a finished job onto its own `media-result:` message, which the worker uses where no
 /// turn is running.
