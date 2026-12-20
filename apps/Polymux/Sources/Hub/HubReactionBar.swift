@@ -132,7 +132,7 @@ struct HubReactionBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Add reaction")
-        .popover(isPresented: $adding) {
+        .reactionPopover(isPresented: $adding) {
             HStack(spacing: 2) {
                 ForEach(Self.quick, id: \.self) { emoji in
                     HubQuickEmoji(emoji: emoji, used: reactions.contains { $0.key == emoji && $0.mine }) {

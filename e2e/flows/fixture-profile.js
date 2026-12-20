@@ -41,7 +41,7 @@ const [work] = await app.query({ role: "button", name: "Work" });
 if (!work?.selected) throw new Error("Work is not the default profile tab");
 await callInChat();
 await selectTab("Capabilities");
-await app.waitFor({ text: "polymux", timeout_ms: 10000 });
+await app.waitFor({ role: "statictext", name: "Polymux", exact: true, timeout_ms: 10000 });
 await selectTab("Work");
 await app.waitFor({ text: "Reviewing calendar" });
 await app.waitFor({ text: "Finished task 5" });

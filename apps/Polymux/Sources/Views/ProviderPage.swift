@@ -100,21 +100,26 @@ struct ProviderPage: View {
 
     @ViewBuilder private var addMenu: some View {
         if options.count > 1 {
-            Menu {
-                ForEach(options, id: \.self) { option in
-                    Button(option.auth == ProviderOptionAuth.apiKey ? "API key" : "Sign in") { connect(option, nil) }
-                }
-            } label: {
+            Menu { connectionOptions } label: {
                 Image(systemName: "plus")
             }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.borderless)
             .accessibilityLabel("Add connection").help("Add connection")
+            #if DEBUG && os(macOS)
+            .verifyMenu("Add") { connectionOptions }
+            #endif
         } else {
             Button("Add connection", systemImage: "plus") {
                 if let option = options.first { connect(option, nil) } else { editConnection(nil) }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .accessibilityLabel("Add connection").help("Add connection")
+        }
+    }
+
+    private var connectionOptions: some View {
+        ForEach(options, id: \.self) { option in
+            Button(option.auth == ProviderOptionAuth.apiKey ? "API key" : "Sign in") { connect(option, nil) }
         }
     }
 
@@ -140,19 +145,24 @@ struct ProviderPage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Edit \(label(connection))")
             .accessibilityValue(connection.keyHint ?? "")
-            Menu {
-                Button("Edit", systemImage: "pencil") { editConnection(connection) }
-                Button(connection.enabled ? "Turn off" : "Turn on", systemImage: connection.enabled ? "pause" : "play") {
-                    toggle(connection)
-                }
-                Button("Remove", systemImage: "minus.circle", role: .destructive) { removal = connection }
-                    .disabled(provider.connections.count < 2)
-            } label: {
+            Menu { actions(connection, of: provider) } label: {
                 Image(systemName: "ellipsis").foregroundStyle(.muted).frame(width: 20, height: 20).contentShape(Rectangle())
             }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
             .accessibilityLabel("More actions for \(label(connection))")
+            #if DEBUG && os(macOS)
+            .verifyMenu("More actions for \(label(connection))") { actions(connection, of: provider) }
+            #endif
         }
+    }
+
+    @ViewBuilder private func actions(_ connection: Connection, of provider: Provider) -> some View {
+        Button("Edit", systemImage: "pencil") { editConnection(connection) }
+        Button(connection.enabled ? "Turn off" : "Turn on", systemImage: connection.enabled ? "pause" : "play") {
+            toggle(connection)
+        }
+        Button("Remove", systemImage: "minus.circle", role: .destructive) { removal = connection }
+            .disabled(provider.connections.count < 2)
     }
 
     private func label(_ connection: Connection) -> String {

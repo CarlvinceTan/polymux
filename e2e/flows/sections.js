@@ -7,13 +7,17 @@ const bot = "SectionBot" + stamp;
 let section = "Section" + stamp;
 const draft = "Keep this draft while renaming sections";
 const header = () => ({ role: "button", name: "Collapse " + section });
+// A section's rows follow its header in, so allow them a moment to arrive.
 const row = async () => {
-  const chat = (await app.query({ role: "button", name: bot })).find(item => item.label?.startsWith(bot + ", "));
-  if (!chat) throw new Error("Renaming removed the section's chat");
-  return chat;
+  for (let i = 0; i < 20; i++) {
+    const chat = (await app.query({ role: "button", name: bot })).find(item => item.label?.startsWith(bot + ", "));
+    if (chat) return chat;
+    await cua.sleep(100);
+  }
+  throw new Error("Renaming removed the section's chat");
 };
 const menu = async (target, name) => {
-  await app.rightClick(target);
+  await app.openMenu(target);
   await app.click({ role: "menuitem", name });
 };
 const rename = async (target, name, cancel = false) => {

@@ -1,4 +1,4 @@
-// @fixture --verify-fixture --verify-settings --verify-startup -serverAddress http://127.0.0.1:1
+// @fixture --verify-fixture --verify-settings -serverAddress http://127.0.0.1:1 --verify-startup
 // A slow start shows no splash or "Connecting…" text, then opens the app.
 const app = await cua.getApp(APP);
 const before = await app.getState({ include_screenshot: false, max_elements: 100 });

@@ -45,8 +45,12 @@ esac
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 # shellcheck source=lib/server-app.sh
 . "$ROOT/scripts/lib/server-app.sh"
-# shellcheck source=lib/cua-driver.sh
-. "$ROOT/scripts/lib/cua-driver.sh"
+if [ "${POLYMUX_E2E:-}" = 1 ]; then
+  unset CUA_DRIVER POLYMUX_COMPUTER_HELPERS
+else
+  # shellcheck source=lib/cua-driver.sh
+  . "$ROOT/scripts/lib/cua-driver.sh"
+fi
 # Share instance numbers even when callers override TMPDIR.
 PLATFORM=$(uname -s)
 if [ "$PLATFORM" = Darwin ]; then
@@ -58,6 +62,7 @@ fi
 # Removes an instance's vault password from the login Keychain; the server names it by its vault
 # folder's SHA-256 plus /password.
 forget_key() {
+  [ ! -f "$1/e2e" ] || return 0
   [ "$PLATFORM" = Darwin ] || return 0
   account=$(printf %s "$1/data/vault" | shasum -a 256 | cut -d' ' -f1)
   /usr/bin/security delete-generic-password -s com.polymux.vault -a "$account/password" >/dev/null 2>&1 || true
@@ -95,6 +100,7 @@ stop_owned() {
 # An instance whose run.sh has died (its session ended without Ctrl-C) is stopped and deleted.
 mkdir -p "$BASE"
 for dir in "$BASE"/[0-9]*; do
+  if [ "${POLYMUX_E2E:-}" = 1 ] && [ ! -f "$dir/e2e" ]; then continue; fi
   owner=$(cat "$dir/run.pid" 2>/dev/null) || continue
   kill -0 "$owner" 2>/dev/null && continue
   forget_job "$dir"
@@ -105,9 +111,20 @@ for dir in "$BASE"/[0-9]*; do
 done
 # Claim the lowest free number; mkdir is atomic, so parallel runs never share one.
 ID=1
+if [ "${POLYMUX_E2E:-}" = 1 ]; then ID=10001; fi
 until mkdir -p "$BASE" && mkdir "$BASE/$ID" 2>/dev/null; do ID=$((ID + 1)); done
 STATE=$BASE/$ID
 echo $$ >"$STATE/run.pid"
+if [ "${POLYMUX_E2E:-}" = 1 ]; then
+  touch "$STATE/e2e"
+  # Secrets stay in throwaway files, so a flow never reaches the login Keychain.
+  export POLYMUX_KEYCHAIN_BACKEND=file POLYMUX_VAULT_TEST_KEYS="$STATE/vault-keys"
+  if [ "$fresh" = 1 ] || [ "${POLYMUX_SERVER_JOB:-}" = 1 ]; then
+    export POLYMUX_VAULT_TEST_KEYS="$STATE/data/vault"
+  fi
+  case ${POLYMUX_E2E_MODEL_PORT:-1} in *[!0-9]*) exit 2 ;; esac
+  export POLYMUX_MODEL_URL="http://127.0.0.1:${POLYMUX_E2E_MODEL_PORT:-1}/v1" POLYMUX_MODEL_KEY=unused POLYMUX_MODEL=isolated
+fi
 BUNDLE=com.flarehq.polymux.app.test.$ID
 BUILD_PID=
 
@@ -242,6 +259,7 @@ halt() {
 
 # Model settings come from apps/server/.env so every instance gets the same key.
 load_env() {
+  [ "${POLYMUX_E2E:-}" != 1 ] || return 0
   [ -f "$ROOT/apps/server/.env" ] || return 0
   set -a; . "$ROOT/apps/server/.env"; set +a
   # The opencode-go endpoint rejects requests without a session header.
@@ -268,11 +286,20 @@ start_server() {
 start_job() {
   POLYMUX_HOST_LABEL=com.flarehq.polymux.server.test.$ID POLYMUX_HOST_DIR="$STATE/agents" POLYMUX_LISTEN="127.0.0.1:$PORT" \
     POLYMUX_DATA_DIR="$STATE/data" POLYMUX_LOG_DIR="$STATE/logs" POLYMUX_DEV=1 POLYMUX_NO_MDNS=1 POLYMUX_TUNNEL=0 \
-    "$STATE/polymux" host install
+    "$STATE/polymux" host install || return 1
+  # launchd starts it in the background; callers pair with it straight away.
+  attempts=0
+  until [ -s "$STATE/data/devices/local-token" ] && curl -fs --max-time 2 -o /dev/null \
+    -H "Authorization: Bearer $(cat "$STATE/data/devices/local-token")" "$ADDRESS/health"; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 300 ] || { echo "Server job was not ready" >&2; return 1; }
+    sleep 0.1
+  done
 }
 
 # open -g asks LaunchServices for a background launch, so the app never takes focus.
 start_app() {
+  if [ "${POLYMUX_E2E:-}" = 1 ]; then set -- "$@" --verify-e2e; fi
   # A preference, as an argument would override the app when it changes server.
   if [ "$fixture" = 0 ] && [ "$fresh" = 0 ]; then defaults write "$BUNDLE" serverAddress "$ADDRESS"; fi
   # A crashed instance's number gets reused, and macOS would ask the next one to reopen its windows.
@@ -298,6 +325,9 @@ POLYMUX_DEV=1
 POLYMUX_NO_MDNS=1
 POLYMUX_TUNNEL=0
 ENV
+    if [ "${POLYMUX_E2E:-}" = 1 ]; then
+      printf '%s\n' POLYMUX_E2E=1 POLYMUX_KEYCHAIN_BACKEND=file "POLYMUX_VAULT_TEST_KEYS=$POLYMUX_VAULT_TEST_KEYS" >>"$STATE/app.env"
+    fi
   fi
   # Each app.env line becomes its own --env argument, so the split is intended.
   # shellcheck disable=SC2046

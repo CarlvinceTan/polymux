@@ -152,6 +152,18 @@ private struct ShortcutRow: View {
             .accessibilityValue(recording ? "Recording" : store.key(action).display)
             .accessibilityHint("Press a key combination")
             .help("Press a key combination")
+            #if DEBUG
+            .overlay {
+                if VerifyControls.enabled && recording && action == .search {
+                    Button {
+                        store.set(action, ShortcutKey(character: "j", modifiers: [.control, .option]))
+                        cancel()
+                    } label: { Color.clear.frame(width: 1, height: 1) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Test assign Control Option J")
+                }
+            }
+            #endif
         }
         .onDisappear { cancel() }
     }
@@ -159,7 +171,7 @@ private struct ShortcutRow: View {
     private func begin() {
         guard !recording else { return }
         recording = true
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { event in
+        monitors.append(KeyMonitor.add { event in
             if event.keyCode == 53 {
                 cancel()
                 return nil
@@ -186,9 +198,7 @@ private struct ShortcutRow: View {
             store.set(action, shortcut)
             cancel()
             return nil
-        }) {
-            monitors.append(monitor)
-        }
+        })
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { _ in
             cancel()
             return nil
@@ -198,7 +208,7 @@ private struct ShortcutRow: View {
     }
 
     private func cancel() {
-        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        for monitor in monitors { KeyMonitor.remove(monitor) }
         monitors.removeAll()
         recording = false
     }

@@ -8,33 +8,56 @@
 # "// @linked-job" links that server with this one first and runs it under launchd, so it can restart into a server moved to it.
 # Flows can call pick(app, item[, trigger]) to choose a menu item (trigger, a query or an opener function, defaults to New chat and reopens a menu that closed early); it returns a fresh handle once the menu has closed.
 # The signed fixture bundle is reused, but each flow gets fresh data and preferences.
-# Cursor animation is fast only inside the flow's own Cua session; global settings are unchanged.
+# Flows drive the app through its own DEBUG E2E channel (e2e/desktop.cjs): no outside driver, no permission grants.
 # A failed flow restarts the shared app so later flows start clean.
-# The app stays in the background; native focus samples fail the flow if its test app takes focus. Cua needs Accessibility.
+# The app stays in the background: the app's activation tripwire and an outside watcher of the frontmost app
+# (e2e/focus-watch.swift) fail the flow if its test app takes focus, and a watcher that stops reporting fails it too.
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 OUT=$(mktemp -t polymux-e2e)
 SECOND_OUT=$(mktemp -t polymux-e2e)
 PID=
 SECOND_PID=
+MODEL_PID=
 SECOND_LINK=
 START=$(date +%s)
 
 cleanup() {
   [ -z "$PID" ] || { kill "$PID" 2>/dev/null && wait "$PID" 2>/dev/null || true; }
   [ -z "$SECOND_PID" ] || { kill "$SECOND_PID" 2>/dev/null && wait "$SECOND_PID" 2>/dev/null || true; }
-  rm -f "$OUT" "$SECOND_OUT"
+  [ -z "$MODEL_PID" ] || { kill "$MODEL_PID" 2>/dev/null && wait "$MODEL_PID" 2>/dev/null || true; }
+  rm -f "$OUT" "$SECOND_OUT" "$OUT.port"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-command -v cua-driver >/dev/null || { echo "cua-driver is not installed" >&2; exit 1; }
+command -v node >/dev/null || { echo "node is not installed" >&2; exit 1; }
+# The focus watcher, built once per source version.
+POLYMUX_FOCUS_WATCH="$ROOT/.build/e2e-tools/focus-watch-$(shasum "$ROOT/e2e/focus-watch.swift" | cut -c1-12)"
+if [ ! -x "$POLYMUX_FOCUS_WATCH" ]; then
+  mkdir -p "$ROOT/.build/e2e-tools"
+  swiftc -O -o "$POLYMUX_FOCUS_WATCH.$$" "$ROOT/e2e/focus-watch.swift" && mv "$POLYMUX_FOCUS_WATCH.$$" "$POLYMUX_FOCUS_WATCH" ||
+    { echo "Couldn't build the focus watcher" >&2; exit 1; }
+fi
+export POLYMUX_FOCUS_WATCH
+export POLYMUX_E2E=1
+unset POLYMUX_E2E_MODEL_PORT
 if [ $# -eq 0 ]; then set -- "$ROOT"/e2e/flows/*.js; fi
 
 FIXTURES=1
 for flow in "$@"; do
   [ -f "$flow" ] || { echo "Missing flow: $flow" >&2; exit 2; }
   case $(head -n 1 "$flow") in '// @fixture'*) ;; *) FIXTURES=0 ;; esac
+  case ${flow##*/} in
+    vault.js|vault_kdbx.js)
+      if [ -z "$MODEL_PID" ]; then
+        python3 "$ROOT/e2e/vault-model.py" "$OUT.port" &
+        MODEL_PID=$!
+        until [ -s "$OUT.port" ]; do kill -0 "$MODEL_PID" || exit 1; sleep 0.1; done
+        POLYMUX_E2E_MODEL_PORT=$(cat "$OUT.port")
+        export POLYMUX_E2E_MODEL_PORT
+      fi ;;
+  esac
 done
 if [ "$FIXTURES" = 1 ]; then
   "$ROOT/scripts/run.sh" --fixture >"$OUT" 2>&1 &
@@ -71,41 +94,44 @@ for flow in "$@"; do
     SECOND_LINK=$("${SECOND_DATA%/data}/polymux" pair --url "$SECOND_ADDRESS" --token-file "$SECOND_DATA/devices/local-token" --no-qr | grep '^polymux://')
   fi
   if grep -Eq '^// @linked-job$' "$flow"; then
-    until [ -s "$STATE/data/devices/local-token" ]; do sleep 0.2; done
+    # The host can create its token before the listener accepts the peer invite.
+    attempts=0
+    until [ -s "$STATE/data/devices/local-token" ] &&
+      curl -fs --max-time 2 -o /dev/null -H "Authorization: Bearer $(cat "$STATE/data/devices/local-token")" "$ADDRESS/health"; do
+      attempts=$((attempts + 1))
+      [ "$attempts" -lt 100 ] || { echo "Local server was not ready to link" >&2; exit 1; }
+      sleep 0.2
+    done
     curl -fsS -H "Authorization: Bearer $(cat "$SECOND_DATA/devices/local-token")" "$SECOND_ADDRESS/network/invite?role=peer" |
       curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $(cat "$STATE/data/devices/local-token")" --data-binary @- "$ADDRESS/network/peers"
   fi
   if POLYMUX_ROOT="$ROOT" POLYMUX_APP="$NAME" POLYMUX_FLOW="$flow" POLYMUX_STATE="$STATE" POLYMUX_ADDRESS="$ADDRESS" POLYMUX_SECOND_LINK="$SECOND_LINK" \
     POLYMUX_ENTITLEMENTS="$ROOT/apps/Polymux/Polymux-local.entitlements" python3 - <<'PY'
-import atexit, json, os, plistlib, re, shutil, signal, subprocess, sys, time
+import atexit, json, os, plistlib, re, shutil, signal, socket, subprocess, sys, threading, time
 started = time.monotonic()
 flow, app = os.environ["POLYMUX_FLOW"], os.environ["POLYMUX_APP"]
 state = os.environ["POLYMUX_STATE"]
 name = os.path.basename(flow)
-session = "polymux-e2e-%s" % os.getpid()
 ui_time = 0
 
 
-def driver(tool, args):
-    run = subprocess.run(["cua-driver", tool, json.dumps(dict(args, session=session))], capture_output=True, text=True)
-    try:
-        out, _ = json.JSONDecoder().raw_decode(run.stdout[run.stdout.index("{"):])
-    except ValueError:
-        out = {"ok": False, "error": (run.stdout + run.stderr)[:600]}
-    return run.returncode == 0 and out.get("ok", True), out
+# The app's own DEBUG E2E channel, a unix socket in its data dir.
+def channel(data, command, timeout=5):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(timeout)
+        conn.connect(data + "/e2e.sock")
+        conn.sendall(json.dumps({"cmd": command}).encode() + b"\n")
+        reply = b""
+        while not reply.endswith(b"\n"):
+            chunk = conn.recv(65536)
+            if not chunk:
+                raise OSError("channel closed")
+            reply += chunk
+    return json.loads(reply)
 
-
-atexit.register(driver, "end_session", {})
-ok, out = driver("start_session", {"cursor_motion": {
-    "timing": "fixed", "glide_duration_ms": 1, "dwell_after_click_ms": 0,
-}})
-if not ok:
-    raise SystemExit("couldn't configure the E2E cursor: " + json.dumps(out))
-
-def fail(out):
+def report(out):
     print("  FAIL %s (%.1fs)" % (name, time.monotonic() - started))
-    print(json.dumps({k: v for k, v in out.items() if k in ("error", "console", "value")}, indent=2)[:1500])
-    sys.exit(1)
+    print(json.dumps({k: v for k, v in out.items() if k in ("error", "console", "value")}, indent=2)[:1500], flush=True)
 
 # Starts a bundle in the background, as run.sh does, and returns its pid.
 launched = set()
@@ -116,7 +142,7 @@ def start(bundle, data, log, args, record):
             for line in f.read().split("\n"):
                 if line:
                     env += ["--env", line]
-    subprocess.run(["open", "-g", "-n", "--env", "POLYMUX_DATA_DIR=" + data] + env + ["--stdout", log, "--stderr", log, bundle, "--args"] + args, check=True)
+    subprocess.run(["open", "-g", "-n", "--env", "POLYMUX_DATA_DIR=" + data] + env + ["--stdout", log, "--stderr", log, bundle, "--args"] + args + ["--verify-e2e"], check=True)
     for _ in range(100):
         found = subprocess.run(["pgrep", "-nf", bundle + "/Contents/MacOS/Polymux"], capture_output=True, text=True).stdout.strip()
         if found:
@@ -130,13 +156,13 @@ def start(bundle, data, log, args, record):
         time.sleep(0.1)
     raise SystemExit("the app did not start")
 
-def has_window(record):
+# The channel answers once the app has started; its window list says whether a window opened.
+def has_window(data, pid):
     try:
-        with open(state + "/" + record) as file:
-            request = json.dumps({"pid": int(file.read())})
-        run = subprocess.run(["cua-driver", "call", "list_windows", request], capture_output=True, text=True, timeout=5)
-        return any(window.get("is_on_screen") for window in json.loads(run.stdout).get("windows", []))
-    except (ValueError, OSError, subprocess.TimeoutExpired):
+        reply = channel(data, "windows", 2)
+        return reply.get("activated") is False and any(w["visible"] and w["document"] for w in reply["windows"]) and \
+            channel(data, "active", 2)["pid"] == pid
+    except (ValueError, KeyError, OSError):
         return False
 
 # A background launch can start without opening its initial SwiftUI window. Reopening would fix
@@ -146,7 +172,7 @@ def launch(bundle, data, log, args):
     for _ in range(3):
         pid = start(bundle, data, log, args, record)
         for _ in range(150):
-            if has_window(record):
+            if has_window(data, pid):
                 return pid
             time.sleep(0.1)
         stop(pid)
@@ -227,21 +253,36 @@ def stop_fixture():
 
 atexit.register(stop_fixture)
 
-# Samples the frontmost app for the whole flow; a failed sample counts against the flow, so the check fails closed.
-import threading
-samples, sampling = [], threading.Event()
-def frontmost():
-    try:
-        run = subprocess.run(["cua-driver", "call", "list_apps", "{}"], capture_output=True, text=True, timeout=5)
-        active = [app["pid"] for app in json.loads(run.stdout)["apps"] if app.get("active")]
-        return str(active[0]) if active else "none"
-    except (ValueError, KeyError, OSError, subprocess.TimeoutExpired):
-        return None
+# Watches the frontmost app from outside for the whole flow: a test app in front fails it, and so does a
+# watcher that stops reporting, so the check fails closed. The app's own tripwire is checked per part too.
+with open(state + "/app.pid") as f:
+    launched.add(f.read().strip())
+fronts, beats = [], []
+watcher = subprocess.Popen([os.environ["POLYMUX_FOCUS_WATCH"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 def sample():
-    while not sampling.wait(0.5):
-        samples.append(frontmost())
-watcher = threading.Thread(target=sample, daemon=True)
-watcher.start()
+    for line in watcher.stdout:
+        beats.append(time.monotonic())
+        if line.startswith("front "):
+            fronts.append(line.split()[1])
+reader = threading.Thread(target=sample, daemon=True)
+reader.start()
+tripped = []
+
+def verify_focus():
+    alive = watcher.poll() is None
+    if alive:
+        watcher.stdin.close()
+        watcher.wait(5)
+    reader.join(5)
+    front = launched.intersection(fronts)
+    if front:
+        return "the app took focus during the flow (pid: %s)" % ", ".join(sorted(front))
+    if tripped:
+        return "the app became active during the flow (pid: %s)" % ", ".join(tripped)
+    gaps = [b - a for a, b in zip(beats, beats[1:] + [time.monotonic()])]
+    if not alive or not fronts or not beats or max(gaps) > 1.5:
+        return "couldn't check which app was in front"
+    return None
 
 with open(flow) as f:
     source = f.read()
@@ -255,7 +296,7 @@ PICK = """async function pick(app, item, trigger = { role: "button", name: "New 
   for (let attempt = 0; ; attempt++) {
     try { await app.click({ role: "menuitem", name: item }); break; }
     catch (error) {
-      if (attempt >= 2 || ["action_uncertain", "interference_detected", "transport_failed"].includes(error.response?.code)) throw error;
+      if (attempt >= 2 || !String(error.message).startsWith("Timeout waiting for")) throw error;
       await cua.sleep(250);
       app = await cua.getApp(APP);
       if (typeof trigger === "function") await trigger(app); else await app.click(trigger);
@@ -273,6 +314,7 @@ PICK = """async function pick(app, item, trigger = { role: "button", name: "New 
 # A flow may relaunch or crash the app midway at a "// @relaunch" or "// @crash" line; the next
 # part gets the previous result as PREVIOUS.
 previous = None
+hooks = {}
 pieces = re.split(r"\n// @(relaunch|crash)\n", source)
 parts, markers = pieces[0::2], [None] + pieces[1::2]
 for index, part in enumerate(parts):
@@ -286,34 +328,45 @@ for index, part in enumerate(parts):
     kdbx = os.path.abspath(os.path.join(os.path.dirname(flow), "..", "fixtures", "vault-kdbx.kdbx"))
     script = "const APP = %s;\nconst PREVIOUS = %s;\nconst KDBX = %s;\nconst SECOND_LINK = %s;\nconst ADDRESS = %s;\n%s%s%s" % (json.dumps(app), json.dumps(previous), json.dumps(kdbx), json.dumps(os.environ.get("POLYMUX_SECOND_LINK", "")), json.dumps(os.environ.get("POLYMUX_ADDRESS", "")), PICK, ready, part)
     ui_start = time.monotonic()
-    ok, out = driver("run_script", {"script": script, "timeout_ms": 120000, "max_calls": 500})
+    with open(state + "/app.pid") as f:
+        pid = fixture[0] if fixture else int(f.read())
+    bundle = fixture_args[0] if fixture else "%s/%s.app" % (state, app)
+    try:
+        data = (state + "/fixture/data") if fixture else (state + "/data")
+        run = subprocess.run(["node", os.environ["POLYMUX_ROOT"] + "/e2e/desktop.cjs", data + "/e2e.sock", str(pid), app, bundle],
+                             input=script, capture_output=True, text=True, timeout=300)
+        out = json.loads(run.stdout)
+        ok = run.returncode == 0
+        if (out.get("counts") or {}).get("active") or out.get("isActive"):
+            tripped.append(str(pid))
+        for hook, count in (out.get("stats", {}).get("hooks") or {}).items():
+            hooks[hook] = hooks.get(hook, 0) + count
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        ok, out = False, {"error": str(error)}
     ui_time += time.monotonic() - ui_start
     out.pop("screenshot_png_b64", None)
     if not ok or not out.get("ok"):
+        issue = verify_focus()
+        if issue:
+            out["error"] = issue + ": " + str(out.get("error", ""))
+        if len(parts) > 1:
+            out["error"] = "part %d of %d: %s" % (index + 1, len(parts), out.get("error", ""))
         was_fixture = fixture is not None
         stop_fixture()
+        # Reported before the restart below, which can fail in turn.
+        report(out)
         # A failure can leave the shared app mid-panel; restart it so later flows start clean.
         if not was_fixture:
             relaunch(False)
-        fail(out)
+        sys.exit(1)
     previous = out.get("value")
-sampling.set()
-watcher.join()
-samples.append(frontmost())
-# Only the test's own windows count; the user may switch apps during a run.
-with open(state + "/app.pid") as f:
-    ours = {f.read().strip()} | launched
+issue = verify_focus()
 stop_fixture()
-if None in samples:
-    print("  FAIL " + name + ": couldn't check which app was in front")
+if issue:
+    print("  FAIL " + name + ": " + issue)
     sys.exit(1)
-# Instances side by side can hand focus to each other as they quit; scripts/e2e.py checks focus in its serial lane.
-if ours & set(samples) and not os.environ.get("POLYMUX_E2E_PARALLEL"):
-    front = ["%s %s" % (pid, os.path.basename(subprocess.run(["ps", "-o", "comm=", "-p", pid], capture_output=True, text=True).stdout.strip()))
-             for pid in sorted(ours & set(samples))]
-    print("  FAIL " + name + ": the app took focus during the flow (in front: %s)" % ", ".join(front))
-    sys.exit(1)
-print("  ok   %s (%.1fs; setup %.1fs, UI %.1fs)" % (name, time.monotonic() - started, setup_time, ui_time))
+print("  ok   %s (%.1fs; setup %.1fs, UI %.1fs; %d focus reports%s)" % (name, time.monotonic() - started, setup_time, ui_time, len(beats),
+      "; hooks " + ", ".join("%s x%d" % item for item in sorted(hooks.items())) if hooks else ""))
 PY
   then :; else failed=1; fi
 done

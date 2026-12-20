@@ -754,6 +754,18 @@ struct ChatPane: View {
                 // A chat can open at the top (first unread), so scrolling there also pages back.
                 if phase.isScrolling && atTop { Task { await store.loadEarlier() } }
             }
+            #if DEBUG && os(macOS)
+            .onReceive(NotificationCenter.default.publisher(for: VerifyScroll.began)) { _ in
+                guard VerifyControls.enabled else { return }
+                frames.moving = true
+                datePhase(.interacting)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: VerifyScroll.ended)) { _ in
+                guard VerifyControls.enabled else { return }
+                frames.moving = frames.jump != nil
+                datePhase(.idle)
+            }
+            #endif
             .onScrollGeometryChange(for: ChatViewport.self) { geometry in
                 ChatViewport(size: geometry.containerSize, inset: geometry.contentInsets.bottom,
                              gap: geometry.contentSize.height - geometry.visibleRect.maxY)
@@ -1162,18 +1174,28 @@ struct MessageBubble: View, @MainActor Equatable {
             Text(text).fixedSize(horizontal: false, vertical: true)
                 .padding(12)
                 .background(bubble, in: RoundedRectangle(cornerRadius: BubbleStyle.radius))
-                .shareMenu(item: .text(text)) { share in
-                    reactionMenu
-                    Button("Copy", systemImage: "doc.on.doc") { copyText(text) }
-                    if let share { share }
-                    Button("Reply", systemImage: "arrowshape.turn.up.left") { respond(to: index) }
-                }
+                .shareMenu(item: .text(text)) { share in textMenu(text, index: index, share: share) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(text)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Copy") { copyText(text) }
                 .accessibilityAction(named: "Reply") { respond(to: index) }
+                #if DEBUG && os(macOS)
+                .overlay {
+                    if VerifyControls.enabled {
+                        VerifyMenu(label: text, content: textMenu(text, index: index, share: nil))
+                            .frame(width: 1, height: 1)
+                    }
+                }
+                #endif
         }
+    }
+
+    @ViewBuilder private func textMenu(_ text: String, index: Int, share: ShareButton?) -> some View {
+        reactionMenu
+        Button("Copy", systemImage: "doc.on.doc") { copyText(text) }
+        if let share { share }
+        Button("Reply", systemImage: "arrowshape.turn.up.left") { respond(to: index) }
     }
 
     private func respond(to index: Int) {

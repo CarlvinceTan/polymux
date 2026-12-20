@@ -28,7 +28,7 @@ for (let attempt = 0; attempt < 40; attempt++) {
 }
 await app.waitFor({ text: "Reviewing calendar" });
 await app.click({ role: "button", name: "Capabilities" });
-await app.waitFor({ text: "polymux", timeout_ms: 10000 });
+await app.waitFor({ role: "statictext", name: "Polymux", exact: true, timeout_ms: 10000 });
 await app.click({ role: "button", name: "Work" });
 await app.waitFor({ text: "Updated scheduled check 1", timeout_ms: 2500 });
 return { firstOpenMs, reopenMs, backgroundRefresh: true };

@@ -16,7 +16,11 @@ const open = async (name) => { await app.click((await row(name)).element_token);
 await open("t-long");
 await app.waitFor({ role: "button", name: "History message 150", timeout_ms: 8000 });
 await app.getState({});
-for (let i = 0; i < 4; i++) await app.scroll([760, 284], "up", 5);
+for (let i = 0; i < 4; i++) {
+  const visible = await seen();
+  if (!visible.length) throw new Error("No visible history message to scroll");
+  await app.scroll({ role: "button", name: "History message " + visible[Math.floor(visible.length / 2)], exact: true }, "up", 5);
+}
 await cua.sleep(600);
 const left = await seen();
 if (!left.length || left.includes(150)) throw new Error("The chat did not scroll up: " + left);

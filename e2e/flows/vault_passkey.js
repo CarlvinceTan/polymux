@@ -29,7 +29,7 @@ await app.waitFor({ role: "textfield", name: "Vault title" });
 if ((await app.query({ text: "BEGIN PRIVATE KEY" })).length) throw new Error("Private key exposed");
 if ((await app.query({ name: "Reveal" })).length) throw new Error("Reveal control remains");
 await app.waitFor({ role: "button", name: "Clear Private key" });
-await app.pressKey("cmd+a", { role: "textfield", name: "Vault title" });
+await app.setValue({ role: "textfield", name: "Vault title" }, "");
 await app.typeText("Edited passkey", { role: "textfield", name: "Vault title" });
 await app.click({ role: "button", name: "Save vault item" });
 await app.waitFor({ role: "button", name: "Edited passkey" });

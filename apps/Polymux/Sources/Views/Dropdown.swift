@@ -250,8 +250,26 @@ struct DropdownOptions: View {
         .onKeyPress(.upArrow) { move(-1); return .handled }
         .onKeyPress(.return) { choose(highlighted ?? selection); return .handled }
         .onExitCommand { close() }
+        #if DEBUG
+        // E2E keys can't reach SwiftUI focus without a key window, which test apps never take.
+        .onAppear { if VerifyControls.enabled { VerifyKeys.dropdown = key } }
+        .onDisappear { if VerifyControls.enabled { VerifyKeys.dropdown = nil } }
+        #endif
         #endif
     }
+
+    #if DEBUG && os(macOS)
+    private func key(_ name: String) -> Bool {
+        switch name {
+        case "down": move(1)
+        case "up": move(-1)
+        case "return": choose(highlighted ?? selection)
+        case "escape": close()
+        default: return false
+        }
+        return true
+    }
+    #endif
 
     private var height: CGFloat {
         min(DropdownStyle.maximumHeight, CGFloat(options.count) * DropdownStyle.rowHeight + PanelStyle.cardInset * 2)

@@ -22,6 +22,9 @@ struct PolymuxApp: App {
         _ = Notifications.shared
         #if os(macOS)
         _ = Updates.shared
+        #if DEBUG
+        E2EChannel.start()
+        #endif
         #endif
     }
     var body: some Scene {
@@ -243,6 +246,11 @@ struct AppRoot: View {
             #endif
         }
         #if os(macOS)
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if VerifyControls.enabled { VerifyScroll().frame(width: 2, height: 2) }
+        }
+        #endif
         .allowsWindowActivationEvents()
         .focusedSceneValue(\.settingsPanel, $showSettings)
         #else

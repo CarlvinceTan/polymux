@@ -23,6 +23,5 @@ await app.pressKey("return", field);
 await app.waitFor({ role: "button", name: "Mention Chief", gone: true });
 const [message] = await app.query(field);
 if (!message.value.includes("@" + next.replace("Mention ", ""))) throw new Error("Inserted " + message.value + " for " + next);
-await app.pressKey("cmd+a", field);
-await app.pressKey("delete", field);
+await app.setValue(field, "");
 return "ok";

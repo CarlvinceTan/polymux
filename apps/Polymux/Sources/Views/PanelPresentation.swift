@@ -328,6 +328,9 @@ private struct PanelLayer: View {
                     .onPreferenceChange(PanelDismissal.self) { exit = $0 }
                     .onExitCommand(perform: close)
                     .background { PanelFocus(close: close).frame(width: 0, height: 0) }
+                #if DEBUG && os(macOS)
+                if VerifyControls.enabled { VerifyScroll().frame(width: 2, height: 2) }
+                #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .contain)
@@ -382,7 +385,7 @@ private final class FocusAnchor: NSView {
                 window.selectNextKeyView(self)
             }
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        monitor = KeyMonitor.add { [weak self] event in
             guard let self, self.enabled, let window = self.window,
                   event.window === window, window.attachedSheet == nil, !Self.popoverShowing(from: window),
                   event.keyCode == 53,
@@ -398,7 +401,7 @@ private final class FocusAnchor: NSView {
     }
 
     func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
+        if let monitor { KeyMonitor.remove(monitor) }
         monitor = nil
     }
 }

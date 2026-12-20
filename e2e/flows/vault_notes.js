@@ -32,7 +32,7 @@ for (const name of ["Secret", "Recovery code"]) {
     const [field] = await app.query({ role: "textfield", name });
     if (!field || /synthetic-/.test(field.value ?? "")) throw new Error(`Missing or exposed ${name}`);
 }
-await app.pressKey("cmd+a", { role: "textfield", name: "Vault title" });
+await app.setValue({ role: "textfield", name: "Vault title" }, "");
 await app.typeText("Renamed note", { role: "textfield", name: "Vault title" });
 await app.click({ role: "button", name: "Save vault item" });
 await app.click({ role: "button", name: "Renamed note" });

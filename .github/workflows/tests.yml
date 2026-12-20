@@ -149,6 +149,7 @@ jobs:
           scripts/test-avatar.sh --reuse-build render
           scripts/test-window.sh --reuse-build
           python3 -B apps/Polymux/Tests/InputTests/check_focus.py
+          python3 -B apps/Polymux/Tests/InputTests/check_keys.py
 
   ios:
     needs: changes

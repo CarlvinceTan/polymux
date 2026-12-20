@@ -1,4 +1,4 @@
-// @fixture --verify-fixture --verify-profile --verify-profile-empty --verify-panel t-aria
+// @fixture --verify-fixture --verify-profile --verify-panel t-aria --verify-profile-empty
 // Resizing keeps the panel within its limits and remembers the width across chats and relaunches.
 const app = await cua.getApp(APP);
 async function width(expected) {

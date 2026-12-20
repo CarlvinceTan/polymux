@@ -61,8 +61,8 @@ await app.waitFor({ name: "Screen & System Audio Recording: Granted", timeout_ms
 await app.waitFor({ role: "button", name: "Grant Accessibility", timeout_ms: 10000 });
 if ((await app.query({ role: "button", name: "Manage permissions" })).length) throw new Error("Settings still has a Manage permissions button");
 await app.waitFor({ text: "Device Access", timeout_ms: 5000 });
-await app.waitFor({ role: "button", name: "Run Setup Again", timeout_ms: 5000 });
-await app.click({ role: "button", name: "Run Setup Again" });
+await app.waitFor({ role: "button", name: "Run setup again", timeout_ms: 5000 });
+await app.click({ role: "button", name: "Run setup again" });
 await cua.sleep(1000);
 app = await cua.getApp(APP);
 await app.waitFor({ role: "statictext", name: "Get Started with Polymux", timeout_ms: 5000 });

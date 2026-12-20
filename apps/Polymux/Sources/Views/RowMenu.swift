@@ -5,6 +5,7 @@ import PolymuxKit
 
 struct RowMenu: NSViewRepresentable {
     let profile: () -> Void
+    let verify: String
     var pinned = false
     var pin: (() -> Void)? = nil
     var avatar: (() -> Void)? = nil
@@ -33,6 +34,9 @@ struct RowMenu: NSViewRepresentable {
         view.move = move
         view.create = create
         view.enabled = context.environment.isEnabled
+        #if DEBUG
+        if VerifyControls.enabled { view.installButton(verify) }
+        #endif
         view.attach()
     }
 
@@ -52,6 +56,23 @@ final class MenuAnchor: NSView {
     var create: (() -> Void)?
     var enabled = true
     private var keyboardMenu: TableMenu?
+
+    #if DEBUG
+    func installButton(_ label: String) {
+        let button = subviews.first as? VerifyButton ?? VerifyButton()
+        if button.superview == nil {
+            button.frame.size = NSSize(width: 1, height: 1)
+            addSubview(button)
+        }
+        button.setAccessibilityLabel("Test menu: " + label)
+        button.isEnabled = enabled
+        button.build = { [weak self] in
+            let menu = NSMenu()
+            self?.populate(menu)
+            return menu
+        }
+    }
+    #endif
 
     override var acceptsFirstResponder: Bool { false }
 

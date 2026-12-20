@@ -23,7 +23,7 @@ for (const link of [
 }
 // Loopback refusal is deterministic and needs no relay or device credential.
 const link = "polymux://connect?url=http%3A%2F%2F127.0.0.1%3A1&token=fixture-only";
-await app.pressKey("cmd+a", { role: "textfield", name: "Pairing link" });
+await app.setValue({ role: "textfield", name: "Pairing link" }, "");
 await app.typeText(link, { role: "textfield", name: "Pairing link" });
 await app.pressKey("return", { role: "textfield", name: "Pairing link" });
 await app.waitFor({ text: "Can’t reach this server. Check its connection and try the link again.", timeout_ms: 10000 });

@@ -135,11 +135,7 @@ private struct FallbackRow: View {
             }
             ReasoningPicker(selection: level, compact: true, levels: providers.levels(provider: step.provider, model: step.model))
                 .accessibilityLabel("Reasoning for \(title.title)")
-            Menu {
-                Button("Move up", systemImage: "arrow.up") { move(-1) }.disabled(index == 0)
-                Button("Move down", systemImage: "arrow.down") { move(1) }.disabled(index == count - 1)
-                Button("Remove", systemImage: "minus.circle", role: .destructive, action: remove)
-            } label: {
+            Menu { actions } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(.muted)
                     #if os(iOS)
@@ -154,7 +150,16 @@ private struct FallbackRow: View {
             .buttonStyle(.plain)
             .fixedSize()
             .accessibilityLabel("More actions for \(title.title)")
+            #if DEBUG && os(macOS)
+            .verifyMenu("More actions for \(title.title)") { actions }
+            #endif
         }
         .sectionRow()
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("Move up", systemImage: "arrow.up") { move(-1) }.disabled(index == 0)
+        Button("Move down", systemImage: "arrow.down") { move(1) }.disabled(index == count - 1)
+        Button("Remove", systemImage: "minus.circle", role: .destructive, action: remove)
     }
 }

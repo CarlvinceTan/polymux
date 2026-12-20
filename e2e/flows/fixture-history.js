@@ -34,7 +34,6 @@ for (let i = 0; i < 20; i++) {
 if (!visible.length) throw new Error("the chat showed no messages");
 if (!visible.some(item => number(item) === 150)) throw new Error("the chat did not open at its newest message");
 if (Math.min(...visible.map(number)) <= 50) throw new Error("an earlier page loaded before scrolling");
-// Each pass is three driver calls, keeping the flow inside cua-driver's 100-call budget.
 for (let i = 0; i < 24; i++) {
   if (visible.length) {
     if (Math.min(...visible.map(number)) === 1) return "ok";

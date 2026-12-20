@@ -20,6 +20,12 @@ for (let i = 0; i < 5; i++) {
     }
     const opened = await cua.call("launch_app", { name: running.launch_path });
     if (opened.pid !== initial.pid) throw new Error("Closing the window unexpectedly stopped the app");
+    for (let attempt = 0; ; attempt++) {
+        const { windows } = await cua.call("list_windows", { pid: initial.pid });
+        if (windows.some(window => window.is_on_screen && window.accessible)) break;
+        if (attempt === 20) throw new Error("Background launch kept the process but did not reopen its window");
+        await cua.sleep(250);
+    }
     app = await cua.getApp(APP);
     await app.waitFor({ role: "button", name: "Settings" });
     await app.click({ role: "button", name: "Settings" });

@@ -208,6 +208,9 @@ struct HubSidebar: View {
                         Text(unread > 0 ? "\(account.name) (\(unread))" : account.name).tag(String?.some(account.id))
                     }
                 }
+                #if DEBUG && os(macOS)
+                .verifyPicker("Account")
+                #endif
                 .labelsHidden()
                 .padding(.horizontal, PanelStyle.headingInset)
                 .frame(maxWidth: .infinity, alignment: .leading)

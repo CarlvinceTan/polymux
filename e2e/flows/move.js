@@ -59,7 +59,8 @@ await app.waitFor({ text: "Moving…", timeout_ms: 10000 });
 // The page comes back by itself, the two servers become one, and the bot is on it.
 for (let i = 0; i < 160 && (await app.query({ text: "Moving…" })).length; i++) await cua.sleep(500);
 if ((await app.query({ text: "Moving…" })).length) throw new Error("The move didn't finish");
-await app.pressKey("escape");
+await app.click({ role: "button", name: "Close Settings" });
+await app.waitFor({ role: "button", name: "Close Settings", gone: true });
 for (let i = 0; i < 80 && (await entries()).length; i++) await cua.sleep(500);
 if ((await entries()).length) throw new Error("The old server stayed");
 await app.waitFor({ role: "button", name, timeout_ms: 10000 });
@@ -67,9 +68,9 @@ await app.waitFor({ role: "button", name, timeout_ms: 10000 });
 // This Mac's address is free again, so a new server here sits beside the one that moved.
 await app.click({ role: "button", name: "Settings" });
 await app.click({ role: "button", name: "Network" });
-await app.waitFor({ role: "button", name: "Delete old server copy", timeout_ms: 10000 });
+await app.waitFor({ role: "button", name: "Old server copy", exact: true, timeout_ms: 10000 });
 await app.click({ role: "checkbox", name: "Run a server here" });
-await app.pressKey("escape");
+await app.click({ role: "button", name: "Close Settings" });
 for (let i = 0; i < 80 && (await entries()).length !== 2; i++) await cua.sleep(500);
 if ((await entries()).length !== 2) throw new Error("A new server here didn't join the one that moved");
 return "ok";

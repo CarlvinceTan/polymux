@@ -12,6 +12,20 @@ struct ReactionAction {
 }
 
 extension View {
+    @ViewBuilder func reactionPopover<Items: View>(isPresented: Binding<Bool>, alignment: Alignment = .bottomTrailing, @ViewBuilder content: @escaping () -> Items) -> some View {
+        #if DEBUG && os(macOS)
+        if VerifyControls.enabled {
+            overlay(alignment: alignment) {
+                if isPresented.wrappedValue { content().fixedSize() }
+            }
+        } else {
+            popover(isPresented: isPresented, content: content)
+        }
+        #else
+        popover(isPresented: isPresented, content: content)
+        #endif
+    }
+
     func reactionPicker(react: @escaping (String) -> Void) -> some View {
         modifier(ReactionPicker(react: react))
     }
@@ -28,7 +42,7 @@ private struct ReactionPicker: ViewModifier {
             .environment(\.reactionPicker, ReactionAction { showing = true })
             .background(alignment: .topTrailing) {
                 Color.clear.frame(width: 1, height: 1)
-                    .popover(isPresented: $showing) {
+                    .reactionPopover(isPresented: $showing, alignment: .topTrailing) {
                         EmojiPicker { emoji in
                             showing = false
                             recent = Reaction.suggestions(recent: [emoji] + recent.components(separatedBy: ",")).joined(separator: ",")

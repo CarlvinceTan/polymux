@@ -12,6 +12,9 @@ struct PanelMenu<Content: View>: View {
     var body: some View {
         #if os(macOS)
         NativeMenu(title: title, symbol: symbol, content: content())
+            #if DEBUG
+            .verifyMenu(title, items: content)
+            #endif
         #else
         Menu(content: content) {
             Label(title, systemImage: symbol).labelStyle(.iconOnly)

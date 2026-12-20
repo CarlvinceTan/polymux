@@ -14,6 +14,6 @@ for (const name of ["Cancel Update", "Software Update"]) {
   if ((await app.query({ name })).length) throw new Error("Update check opened " + name);
 }
 const state = await app.getState({ include_screenshot: false });
-const windows = (await cua.listWindows()).filter(window => window.pid === state.pid && window.layer === 0);
+const windows = (await cua.listWindows()).filter(window => window.pid === state.pid && window.is_on_screen);
 if (windows.length !== 1) throw new Error("Update check opened an extra window");
 return "ok";

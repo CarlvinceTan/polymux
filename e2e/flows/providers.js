@@ -28,7 +28,9 @@ await app.typeText("gpt-5", { role: "textfield", name: "Search models" });
 const models = await app.query({ role: "button" });
 const chosen = models.find(row => row.label?.startsWith("Gpt 5") && row.label.endsWith(" OpenAI"));
 if (!chosen) throw new Error("no connected OpenAI models found");
-if ((await app.query({ text: "Server default" })).length) throw new Error("development fallback leaked into the picker");
+// The underlying Model button has this value before selection; it isn't a picker option.
+if ((await app.query({ text: "Server default" })).some(row => row.role !== "AXButton" || row.label !== "Model"))
+    throw new Error("development fallback leaked into the picker");
 await app.click({ role: "button", name: chosen.label });
 await app.waitFor({ role: "button", name: "Model", value: chosen.label, timeout_ms: 5000 });
 app = await cua.getApp({ pid: host.pid, windowId: host.window_id });

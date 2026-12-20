@@ -20,8 +20,8 @@ const element = async (handle, label) => {
 };
 // Opens a row's menu and chooses an item, reopening it if input elsewhere closed it.
 const menu = async (label, item) => {
-  await app.rightClick(await element(app, label));
-  await pick(app, item, async next => next.rightClick(await element(next, label)));
+  await app.openMenu(await element(app, label));
+  await pick(app, item, async next => next.openMenu(await element(next, label)));
   app = await main();
 };
 const removeSection = async label => {
@@ -84,13 +84,13 @@ await app.waitFor({ ...header, gone: true });
 await app.waitFor({ role: "button", name: name + ", pinned chat" });
 await menu(name + ", pinned chat", "Unpin");
 await app.waitFor(header);
-await app.rightClick(header);
+await app.openMenu(header);
 await app.waitFor({ role: "menuitem", name: "Move down" });
 if ((await app.query({ role: "menuitem", name: "Rename" })).length ||
     (await app.query({ role: "menuitem", name: "Delete section" })).length) {
   throw new Error("Unassigned can be renamed or deleted");
 }
-await pick(app, "Move down", next => next.rightClick(header));
+await pick(app, "Move down", next => next.openMenu(header));
 app = await main();
 const moved = async () => {
   const ordered = await app.query({ role: "button" });
@@ -122,8 +122,8 @@ if (ordered.findIndex(item => item.label === "Collapse " + PREVIOUS.section) >= 
 }
 // Without other sections, the collapsed Unassigned loses its header and shows its chats.
 const work = { role: "button", name: "Collapse " + PREVIOUS.section };
-await app.rightClick(work);
-await pick(app, "Delete section", next => next.rightClick(work));
+await app.openMenu(work);
+await pick(app, "Delete section", next => next.openMenu(work));
 app = await main();
 await app.waitFor({ role: "button", name: "Cancel" });
 const [keep] = (await app.query({ role: "button", name: "Delete section" })).filter(item => item.label === "Delete section");

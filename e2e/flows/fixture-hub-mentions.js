@@ -24,7 +24,7 @@ await app.waitFor({ text: "Hello @priya_raman" });
 await app.waitFor({ text: "Mentioned @slack_1:hub" });
 await app.click({ role: "button", name: "Rename group" });
 await app.waitFor({ role: "button", name: "Save" });
-await app.pressKey("cmd+a", { role: "textfield", name: "Name" });
+await app.setValue({ role: "textfield", name: "Name" }, "");
 await app.typeText("Launch crew", { role: "textfield", name: "Name" });
 await app.click({ role: "button", name: "Save" });
 await app.waitFor({ role: "button", name: "Launch crew" });

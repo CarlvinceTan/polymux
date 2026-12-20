@@ -19,6 +19,8 @@ await app.click({ role: "button", name: "Voice for OpenAI Realtime · gpt-realti
 await app.click({ role: "button", name: "Cedar" });
 await app.waitFor({ role: "button", name: "Voice for OpenAI Realtime · gpt-realtime-mini", value: "Cedar", timeout_ms: 5000 });
 await app.click({ role: "button", name: "Close Settings" });
+// Settings reach the server in 500 ms batches; quit only once this one has gone.
+await cua.sleep(1000);
 return "saved";
 
 // @relaunch

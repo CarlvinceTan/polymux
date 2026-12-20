@@ -56,7 +56,8 @@ await app.click(home);
 
 // A restricted device is let back in from its page.
 await app.click({ role: "button", name: "Old iPad" });
-await app.waitFor({ role: "button", name: "Allow Old iPad", timeout_ms: 3000 });
+await app.waitFor({ role: "heading", name: "Old iPad", exact: true });
+await app.waitFor({ role: "button", name: "Access", exact: true, timeout_ms: 3000 });
 await app.click({ role: "button", name: "Back" });
 
 await app.click({ role: "button", name: "Back" });

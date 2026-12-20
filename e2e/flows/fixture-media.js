@@ -48,8 +48,8 @@ async function expand(name) {
   if (!window) throw new Error("The expanded viewer did not open: " + name);
   const viewer = await cua.getApp({ pid: host.pid, windowId: window.window_id });
   await viewer.waitFor({ text: name, timeout_ms: 5000 });
-  await viewer.waitFor({ role: "button", name: "Open file" });
-  await viewer.pressKey("escape");
+  await viewer.waitFor({ role: "button", name: "Open with " });
+  await viewer.click({ role: "button", name: "Close", exact: true });
   for (let attempt = 0; attempt < 20; attempt++) {
     if (!(await cua.listWindows({ pid: host.pid })).some(item => item.window_id === window.window_id)) return;
     await cua.sleep(100);

@@ -3,7 +3,7 @@
 
 Usage: scripts/e2e.py [--jobs N] [--changed [BASE]] [--dry-run] [flow.js ...]
 
-Flows run side by side on Cua at the pace that gets the most done: the run starts from the last good pace, adds a job
+Flows run side by side at the pace that gets the most done: the run starts from the last good pace, adds a job
 while flows keep close to their best times, stops when they slow, gives one back when they crawl, drops by a quarter
 after a failure, and waits while the machine is busy. --jobs N holds it at N.
 Fixture flows share an instance per batch; real-server flows each get a fresh server, so one
@@ -33,7 +33,8 @@ HOPELESS = 6
 BUSY = 1.6
 CROWDED = 2.2
 RESULT = re.compile(r"^\s*(ok|FAIL)\s+(\S+\.js)\b(?:.*?\(([\d.]+)s)?")
-APP_SOURCES = ("apps/Polymux/", "apps/rust/", "apps/server/", "packages/", "contracts/", "Package.swift", "go.work", "scripts/run")
+APP_SOURCES = ("apps/Polymux/", "apps/rust/", "apps/server/", "packages/", "contracts/", "Package.swift", "go.work",
+               "scripts/run", "e2e/desktop.cjs", "e2e/focus-watch.swift")
 
 
 def matches(path, pattern):
@@ -154,18 +155,11 @@ def dispatch(work, pace, execute, has_room=room, lock=None, hopeless=lambda: Fal
             time.sleep(0.2)
 
 
-def start_driver():
-    """Every flow needs the Cua daemon, which stops with a logout and can be closed by macOS when it looks idle."""
-    running = lambda: subprocess.run(["cua-driver", "status"], capture_output=True).returncode == 0
-    if running():
-        return
-    subprocess.run(["defaults", "write", "com.trycua.driver", "NSDisableAutomaticTermination", "-bool", "true"], check=True)
-    subprocess.run(["open", "-g", "-n", "-a", "CuaDriver", "--args", "serve"], check=True)
-    for _ in range(50):
-        if running():
-            return
-        time.sleep(0.2)
-    sys.exit("Cua Driver didn't start. Open /Applications/CuaDriver.app and check its permissions.")
+def check_tools():
+    """Flows drive the app through its own E2E channel, so they need no driver and no permission grant."""
+    for tool in ("node", "swiftc"):
+        if not shutil.which(tool):
+            sys.exit(f"{tool} is not installed")
 
 
 def changed_files(base):
@@ -181,15 +175,14 @@ class Run:
         self.times = json.loads(TIMES.read_text()) if TIMES.exists() else {}
         self.pace = None
 
-    def execute(self, names, parallel):
+    def execute(self, names):
         environment = dict(os.environ, POLYMUX_E2E_PREBUILT="1")
-        if parallel:
-            environment["POLYMUX_E2E_PARALLEL"] = "1"
         paths = [str(FLOWS / name) for name in names]
         process = subprocess.Popen([str(ROOT / "scripts/run-e2e.sh"), *paths], cwd=ROOT, env=environment,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        seen, last = set(), None
+        seen, last, tail = set(), None, []
         for line in process.stdout:
+            tail = (tail + [line.rstrip()])[-6:]
             found = RESULT.match(line)
             if found:
                 state, name, took = found.groups()
@@ -204,7 +197,9 @@ class Run:
                             self.pace.observe(took, best)
                         # The best time, so a slow run can't make the next one look healthy.
                         self.times[name] = min(took, best)
-                    print("  %s %s" % (state, name), flush=True)
+                    # What a flow did through a hook rather than as a person would.
+                    hooks = line.split("; hooks ", 1)[1].rstrip(")\n") if "; hooks " in line else ""
+                    print("  %s %s%s" % (state, name, " [hooks: %s]" % hooks if hooks else ""), flush=True)
             elif last and ('"message"' in line or '"error": "' in line):
                 print("     " + line.strip()[:200], flush=True)
         process.wait()
@@ -213,6 +208,8 @@ class Run:
                 if name not in seen:
                     # The shard stopped early; these haven't failed, they just need another go.
                     self.results[name] = False
+            if any(name not in seen for name in names):
+                print("  stopped early (%s):\n     %s" % (", ".join(sorted(set(names) - seen)), "\n     ".join(tail)), flush=True)
             return all(self.results[name] for name in names)
 
     def hopeless(self):
@@ -252,8 +249,7 @@ def main():
         print("\n".join(names))
         return 0
     started = time.monotonic()
-    prepare = start_driver
-    prepare()
+    check_tools()
     build()
     print("Built in %ds" % (time.monotonic() - started), flush=True)
     run = Run()
@@ -263,8 +259,7 @@ def main():
     pace = Pace(options.jobs, options.jobs, options.jobs) if options.jobs else Pace(int(saved or FLOOR), ceiling())
     run.pace = pace
 
-    dispatch(work, pace, lambda group: run.execute(group, True), lock=run.lock, hopeless=run.hopeless,
-             prepare=prepare)
+    dispatch(work, pace, run.execute, lock=run.lock, hopeless=run.hopeless)
     if run.hopeless():
         print("Stopped early: the first %d flows all failed, so check the setup, not the flows." % len(run.results))
         return 1
@@ -273,8 +268,7 @@ def main():
     if failed:
         print("Retrying %d alone" % len(failed), flush=True)
     for name in failed:
-        prepare()
-        run.execute([name], False)
+        run.execute([name])
     still = sorted(name for name, passed in run.results.items() if not passed)
     TIMES.parent.mkdir(exist_ok=True)
     TIMES.write_text(json.dumps(run.times, indent=1, sort_keys=True))

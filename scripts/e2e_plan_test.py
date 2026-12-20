@@ -28,6 +28,11 @@ class PlanTests(unittest.TestCase):
     def test_an_unmapped_app_file_runs_everything(self):
         self.assertEqual(plan.affected(["apps/Polymux/Sources/Views/Unknown.swift"], CONFIG, AVAILABLE), AVAILABLE)
 
+    def test_adapter_and_unmapped_rust_changes_cover_every_flow(self):
+        for path in ["e2e/desktop.cjs", "apps/rust/server/src/service.rs", "apps/rust/store/src/devices.rs"]:
+            with self.subTest(path=path):
+                self.assertEqual(plan.affected([path], CONFIG, AVAILABLE), AVAILABLE)
+
     def test_docs_run_nothing(self):
         self.assertEqual(plan.affected(["docs/development.md", "README.md"], CONFIG, AVAILABLE), [])
 

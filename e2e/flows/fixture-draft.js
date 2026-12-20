@@ -24,7 +24,7 @@ const [other] = await app.query({ role: "textfield", name: "Message" });
 if (other?.value === "Draft for Chief") throw new Error("Chief's draft showed in Aria's chat: " + JSON.stringify(other));
 await open("Chief");
 await app.waitFor({ role: "textfield", name: "Message", value: "Draft for Chief", timeout_ms: 5000 });
-await app.rightClick({ role: "button", name: source });
+await app.openMenu({ role: "button", name: source, exact: true });
 await app.click({ role: "menuitem", name: "Reply" });
 await app.waitFor({ role: "button", name: "Cancel reply" });
 await app.click({ role: "button", name: "Edit Chief’s profile" });

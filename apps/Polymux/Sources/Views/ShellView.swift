@@ -870,7 +870,7 @@ struct ShellView: View {
                     .background(sidebarSurface, in: RoundedRectangle(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12), lineWidth: 0.5) }
             }
-            .appMenu(destructive: ["Delete section"]) {
+            .appMenu(destructive: ["Delete section"], verify: "\(section.collapsed ? "Expand" : "Collapse") \(section.name)") {
                 createRow(botAction(in: section.id))
                 Divider()
                 if !unassigned {
@@ -924,7 +924,7 @@ struct ShellView: View {
         .sidebarArea(.pin(thread.id))
         .opacity(dragging == .chat(thread.id) ? 0 : 1)
         #if os(macOS)
-        .overlay { rowMenu(thread).accessibilityHidden(true) }
+        .overlay { rowMenu(thread) }
         #endif
         .pointerHover { hover.update(thread.id, inside: $0) }
     }
@@ -1030,7 +1030,7 @@ struct ShellView: View {
     #if os(macOS)
     private func rowMenu(_ thread: PolymuxKit.Thread) -> some View {
         let agent = participants(thread).first
-        return RowMenu(profile: { edit(thread) }, pinned: thread.pinned == true,
+        return RowMenu(profile: { edit(thread) }, verify: title(thread), pinned: thread.pinned == true,
                        pin: { togglePin(thread) },
                        avatar: thread.isGroup ? nil : { if let agent { editing = AvatarContact(agent: agent) } },
                        delete: { if thread.isGroup { groupDelete = thread } else if let agent { requestDelete(agent) } },
@@ -1038,6 +1038,11 @@ struct ShellView: View {
                        sections: session.layout.customSections, sectionID: thread.sectionID,
                        move: { move(thread, to: $0) }, create: { createSection(for: thread) })
             .disabled(session.layout.isSaving)
+            #if DEBUG
+            .accessibilityHidden(!VerifyControls.enabled)
+            #else
+            .accessibilityHidden(true)
+            #endif
     }
     #endif
 
@@ -1183,7 +1188,7 @@ struct ShellView: View {
         // The native sidebar adds 6pt between these insets and the highlight.
         .listRowInsets(EdgeInsets(top: 0, leading: RowDetails.gap - 6, bottom: 0, trailing: RowDetails.gap - 6))
         .overlay {
-            rowMenu(thread).accessibilityHidden(true)
+            rowMenu(thread)
         }
         .accessibilityActions {
             Button(thread.pinned == true ? "Unpin" : "Pin") { togglePin(thread) }

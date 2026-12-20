@@ -10,13 +10,14 @@ for (let i = 0; i < 60 && !rows.length; i++) {
 if (!rows.length) throw new Error("Chief did not load");
 await app.click(rows[0].element_token);
 await app.waitFor({ role: "button", name: source });
-await app.rightClick({ role: "button", name: source });
-await pick(app, "Reply", open => open.rightClick({ role: "button", name: source }));
+const openMenu = open => open.openMenu({ role: "button", name: source, exact: true });
+await openMenu(app);
+await pick(app, "Reply", openMenu);
 await app.waitFor({ role: "button", name: "Cancel reply" });
 await app.click({ role: "button", name: "Cancel reply" });
 await app.waitFor({ role: "button", name: "Cancel reply", gone: true });
-await app.rightClick({ role: "button", name: source });
-await pick(app, "Reply", open => open.rightClick({ role: "button", name: source }));
+await openMenu(app);
+await pick(app, "Reply", openMenu);
 await app.typeText("Reply while the server is slow", { role: "textfield", name: "Message" });
 await app.click({ role: "button", name: "Send message" });
 await app.waitFor({ role: "button", name: "Cancel reply", gone: true, timeout_ms: 1000 });

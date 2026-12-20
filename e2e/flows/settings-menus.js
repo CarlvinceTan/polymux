@@ -1,5 +1,5 @@
 // Settings dropdowns stay below their row and keep the same right edge as selections change.
-const window = (await cua.listWindows()).find(window => window.app_name === APP && window.layer === 0);
+const window = (await cua.listWindows()).find(window => window.app_name === APP && window.is_on_screen && window.accessible);
 const target = { pid: window.pid, windowId: window.window_id };
 const app = await cua.getApp(target);
 async function choose(name, value) {

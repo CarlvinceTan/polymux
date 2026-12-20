@@ -26,7 +26,9 @@ for (const category of categories) {
     item.frame.x >= window.x && item.frame.x + item.frame.w <= window.x + window.w &&
     item.frame.y >= window.y && item.frame.y + item.frame.h <= window.y + window.h);
   const tabs = buttons.filter(item => categories.includes(item.label));
-  const choices = buttons.filter(item => !categories.includes(item.label) && !["Create", "Close New Bot", "Dismiss panel", "Close", "Full screen", "Minimize"].includes(item.label) && item.label);
+  // The window snapshot also includes the toolbar behind the form.
+  const chrome = ["Create", "Close New Bot", "Dismiss panel", "Close", "Full Screen", "Minimize", "Search", "New chat", "Settings"];
+  const choices = buttons.filter(item => item.label && !categories.includes(item.label) && !chrome.includes(item.label));
   const create = buttons.find(item => item.label === "Create");
   const name = state.elements.find(item => item.label === "Name" && item.role === "AXTextField");
   if (choices.length !== counts[category]) throw new Error(category + " has " + choices.length + " choices; expected " + counts[category]);

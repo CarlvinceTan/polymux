@@ -16,10 +16,10 @@ await app.waitFor({ role: "button", name: "Dictation language", timeout_ms: 5000
 await app.click(clear);
 await app.typeText("theme", field);
 await app.waitFor({ role: "button", name: "Appearance, General", timeout_ms: 5000 });
-// A tab's own section is listed apart from the tab.
+// Updates now belongs to the Server section of Versions.
 await app.click(clear);
 await app.typeText("updates", field);
-await app.waitFor({ role: "button", name: "Updates, Updates", timeout_ms: 5000 });
+await app.waitFor({ role: "button", name: "Server, Versions", timeout_ms: 5000 });
 await app.click(clear);
 await app.typeText("zzq", field);
 await app.waitFor({ text: "No results.", timeout_ms: 5000 });

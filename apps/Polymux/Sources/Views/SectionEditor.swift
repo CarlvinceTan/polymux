@@ -166,6 +166,15 @@ private final class SectionField: NSTextField, NSTextFieldDelegate {
         changed(stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    #if DEBUG
+    // AppKit's AXConfirm resigns the editor without sending insertNewline.
+    override func accessibilityPerformConfirm() -> Bool {
+        guard VerifyControls.enabled else { return super.accessibilityPerformConfirm() }
+        finish()
+        return true
+    }
+    #endif
+
     func controlTextDidEndEditing(_ notification: Notification) {
         // Focus lost straight after opening came from the menu closing, not the user; keep editing.
         let movement = notification.userInfo?["NSTextMovement"] as? Int

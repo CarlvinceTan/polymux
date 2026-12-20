@@ -6,14 +6,116 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import signal
 import subprocess
+import socket
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("run-e2e.sh").read_text().split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+
+
+class AdapterTests(unittest.TestCase):
+    def test_model_only_issues_requested_fixture_tools_once(self):
+        root = Path(__file__).resolve().parents[1] / "e2e"
+        reply = runpy.run_path(str(root / "vault-model.py"))["reply"]
+        path = str(root / "fixtures/vault-kdbx.kdbx")
+        user = lambda text: {"role": "user", "content": text}
+        tools = {"vault_import", "vault_manage", "tool_search"}
+        self.assertIsNone(reply([user("Call vault_import now with /not/a/fixture")], tools))
+        self.assertIsNone(reply([{"role": "system", "content": "Call vault_manage with operation add"}], tools))
+        add = user("Call vault_manage with operation add")
+        lookup = {"role": "assistant", "tool_calls": [{"id": "lookup"}]}
+        self.assertEqual(reply([add], {"tool_search"}), ("tool_search", {"query": "vault_manage"}))
+        self.assertIsNone(reply([add, lookup], {"tool_search"}))
+        self.assertEqual(reply([add, lookup], tools)[0], "vault_manage")
+        self.assertIsNone(reply([add, {"role": "assistant", "tool_calls": [{"id": "card"}]}], tools))
+        self.assertEqual(reply([user("Call vault_import now " + path)], tools), ("vault_import", {"path": path}))
+
+    def test_adapter_reads_and_acts_through_the_channel_only(self):
+        adapter = Path(__file__).resolve().parents[1] / "e2e/desktop.cjs"
+        window = {"number": 7, "title": "Polymux", "visible": True, "document": True, "alpha": 1, "key": False,
+                  "frame": {"x": 0, "y": 0, "w": 800, "h": 600}}
+        frame = {"x": 10, "y": 10, "w": 50, "h": 20}
+        def element(role, label, **extra):
+            return dict({"role": role, "label": label, "frame": frame, "enabled": True, "focused": False,
+                         "selected": False, "actions": ["AXPress"], "window": 7}, **extra)
+        elements = [element("AXWindow", "Polymux", depth=1)] + [
+            dict(element(role, label, depth=2, parent=0), **extra) for role, label, extra in [
+                ("AXButton", "Models", {}), ("AXButton", "Model", {}),
+                ("AXDisclosureTriangle", "Connection", {"value": "0"}), ("AXDisclosureTriangle", "Connection", {"value": "1"}),
+                ("AXTextField", "Message", {}), ("AXButton", "Test menu: Message", {}),
+                ("AXButton", "Far", {"frame": {"x": 10, "y": 900, "w": 50, "h": 20}, "actions": ["AXPress", "AXScrollToVisible"]}),
+            ]]
+        elements += [element("AXMenu", "", depth=1, window=0), element("AXMenuItem", "New Bot", depth=2, parent=8, window=0)]
+        for index, item in enumerate(elements):
+            item["token"] = "ax1:%d" % index
+        calls = []
+        def answer(request):
+            calls.append(request)
+            command = request["cmd"]
+            if command == "active":
+                return {"pid": 18, "counts": {"active": 0}, "isActive": False}
+            if command == "windows":
+                return {"windows": [window]}
+            if command == "snapshot":
+                return {"elements": elements, "windows": [window]}
+            if command == "press" and request["token"] == "ax1:6":
+                return {}
+            if command == "press" and request["token"] == "ax1:1":
+                # An action that made the app active: the tripwire fails the flow.
+                return {"activated": True}
+            if command == "press" and request.get("action") == "AXScrollToVisible":
+                elements[7]["frame"] = frame
+                return {}
+            if command == "press" and request["token"] == "ax1:7":
+                return {}
+            return {"error": "unexpected " + json.dumps(request)}
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "e2e.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            def serve():
+                conn, _ = server.accept()
+                with conn, conn.makefile("rwb") as stream:
+                    for line in stream:
+                        body = answer(json.loads(line))
+                        body.setdefault("ok", "error" not in body)
+                        stream.write(json.dumps(body).encode() + b"\n")
+                        stream.flush()
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            source = """
+const app = await cua.getApp("Polymux 2");
+const assert = process.getBuiltinModule("node:assert/strict");
+const state = await app.getState({query: "New Bot"});
+const model = {role:"button", name:"Model"};
+assert.deepEqual((await app.query(model)).map(row => row.label), ["Model", "Models"]);
+assert.equal((await app.query({...model, nth:0}))[0].label, "Models");
+assert.deepEqual((await app.query({role:"disclosuretriangle"})).map(row => row.value), ["0", "1"]);
+assert.deepEqual((await app.query({role:"textfield"})).map(row => row.value), [""]);
+assert.equal((await app.query({name:"Test menu:"})).length, 0);
+await app.openMenu({role:"textfield", name:"Message"});
+await app.click({role:"button", name:"Far"});
+await assert.rejects(cua.getApp({pid: 19}), /Unowned app/);
+await assert.rejects(cua.call("launch_app", {name: "/elsewhere.app"}), /Unowned bundle/);
+try { await app.click({role:"button", name:"Models", exact:true}); }
+catch (error) { return [state.window_title, state.elements.map(e => e.role), error.message]; }
+throw Error("An activation went unnoticed");
+"""
+            run = subprocess.run(["node", str(adapter), path, "18", "Polymux 2", "/test.app"], text=True, input=source,
+                                 capture_output=True, timeout=60)
+            server.close()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["value"],
+                         ["Polymux", ["AXMenu", "AXMenuItem"], "The app became active during press (pid 18)"])
+        self.assertIn({"cmd": "press", "token": "ax1:7", "action": "AXScrollToVisible"}, calls)
+        self.assertEqual({call["cmd"] for call in calls}, {"active", "windows", "snapshot", "press"})
 
 
 class E2ETests(unittest.TestCase):
@@ -36,31 +138,24 @@ class E2ETests(unittest.TestCase):
         self.callbacks = []
         self.front = "100"
         self.sign_error = False
-        self.session_error = False
+        self.watch_error = False
+        self.watch_lines = None
+        self.watch_dead = False
         self.process = 900
         self.env = {
             "POLYMUX_ROOT": str(Path(__file__).resolve().parents[1]),
             "POLYMUX_APP": "Polymux 123", "POLYMUX_STATE": str(self.root),
             "POLYMUX_ADDRESS": "http://127.0.0.1:1234", "POLYMUX_ENTITLEMENTS": "test.entitlements",
+            "POLYMUX_FOCUS_WATCH": "focus-watch",
         }
 
     def tool(self, args, **kwargs):
         self.calls.append(args)
         tool = Path(args[0]).name
         output, code = "", 0
-        if tool == "cua-driver":
-            args = [args[0], *args[2:]] if args[1] == "call" else args
-            request = json.loads(args[2])
-            if args[1] == "run_script":
-                self.scripts.append(request)
-                result = self.results.pop(0) if self.results else {"ok": True, "value": "ok"}
-            elif args[1] == "list_windows":
-                result = {"windows": [{"is_on_screen": True}]}
-            elif args[1] == "list_apps":
-                # An empty front means the driver can't observe the desktop: no apps key, as on a failed call.
-                result = {"apps": [{"pid": int(self.front), "active": True}]} if self.front else {"ok": False}
-            else:
-                result = {"ok": not (args[1] == "start_session" and self.session_error)}
+        if tool == "node":
+            self.scripts.append({"script": kwargs["input"]})
+            result = self.results.pop(0) if self.results else {"ok": True, "value": "ok"}
             output = json.dumps(result)
             code = 0 if result.get("ok") else 1
         elif tool == "ditto":
@@ -98,38 +193,76 @@ class E2ETests(unittest.TestCase):
             raise AssertionError("unexpected tool: " + repr(args))
         return subprocess.CompletedProcess(args, code, output, "")
 
+    def channel(test):
+        class Channel:
+            def __init__(self, *args):
+                self.reply = b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def settimeout(self, timeout):
+                pass
+
+            def connect(self, path):
+                test.sockets.append(path)
+
+            def sendall(self, data):
+                command = json.loads(data)["cmd"]
+                body = {"windows": [{"visible": True, "document": True}]} if command == "windows" else {"pid": test.process}
+                self.reply = json.dumps(dict(body, ok=True, activated=False)).encode() + b"\n"
+
+            def recv(self, size):
+                reply, self.reply = self.reply, b""
+                return reply
+        return Channel
+
+    def watcher(self, args, **kwargs):
+        if self.watch_error:
+            raise FileNotFoundError(args[0])
+        self.calls.append(args)
+        lines = self.watch_lines if self.watch_lines is not None else ["beat\n"] + (["front %s\n" % self.front] if self.front else [])
+        stdin = type("Stdin", (), {"close": lambda self: None})()
+        dead = self.watch_dead
+        return type("Watcher", (), {"stdout": iter(lines), "stdin": stdin, "poll": lambda self: 1 if dead else None,
+                                    "wait": lambda self, timeout=None: 0})()
+
     def run_flow(self, source):
         flow = self.root / "flow.js"
         flow.write_text(source)
         self.callbacks = []
+        self.sockets = []
         output = io.StringIO()
+        # The focus watcher's reader runs at once over the fake's lines.
+        thread = type("Thread", (), {"__init__": lambda self, target, daemon: setattr(self, "target", target),
+                                     "start": lambda self: self.target(), "join": lambda self, timeout=None: None})
         with patch.dict(os.environ, dict(self.env, POLYMUX_FLOW=str(flow))), \
                 patch("subprocess.run", side_effect=self.tool), \
+                patch("subprocess.Popen", side_effect=self.watcher), \
+                patch("socket.socket", self.channel()), \
                 patch("os.kill", side_effect=lambda pid, sig: self.signals.append((pid, sig))), \
                 patch("atexit.register", side_effect=lambda fn, *args: self.callbacks.append((fn, args))), \
-                patch("threading.Thread"), contextlib.redirect_stdout(output):
+                patch("threading.Thread", thread), contextlib.redirect_stdout(output):
             try:
                 exec(compile(SCRIPT, "run-e2e.sh", "exec"), {})
             finally:
                 for fn, args in reversed(self.callbacks):
                     fn(*args)
-        return output.getvalue()
+                self.output = output.getvalue()
+        return self.output
 
-    def driver_calls(self, name):
-        return [json.loads(args[2]) for args in self.calls if args[:2] == ["cua-driver", name]]
-
-    def test_fast_motion_is_scoped_and_session_ends(self):
+    def test_adapter_gets_the_instance_channel(self):
         self.assertIn("ok   flow.js", self.run_flow("return 'ok';"))
-        start, = self.driver_calls("start_session")
-        run, = self.driver_calls("run_script")
-        end, = self.driver_calls("end_session")
-        self.assertEqual(start["session"], run["session"])
-        self.assertEqual(run["session"], end["session"])
-        self.assertEqual(start["cursor_motion"], {
-            "timing": "fixed", "glide_duration_ms": 1, "dwell_after_click_ms": 0,
-        })
-        self.assertFalse(self.driver_calls("set_config"))
-        self.assertFalse(self.driver_calls("set_agent_cursor_enabled"))
+        run, = (args for args in self.calls if args[0] == "node")
+        self.assertEqual(run[2:6], [str(self.root / "data/e2e.sock"), "800", "Polymux 123", str(self.app)])
+        self.assertFalse(any(Path(args[0]).name in ("agent-desktop", "cua-driver") for args in self.calls))
+        self.run_flow("// @fixture --verify-fixture\nreturn 'ok';")
+        self.assertIn(str(self.root / "fixture/data/e2e.sock"), self.sockets)
+        run = [args for args in self.calls if args[0] == "node"][-1]
+        self.assertEqual(run[2:5], [str(self.root / "fixture/data/e2e.sock"), "901", "Polymux 123 Fixture"])
 
     def test_fixture_reuses_bundle_but_not_data_or_preferences(self):
         source = "// @fixture --verify-fixture --verify-tools\nreturn 'ok';"
@@ -162,7 +295,6 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(self.signals, [(901, signal.SIGTERM)])
         self.assertEqual(self.preferences, {})
-        self.assertEqual(len(self.driver_calls("end_session")), 1)
         self.run_flow("// @fixture --verify-fixture\nreturn 'ok';")
         self.assertEqual(self.launches[-1][1], [])
 
@@ -173,14 +305,12 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(self.signals, [(800, signal.SIGTERM)])
         self.assertEqual((self.root / "app.pid").read_text(), "901")
         self.assertIn(str(self.app), self.launches[0][2])
-        self.assertEqual(len(self.driver_calls("end_session")), 1)
 
-    def test_cursor_setup_failure_ends_session_without_input(self):
-        self.session_error = True
-        with self.assertRaises(SystemExit):
+    def test_watcher_failure_stops_before_input(self):
+        self.watch_error = True
+        with self.assertRaises(FileNotFoundError):
             self.run_flow("return 'ok';")
-        self.assertFalse(self.driver_calls("run_script"))
-        self.assertEqual(len(self.driver_calls("end_session")), 1)
+        self.assertFalse(self.scripts)
 
     def test_failed_signing_is_not_cached(self):
         self.sign_error = True
@@ -192,7 +322,7 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(sum(args[0] == "codesign" for args in self.calls), 2)
 
     def test_focus_failure_still_cleans_up(self):
-        for front in ("901", ""):
+        for front, message in (("901", "took focus during the flow (pid: 901)"), ("", "couldn't check which app was in front")):
             with self.subTest(front=front):
                 self.front = front
                 self.process = 900
@@ -200,8 +330,49 @@ class E2ETests(unittest.TestCase):
                 self.calls.clear()
                 with self.assertRaises(SystemExit):
                     self.run_flow("// @fixture --verify-fixture\nreturn 'ok';")
+                self.assertIn(message, self.output)
                 self.assertEqual(self.signals, [(901, signal.SIGTERM)])
-                self.assertEqual(len(self.driver_calls("end_session")), 1)
+
+    def test_tripwire_alone_fails_the_flow(self):
+        # The outside watcher saw only the user's app; the app's own tripwire counted an activation.
+        self.results = [{"ok": True, "value": "ok", "counts": {"active": 1, "key": 0, "main": 0}, "isActive": False}]
+        with self.assertRaises(SystemExit):
+            self.run_flow("// @fixture --verify-fixture\nreturn 'ok';")
+        self.assertIn("the app became active during the flow (pid: 901)", self.output)
+        self.assertEqual(self.signals, [(901, signal.SIGTERM)])
+
+    def test_silent_or_stalled_watcher_fails_closed(self):
+        # No output at all, a watcher that died, and reports that stop 10 s before the flow ends.
+        for lines, dead, stall in (([], False, False), (["beat\n", "front 100\n"], True, False), (None, False, True)):
+            with self.subTest(lines=lines, dead=dead, stall=stall):
+                self.watch_lines, self.watch_dead = lines, dead
+                clock = {"now": 0.0}
+                tool = self.tool
+                def stalled(args, **kwargs):
+                    if args[0] == "node":
+                        clock["now"] = 10.0
+                    return tool(args, **kwargs)
+                with patch("time.monotonic", side_effect=lambda: clock["now"]) if stall else contextlib.nullcontext(), \
+                        patch.object(self, "tool", stalled), self.assertRaises(SystemExit):
+                    self.run_flow("return 'ok';")
+                self.assertIn("couldn't check which app was in front", self.output)
+
+    def test_tripwire_fails_a_live_flow_and_a_failed_one(self):
+        for result in ({"ok": True, "value": "ok", "counts": {"active": 2}, "isActive": False},
+                       {"ok": False, "error": "expected test failure", "counts": {"active": 1}}):
+            with self.subTest(ok=result["ok"]):
+                self.results = [result]
+                with self.assertRaises(SystemExit):
+                    self.run_flow("return 'ok';")
+                self.assertIn("the app became active during the flow (pid: 800)", self.output)
+
+    def test_focus_before_relaunch_still_fails_in_parallel(self):
+        self.env["POLYMUX_E2E_PARALLEL"] = "1"
+        self.front = "800"
+        with self.assertRaises(SystemExit):
+            self.run_flow("return 'ok';\n// @relaunch\nreturn 'ok';")
+        self.assertEqual(len(self.scripts), 2)
+        self.assertIn("took focus during the flow (pid: 800)", self.output)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,9 @@ struct HubMailList: View {
                         Text(folder.unread > 0 ? "\(folder.label) (\(folder.unread))" : folder.label).tag(folder.name)
                     }
                 }
+                #if DEBUG && os(macOS)
+                .verifyPicker("Folder")
+                #endif
                 .labelsHidden()
             }
             Spacer(minLength: 0)
@@ -91,6 +94,9 @@ struct HubMailList: View {
                 Picker("Mailbox", selection: Binding(get: { mail.account ?? "" }, set: { id in Task { await mail.select(id) } })) {
                     ForEach(mail.accounts, id: \.id) { Text($0.email).tag($0.id) }
                 }
+                #if DEBUG && os(macOS)
+                .verifyPicker("Mailbox")
+                #endif
                 .labelsHidden()
             } else if let current = mail.current {
                 Text(current.email).font(.caption).foregroundStyle(.muted).lineLimit(1)

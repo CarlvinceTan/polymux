@@ -27,8 +27,8 @@ async function settled(quoted) {
     throw new Error("Composer growth hid the newest message, moved its bottom edge, or showed a false latest button");
 }
 for (let i = 0; i < 3; i++) {
-    await app.rightClick({ role: "button", name: source });
-    await pick(app, "Reply", open => open.rightClick({ role: "button", name: source }));
+    await app.openMenu({ role: "button", name: source, exact: true });
+    await pick(app, "Reply", open => open.openMenu({ role: "button", name: source, exact: true }));
     await app.waitFor({ role: "button", name: "Cancel reply" });
     await settled(true);
     await app.click({ role: "button", name: "Cancel reply" });
