@@ -226,6 +226,10 @@ func TestRustServeACP(t *testing.T) {
 			call("echo", "POST", "/threads/"+orchard+"/messages", `{"id":"c-echo","text":"Delegate to an echo agent."}`, 202)
 			awaitJob("echo", "c-echo")
 			child("echo")
+			// The external agent is briefed with the worker rules ahead of the task prompt.
+			if echoed := seen[len(seen)-1]; !strings.Contains(echoed, "You are carrying out a delegated task for the user's bot") {
+				t.Fatalf("the echo agent was not briefed: %s", echoed)
+			}
 
 			process.stop(t)
 			if err := emulator.DoneAllowExtra(); err != nil {
