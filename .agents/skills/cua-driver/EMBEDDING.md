@@ -210,7 +210,8 @@ of the watch runs detached, still holding the focus-steal lease. A window that
 opens during that remainder is reported on the next action's result as
 `After the previous action returned, it opened new window(s): …`. The next
 action, or any activation the driver performs, ends the detached remainder
-first. On Linux X11 the result waits for the whole watch. A host that already observes
+first. On Linux X11 a direct foreground call waits for up to 800 ms.
+A host that already observes
 its target continuously can shorten it through two variables set at trusted
 launch, in the environment of the `serve --embedded` child (or of the host
 process when you use the same-process runtime). `EmbeddedCuaDriverHost` starts
@@ -220,7 +221,7 @@ them in its `environment` option or set them in the host process:
 | Variable                              | Meaning                                              | Default                         | Accepted range                            |
 | ------------------------------------- | ---------------------------------------------------- | ------------------------------- | ----------------------------------------- |
 | `CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` | Longest wait for a window change after each action.  | 1000 on macOS, 800 on Linux X11 | 0 to 10000; larger values are clamped     |
-| `CUA_DRIVER_WINDOW_CHANGE_POLL_MS`    | Interval between window-list reads during that wait. | 50                              | 5 to 1000, and never longer than the wait |
+| `CUA_DRIVER_WINDOW_CHANGE_POLL_MS`    | Interval between window-list reads during that wait. | 25 on macOS, 50 on Linux X11    | 5 to 1000, capped by the wait above 5 ms |
 
 Unset, empty, or unparsable values, such as `-1`, `1.5`, or `100ms`, keep the
 default, so a daemon launched without these variables behaves exactly as
@@ -262,24 +263,62 @@ Measured on macOS with Calculator in the background and Terminal frontmost, a
 background AX click took 1153 ms with the default, 325 ms with `200`, and 78 ms
 with `0`.
 
-### Steps inside `run_steps` and `run_script` (macOS)
+### Steps inside `run_steps`, `run_script` and live sessions
 
-Two waits make up most of a macOS action's latency: the agent cursor's glide to
-the target (600 ms or more with the default `steady` timing) and the first 300 ms
-of the window watch above. A call that is one step of a `run_steps` batch or a
-`run_script` program is followed at once by another step, so the driver shortens
-both for it: the step waits at most 120 ms for the cursor to arrive and 100 ms
-for a window change. The cursor keeps gliding and the watch keeps running
-detached, as above, so a window that opens late is still reported on the next
-action's result. The last step of a `run_steps` batch, and every direct call,
-keep the full waits, so the batch's final result still reports what it left
-open. A script has no last step the driver can know in advance; read the window
-with `getState()` or `waitFor()` after the action that opens something.
+The driver uses the following report budgets when no host override is set.
+The cursor glides independently of input on every route.
 
-An embedding host that wants every step to play the full glide and watch, for
-example to record a demo, sets `CUA_DRIVER_BATCH_PACING=full` in the same
-environment as the variables above. Any other value, or none, applies the
-shortened waits. No tool argument can change it.
+| Action | X11 foreground | macOS |
+| --- | --- | --- |
+| Direct call or final `run_steps` step | 800 ms | 300 ms |
+| Intermediate step or script action | 100 ms | 100 ms |
+| Active live observer | 100 ms | Immediate for tools supporting `post_action_wait`, otherwise up to 100 ms |
+
+A live plan rechecks its view between actions, including when the SDK runs
+each action as a one-step batch. A script decides its next call at runtime.
+Use `getState()` or `waitFor()` when it needs to see a particular change.
+
+The timeout above bounds the whole watch. A quiet shortened step leaves the
+remaining time to a detached reader. The next action supersedes that reader.
+On X11 the next successful desktop action for the same caller and process
+can include a recent late change in its summary. Focus and grab checks still
+run synchronously. A late change cannot confirm either action.
+
+Set `CUA_DRIVER_BATCH_PACING=full` to use the direct report budget for
+every step, including live actions. The host timeout and explicit macOS
+per-call option still apply.
+
+### Skipping the report wait per call (macOS)
+
+An agent that reads the window state after every action does not need the
+result to wait for the window watch. Each action that waits for it (`click`,
+`double_click`, `right_click`, `drag`, `scroll`, `type_text`, `press_key`,
+`hotkey` and `set_value`) accepts an optional `post_action_wait` argument:
+
+- `"default"`, or omitting it, keeps the behavior above.
+- `"none"` returns as soon as the input is delivered. The result ends with
+  `Window changes not observed: post_action_wait "none" returned without
+  waiting.` instead of reporting no change. The watch still runs detached for
+  its whole deadline and keeps the focus-steal lease, exactly like the
+  remainder of a quiet watch above, so focus protection is unchanged and a
+  window that opens is reported on the next action's result.
+
+The driver admits one desktop action at a time, across every client of the
+process. An action holds that admission only until its result returns, never
+through the detached watch, so the next action from any client starts without
+waiting for the previous action's watch.
+
+Linux and Windows do not advertise `post_action_wait`, and their action
+schemas refuse it as an unknown argument (`invalid_arguments`): the Linux X11
+foreground transaction uses its window watch as delivery evidence, and the
+Windows adapter does not wait for window changes after an action.
+
+Measured on macOS 26 with Calculator in the background (medians of 20 calls
+over three runs), an `element_token` click (AXPress) took 570 to 750 ms with
+the default and 250 to 350 ms with `"none"`. A coordinate click that
+Calculator routes through the pixel path took 870 to 1160 ms and 510 to 690 ms.
+A coordinate click that resolves to an AX press through the hit-test does not
+watch the window list, so the argument does not change it.
 
 ## Pacing synthesized keystrokes (macOS)
 
@@ -302,6 +341,24 @@ change the gap. An explicit `type_text` `delay_ms` still applies on top of it.
   arrive back to back, most often remote-input forwarders and apps under heavy
   load. Read the field back after typing before relying on a low value for a
   new target. The 2 ms floor exists because `0` posts events with no gap at all.
+
+## The `screencapture` fallback (macOS)
+
+When ScreenCaptureKit cannot capture a window, the driver can fall back to
+`/usr/sbin/screencapture`, always by that absolute path. The tool is a separate
+process: macOS checks its privacy access against the host app, so it can raise
+prompts such as Microphone under the host's name, and it writes the capture to
+a temporary file. `CUA_DRIVER_DISABLE_SCREENCAPTURE` decides whether the driver
+starts it. `EmbeddedCuaDriverHost` admits it:
+
+| Value       | Effect                                                                 |
+| ----------- | ---------------------------------------------------------------------- |
+| `1`         | Never start `screencapture`.                                           |
+| `0`         | Allow it.                                                              |
+| unset/other | Off for an embedded driver and the SDK's private worker; on otherwise. |
+
+With the tool off, window captures use only ScreenCaptureKit and the SkyLight
+route, and display captures only ScreenCaptureKit.
 
 Measured on macOS 27 with TextEdit in the background, typing a 185-character
 ASCII sentence through the PID-routed key path took about 3650 ms at the default
@@ -380,7 +437,10 @@ a dialog (the `prompt` argument is ignored) and returns:
     "host_bundle_id": "com.yourco.yourapp",
     "embedded": true,
     "pid": 12345,
-    "responsible_ppid": 12300,
+    "parent_pid": 12300,
+    "responsible_pid": 12300,
+    "responsible_executable": "/Applications/YourApp.app/Contents/MacOS/YourApp",
+    "responsible_bundle_id": "com.yourco.yourapp",
     "executable": "/path/to/cua-driver",
     "disclaim_env": false,
     "note": "Embedded mode: these booleans reflect the HOST app's TCC grant…"
@@ -401,8 +461,10 @@ a dialog (the `prompt` argument is ignored) and returns:
     should always see when embedding.
   - `driver-daemon`: standalone daemon owning `com.trycua.driver`. If you
     see this while embedding, embedded mode is not actually set.
-  - `caller`: a non-embedded, non-bundle launch (e.g. someone ran the
-    binary from a terminal); booleans reflect the terminal's grants.
+  - `caller`: a non-embedded launch that macOS does not charge to the
+    driver bundle: the binary run from a terminal, or the bundle daemon
+    started inside another app's process tree. Booleans reflect that app's
+    grants; `responsible_bundle_id` / `responsible_executable` name it.
 
 If a permission is missing, the correct reaction is: **the host requests
 it** (the two API calls above), then re-calls `check_permissions`. The

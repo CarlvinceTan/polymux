@@ -2,8 +2,8 @@
 # The desktop driver Computer Use runs inside Polymux Server.app, so the grants the user gives the server
 # are the ones it uses. MIT licensed; pinned by version and checksum. Usage: fetch_cua_driver
 # Sets CUA_DRIVER to the verified binary, cached under .build/cua-driver.
-CUA_DRIVER_VERSION=0.62.1
-CUA_DRIVER_SHA256=05ed121a1c57c83c8af22914e93ea02b1795e5d971b6761deaf6d6edb951f5f8
+CUA_DRIVER_VERSION=0.79.3
+CUA_DRIVER_SHA256=0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8
 
 fetch_cua_driver() {
   dir="$ROOT/.build/cua-driver/$CUA_DRIVER_VERSION"

@@ -5,14 +5,14 @@
       "source": "vercel-labs/agent-browser",
       "sourceType": "github",
       "skillPath": "skills/agent-browser/SKILL.md",
-      "computedHash": "60a9cbe5af176150582c019e16e5d3703a41bb02d88438e881349876120d7944"
+      "computedHash": "13d4c36e4147478e4749ece397f7a37c7ed04cd2697d81f37ba3c241431e085f"
     },
     "cua-driver": {
       "source": "trycua/cua",
-      "ref": "cua-driver-rs-v0.38.0",
+      "ref": "cua-driver-rs-v0.79.3",
       "sourceType": "github",
       "skillPath": "libs/cua-driver/rust/Skills/cua-driver/SKILL.md",
-      "computedHash": "05294af4ffee30de9b95b174556f50137c17b8e477b80de7ff519e3adba96b35"
+      "computedHash": "555528a96ded22a3a6ab1fb2ff528bb10a044ea986ac1d152fd95786f3c403f4"
     },
     "golang-code-style": {
       "source": "samber/cc-skills-golang",
@@ -102,7 +102,7 @@
       "source": "emilkowalski/skills",
       "sourceType": "github",
       "skillPath": "skills/mobile-native/SKILL.md",
-      "computedHash": "f221cea36642168df6d3d6d7f236237cbf1ae669138ff7df07775674223d49ad"
+      "computedHash": "9d8d07aaacf5c5dc0b3a2a5c3be393df001b3033aa274058bf7312a808513210"
     },
     "rust-skills": {
       "source": "leonardomso/rust-skills",
