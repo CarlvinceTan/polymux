@@ -33,7 +33,7 @@ before(async () => {
     build: {write: false, minify: false, lib: {entry, formats: ['es'], fileName: 'agent-demo'}},
   });
   page = new JSDOM('', {url: 'https://polymux.com', pretendToBeVisual: true});
-  for (const key of ['window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLDialogElement', 'SVGElement', 'Text', 'Comment', 'Event', 'MouseEvent', 'CustomEvent', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+  for (const key of ['window', 'document', 'navigator', 'customElements', 'Node', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLDialogElement', 'SVGElement', 'Text', 'Comment', 'Event', 'MouseEvent', 'CustomEvent', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
     globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, {configurable: true, writable: true, value: key === 'window' ? page.window : page.window[key]});
   }

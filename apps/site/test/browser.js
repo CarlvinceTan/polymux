@@ -8,7 +8,7 @@ export function browserGlobals(window) {
     this.removeAttribute('open');
     this.dispatchEvent(new window.Event('close'));
   };
-  for (const key of ['window', 'document', 'location', 'navigator', 'Node', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLDialogElement', 'SVGElement', 'Text', 'Comment', 'Event', 'MouseEvent', 'KeyboardEvent', 'CustomEvent', 'MutationObserver', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+  for (const key of ['window', 'document', 'location', 'navigator', 'customElements', 'Node', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLDialogElement', 'SVGElement', 'Text', 'Comment', 'Event', 'MouseEvent', 'KeyboardEvent', 'CustomEvent', 'MutationObserver', 'getComputedStyle', 'matchMedia', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame']) {
     globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, {configurable: true, writable: true, value: key === 'window' ? window : window[key]});
   }
