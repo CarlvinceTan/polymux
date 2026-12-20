@@ -98,7 +98,7 @@ pub(crate) fn open_schema_with(file: &Path, extra: OpenFlags) -> rusqlite::Resul
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | extra,
     )?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.pragma_update(None, "journal_mode", "WAL")?;
+    crate::wal::enable_wal(&db)?;
     db.pragma_update(None, "foreign_keys", true)?;
     db.execute_batch(BASE)?;
     migrate(&mut db)?;

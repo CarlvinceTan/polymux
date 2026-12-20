@@ -120,28 +120,26 @@ fn request(tools: &mut Tools<'_>, call_id: &str, owner: &str, mut input: Input) 
         }
     }
     // An existing secret of another origin or kind must be replaced explicitly.
-    {
+    if !input.replace {
         let (_, secrets, _) = tools
             .access
             .parts()
             .ok_or("credential store is unavailable")?;
-        let mut secrets = secrets.lock().unwrap();
         let existing = {
             let store = tools.store();
-            secrets.get(&store, owner, &input.name)
+            secrets.lock().unwrap().get(&store, owner, &input.name)
         };
         match existing {
             Ok(existing) if existing.origin != origin || existing.kind != kind => {
                 return Err("existing credential has another origin or kind; choose a different name or request replacement".into());
             }
-            Ok(_) if !input.replace => {
+            Ok(_) => {
                 return result(&json!({
                     "name": input.name,
                     "available": true,
                     "origin": origin,
                 }));
             }
-            Ok(_) => {}
             Err(polymux_store::CredentialError::Missing) => {}
             Err(_) => {
                 return Err(
@@ -208,11 +206,14 @@ fn write(tools: &mut Tools<'_>, owner: &str, name: &str, path: &str) -> Result<S
         .access
         .parts()
         .ok_or("credential store is unavailable")?;
-    let credential: Credential = secrets
-        .lock()
-        .unwrap()
-        .get(&tools.store(), owner, name)
-        .map_err(|_| format!("secret {name} is unavailable"))?;
+    let credential: Credential = {
+        let store = tools.store();
+        secrets
+            .lock()
+            .unwrap()
+            .get(&store, owner, name)
+            .map_err(|_| format!("secret {name} is unavailable"))?
+    };
     write_file(path, &credential.value)?;
     result(&json!({"path": path, "written": true}))
 }

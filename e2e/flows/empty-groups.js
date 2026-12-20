@@ -2,6 +2,11 @@
 let app = await cua.getApp(APP);
 const stamp = Date.now();
 const names = ["First" + stamp, "Second" + stamp];
+// A new server starts with the default bot; the empty states come once it is deleted.
+await app.waitFor({ role: "button", name: "Assistant", timeout_ms: 10000 });
+await app.openMenu({ role: "button", name: "Assistant" });
+await app.click({ role: "menuitem", name: "Delete" });
+await app.click({ role: "button", name: "Delete" });
 await app.waitFor({ role: "button", name: "New Bot", timeout_ms: 10000 });
 await app.click({ role: "button", name: "New Bot" });
 await app.waitFor({ role: "textfield", name: "Name" });

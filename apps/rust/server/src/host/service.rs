@@ -24,6 +24,7 @@ use tokio::time::sleep;
 const LABEL: &str = "com.flarehq.polymux.server";
 const PASSED: &[&str] = &[
     "POLYMUX_DATA_DIR",
+    "POLYMUX_DEFAULT_BOT",
     "POLYMUX_DEV",
     "POLYMUX_HOST_DIR",
     "POLYMUX_HOST_LABEL",
@@ -57,6 +58,16 @@ pub(super) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
     let binary = self_path()?;
     match action.to_str() {
         Some("install") => {
+            let data = crate::cli::data_dir()?;
+            let retired = crate::serve::retirement(&data)?;
+            if retired.try_exists()? {
+                service.stop()?;
+                if data.try_exists()? {
+                    return Err("retired profile still present; refusing to replace it".into());
+                }
+                fs::remove_file(&retired)?;
+                fs::File::open(parent(&retired))?.sync_all()?;
+            }
             service.install(&binary)?;
             wait_for_server(&crate::cli::host_address(), Duration::from_secs(30)).await
         }
@@ -455,6 +466,25 @@ fn timestamp() -> String {
             tm.tm_sec
         )
     }
+}
+
+pub(crate) fn retire(dir: &Path) -> Result<()> {
+    let mut aside = dir.as_os_str().to_owned();
+    aside.push(format!(".moved-{}", timestamp()));
+    let aside = PathBuf::from(aside);
+    if aside.try_exists()? {
+        return Err("moved copy already exists".into());
+    }
+    fs::rename(dir, aside)?;
+    fs::File::open(parent(dir))?.sync_all()?;
+    #[cfg(target_os = "macos")]
+    if supervised() {
+        let service = Service::open()?;
+        // Booting out our own job may terminate us before remove() returns.
+        fs::remove_file(&service.plist)?;
+        service.stop()?;
+    }
+    Ok(())
 }
 
 fn delete(service: &Service) -> Result<()> {

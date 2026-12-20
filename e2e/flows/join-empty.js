@@ -11,6 +11,8 @@ for (let i = 0; i < 80; i++) {
   await cua.sleep(250);
 }
 await app.waitFor({ role: "button", name: "Settings", timeout_ms: 10000 });
+// The new server holds only its untouched default bot, which joining doesn't count as chats.
+await app.waitFor({ role: "button", name: "Assistant", timeout_ms: 10000 });
 await app.click({ role: "button", name: "Settings" });
 await app.click({ role: "button", name: "Network" });
 await app.waitFor({ role: "checkbox", name: "Run a server here", timeout_ms: 10000 });

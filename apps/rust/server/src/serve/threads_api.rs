@@ -380,33 +380,50 @@ async fn credential(
             "Enter a credential or skip this request.",
         );
     }
-    let mut secrets = http.secrets.lock().unwrap();
-    let Some(card) = http
-        .state
-        .lock()
-        .unwrap()
-        .credential_card(thread_id, message)
-    else {
+    answer_credential(
+        &http.state,
+        &http.secrets,
+        thread_id,
+        message,
+        answer.value.as_deref().unwrap_or(""),
+        answer.skip,
+    )
+}
+
+pub(crate) fn answer_credential(
+    state: &State,
+    secrets: &std::sync::Mutex<polymux_store::CredentialStore>,
+    thread_id: &str,
+    message: &str,
+    value: &str,
+    skip: bool,
+) -> Response<Body> {
+    // Serialize answers through the store, always before secrets as in the proxy.
+    let mut store = state.lock().unwrap();
+    let Some(card) = store.credential_card(thread_id, message) else {
         return fail(
             StatusCode::CONFLICT,
             "credential",
             "This credential request is unavailable.",
         );
     };
-    let req = card.parts.as_ref().unwrap()[0].credential.as_ref().unwrap();
+    let Some(req) = card
+        .parts
+        .as_deref()
+        .and_then(<[_]>::first)
+        .and_then(|part| part.credential.as_ref())
+    else {
+        return server_error();
+    };
     if req.status != "pending" {
+        drop(store);
         return match polymux_settings::to_json(&card) {
             Some(json) => read::json_reply(json),
             None => server_error(),
         };
     }
     let agent_id = card.agent_id.as_deref().unwrap_or_default();
-    let member = http
-        .state
-        .lock()
-        .unwrap()
-        .is_member(agent_id, thread_id)
-        .unwrap_or(false);
+    let member = store.is_member(agent_id, thread_id).unwrap_or(false);
     if !member {
         return fail(
             StatusCode::CONFLICT,
@@ -419,8 +436,7 @@ async fn credential(
     } else {
         &req.kind
     };
-    let value = answer.value.as_deref().unwrap_or("");
-    if !answer.skip {
+    if !skip {
         if value.trim().is_empty()
             || value.len() > 16_384
             || value.contains('\0')
@@ -451,8 +467,8 @@ async fn credential(
         ephemeral: req.ephemeral.unwrap_or(false),
         value: value.to_owned(),
     };
-    let sealed = if !answer.skip && !record.ephemeral {
-        match secrets.seal(agent_id, &record) {
+    let sealed = if !skip && !record.ephemeral {
+        match secrets.lock().unwrap().seal(agent_id, &record) {
             Ok(sealed) => sealed,
             Err(_) => {
                 return fail(
@@ -465,29 +481,27 @@ async fn credential(
     } else {
         Vec::new()
     };
-    let result =
-        http.state
+    let Ok(saved) = store.complete_credential(thread_id, &card.id, skip, &sealed) else {
+        return server_error();
+    };
+    if !skip
+        && record.ephemeral
+        && secrets
             .lock()
             .unwrap()
-            .complete_credential(thread_id, &card.id, answer.skip, &sealed);
-    match result {
-        Ok(saved) => {
-            if !answer.skip && record.ephemeral {
-                let store = http.state.lock().unwrap();
-                if secrets.save(&store, agent_id, record).is_err() {
-                    return fail(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "credential",
-                        "Could not save the credential.",
-                    );
-                }
-            }
-            match polymux_settings::to_json(&saved) {
-                Some(json) => read::json_reply(json),
-                None => server_error(),
-            }
-        }
-        Err(_) => server_error(),
+            .save(&store, agent_id, record)
+            .is_err()
+    {
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "credential",
+            "Could not save the credential.",
+        );
+    }
+    drop(store);
+    match polymux_settings::to_json(&saved) {
+        Some(json) => read::json_reply(json),
+        None => server_error(),
     }
 }
 

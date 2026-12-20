@@ -333,7 +333,13 @@ impl Roster {
         let data = self.db.parent().ok_or("missing profile directory")?;
         let model = Model::load(data, || {
             let definition = store.agent_model(agent)?;
-            Model::registered_agent(&settings.key_dir, &definition, &settings.store.providers())
+            let snapshot = settings.store.snapshot();
+            Model::for_turn(
+                &settings.key_dir,
+                &definition,
+                &settings.store.providers(),
+                (&snapshot.default_provider, &snapshot.default_model),
+            )
         })?;
         let definition = store
             .stored_definition(agent)?
@@ -361,21 +367,19 @@ pub(super) fn failed(detail: String) -> ChatError {
 
 /// Go's failure codes for a turn whose model cannot be built.
 pub(super) fn unbuilt(
-    settings: &Settings,
-    store: &Store,
-    agent: &str,
+    _settings: &Settings,
+    _store: &Store,
+    _agent: &str,
     error: Box<dyn std::error::Error + Send + Sync>,
 ) -> (ChatError, &'static str) {
-    let missing = store.agent_model(agent).is_ok_and(|definition| {
-        !definition.provider().is_empty()
-            && settings
-                .store
-                .providers()
-                .iter()
-                .all(|provider| provider.id != definition.provider())
-    });
-    if !missing {
-        return (failed(error.to_string()), "Reply failed");
+    match error.downcast_ref::<crate::model::Unconfigured>() {
+        Some(crate::model::Unconfigured::None) => return (ChatError {
+            code: "no_provider".to_owned(),
+            message: "No provider is set up. Add one in Settings.".to_owned(),
+            detail: error.to_string(),
+        }, "No provider"),
+        Some(crate::model::Unconfigured::Missing) => {}
+        None => return (failed(error.to_string()), "Reply failed"),
     }
     let error = ChatError {
         code: "provider_missing".to_owned(),

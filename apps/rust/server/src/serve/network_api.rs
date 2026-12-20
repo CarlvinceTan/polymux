@@ -124,9 +124,9 @@ pub(crate) async fn reply(
         Target::PeerState => peer_state(http),
         Target::PeerLink => peer_link(http, self_id, request).await,
         Target::PeerMoveCheck => peer_move_check(http),
-        Target::PeerMoveReceive => peer_move_receive(http, request).await,
-        Target::PeerMoveCommit => peer_move_commit(http, self_id, request).await,
-        Target::PeerMoveAbort => peer_move_abort(http),
+        Target::PeerMoveReceive => peer_move_receive(http, self_id, request).await,
+        Target::PeerMoveCommit => peer_move_finish(http, self_id, request, false),
+        Target::PeerMoveAbort => peer_move_finish(http, self_id, request, true),
         Target::PeerAddress => peer_address(http, self_id, request).await,
     }
 }
@@ -211,15 +211,24 @@ fn read(http: &Http, self_id: &str) -> Response<Body> {
     crate::read::json_reply(body.to_string())
 }
 
-fn is_empty(http: &Http) -> bool {
+pub(super) fn is_empty(http: &Http) -> bool {
     if !http.settings.store.providers().is_empty() {
         return false;
     }
-    let store = http.state.lock().unwrap();
-    if !store.untouched() {
+    if !http.state.lock().unwrap().untouched() {
         return false;
     }
-    store.plugins().is_ok_and(|list| list.is_empty())
+    // Listing a never-opened vault would create it just to answer GET /network.
+    match http.data.join("vault/vault.kdbx").try_exists() {
+        Ok(false) => true,
+        Ok(true) => http
+            .vault
+            .lock()
+            .unwrap()
+            .list()
+            .is_ok_and(|items| items.is_empty()),
+        Err(_) => false,
+    }
 }
 
 // name_network mirrors Go's Server.nameNetwork (PATCH /network).
@@ -455,6 +464,33 @@ async fn perform_link(
     Ok(peer)
 }
 
+pub(super) async fn announce(http: &Http) {
+    let marker = http.data.join(".relocated");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    loop {
+        let here = back_invite(http, "").await;
+        if let Ok(peers) = http.auth.devices(|store| Ok(store.peers()?)) {
+            let mut done = true;
+            for peer in peers {
+                let Ok(Some(record)) = http.auth.devices(|store| Ok(store.peer(&peer.id)?)) else {
+                    done = false;
+                    continue;
+                };
+                if peer_request::<_, Value>(&record, Method::POST, "address", Some(&here))
+                    .await
+                    .is_err()
+                {
+                    done = false;
+                }
+            }
+            if done && fs::remove_file(&marker).is_ok() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 async fn back_invite(http: &Http, code: &str) -> Invite {
     if let Some(tunnel) = &http.tunnel
         && let Some(ticket) = tunnel.ticket().await
@@ -602,7 +638,23 @@ fn peer_move_check(http: &Http) -> Response<Body> {
 }
 
 // peer_move_receive mirrors Go's Server.peerMoveReceive (POST /network/peer/move/receive).
-async fn peer_move_receive(http: &Http, request: Request<Incoming>) -> Response<Body> {
+fn transfer_id(headers: &hyper::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(super::mover::TRANSFER).iter();
+    let Some(value) = values.next() else {
+        return Some("");
+    };
+    let id = value.to_str().ok()?;
+    (values.next().is_none() && super::mover::valid_id(id)).then_some(id)
+}
+
+async fn peer_move_receive(
+    http: &Http,
+    self_id: &str,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    let Some(id) = transfer_id(request.headers()).map(str::to_owned) else {
+        return invalid_request();
+    };
     let merging = request
         .headers()
         .get(MERGE_HEADER)
@@ -657,70 +709,57 @@ async fn peer_move_receive(http: &Http, request: Request<Incoming>) -> Response<
         );
     };
     let folder = incoming_dir(&http.data);
-    if folder.exists() && fs::remove_dir_all(&folder).is_err() {
+    let Ok(mut staged) = http.staged.try_lock() else {
         return fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "receive_failed",
-            "Couldn't make room for the move.",
+            StatusCode::CONFLICT,
+            "not_ready",
+            "Another move is in progress.",
         );
+    };
+    if staged.is_some()
+        || !matches!(folder.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+    {
+        return fail(StatusCode::CONFLICT, "not_ready", "Another move is staged.");
     }
     let result = tokio::task::block_in_place(|| {
         let plain = open_sealed(&collected.to_bytes(), &cipher)?;
         extract_archive(&plain, &folder)?;
-        verify_copy(&folder)
+        verify_copy(&folder)?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(super::mover::Stage::new(
+            &folder, self_id, &id, merging,
+        )?)
     });
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&folder);
+    let Ok(stage) = result else {
+        if let Err(err) = fs::remove_dir_all(&folder)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("clean up invalid transfer: {err}");
+        }
         return fail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "receive_failed",
             "The moved data didn't check out.",
         );
-    }
-    accepted()
+    };
+    let reply = stage.acknowledge(accepted(), "staged");
+    *staged = Some(stage);
+    reply
 }
 
-// peer_move_commit mirrors Go's Server.peerMoveCommit (POST /network/peer/move/commit).
-async fn peer_move_commit(
-    http: &std::sync::Arc<Http>,
+fn peer_move_finish(
+    http: &Http,
     self_id: &str,
     request: Request<Incoming>,
+    abort: bool,
 ) -> Response<Body> {
+    let Some(id) = transfer_id(request.headers()) else {
+        return invalid_request();
+    };
     let merge = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "merge" && value == "1");
-    // Go's `config.Exit == nil`: a server that can't stop can't take a copy.
-    if http.maintenance.is_none() {
-        return fail(
-            StatusCode::CONFLICT,
-            "unavailable",
-            "This server can't take a move.",
-        );
-    }
-    if merge {
-        // A merge happens here and hands back its result, Go's peerMerge.
-        return super::mover::peer_merge(http, self_id).await;
-    }
-    let ready = incoming_dir(&http.data).join(".ready");
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(ready);
-    if written.is_err() {
-        return fail(
-            StatusCode::CONFLICT,
-            "not_ready",
-            "There's no copy to take over.",
-        );
-    }
-    accepted()
-}
-
-// peer_move_abort mirrors Go's Server.peerMoveAbort (POST /network/peer/move/abort).
-fn peer_move_abort(http: &Http) -> Response<Body> {
-    let _ = fs::remove_dir_all(incoming_dir(&http.data));
-    accepted()
+    tokio::task::block_in_place(|| {
+        super::mover::finish_stage(http, self_id, id, (!abort).then_some(merge))
+    })
 }
 
 // peer_address mirrors Go's Server.peerAddress (POST /network/peer/address).
@@ -984,6 +1023,20 @@ fn extract_archive(
     for entry in archive.entries()? {
         let mut entry = entry?;
         let rel = safe_rel_path(&entry.path()?)?;
+        if matches!(
+            rel.to_str(),
+            Some(
+                ".ready"
+                    | ".relocated"
+                    | ".server.lock"
+                    | ".move.lock"
+                    | "maintenance"
+                    | ".move-unknown"
+                    | ".move-seal"
+            )
+        ) {
+            return Err("unexpected local move marker".into());
+        }
         let dest = canon_root.join(&rel);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
@@ -1076,7 +1129,7 @@ fn clear_non_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-fn verify_copy(folder: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub(super) fn verify_copy(folder: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for rel in [
         Path::new("polymux.db"),
         Path::new("devices").join("pairing.db").as_path(),

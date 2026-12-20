@@ -1,7 +1,5 @@
-//! Go's bundled skills (`apps/server/internal/skills/skills.go`): the markdown
-//! files every bot may read, their front matter, and the `read_skill` tool for
-//! agents without file access. The files stay in the Go tree so both engines
-//! serve the same bytes.
+//! Bundled skills: the markdown files every bot may read (in `apps/rust/server/skills/`),
+//! their front matter, and the `read_skill` tool for agents without file access.
 use super::Result;
 use serde_json::value::RawValue;
 use std::path::Path;
@@ -30,31 +28,31 @@ fn text(path: &str) -> &'static str {
     let body = match path {
         "polymux/SKILL.md" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/polymux/SKILL.md"
+            "/skills/polymux/SKILL.md"
         )),
         "bot-creator/SKILL.md" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/bot-creator/SKILL.md"
+            "/skills/bot-creator/SKILL.md"
         )),
         "report/SKILL.md" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/report/SKILL.md"
+            "/skills/report/SKILL.md"
         )),
         "skill-creator/SKILL.md" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/skill-creator/SKILL.md"
+            "/skills/skill-creator/SKILL.md"
         )),
         "plugin-creator/SKILL.md" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/plugin-creator/SKILL.md"
+            "/skills/plugin-creator/SKILL.md"
         )),
         "skill-creator/LICENSE.txt" => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/skill-creator/LICENSE.txt"
+            "/skills/skill-creator/LICENSE.txt"
         )),
         _ => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../server/internal/skills/html-cards/REFERENCE.md"
+            "/skills/html-cards/REFERENCE.md"
         )),
     };
     body

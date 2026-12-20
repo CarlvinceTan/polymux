@@ -112,15 +112,33 @@ impl Store {
     }
 
     pub fn rebase(&self, from: &str, to: &str) -> rusqlite::Result<()> {
-        rebase(&self.0, from, to)
+        rebase(&self.0, from, to, false)
+    }
+
+    /// The receipt and the path changes commit together, even when the new root
+    /// is nested under the old one and a second rewrite would corrupt the paths.
+    pub fn rebase_move(&mut self, id: &str, from: &str, to: &str) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS main.move_receipt(id TEXT PRIMARY KEY)")?;
+        if tx.execute("INSERT OR IGNORE INTO main.move_receipt VALUES(?)", [id])? != 0 {
+            rebase(&tx, from, to, false)?;
+        }
+        tx.commit()
+    }
+
+    pub fn finish_rebase(&self) -> rusqlite::Result<()> {
+        self.0
+            .execute_batch("DROP TABLE IF EXISTS main.move_receipt")
     }
 }
 
 fn merge(tx: &Transaction<'_>, name: &str, from: &str, to: &str) -> Result<Merged, MergeError> {
     let section = merge_sections(tx, name)?;
-    for (tables, mode) in [(COPIED, ""), (KEPT, "OR IGNORE")] {
+    // An untouched default bot from there would only duplicate this server's.
+    let dropped = crate::default_bot::untouched_defaults(tx, "src")?;
+    for (tables, mode, skip) in [(COPIED, "", &dropped[..]), (KEPT, "OR IGNORE", &[][..])] {
         for &table in tables {
-            copy_rows(tx, table, mode).map_err(|error| MergeError::Table(table, error))?;
+            copy_rows(tx, table, mode, skip).map_err(|error| MergeError::Table(table, error))?;
         }
     }
     for step in [
@@ -139,30 +157,60 @@ fn merge(tx: &Transaction<'_>, name: &str, from: &str, to: &str) -> Result<Merge
         "UPDATE main.threads SET section_id=? WHERE id IN (SELECT id FROM src.threads) AND (section_id IS NULL OR section_id=?)",
         params![section, UNASSIGNED],
     )?;
-    rebase(tx, from, to)?;
+    rebase(tx, from, to, true)?;
     tag_bots(tx, name)?;
+    let dropped = dropped.len() as i64;
     Ok(tx.query_row(
         "SELECT (SELECT count(*) FROM src.agents),(SELECT count(*) FROM src.threads)",
         [],
         |row| {
             Ok(Merged {
-                bots: row.get(0)?,
-                chats: row.get(1)?,
+                bots: row.get::<_, i64>(0)? - dropped,
+                chats: row.get::<_, i64>(1)? - dropped,
             })
         },
     )?)
 }
 
-fn copy_rows(tx: &Transaction<'_>, table: &str, mode: &str) -> rusqlite::Result<()> {
-    let columns = {
+// Rows of the skipped bots stay behind.
+fn copy_rows(
+    tx: &Transaction<'_>,
+    table: &str,
+    mode: &str,
+    skip: &[String],
+) -> rusqlite::Result<()> {
+    let names = {
         let mut query = tx.prepare("SELECT name FROM pragma_table_info(?,'main')")?;
         query
-            .query_map([table], |row| {
-                let name: String = row.get(0)?;
-                Ok(format!("\"{}\"", name.replace('"', "\"\"")))
-            })?
+            .query_map([table], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let mut keys = vec!["agent_id", "thread_id", "source_agent", "target_agent"];
+    if matches!(table, "agents" | "threads") {
+        keys.push("id");
+    }
+    let marks = vec!["?"; skip.len()].join(",");
+    let filter = if skip.is_empty() {
+        String::new()
+    } else {
+        names
+            .iter()
+            .filter(|name| keys.contains(&name.as_str()))
+            .map(|name| format!("coalesce(s.\"{name}\",'') NOT IN ({marks})"))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+    let filter = if filter.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {filter}")
+    };
+    let repeats = filter.matches(" NOT IN ").count();
+    let args: Vec<&String> = (0..repeats).flat_map(|_| skip.iter()).collect();
+    let columns: Vec<String> = names
+        .iter()
+        .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
+        .collect();
     let selected = columns
         .iter()
         .map(|name| format!("s.{name}"))
@@ -170,8 +218,10 @@ fn copy_rows(tx: &Transaction<'_>, table: &str, mode: &str) -> rusqlite::Result<
         .join(",");
     let columns = columns.join(",");
     tx.execute(
-        &format!("INSERT {mode} INTO main.{table}({columns}) SELECT {selected} FROM src.{table} s"),
-        [],
+        &format!(
+            "INSERT {mode} INTO main.{table}({columns}) SELECT {selected} FROM src.{table} s{filter}"
+        ),
+        rusqlite::params_from_iter(args),
     )?;
     Ok(())
 }
@@ -255,13 +305,73 @@ fn tag_bots(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn rebase(db: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+fn rebase(db: &Connection, from: &str, to: &str, imported: bool) -> rusqlite::Result<()> {
     if !from.is_empty() && from != to {
-        let length = from.len() as i64;
+        let source = format!("{}/", from.trim_end_matches('/'));
+        let target = format!("{}/", to.trim_end_matches('/'));
+        let filter = if imported {
+            " AND id IN (SELECT id FROM src.attachments)"
+        } else {
+            ""
+        };
         db.execute(
-            "UPDATE main.attachments SET path=?||substr(path,?) WHERE substr(path,1,?)=?",
-            params![to, length + 1, length, from],
+            &format!(
+                "UPDATE main.attachments SET path=?2||substr(path,length(?1)+1)
+                WHERE substr(path,1,length(?1))=?1{filter}"
+            ),
+            params![source, target],
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebase_retries_once_per_move_and_only_below_the_source() {
+        let mut store = Store::new(Connection::open_in_memory().unwrap());
+        store.0.execute_batch(
+            "CREATE TABLE attachments(id INTEGER PRIMARY KEY, path TEXT);
+             INSERT INTO attachments VALUES(1,'/É/a/图'),(2,'/É-old/a'),(3,'/É/new/b');
+             CREATE TRIGGER fail BEFORE UPDATE ON attachments BEGIN SELECT RAISE(ABORT,'busy'); END;"
+        ).unwrap();
+        assert!(store.rebase_move("move", "/É", "/É/new").is_err());
+        store.0.execute_batch("DROP TRIGGER fail").unwrap();
+        for _ in 0..2 {
+            store.rebase_move("move", "/É", "/É/new").unwrap();
+        }
+        let paths: String = store
+            .0
+            .query_row(
+                "SELECT group_concat(path,',' ORDER BY id) FROM attachments",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(paths, "/É/new/a/图,/É-old/a,/É/new/new/b");
+    }
+
+    #[test]
+    fn merge_leaves_local_attachments_under_the_same_prefix_alone() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE attachments(id INTEGER PRIMARY KEY, path TEXT);
+             INSERT INTO attachments VALUES(1,'/old/here'),(2,'/old/there');
+             ATTACH DATABASE ':memory:' AS src;
+             CREATE TABLE src.attachments(id INTEGER PRIMARY KEY);
+             INSERT INTO src.attachments VALUES(2);",
+        )
+        .unwrap();
+        rebase(&db, "/old", "/new", true).unwrap();
+        let paths: String = db
+            .query_row(
+                "SELECT group_concat(path,',' ORDER BY id) FROM attachments",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(paths, "/old/here,/new/there");
+    }
 }

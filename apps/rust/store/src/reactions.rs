@@ -189,7 +189,7 @@ fn valid_reaction(emoji: &str) -> bool {
         })
 }
 
-// Unicode 17 Emoji property; see apps/server/internal/store/Emoji-LICENSE.txt.
+// Unicode 17 Emoji property; see apps/rust/store/Emoji-LICENSE.txt.
 fn emoji_base(c: char) -> bool {
     matches!(c as u32,
         0x23 | 0x2a | 0x30..=0x39 | 0xa9 | 0xae | 0x203c | 0x2049 | 0x2122 | 0x2139 |

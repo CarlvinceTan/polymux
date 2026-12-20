@@ -560,7 +560,8 @@ impl Runtime {
             String::new(),
             RequestProfile::default(),
         )?;
-        runtime.retarget(config)?;
+        let allow_keyless = config.chain.as_ref().is_some_and(|chain| chain.allow_keyless);
+        runtime.retarget(config, allow_keyless)?;
         runtime.foreground = true;
         runtime.definition = Some(definition.clone());
         if let Some(data) = fs::canonicalize(db)?.parent() {
@@ -574,7 +575,7 @@ impl Runtime {
 
     /// Points the runtime at one model: a signed-in provider, whose endpoint and credential come from the sign-in at
     /// each request, or a custom endpoint.
-    fn retarget(&mut self, mut config: crate::model::Model) -> Result<()> {
+    fn retarget(&mut self, mut config: crate::model::Model, allow_keyless: bool) -> Result<()> {
         self.chain = config.chain.take();
         self.thinking = config.thinking.take();
         self.route = None;
@@ -618,7 +619,7 @@ impl Runtime {
             return Err("HTTPS provider cannot override the Host header".into());
         }
         let ca = config.provider_ca()?;
-        let key = config.key()?;
+        let key = config.key(allow_keyless)?;
         self.provider = provider;
         self.model = config.model;
         self.api_key = key;
@@ -2923,7 +2924,7 @@ impl Runtime {
             &chain.level,
             false,
         ) {
-            let _ = self.retarget(own);
+            let _ = self.retarget(own, chain.allow_keyless);
         }
         self.chain = Some(chain);
         result
@@ -2959,6 +2960,9 @@ impl Runtime {
             let epoch = health.providers(&fallback::fingerprint(&providers));
             let catalogue = fallback::catalogue(&providers);
             let own = (chain.own.0.as_str(), chain.own.1.as_str());
+            if !crate::model::connected(&providers, own.0) {
+                return Err(crate::model::Unconfigured::Missing.into());
+            }
             let entries = fallback::stay(
                 catalogue.chain(own, &chain.level, &chain.policy),
                 chain.current.as_deref(),
@@ -2998,7 +3002,7 @@ impl Runtime {
                 }
                 let (mut tries, mut waited) = (0u32, Duration::ZERO);
                 let failure = loop {
-                    self.retarget(build()?)?;
+                    self.retarget(build()?, chain.allow_keyless)?;
                     self.chain = Some(chain.clone());
                     // The worker takes the turn's profile; every attempt sends the same one.
                     self.turn = profile.clone();
@@ -4999,6 +5003,7 @@ fn failed_summary(code: &str) -> &'static str {
         "workspace" => "Repository unavailable",
         "model_unavailable" => "Model unavailable",
         "providers_unavailable" => "Providers unavailable",
+        "provider_missing" => "Provider unavailable",
         "stopped" => "Reply stopped",
         _ => "Reply failed",
     }
@@ -5076,6 +5081,13 @@ fn failure<'a>(
             "provider",
             "The agent could not complete this reply.",
             Cow::Owned(redacted(&failure.to_string())),
+        );
+    }
+    if let Some(crate::model::Unconfigured::Missing) = error.downcast_ref() {
+        return (
+            "provider_missing",
+            "This bot’s provider is no longer configured. Choose a model in its profile.",
+            Cow::Owned(error.to_string()),
         );
     }
     if error.is::<NoProviders>() {

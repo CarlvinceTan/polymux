@@ -18,6 +18,7 @@ pub(crate) mod route;
 #[derive(Clone, Debug)]
 pub(crate) struct Chain {
     pub key_dir: PathBuf,
+    pub allow_keyless: bool,
     /// The connection and model the bot is pinned to.
     pub own: (String, String),
     pub level: String,
@@ -27,6 +28,53 @@ pub(crate) struct Chain {
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Debug)]
+pub(crate) enum Unconfigured {
+    Missing,
+    None,
+}
+
+impl std::fmt::Display for Unconfigured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "this bot's provider is no longer configured; choose a model in its profile",
+            Self::None => "no provider is set up",
+        })
+    }
+}
+
+impl std::error::Error for Unconfigured {}
+
+pub(crate) fn connected(providers: &[polymux_settings::Provider], id: &str) -> bool {
+    providers.iter().filter_map(active).flatten().any(|c| c.id == id)
+}
+
+fn auto_model<'a>(
+    providers: &'a [polymux_settings::Provider],
+    default: (&str, &str),
+) -> Option<(&'a str, &'a str)> {
+    let mut first = None;
+    for provider in providers.iter().filter(|p| polymux_providers::usable(p)) {
+        let preferred = polymux_providers::preferred(&provider.kind);
+        let mut choice = None;
+        for model in provider.models.0.iter().flatten().filter(|m| {
+            m.enabled && !m.tags.0.iter().flatten().any(|tag| {
+                matches!(tag.as_str(), "image-gen" | "video-gen" | "tts" | "stt")
+            })
+        }) {
+            let pair = (provider.id.as_str(), model.id.as_str());
+            if pair == default {
+                return Some(pair);
+            }
+            if choice.is_none() || model.id == preferred {
+                choice = Some(pair);
+            }
+        }
+        first = first.or(choice);
+    }
+    first
+}
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -171,6 +219,34 @@ impl Model {
         let (provider_id, model_id) = definition
             .chat_model()
             .ok_or("serve registry model requires a pinned provider and model")?;
+        Self::selected(key_dir, definition, providers, provider_id, model_id, false)
+    }
+
+    pub(crate) fn for_turn(
+        key_dir: &Path,
+        definition: &polymux_store::Agent,
+        providers: &[polymux_settings::Provider],
+        default: (&str, &str),
+    ) -> Result<Self> {
+        let (provider, model) = if definition.model().is_empty() {
+            auto_model(providers, default).ok_or(Unconfigured::None)?
+        } else {
+            definition.chat_model().ok_or("missing model provider")?
+        };
+        if !connected(providers, provider) {
+            return Err(Unconfigured::Missing.into());
+        }
+        Self::selected(key_dir, definition, providers, provider, model, true)
+    }
+
+    fn selected(
+        key_dir: &Path,
+        definition: &polymux_store::Agent,
+        providers: &[polymux_settings::Provider],
+        provider_id: &str,
+        model_id: &str,
+        allow_keyless: bool,
+    ) -> Result<Self> {
         let mut model = Self::connection(
             key_dir,
             providers,
@@ -182,6 +258,7 @@ impl Model {
         let (mode, steps) = definition.fallback_policy();
         model.chain = Some(Chain {
             key_dir: key_dir.to_owned(),
+            allow_keyless,
             own: (provider_id.to_owned(), model_id.to_owned()),
             level: definition.reasoning().to_owned(),
             policy: crate::octet::fallback::Policy {
@@ -337,9 +414,9 @@ impl Model {
         Ok(Some(pem))
     }
 
-    pub(crate) fn key(&self) -> Result<Zeroizing<String>> {
+    pub(crate) fn key(&self, allow_keyless: bool) -> Result<Zeroizing<String>> {
         if let Some(key) = &self.registry_key {
-            return key.read();
+            return key.read(allow_keyless);
         }
         if let Some(key) = nonempty_env("POLYMUX_MODEL_KEY").or_else(|| nonempty_env(&self.key_env))
         {
@@ -398,7 +475,7 @@ pub(crate) fn raw_registry_key(directory: &Path, id: &str) -> Result<Zeroizing<S
         directory: directory.into(),
         id: id.to_owned(),
     }
-    .read()
+    .read(false)
 }
 
 struct RegistryKey {
@@ -407,9 +484,27 @@ struct RegistryKey {
 }
 
 impl RegistryKey {
-    fn read(&self) -> Result<Zeroizing<String>> {
+    fn read(&self, allow_keyless: bool) -> Result<Zeroizing<String>> {
         let keys = Keychain::new(&self.directory);
-        let key = self.read_scoped(&keys, &format!("{}#auth", self.id))?;
+        let manifest = format!("{}#auth", self.id);
+        #[cfg(target_os = "macos")]
+        let result = if !polymux_providers::keychain::file_backend() {
+            self.read_scoped(&keys, &manifest)
+        } else {
+            self.read_file(&keys, &manifest)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let result = self.read_file(&keys, &manifest);
+        Self::validate(result?, allow_keyless)
+    }
+
+    fn validate(key: Option<Zeroizing<String>>, allow_keyless: bool) -> Result<Zeroizing<String>> {
+        let Some(key) = key else {
+            if allow_keyless {
+                return Ok(Zeroizing::new(String::new()));
+            }
+            return Err("serve registry model requires a scoped provider API key".into());
+        };
         // Go stores simple API keys of up to CHUNK bytes raw, with no whitespace normalization.
         if key.is_empty()
             || key.len() > polymux_providers::CHUNK
@@ -420,8 +515,7 @@ impl RegistryKey {
         Ok(key)
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Zeroizing<String>> {
+    fn read_file(&self, keys: &Keychain, manifest: &str) -> Result<Option<Zeroizing<String>>> {
         match std::fs::symlink_metadata(keys.file(manifest)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             _ => {
@@ -430,11 +524,15 @@ impl RegistryKey {
                 );
             }
         }
-        let file = OpenOptions::new()
+        let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(keys.file(&self.id))
-            .map_err(|_| "serve registry model requires a scoped provider API key")?;
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("serve registry model requires a scoped provider API key".into()),
+        };
         let info = file.metadata()?;
         if !info.is_file()
             || info.permissions().mode() & 0o077 != 0
@@ -448,11 +546,11 @@ impl RegistryKey {
         file.take(polymux_providers::CHUNK as u64 + 1)
             .read_to_string(&mut key)
             .map_err(|_| "invalid scoped provider API key")?;
-        Ok(key)
+        Ok(Some(key))
     }
 
     #[cfg(target_os = "macos")]
-    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Zeroizing<String>> {
+    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Option<Zeroizing<String>>> {
         use std::{
             ffi::{c_char, c_void},
             ptr::{null, null_mut},
@@ -473,36 +571,39 @@ impl RegistryKey {
         }
 
         let service = polymux_providers::SERVICE;
-        let account = keys.account(manifest);
-        // Ask for no password or item reference. Only a confirmed absence permits the raw key.
-        let status = unsafe {
-            SecKeychainFindGenericPassword(
-                null(),
-                service.len() as u32,
-                service.as_ptr().cast(),
-                u32::try_from(account.len()).map_err(|_| "invalid provider account")?,
-                account.as_ptr().cast(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            )
-        };
-        const ITEM_NOT_FOUND: i32 = -25300;
-        match status {
-            ITEM_NOT_FOUND => {}
-            0 => {
-                return Err(
-                    "serve registry model does not support structured provider credentials".into(),
-                );
+        let exists = |id: &str| -> Result<bool> {
+            let account = keys.account(id);
+            let status = unsafe {
+                SecKeychainFindGenericPassword(
+                    null(),
+                    service.len() as u32,
+                    service.as_ptr().cast(),
+                    u32::try_from(account.len()).map_err(|_| "invalid provider account")?,
+                    account.as_ptr().cast(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            const ITEM_NOT_FOUND: i32 = -25300;
+            match status {
+                ITEM_NOT_FOUND => Ok(false),
+                0 => Ok(true),
+                _ => Err("could not check the scoped provider credential type".into()),
             }
-            _ => return Err("could not check the scoped provider credential type".into()),
+        };
+        if exists(manifest)? {
+            return Err("serve registry model does not support structured provider credentials".into());
+        }
+        if !exists(&self.id)? {
+            return Ok(None);
         }
         let raw = Zeroizing::new(
             keys.get_scoped(&self.id)
                 .map_err(|_| "serve registry model requires a scoped provider API key")?,
         );
         let text = std::str::from_utf8(&raw).map_err(|_| "invalid scoped provider API key")?;
-        Ok(Zeroizing::new(text.to_owned()))
+        Ok(Some(Zeroizing::new(text.to_owned())))
     }
 }
 
@@ -536,4 +637,76 @@ fn fit_level(declared: &Option<Vec<String>>, level: &str) -> String {
         .find(|candidate| supported.contains(candidate))
         .unwrap_or(&supported[0])
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unset_follows_settings_but_removed_pins_do_not() {
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([
+            {"id":"first","type":"custom","enabled":true,"models":[{"id":"a","enabled":true}]},
+            {"id":"second","type":"custom","enabled":true,"models":[{"id":"b","enabled":true}]}
+        ])).unwrap();
+        let unset = polymux_store::Agent::default();
+        let dir = Path::new(".");
+        let select = |default| Model::for_turn(dir, &unset, &providers, default).unwrap().model;
+        assert_eq!(select(("second", "b")), "b");
+        assert_eq!(select(("removed", "b")), "a");
+        assert!(unset.model().is_empty());
+        let pinned = serde_json::from_value(json!({"provider":"removed","model":"b"})).unwrap();
+        let err = Model::for_turn(dir, &pinned, &providers, ("second", "b")).err().unwrap();
+        assert!(matches!(err.downcast_ref(), Some(Unconfigured::Missing)));
+        let err = Model::for_turn(dir, &unset, &[], ("", "")).err().unwrap();
+        assert!(matches!(err.downcast_ref(), Some(Unconfigured::None)));
+    }
+
+    #[test]
+    fn disabled_primary_is_not_a_pin_to_its_enabled_sibling() {
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([{
+            "id":"p","type":"custom","enabled":true,"models":[{"id":"m","enabled":true}],
+            "connections":[{"id":"p","enabled":false},{"id":"p~2","enabled":true}]
+        }])).unwrap();
+        let dir = Path::new(".");
+        let unset = polymux_store::Agent::default();
+        let pinned = serde_json::from_value(json!({"provider":"p","model":"m"})).unwrap();
+        // Go's autoModel selects the provider ID, then modelRef requires that exact connection.
+        for agent in [&unset, &pinned] {
+            for default in [("", ""), ("p", "m")] {
+                let err = Model::for_turn(dir, agent, &providers, default).err().unwrap();
+                assert!(matches!(err.downcast_ref(), Some(Unconfigured::Missing)));
+            }
+        }
+        let sibling = serde_json::from_value(json!({"provider":"p~2","model":"m"})).unwrap();
+        let model = Model::for_turn(dir, &sibling, &providers, ("", "")).unwrap();
+        assert_eq!(model.chain.unwrap().own.0, "p~2");
+    }
+
+    #[test]
+    fn only_absent_custom_keys_can_be_keyless() {
+        let dir = env::temp_dir().join(format!("polymux-scoped-key-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let keys = Keychain::with_backend(&dir, polymux_providers::Backend::File);
+        let key = RegistryKey { directory: dir.clone(), id: "p".into() };
+        let read = |allow| RegistryKey::validate(key.read_file(&keys, "p#auth")?, allow);
+        assert!(read(true).unwrap().is_empty());
+        assert!(read(false).is_err());
+        let file = keys.file("p");
+        std::fs::write(&file, "saved").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read(true).unwrap().as_str(), "saved");
+        for bad in ["", " bad", "key\n"] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(read(true).is_err());
+        }
+        std::fs::write(&file, "saved").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read(true).is_err());
+        std::fs::remove_file(file).unwrap();
+        std::fs::write(keys.file("p#auth"), "manifest").unwrap();
+        assert!(read(true).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

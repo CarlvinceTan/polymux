@@ -859,6 +859,17 @@ impl Store {
         task: Option<&str>,
         section: Option<&str>,
     ) -> Result<String, CreateError> {
+        self.create(new, task, section, true)
+    }
+
+    // `intro` queues the introduction a bot without a task starts with.
+    pub(crate) fn create(
+        &mut self,
+        new: NewAgent,
+        task: Option<&str>,
+        section: Option<&str>,
+        intro: bool,
+    ) -> Result<String, CreateError> {
         let prompt = new.prompt;
         let agent = Agent {
             id: new.id,
@@ -973,6 +984,7 @@ impl Store {
                     [&id],
                 )?;
             }
+            _ if !intro => {}
             _ => queue_intro(
                 &tx,
                 &id,

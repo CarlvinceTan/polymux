@@ -202,7 +202,7 @@ impl MemoryStore {
                 .map_err(|_| MemoryError::Failed)?;
             let db = rusqlite::Connection::open(&path)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
-            db.pragma_update(None, "journal_mode", "WAL")?;
+            crate::wal::enable_wal(&db)?;
             durable_schema(&db)?;
             private(&path);
             self.owners.insert(owner.to_owned(), db);

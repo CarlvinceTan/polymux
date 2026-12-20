@@ -183,15 +183,7 @@ impl Store {
     }
 
     pub fn update_attachment(&self, record: &Attachment) -> Result<(), AttachmentError> {
-        let data = polymux_settings::to_json(record).ok_or(AttachmentError::Encode)?;
-        let count = self.0.execute(
-            "UPDATE attachments SET data=? WHERE id=?",
-            params![data, record.id],
-        )?;
-        if count == 0 {
-            return Err(Error::QueryReturnedNoRows.into());
-        }
-        Ok(())
+        update(&self.0, record)
     }
 
     pub fn attachment(&self, id: &str) -> Result<(Attachment, String), AttachmentError> {
@@ -203,4 +195,19 @@ impl Store {
         let record = serde_json::from_str(&data).map_err(AttachmentError::Decode)?;
         Ok((record, path))
     }
+}
+
+pub(crate) fn update(
+    db: &rusqlite::Connection,
+    record: &Attachment,
+) -> Result<(), AttachmentError> {
+    let data = polymux_settings::to_json(record).ok_or(AttachmentError::Encode)?;
+    let count = db.execute(
+        "UPDATE attachments SET data=? WHERE id=?",
+        params![data, record.id],
+    )?;
+    if count == 0 {
+        return Err(Error::QueryReturnedNoRows.into());
+    }
+    Ok(())
 }

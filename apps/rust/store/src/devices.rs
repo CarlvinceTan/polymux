@@ -604,8 +604,24 @@ impl DeviceStore {
     /// Writes what SQLite still holds in its journal into the database file, so
     /// a copy taken while this store is open is consistent.
     pub fn checkpoint(&self) -> Result<()> {
-        self.0
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        crate::checkpoint(&self.0)
+    }
+
+    /// Transfer the local pairing to this machine, retiring its redundant pairings.
+    pub fn rehome(&mut self, data: &Path, owner: &str, previous: &str) -> Result<(), DeviceError> {
+        let host = self.host(data);
+        if host.is_empty() || previous.is_empty() || owner == previous {
+            return Err("invalid move identity".into());
+        }
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "UPDATE devices SET revoked=1,client='' WHERE id<>? AND client<>'' AND client IN (?,?)",
+            (&host, owner, previous),
+        )?;
+        tx.execute("UPDATE devices SET client=? WHERE id=?", (owner, host))?;
+        tx.execute("DELETE FROM peers WHERE id=?", [previous])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Records a server this one has taken in, and cuts its devices' access, as
@@ -807,9 +823,7 @@ impl DeviceStore {
             )?;
         }
         tx.commit()?;
-        let journal: String = store
-            .0
-            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        let journal = crate::wal::enable_wal(&store.0)?;
         if journal != "wal" {
             return Err("pairing database could not enable WAL".into());
         }
@@ -956,6 +970,43 @@ mod tests {
         },
         thread,
     };
+
+    #[test]
+    fn busy_checkpoint_preserves_writes_until_retry() {
+        let dir = std::env::temp_dir().join(format!("polymux-wal-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for file in ["polymux.db", "pairing.db"] {
+            let path = dir.join(file);
+            let db = Connection::open(&path).unwrap();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE items(id INTEGER);")
+                .unwrap();
+            let reader = Connection::open(&path).unwrap();
+            reader.execute_batch("BEGIN; SELECT * FROM items;").unwrap();
+            db.execute_batch("INSERT INTO items VALUES(42)").unwrap();
+            let check: Box<dyn Fn() -> Result<()>> = if file == "polymux.db" {
+                let store = crate::Store::new(db);
+                Box::new(move || store.checkpoint())
+            } else {
+                let store = DeviceStore(db);
+                Box::new(move || store.checkpoint())
+            };
+            assert_eq!(
+                check().unwrap_err().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            reader.execute_batch("ROLLBACK").unwrap();
+            check().unwrap();
+            let copy = dir.join(format!("copy-{file}"));
+            fs::copy(&path, &copy).unwrap();
+            let saved = Connection::open(copy).unwrap();
+            let id: i32 = saved
+                .query_row("SELECT id FROM items", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(id, 42);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn invitation_issuance_expires_old_rows_and_preserves_go_limits() {

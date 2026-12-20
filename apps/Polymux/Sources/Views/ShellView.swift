@@ -545,8 +545,10 @@ struct ShellView: View {
         }
         .onChange(of: creation) { _, value in lastCreation = value?.rawValue }
         .onChange(of: profileOpen) { _, open in lastPanel = open }
-        .onChange(of: conversations.map(\.id), initial: true) { _, _ in
+        .onChange(of: conversations.map(\.id), initial: true) { _, ids in
             if let thread = selectedChat { selection = thread.id }
+            // Someone who never opened a chat here lands in their only one, such as the default bot.
+            else if lastChat == nil, ids.count == 1 { selection = ids[0] }
         }
         .onChange(of: scenePhase) { _, phase in
             Notifications.shared.visible(phase == .active ? selectedChat?.id : nil, window: windowID)

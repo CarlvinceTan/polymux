@@ -5,6 +5,7 @@ mod agents;
 mod attachments;
 mod choice;
 mod clock;
+mod default_bot;
 mod delete;
 mod devices;
 mod effects;
@@ -36,6 +37,7 @@ mod transcripts;
 mod triggers;
 mod vector;
 mod wake;
+mod wal;
 mod watch;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
@@ -43,6 +45,7 @@ pub use agents::{
     WriteError, default_avatar, float_text,
 };
 
+pub use default_bot::DEFAULT_BOT_NAME;
 pub use open_work::{WorkError, WorkItem};
 
 pub use agents::session_revision;
@@ -111,6 +114,23 @@ pub struct Store(
     Option<sections::SidebarActor>,
 );
 
+fn checkpoint(db: &Connection) -> rusqlite::Result<()> {
+    db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
+        let busy: i32 = row.get(0)?;
+        let frames: i32 = row.get(1)?;
+        let copied: i32 = row.get(2)?;
+        if busy != 0 || frames < 0 || copied != frames {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some(format!(
+                    "incomplete WAL checkpoint: busy={busy}, copied={copied}/{frames}"
+                )),
+            ));
+        }
+        Ok(())
+    })
+}
+
 impl Store {
     fn new(connection: Connection) -> Self {
         Self(connection, Arc::new(()), wake::Wakes::default(), None)
@@ -138,18 +158,17 @@ impl Store {
             .collect()
     }
 
-    /// Whether nothing a person added exists yet: Go's empty() database test
-    /// behind GET /network. A failed read counts as used, as it does in Go.
+    /// Whether nothing a person added exists yet: database test
+    /// behind GET /network, where an untouched default bot is not data. A
+    /// failed read counts as used.
     pub fn untouched(&self) -> bool {
-        self.0
-            .query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM messages) \
-                 AND NOT EXISTS(SELECT 1 FROM agents) \
-                 AND NOT EXISTS(SELECT 1 FROM plugins)",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .is_ok_and(|fresh| fresh == 1)
+        self.unused().unwrap_or(false)
+            && self
+                .0
+                .query_row("SELECT NOT EXISTS(SELECT 1 FROM plugins)", [], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .unwrap_or(false)
     }
 
     /// Opens the database, applies schema migrations, and repairs startup cards.
@@ -194,8 +213,7 @@ impl Store {
     /// Writes what SQLite still holds in its journal into the database file, so
     /// a copy taken while this store is open is consistent.
     pub fn checkpoint(&self) -> rusqlite::Result<()> {
-        self.0
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        checkpoint(&self.0)
     }
 
     pub fn has_thread(&self, id: &str) -> rusqlite::Result<bool> {

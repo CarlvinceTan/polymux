@@ -53,7 +53,7 @@ fn mention_word(c: char) -> bool {
     c.is_alphabetic() || c.is_numeric() || c == '_' || c == '-'
 }
 
-/// Ported from Go's groupPeers (OpenBot): finds @Name invitations in a bot's final reply.
+/// Ported from OpenBot (see `OpenBot-LICENSE.txt`): finds @Name invitations in a bot's final reply.
 pub(crate) fn group_peers<'a>(text: &str, members: &'a [Member], speaker: &str) -> Vec<&'a Member> {
     struct Hit<'a> {
         member: &'a Member,
@@ -775,8 +775,7 @@ mod tests {
             members: Vec<MemberRow>,
             cases: Vec<Case>,
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../server/internal/server/testdata/group-peers.json");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/group-peers.json");
         let raw = std::fs::read_to_string(&path).expect("read group-peers.json");
         let fixture: Fixture = serde_json::from_str(&raw).expect("parse group-peers.json");
         let members: Vec<Member> = fixture

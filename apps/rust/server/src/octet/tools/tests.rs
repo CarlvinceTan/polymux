@@ -210,6 +210,76 @@ async fn secrets_list_forget_and_write_round_trip() {
     assert_eq!(listed, "[]");
 }
 
+#[test]
+fn credential_answers_and_tools_progress_during_proxy_lookups() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+
+    let data = data_dir();
+    let (state, run, access) = turn(&data);
+    let run = Arc::new(run);
+    let origin = "https://api.example.com";
+    let target = data.join("service.key");
+    let start = Arc::new(Barrier::new(2));
+    let (done, completed) = mpsc::channel();
+    for proxy in [false, true] {
+        let (state, run, access) = (state.clone(), run.clone(), access.clone());
+        let (start, done, target) = (start.clone(), done.clone(), target.clone());
+        std::thread::spawn(move || {
+            let (_, secrets, vault) = access.parts().unwrap();
+            let mut tools = Tools {
+                state: state.clone(),
+                run: &run,
+                access: &access,
+                cwd: PathBuf::new(),
+                posted: 0,
+            };
+            let request = to_raw_value(&json!({
+                "name":"service", "origin":origin, "label":"Service", "replace":true
+            }))
+            .unwrap();
+            let write = to_raw_value(&json!({"name":"service","path":target})).unwrap();
+            let reuse = to_raw_value(&json!({
+                "name":"service", "origin":origin, "label":"Service"
+            }))
+            .unwrap();
+            start.wait();
+            if proxy {
+                for _ in 0..1024 {
+                    let mut filler = Filler::new("keeper".into(), origin, &state, secrets, vault);
+                    let filled = filler.fill_lenient("{{secret:service}}", Escape::None);
+                    assert!(matches!(filled.as_str(), "{{secret:service}}" | "fixture"));
+                }
+            } else {
+                for i in 0..64 {
+                    let posted =
+                        credential::execute(&mut tools, &i.to_string(), "request", &request)
+                            .unwrap();
+                    let card: serde_json::Value = serde_json::from_str(&posted).unwrap();
+                    let id = card["message_id"].as_str().unwrap();
+                    let reply = crate::serve::answer_credential(
+                        &state, secrets, "keeper", id, "fixture", false,
+                    );
+                    assert_eq!(reply.status(), 200);
+                    let available = credential::execute(&mut tools, "", "request", &reuse).unwrap();
+                    assert!(available.contains("\"available\":true"));
+                    credential::execute(&mut tools, "", "write", &write).unwrap();
+                }
+            }
+            done.send(()).unwrap();
+        });
+    }
+    drop(done);
+    // A blocked std::sync::Mutex can't be interrupted by a Tokio timeout.
+    for _ in 0..2 {
+        completed
+            .recv_timeout(Duration::from_secs(10))
+            .expect("credential or proxy stalled");
+    }
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "fixture");
+    std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn request_secret_posts_a_masked_credential_card() {
     let data = data_dir();

@@ -204,7 +204,7 @@ impl Maintenance {
         if admission.phase != Phase::Running {
             return Err(io::Error::other("an update is in progress"));
         }
-        self.begin(&mut admission, id)
+        self.begin(&mut admission, id, true)
     }
 
     /// Reports whether running work has finished. `own` is how much of it is the
@@ -239,6 +239,7 @@ impl Maintenance {
         admission.id = None;
         admission.inherited = false;
         self.phase(&mut admission, Phase::Running);
+        self.clear_move_link()?;
         self.sync_parent()
     }
 
@@ -249,7 +250,15 @@ impl Maintenance {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
+        self.clear_move_link()?;
         self.sync_parent()
+    }
+
+    fn clear_move_link(&self) -> io::Result<()> {
+        match fs::remove_file(self.marker.with_file_name(".move-seal")) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     pub(crate) fn status(&self) -> Value {
@@ -261,7 +270,7 @@ impl Maintenance {
         self.changes.send_replace(phase);
     }
 
-    fn begin(&self, admission: &mut Admission, id: &str) -> io::Result<()> {
+    fn begin(&self, admission: &mut Admission, id: &str, moving: bool) -> io::Result<()> {
         let temp = self
             .marker
             .with_file_name(format!(".maintenance.{}", self.instance));
@@ -273,6 +282,14 @@ impl Maintenance {
         let published = file
             .write_all(id.as_bytes())
             .and_then(|_| file.sync_all())
+            .and_then(|_| {
+                if moving {
+                    // Only this exact inode can be recovered as a move after a crash.
+                    fs::hard_link(&temp, self.marker.with_file_name(".move-seal"))?;
+                    self.sync_parent()?;
+                }
+                Ok(())
+            })
             .and_then(|_| fs::hard_link(&temp, &self.marker));
         let _ = fs::remove_file(temp);
         published?;
@@ -390,7 +407,7 @@ impl Maintenance {
             match action {
                 "cancel" => return self.report(&admission, 0),
                 "begin" => {
-                    if self.begin(&mut admission, id).is_err() {
+                    if self.begin(&mut admission, id, false).is_err() {
                         return fail(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "internal",

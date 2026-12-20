@@ -138,7 +138,7 @@ func startMover(t *testing.T, bin serveBinary, home, data, agent string) servePr
 	})
 	bin.flags = append(append([]string(nil), bin.flags...), "--listen", moverAddr(t))
 	// Each server keeps its vault password in a file so none reaches the Keychain.
-	bin.env = append(append([]string(nil), bin.env...), "POLYMUX_VAULT_TEST_KEYS="+filepath.Join(home, "vaultkeys"))
+	bin.env = append(append([]string(nil), bin.env...), "XPC_SERVICE_NAME=", "POLYMUX_VAULT_TEST_KEYS="+filepath.Join(home, "vaultkeys"))
 	// The Octet fixture names the bot it runs for; Go reads every definition.
 	if bin.runtime == "Octet" {
 		bin.flags = append(bin.flags, "--octet-agent", agent)

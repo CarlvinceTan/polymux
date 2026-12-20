@@ -304,6 +304,19 @@ impl Input {
     }
 }
 
+/// A production profile that never held a bot starts with the default bot,
+/// unless `POLYMUX_DEFAULT_BOT=0` turns it off. Fixture modes never get one.
+pub(super) fn seed_default(store: &mut Store, production: bool) -> Result<()> {
+    if production && wanted(std::env::var_os("POLYMUX_DEFAULT_BOT")) {
+        store.seed_default()?;
+    }
+    Ok(())
+}
+
+fn wanted(toggle: Option<OsString>) -> bool {
+    toggle.is_none_or(|value| value != "0")
+}
+
 pub(super) fn bot_id() -> Result<String> {
     let mut id = [0; 16];
     SystemRandom::new()
@@ -339,4 +352,16 @@ fn server_error() -> Response<Body> {
         "server",
         "The server could not create the first bot.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_bot_opt_out() {
+        assert!(wanted(None));
+        assert!(wanted(Some("1".into())));
+        assert!(!wanted(Some("0".into())));
+    }
 }

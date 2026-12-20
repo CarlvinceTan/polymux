@@ -228,11 +228,11 @@ impl Store {
         event: MessageEvent,
         message: Message,
     ) -> Result<(), JournalError> {
-        self.update_attachment(attachment)
-            .map_err(|_| JournalError::Encode)?;
         let tx = self.0.transaction()?;
-        crate::journal::append_waking(&tx, event, Some(message), Some(&self.2.events))?;
+        crate::attachments::update(&tx, attachment).map_err(|_| JournalError::Encode)?;
+        let event = crate::journal::append(&tx, event, Some(message))?;
         tx.commit()?;
+        self.2.events.notify(&event.conversation_id);
         Ok(())
     }
 
@@ -449,4 +449,84 @@ fn write_text(
         params![id, text],
     )?;
     Ok(())
+}
+
+#[test]
+fn attachment_and_message_retry_together_after_journal_failure() {
+    use crate::Part;
+    let dir = std::env::temp_dir().join(format!("attachment-retry-{}", crate::new_id()));
+    let file = dir.join("polymux.db");
+    let mut store = Store::open(&file).unwrap();
+    store.seed_default().unwrap();
+    let thread = store.agents().unwrap()[0].id().to_owned();
+    let mut item = Attachment {
+        id: "file".into(),
+        indexing_state: "pending".into(),
+        ..Default::default()
+    };
+    store.insert_attachment(&item, "file.txt").unwrap();
+    let mut message = store
+        .post_message(Message {
+            id: "m".into(),
+            thread_id: thread.clone(),
+            agent_id: Some(thread.clone()),
+            role: "assistant".into(),
+            status: "done".into(),
+            created_at: store.timestamp().unwrap(),
+            parts: Some(vec![Part {
+                kind: "attachment".into(),
+                attachment: Some(item.clone()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        })
+        .unwrap();
+    let before = store.event_records(&thread, 0, 10).unwrap();
+    item.indexing_state = "ready".into();
+    item.extracted_text = Some("indexed".into());
+    message.parts.as_mut().unwrap()[0].attachment = Some(item.clone());
+    let event = || MessageEvent {
+        kind: "message.attachment".into(),
+        conversation_id: thread.clone(),
+        message_id: Some(message.id.clone()),
+        attachment: Some(item.clone()),
+        ..Default::default()
+    };
+    store
+        .0
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_append BEFORE INSERT ON events
+        BEGIN SELECT RAISE(ABORT,'journal failed'); END",
+        )
+        .unwrap();
+    let wake = store.thread_changed(&thread);
+    assert!(
+        store
+            .note_attachment(&item, event(), message.clone())
+            .is_err()
+    );
+    assert!(!wake.wait(std::time::Duration::ZERO));
+    drop(store);
+
+    let check = |store: &Store, status: &str| {
+        let row = store.attachment("file").unwrap().0;
+        let saved = store.message_by_id("m").unwrap().unwrap();
+        assert_eq!(row.indexing_state, status);
+        assert_eq!(saved.parts.unwrap()[0].attachment.as_ref(), Some(&row));
+    };
+    let mut store = Store::open(&file).unwrap();
+    check(&store, "pending");
+    assert_eq!(store.event_records(&thread, 0, 10).unwrap(), before);
+    let wake = store.thread_changed(&thread);
+    store.note_attachment(&item, event(), message).unwrap();
+    assert!(wake.wait(std::time::Duration::ZERO));
+    drop(store);
+    let store = Store::open(&file).unwrap();
+    check(&store, "ready");
+    assert_eq!(
+        store.event_records(&thread, 0, 10).unwrap().len(),
+        before.len() + 1
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
 }

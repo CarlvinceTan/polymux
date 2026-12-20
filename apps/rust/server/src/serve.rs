@@ -68,6 +68,8 @@ mod settings;
 mod sidebar;
 mod speech;
 mod threads_api;
+#[cfg(test)]
+pub(crate) use threads_api::answer_credential;
 mod trigger_api;
 mod vault_api;
 mod voice;
@@ -713,10 +715,46 @@ pub(crate) fn device_host(device: Option<SocketAddr>) -> String {
     ip.to_string()
 }
 
+pub(crate) fn retirement(data: &Path) -> Result<PathBuf> {
+    let mut name = data
+        .file_name()
+        .ok_or("missing data directory name")?
+        .to_owned();
+    name.push(".retired");
+    Ok(data.with_file_name(name))
+}
+
+fn check_retirement(data: &Path) -> Result<()> {
+    match retirement(data)?.symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+        Ok(_) => Err("this server moved; explicitly install a new server to start here".into()),
+    }
+}
+
+fn guard_retirement(data: &Path) -> Result<()> {
+    let marker = retirement(data)?;
+    let mut guard = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&marker)?;
+    guard.write_all(&fs::read(data.join(".move-unknown"))?)?;
+    guard.sync_all()?;
+    File::open(marker.parent().ok_or("missing retirement parent")?)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TAKEOVER_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let Some(config) = Config::parse(args)? else {
         return Ok(());
     };
+    check_retirement(&config.data)?;
     let bound_update = match env::var(crate::maintenance::UPDATE_ENV) {
         Err(env::VarError::NotPresent) => None,
         result => Some(result?),
@@ -767,33 +805,31 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     {
         first_bot::check_data(&data)?;
     }
-    let move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
-    let _server_lock = lock(
+    let mut move_lock = lock(&data.join(".move.lock"), "this server is moving")?;
+    let mut _server_lock = lock(
         &data.join(".server.lock"),
         "another Polymux process owns this data directory",
     )?;
+    check_retirement(&data)?;
     let can_repair = prompt_receipt && bound_update.is_none();
     if !can_repair {
         crate::octet::prompt::require_clear(&data)?;
     }
-    // Do not open or migrate state that needs an activation protocol we cannot run.
-    let mut incoming = data.as_os_str().to_owned();
-    incoming.push(".incoming");
     let maintenance_marker = data.join("maintenance");
     let octet = config.worker.is_some()
         || config.first_bot.is_some()
         || config.multi.is_some()
         || config.roster.is_some();
-    let unsupported = (!octet).then_some(maintenance_marker.clone());
-    for marker in [
-        data.join(".move-unknown"),
-        data.join(".ready"),
-        data.join(".relocated"),
-        PathBuf::from(incoming),
-    ]
-    .into_iter()
-    .chain(unsupported)
-    {
+    let mut unsupported = vec![data.join(".move-unknown")];
+    if !octet && !config.production {
+        unsupported.extend([
+            maintenance_marker.clone(),
+            data.join(".ready"),
+            data.join(".relocated"),
+            network_api::incoming_dir(&data),
+        ]);
+    }
+    for marker in unsupported {
         match fs::symlink_metadata(&marker) {
             Ok(_) => {
                 return Err(format!(
@@ -806,7 +842,16 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Err(err) => return Err(err.into()),
         }
     }
-    let maintenance = if octet {
+    let takeover = octet || config.production;
+    if takeover && bound_update.is_none() {
+        mover::recover(&data)?;
+    }
+    if takeover && let Some((moving, server)) = mover::activate(&data, &config.data)? {
+        move_lock = moving;
+        _server_lock = server;
+        crate::octet::prompt::require_clear(&data)?;
+    }
+    let maintenance = if takeover {
         Some(Maintenance::open(maintenance_marker, bound_update)?)
     } else {
         None
@@ -819,6 +864,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     }
     drop(move_lock);
+    #[cfg(test)]
+    if TAKEOVER_TEST.get() {
+        assert!(maintenance.as_ref().is_some_and(Maintenance::running));
+        Store::open_locked(&data.join("polymux.db")).map_err(|err| err.to_string())?;
+        return mover::finish_copy(&data);
+    }
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let device = if let Some(address) = config.device {
@@ -864,6 +915,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let settings = settings::Settings::open(&data, key_root.join("provider-keys"))
         .map_err(|err| err.to_string())?;
     provider::migrate::run(&mut store, &settings);
+    first_bot::seed_default(&mut store, config.production)?;
     let first = match config.first_bot {
         Some(worker) => Some(first_bot::FirstBot::open(&db, worker, &mut store, &settings).await?),
         None => None,
@@ -955,7 +1007,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     plugins_api::startup(&state, &data, &plugins);
     let (shutdown, stop) = watch::channel(false);
     // A move that landed stops this server, as Go's config.Exit does.
-    let (exit, mut exiting) = watch::channel(false);
+    let (exit, mut exiting) = watch::channel(Exit::Stop);
     let mut connections = JoinSet::new();
     let mut workers = JoinSet::new();
     let agents: Vec<_> = runtimes.iter().map(|(_, agent)| agent.clone()).collect();
@@ -1008,6 +1060,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         data: data.clone(),
         sweep_wake,
         move_key: Mutex::new(None),
+        staged: Mutex::new(None),
         secrets,
         vault,
         vault_jobs: Arc::default(),
@@ -1131,6 +1184,21 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             Ok(())
         });
     }
+    if takeover && data.join(".relocated").try_exists()? {
+        let http = http.clone();
+        let mut stop = stop.clone();
+        workers.spawn(async move {
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = network_api::announce(&http) => {},
+            }
+            // A finished worker stops the server; stay attached until shutdown.
+            if !*stop.borrow() {
+                let _ = stop.changed().await;
+            }
+            Ok(())
+        });
+    }
     let mode = if octet { "octet" } else { "bootstrap" };
     let message = format!(
         "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
@@ -1149,6 +1217,9 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     let _advertisement = advertisement(config.mdns, config.device, &http.server_id, &mut log)?;
+    if takeover {
+        mover::finish_copy(&data)?;
+    }
     let result: Result<()> = loop {
         tokio::select! {
             biased;
@@ -1222,8 +1293,27 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     crate::octet::close_connections().await;
     crate::embed::stop().await;
     drop(public);
+    if matches!(*exiting.borrow(), Exit::Retire) {
+        drop(http);
+        guard_retirement(&data)?;
+        #[cfg(target_os = "macos")]
+        crate::host::retire(&data)?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut aside = data.as_os_str().to_owned();
+            aside.push(format!(".moved-{}", polymux_store::new_id()));
+            fs::rename(&data, PathBuf::from(aside))?;
+            File::open(data.parent().ok_or("missing retirement parent")?)?.sync_all()?;
+        }
+    }
     result?;
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Stop,
+    Retire,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1524,6 +1614,7 @@ pub(crate) struct Http {
     data: PathBuf,
     sweep_wake: tokio::sync::mpsc::Sender<()>,
     move_key: Mutex<Option<ring::agreement::EphemeralPrivateKey>>,
+    staged: Mutex<Option<mover::Stage>>,
     secrets: Arc<Mutex<CredentialStore>>,
     vault: Arc<Mutex<polymux_vault::Store>>,
     /// Passkey jobs and the deferred tools each bot has loaded, shared by every turn.
@@ -1544,7 +1635,7 @@ pub(crate) struct Http {
     /// Where this server is moving to, while a move is under way.
     moving: Mutex<Option<mover::Moving>>,
     /// Stops the server once a move has landed, as Go's `config.Exit` does.
-    exit: watch::Sender<bool>,
+    exit: watch::Sender<Exit>,
     /// The semantic search backend, keyword-only when none is configured.
     pub(crate) search: crate::embed::Backend,
 }

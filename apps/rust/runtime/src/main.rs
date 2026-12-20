@@ -634,7 +634,11 @@ impl Turn {
         let (protocol, auth, runtime) = match &self.shape {
             None => (
                 Protocol::OpenAiChat,
-                Auth::bearer(key),
+                if self.api_key.is_empty() {
+                    Auth::request_signer(Arc::new(Keyless))
+                } else {
+                    Auth::bearer(key)
+                },
                 RequestRuntime {
                     openai_chat_profile: OpenAiChatRuntimeProfile::Polymux,
                     ..Default::default()
@@ -753,6 +757,16 @@ impl Token {
 
     fn set(&self, value: String) {
         *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = value;
+    }
+}
+
+// An explicitly empty custom key sends no Authorization header; omitted fixture keys keep their default.
+struct Keyless;
+
+#[async_trait::async_trait]
+impl RequestSigner for Keyless {
+    async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
+        Ok(SignedRequestHeaders::new(request.headers().clone(), vec![]))
     }
 }
 

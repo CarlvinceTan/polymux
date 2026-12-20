@@ -27,19 +27,64 @@ use ring::{
     rand::SystemRandom,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use std::path::PathBuf;
 use std::{
     collections::BTreeMap,
     fmt, fs,
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tar::{Builder, EntryType, Header};
 use tokio::time::sleep;
+
+mod takeover;
+pub(super) use takeover::{activate, finish_copy, recover};
+
+pub(super) const TRANSFER: &str = "x-polymux-transfer";
+const ACK: &str = "x-polymux-move-ack";
+
+pub(super) struct Stage {
+    caller: String,
+    id: String,
+    merge: bool,
+    receipt: String,
+    directory: (u64, u64),
+}
+
+impl Stage {
+    pub(super) fn new(folder: &Path, caller: &str, id: &str, merge: bool) -> io::Result<Self> {
+        let meta = folder.symlink_metadata()?;
+        Ok(Self {
+            caller: caller.into(),
+            id: id.into(),
+            merge,
+            receipt: new_id(),
+            directory: (meta.dev(), meta.ino()),
+        })
+    }
+
+    fn matches(&self, folder: &Path, caller: &str, id: &str, merge: bool) -> bool {
+        self.caller == caller
+            && self.id == id
+            && self.merge == merge
+            && folder
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir() && self.directory == (meta.dev(), meta.ino()))
+    }
+
+    pub(super) fn acknowledge(&self, mut reply: Response<Body>, outcome: &str) -> Response<Body> {
+        if !self.id.is_empty() {
+            let value = format!("{outcome}:{}:{}", self.id, self.receipt);
+            reply.headers_mut().insert(ACK, value.parse().unwrap());
+        }
+        reply
+    }
+}
 
 /// How long a move waits for running work before giving up.
 const DRAIN_LIMIT: Duration = Duration::from_secs(600);
@@ -65,6 +110,8 @@ const LOCAL_ONLY: &[&str] = &[
     ".server.lock",
     ".move.lock",
     ".move-unknown",
+    ".move-seal",
+    NOTE,
     ".relocated",
     "maintenance",
     ISSUE,
@@ -102,7 +149,7 @@ struct MovedKey {
 struct MoveNote {
     #[serde(default)]
     from: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::body::nul")]
     keys: Vec<MovedKey>,
 }
 
@@ -211,15 +258,17 @@ async fn run_move(http: Arc<Http>, peer: PeerRecord, merge: bool) {
     };
     let id = new_id();
     if let Err(err) = tokio::task::block_in_place(|| seal(&http, maintenance, &id, 0)) {
+        release(&http, &id);
         failed(&http, &err);
         return;
     }
-    // Go copies the folder once this server has exited. Copying it here needs the
-    // journals written back first, or the copy could be torn.
-    tokio::task::block_in_place(|| checkpoint(&http));
-    match transfer(&http, &peer, merge).await {
+    match transfer(&http, &peer, merge, &id).await {
         Ok(()) => {
-            http.exit.send_replace(true);
+            http.exit.send_replace(super::Exit::Retire);
+        }
+        Err(err) if !matches!(http.data.join(".move-unknown").try_exists(), Ok(false)) => {
+            eprintln!("move outcome unknown; keeping this server stopped: {err}");
+            http.exit.send_replace(super::Exit::Stop);
         }
         Err(err) => {
             release(&http, &id);
@@ -243,13 +292,9 @@ fn seal(
         match maintenance.settle(&http.state, own) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            Err(err) => {
-                release(http, id);
-                return Err(err.into());
-            }
+            Err(err) => return Err(err.into()),
         }
         if Instant::now() >= deadline {
-            release(http, id);
             return Err("the server didn't finish its work in time".into());
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -261,19 +306,6 @@ fn release(http: &Http, id: &str) {
         && let Err(err) = maintenance.release(id)
     {
         eprintln!("resume after a failed move: {err}");
-    }
-}
-
-fn checkpoint(http: &Http) {
-    if let Err(err) = http.state.lock().unwrap().checkpoint() {
-        eprintln!("checkpoint before a move: {err}");
-    }
-    let checked = http.auth.devices(|store| {
-        store.checkpoint()?;
-        Ok(())
-    });
-    if let Err(err) = checked {
-        eprintln!("checkpoint before a move: {err}");
     }
 }
 
@@ -292,6 +324,7 @@ async fn transfer(
     http: &Http,
     peer: &PeerRecord,
     merge: bool,
+    id: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let check = peer_request::<(), Check>(peer, Method::POST, "move/check", None).await?;
     if !check.empty && !merge {
@@ -301,19 +334,59 @@ async fn transfer(
         from: http.data.to_string_lossy().into_owned(),
         keys: move_keys(&http.data)?,
     };
-    let path = http.data.join(NOTE);
-    write_private(&path, &serde_json::to_vec(&note)?)?;
-    let sent = async {
-        let (sealed, sender) = tokio::task::block_in_place(|| seal_data(&http.data, &check.key))?;
-        send(peer, sealed, sender, merge).await
-    }
-    .await;
-    let _ = fs::remove_file(&path);
-    if let Err(err) = sent {
-        let _ = peer_request::<(), Value>(peer, Method::POST, "move/abort", None).await;
-        return Err(err);
-    }
-    commit(peer, merge).await
+    let note = serde_json::to_vec(&note)?;
+    let (sealed, sender) = tokio::task::block_in_place(|| {
+        // Unlike Go's offline worker, keep both writers locked until the copy is complete.
+        let state = http.state.lock().unwrap();
+        http.auth.devices(|devices| {
+            state.checkpoint()?;
+            devices.checkpoint()?;
+            seal_data(&http.data, &check.key, &note)
+        })
+    })?;
+    let receipt = match send(peer, sealed, sender, merge, id).await {
+        Ok(receipt) => receipt,
+        Err(err) => {
+            abort(peer, id).await;
+            return Err(err);
+        }
+    };
+    // A lost reply must not let two servers resume under the same identity.
+    let guard = match commit_guard(&http.data, id, &http.server_id, &peer.id, merge) {
+        Ok(guard) => guard,
+        Err(err) => {
+            abort(peer, id).await;
+            return Err(err);
+        }
+    };
+    commit(peer, merge, &guard, id, &receipt).await
+}
+
+fn commit_guard(
+    data: &Path,
+    id: &str,
+    source: &str,
+    target: &str,
+    merge: bool,
+) -> super::Result<PathBuf> {
+    let guard = data.join(".move-unknown");
+    let temp = data.join(format!(".move-intent-{id}"));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    serde_json::to_writer(
+        &mut file,
+        &serde_json::json!({
+            "move": id, "source": source, "target": target, "merge": merge
+        }),
+    )?;
+    file.sync_all()?;
+    fs::hard_link(&temp, &guard)?;
+    fs::remove_file(temp)?;
+    fs::File::open(data)?.sync_all()?;
+    Ok(guard)
 }
 
 /// Packs the data folder and seals it to the target. The sender's half of the
@@ -321,6 +394,7 @@ async fn transfer(
 fn seal_data(
     data: &Path,
     target: &str,
+    note: &[u8],
 ) -> Result<(Vec<u8>, String), Box<dyn std::error::Error + Send + Sync>> {
     let key = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new())
         .map_err(|_| "move key unavailable")?;
@@ -330,7 +404,7 @@ fn seal_data(
     let peer = URL_SAFE_NO_PAD.decode(target)?;
     let cipher = seal_cipher(key, &peer)?;
     let mut sealed = Sealer::new(cipher);
-    pack(&mut sealed, data)?;
+    pack(&mut sealed, data, note)?;
     sealed.frame(true)?;
     Ok((sealed.out, URL_SAFE_NO_PAD.encode(public.as_ref())))
 }
@@ -396,25 +470,40 @@ fn frame_nonce(count: u64) -> Nonce {
 
 /// Packs `root` as a gzipped tar through the sealer, leaving out what belongs to
 /// this machine rather than the server. Go's `archive.Write`.
-fn pack(sealer: &mut Sealer, root: &Path) -> io::Result<()> {
+fn pack(sealer: &mut impl Write, root: &Path, note: &[u8]) -> io::Result<()> {
     let gz = GzEncoder::new(sealer, Compression::default());
     let mut tar = Builder::new(gz);
     walk(&mut tar, root, Path::new(""))?;
+    let mut header = Header::new_gnu();
+    header.set_mode(0o600);
+    header.set_size(note.len() as u64);
+    header.set_entry_type(EntryType::Regular);
+    header.set_cksum();
+    tar.append_data(&mut header, NOTE, note)?;
     tar.into_inner()?.finish()?;
     Ok(())
 }
 
-fn walk(tar: &mut Builder<GzEncoder<&mut Sealer>>, root: &Path, rel: &Path) -> io::Result<()> {
+fn walk(tar: &mut Builder<GzEncoder<&mut impl Write>>, root: &Path, rel: &Path) -> io::Result<()> {
     let mut entries = fs::read_dir(root.join(rel))?.collect::<io::Result<Vec<_>>>()?;
     // Go walks in name order, and a deterministic archive is easier to compare.
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let child = rel.join(entry.file_name());
         let name = child.to_string_lossy().into_owned();
+        if LOCAL_ONLY.contains(&name.as_str()) {
+            continue;
+        }
         let info = fs::symlink_metadata(entry.path())?;
         // The checkpoint wrote the journals back, so what is left of them carries
         // nothing a copy needs.
-        if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
+        if matches!(
+            name.as_str(),
+            "polymux.db-wal"
+                | "polymux.db-shm"
+                | "devices/pairing.db-wal"
+                | "devices/pairing.db-shm"
+        ) {
             continue;
         }
         let mut header = Header::new_gnu();
@@ -428,18 +517,12 @@ fn walk(tar: &mut Builder<GzEncoder<&mut Sealer>>, root: &Path, rel: &Path) -> i
         );
         header.set_mode(info.permissions().mode() & 0o777);
         if info.is_dir() {
-            if LOCAL_ONLY.iter().any(|skip| *skip == name) {
-                continue;
-            }
             header.set_entry_type(EntryType::Directory);
             header.set_size(0);
             header.set_cksum();
             tar.append_data(&mut header, format!("{name}/"), io::empty())?;
             walk(tar, root, &child)?;
         } else if info.is_file() {
-            if LOCAL_ONLY.iter().any(|skip| *skip == name) {
-                continue;
-            }
             header.set_entry_type(EntryType::Regular);
             header.set_size(info.len());
             header.set_cksum();
@@ -468,7 +551,8 @@ async fn send(
     sealed: Vec<u8>,
     sender: String,
     merge: bool,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    id: &str,
+) -> super::Result<String> {
     if !trusted(&peer.url) {
         return Err("no secure route to that server".into());
     }
@@ -481,17 +565,65 @@ async fn send(
         .header("Content-Type", "application/octet-stream")
         .header("X-Polymux-Client", "polymux-kit")
         .header("Authorization", format!("Bearer {}", peer.token))
+        .header(TRANSFER, id)
         .header(SEAL_HEADER, sender);
     if merge {
         request = request.header(MERGE_HEADER, "1");
     }
     let response = request.body(sealed).send().await?;
     let status = response.status();
-    let _ = response.bytes().await;
-    if !status.is_success() {
+    if status != StatusCode::NO_CONTENT {
         return Err(format!("the target refused the data: HTTP {}", status.as_u16()).into());
     }
-    Ok(())
+    let receipt = acknowledgement(response.headers())
+        .and_then(|ack| ack.strip_prefix(&format!("staged:{id}:")))
+        .filter(|value| valid_id(value))
+        .ok_or("the destination did not acknowledge the staged transfer")?;
+    Ok(receipt.to_owned())
+}
+
+async fn abort(peer: &PeerRecord, id: &str) {
+    if trusted(&peer.url)
+        && let Ok(client) = patient_client()
+    {
+        let url = format!("{}/network/peer/move/abort", peer.url.trim_end_matches('/'));
+        let _ = client
+            .post(url)
+            .header(TRANSFER, id)
+            .header("X-Polymux-Client", "polymux-kit")
+            .header("Authorization", format!("Bearer {}", peer.token))
+            .send()
+            .await;
+    }
+}
+
+pub(super) fn valid_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn acknowledgement(headers: &hyper::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(ACK).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Committed,
+    Refused,
+    Unknown,
+}
+
+fn outcome(status: StatusCode, headers: &hyper::HeaderMap, id: &str, receipt: &str) -> Outcome {
+    match (status, acknowledgement(headers)) {
+        (StatusCode::NO_CONTENT, Some(ack)) if ack == format!("committed:{id}:{receipt}") => {
+            Outcome::Committed
+        }
+        (StatusCode::CONFLICT, Some(ack)) if ack == format!("refused:{id}:{receipt}") => {
+            Outcome::Refused
+        }
+        _ => Outcome::Unknown,
+    }
 }
 
 /// Tells a peer to take over, or to take the data in. Past this it must never
@@ -499,6 +631,9 @@ async fn send(
 async fn commit(
     peer: &PeerRecord,
     merge: bool,
+    guard: &Path,
+    id: &str,
+    receipt: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let route = if merge {
         "move/commit?merge=1"
@@ -507,15 +642,15 @@ async fn commit(
     };
     let mut last = None;
     for attempt in 0..3 {
-        match commit_once(peer, route).await {
-            Ok(()) => return Ok(()),
-            // A refusal means the peer will never take it, so a retry is pointless.
-            Err(err) => {
-                if err.starts_with("refused") {
-                    return Err(err.into());
+        match commit_once(peer, route, id, receipt).await {
+            Ok(Outcome::Committed) => return Ok(()),
+            Ok(result) => {
+                if refused(guard, attempt, result)? {
+                    return Err("the target refused the move".into());
                 }
-                last = Some(err);
+                last = Some("unconfirmed move outcome".to_owned());
             }
+            Err(err) => last = Some(err),
         }
         if attempt < 2 {
             sleep(Duration::from_secs(2)).await;
@@ -526,7 +661,27 @@ async fn commit(
         .into())
 }
 
-async fn commit_once(peer: &PeerRecord, route: &str) -> Result<(), String> {
+fn refused(guard: &Path, attempt: usize, outcome: Outcome) -> io::Result<bool> {
+    // A later refusal does not disprove a lost successful response.
+    if attempt != 0 || outcome != Outcome::Refused {
+        return Ok(false);
+    }
+    fs::remove_file(guard)?;
+    fs::File::open(
+        guard
+            .parent()
+            .ok_or_else(|| io::Error::other("missing move directory"))?,
+    )?
+    .sync_all()?;
+    Ok(true)
+}
+
+async fn commit_once(
+    peer: &PeerRecord,
+    route: &str,
+    id: &str,
+    receipt: &str,
+) -> Result<Outcome, String> {
     if !trusted(&peer.url) {
         return Err("no secure route to that server".to_owned());
     }
@@ -534,23 +689,13 @@ async fn commit_once(peer: &PeerRecord, route: &str) -> Result<(), String> {
     let response = patient_client()
         .map_err(|err| err.to_string())?
         .post(&url)
+        .header(TRANSFER, id)
         .header("X-Polymux-Client", "polymux-kit")
         .header("Authorization", format!("Bearer {}", peer.token))
         .send()
         .await
         .map_err(|err| err.to_string())?;
-    let status = response.status();
-    let _ = response.bytes().await;
-    if status.is_success() {
-        return Ok(());
-    }
-    if status.is_client_error() {
-        return Err(format!(
-            "refused: the target answered HTTP {}",
-            status.as_u16()
-        ));
-    }
-    Err(format!("the target answered HTTP {}", status.as_u16()))
+    Ok(outcome(response.status(), response.headers(), id, receipt))
 }
 
 /// A transfer takes as long as it takes, so only its own bound ends it.
@@ -659,85 +804,175 @@ fn unhex(value: &str) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync
         .ok_or_else(|| "that move carried an unreadable key".into())
 }
 
-/// POST /network/peer/merge, Go's `peerMerge`. A merge happens while the source
-/// can still resume, and the answer waits for it: until then, nothing here has
-/// changed.
-pub(crate) async fn peer_merge(http: &Arc<Http>, self_id: &str) -> Response<Body> {
-    let self_row = http
-        .auth
-        .devices(|store| Ok(store.device(self_id)?))
-        .ok()
-        .flatten();
-    let peer = match self_row {
-        Some(row) if !row.client.is_empty() => http
-            .auth
-            .devices(|store| Ok(store.peer(&row.client)?))
-            .ok()
-            .flatten(),
-        _ => None,
-    };
-    let Some(peer) = peer else {
-        return fail(
-            StatusCode::CONFLICT,
-            "unknown_device",
-            "This server isn't linked.",
-        );
-    };
-    let absorbed = tokio::task::block_in_place(|| absorb(http, &peer));
-    match absorbed {
-        Ok(()) => {
-            // Bots and chats that arrived in the database only reach the running
-            // server through a restart.
-            let exit = http.exit.clone();
-            tokio::spawn(async move {
-                sleep(Duration::from_millis(200)).await;
-                exit.send_replace(true);
-            });
-            Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .body(full(""))
-                .unwrap()
-        }
-        Err(err) => {
-            eprintln!("merge: {err}");
-            let _ = fs::remove_dir_all(incoming_dir(&http.data));
-            fail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "merge_failed",
-                "Couldn't merge that server.",
-            )
-        }
-    }
+fn restart(exit: tokio::sync::watch::Sender<super::Exit>) {
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(200)).await;
+        exit.send_replace(super::Exit::Stop);
+    });
 }
 
-/// Takes in a copy that has arrived. Nothing before the database commit can be
-/// seen by anyone, so a failure here leaves this server as it was and the source
-/// free to resume.
-fn absorb(http: &Http, peer: &PeerRecord) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn recover_reply(exit: tokio::sync::watch::Sender<super::Exit>) -> Response<Body> {
+    restart(exit);
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "move_unknown",
+        "Move outcome uncertain.",
+    )
+}
+
+fn discard(folder: &Path, stage: &Stage, caller: &str, id: &str) -> super::Result<()> {
+    if !stage.matches(folder, caller, id, stage.merge) {
+        return Err("not this transfer's staging directory".into());
+    }
+    match folder.join(".ready").symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err("cannot discard a published move".into()),
+    }
+    fs::remove_dir_all(folder)?;
+    fs::File::open(folder.parent().ok_or("missing staging parent")?)?.sync_all()?;
+    Ok(())
+}
+
+fn refuse_unavailable(
+    staged: &mut Option<Stage>,
+    folder: &Path,
+    caller: &str,
+    transfer: &str,
+    merge: bool,
+) -> super::Result<Response<Body>> {
+    let reply = fail(
+        StatusCode::CONFLICT,
+        "unavailable",
+        "This server can't take a move.",
+    );
+    let Some(stage) = staged.as_ref() else {
+        return Ok(reply);
+    };
+    if stage.caller != caller || stage.id != transfer || stage.merge != merge {
+        return Ok(reply);
+    }
+    discard(folder, stage, caller, transfer)?;
+    let reply = stage.acknowledge(reply, "refused");
+    *staged = None;
+    Ok(reply)
+}
+
+pub(super) fn finish_stage(
+    http: &Http,
+    caller: &str,
+    transfer: &str,
+    merge: Option<bool>,
+) -> Response<Body> {
+    let unavailable = || {
+        fail(
+            StatusCode::CONFLICT,
+            "not_ready",
+            "There's no copy to take over.",
+        )
+    };
+    // Never wait on an admitted request while another commit drains the server.
+    let Ok(mut staged) = http.staged.try_lock() else {
+        return unavailable();
+    };
     let folder = incoming_dir(&http.data);
+    if let Some(merge) = merge
+        && http.maintenance.is_none()
+    {
+        return refuse_unavailable(&mut staged, &folder, caller, transfer, merge).unwrap_or_else(
+            |err| {
+                eprintln!("clean up unavailable move: {err}");
+                fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "move_unknown",
+                    "Move outcome uncertain.",
+                )
+            },
+        );
+    }
+    let Some(stage) = staged.as_ref() else {
+        return unavailable();
+    };
+    if !stage.matches(&folder, caller, transfer, merge.unwrap_or(stage.merge)) {
+        return unavailable();
+    }
+    let accepted = || {
+        Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(full(""))
+            .unwrap()
+    };
+    if merge.is_none() {
+        if let Err(err) = discard(&folder, stage, caller, transfer) {
+            eprintln!("abort move: {err}");
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "abort_failed",
+                "Could not discard this transfer.",
+            );
+        }
+        *staged = None;
+        return accepted();
+    }
+    let id = new_id();
+    let result = (|| -> super::Result<()> {
+        let maintenance = http.maintenance.as_ref().ok_or("cannot stop")?;
+        if !matches!(folder.join(".ready").symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+        {
+            return Err("move already published".into());
+        }
+        seal(http, maintenance, &id, 1)?;
+        if stage.merge {
+            let peer = http.auth.devices(|pairs| {
+                let row = pairs.device(caller)?.ok_or("missing merge peer")?;
+                if !row.is_peer() || row.client.is_empty() {
+                    return Err("invalid merge peer".into());
+                }
+                Ok(pairs.peer(&row.client)?.ok_or("missing merge peer")?)
+            })?;
+            absorb(http, &peer, maintenance)
+        } else {
+            takeover::commit_copy(http, caller)
+        }
+    })();
+    let reply = match result {
+        Ok(()) => {
+            restart(http.exit.clone());
+            stage.acknowledge(accepted(), "committed")
+        }
+        Err(err) if err.is::<takeover::Published>() => {
+            eprintln!("commit move: {err}");
+            recover_reply(http.exit.clone())
+        }
+        Err(err) => {
+            eprintln!("refuse move: {err}");
+            if let Err(err) = discard(&folder, stage, caller, transfer) {
+                eprintln!("clean up refused move: {err}");
+                *staged = None;
+                return recover_reply(http.exit.clone());
+            }
+            release(http, &id);
+            stage.acknowledge(unavailable(), "refused")
+        }
+    };
+    *staged = None;
+    reply
+}
+
+fn absorb(http: &Http, peer: &PeerRecord, maintenance: &Maintenance) -> super::Result<()> {
+    let folder = incoming_dir(&http.data);
+    if super::link_id(&folder)? != peer.id {
+        return Err("wrong merge peer".into());
+    }
     let note: MoveNote = serde_json::from_slice(&fs::read(folder.join(NOTE))?)?;
     let found = read_imports(&folder, &note)?;
-    let Some(maintenance) = http.maintenance.as_ref() else {
-        return Err("this server can't take a move".into());
-    };
-    let id = new_id();
-    // The commit request itself is running work, so it may be what's left.
-    seal(http, maintenance, &id, 1)?;
-    if let Err(err) = adopt_merge_folders(&folder, &http.data) {
-        release(http, &id);
-        return Err(err.into());
-    }
+    adopt_merge_folders(&folder, &http.data)?;
     let source = folder.join("polymux.db").to_string_lossy().into_owned();
-    let merged = http.state.lock().unwrap().merge(
+    http.state.lock().unwrap().merge(
         &source,
         &peer.name,
         &note.from,
         &http.data.to_string_lossy(),
-    );
-    if let Err(err) = merged {
-        release(http, &id);
-        return Err(err.into());
-    }
+    )?;
     // Sealing lasts through a restart, and this one has nothing left to wait for.
     if let Err(err) = maintenance.finish() {
         eprintln!("finish a merge: {err}");
@@ -759,7 +994,10 @@ fn absorb(http: &Http, peer: &PeerRecord) -> Result<(), Box<dyn std::error::Erro
     if let Err(err) = http.auth.devices(|store| Ok(store.absorb(&peer.id)?)) {
         eprintln!("finish a merge: {err}");
     }
-    fs::remove_dir_all(&folder)?;
+    if let Err(err) = fs::remove_dir_all(&folder) {
+        // The merge already committed. Startup can discard the unmarked staging folder.
+        eprintln!("clean up merged copy: {err}");
+    }
     Ok(())
 }
 

@@ -15,6 +15,7 @@ use std::{
 use tokio::time::{Instant, sleep};
 
 mod service;
+pub(crate) use service::retire;
 mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
