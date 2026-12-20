@@ -24,11 +24,11 @@ The server is Rust only; nothing here adds Go.
 
 ## Run
 
-Tear is pinned to 0.3.1 (`tear --version`). Bun and Node are needed.
+Tear is pinned to 0.4.0 (`node_modules/.bin/tear`). Bun and Node are needed.
 
 ```sh
 cd tear && npm ci                     # @anomaly/tear 0.3.1, ignore scripts
-export NODE_PATH=$(npm root -g)
+export PATH="$PWD/node_modules/.bin:$PATH"
 bun test frames                       # 11 unit tests of the frame rules
 tear test frames/synthetic.tear.ts --seed 7 --runs 30                      # passes
 tear test frames/synthetic.tear.ts --seed 7 --runs 30 --bug-name teleport  # fails, prints a token

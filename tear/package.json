@@ -4,5 +4,5 @@
   "type": "module",
   "description": "Tear sweep for Polymux: frame assertions and models. See guide.md.",
   "scripts": { "test": "bun test frames" },
-  "devDependencies": { "@anomaly/tear": "0.3.1" }
+  "devDependencies": { "@anomaly/tear": "0.4.0" }
 }

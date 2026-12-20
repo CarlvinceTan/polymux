@@ -5,9 +5,10 @@ on this branch before it can be written) or **blocked** (see the end).
 
 ## Transport
 
-Tear 0.3.1 (`tear --version`) is pinned by the repo. Its `--listen` takes a Unix socket path only;
-loopback TCP appears in newer docs, not in 0.3.1's `--help`. A dialed-in host also has to serve the
-whole test, so the choices and the frame assertions would have to be compiled into the app.
+Tear is pinned to **0.4.0** (`tear/package.json`; run `node_modules/.bin/tear`, the global one is
+0.3.1). 0.4.0 adds loopback TCP `--listen`, the per-run dial-in token and a generic mobile host (PRs #1,
+#47), which 0.3.1 lacked, so a Swift `TearHost` could now dial from the simulator. A dialed-in host still
+serves the whole test, so the choices and the frame assertions would have to be compiled into the app.
 
 **Chosen: a TypeScript test with a local host that is a client of the app's DEBUG channel.**
 
@@ -26,7 +27,7 @@ Why this over the documented alternative (Swift `TearHost` dialing `tear test --
 
 - no Swift package dependency in the app, no Package.resolved churn, nothing outside DEBUG;
 - assertions are TypeScript and unit-test without a build (`bun test tear/frames`);
-- works under the pinned 0.3.1, where `--listen` can't take TCP;
+- keeps the test in TypeScript where the frame series is easiest to assert on;
 - the same client code drives Mac and iOS; only the dial direction differs.
 
 The cost: tear's replay repeats *its choices*, not the app's timing (true of any real-UI host), and the
