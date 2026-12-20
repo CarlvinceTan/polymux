@@ -19,9 +19,9 @@ use octet_agent::{
     UserInput,
 };
 use octet_ai::{
-    Auth, AuthError, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport, ModalitySet,
-    Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile, Protocol,
-    ReasoningConfig, ReasoningMode, RequestBodyEncoding, RequestRuntime, RequestSigner,
+    Auth, AuthError, CacheRetention, Capabilities, Endpoint, EndpointId, EndpointTransport,
+    ModalitySet, Model, ModelCatalog, ModelId, ModelLimits, ModelSpec, OpenAiChatRuntimeProfile,
+    Protocol, ReasoningConfig, ReasoningMode, RequestBodyEncoding, RequestRuntime, RequestSigner,
     ResponsesRuntimeProfile, SignedRequestHeaders, SigningRequest, ToolDef,
 };
 use serde::{Deserialize, Serialize};
@@ -367,7 +367,10 @@ impl Tool for HostTool {
             self.host
                 .get()
                 .context("tool host missing")
-                .and_then(|host| host.load_tools(&result.add_tools).map_err(anyhow::Error::msg))
+                .and_then(|host| {
+                    host.load_tools(&result.add_tools)
+                        .map_err(anyhow::Error::msg)
+                })
                 .map_err(|error| ToolError::new(error.to_string()))?;
         }
         let mut output = ToolOutput::new(result.content);
@@ -419,7 +422,10 @@ fn scrub_surrogates(args: Value) -> Value {
     if !text.chars().any(lone) {
         return args;
     }
-    let scrubbed: String = text.chars().map(|c| if lone(c) { '\u{fffd}' } else { c }).collect();
+    let scrubbed: String = text
+        .chars()
+        .map(|c| if lone(c) { '\u{fffd}' } else { c })
+        .collect();
     serde_json::from_str(&scrubbed).unwrap_or(args)
 }
 
@@ -508,8 +514,14 @@ impl Turn {
         }
         if let Some(shape) = &self.shape {
             ensure!(
-                ["openai-chat", "openai-responses", "anthropic-messages", "codex-responses", "pi-messages"]
-                    .contains(&shape.api.as_str())
+                [
+                    "openai-chat",
+                    "openai-responses",
+                    "anthropic-messages",
+                    "codex-responses",
+                    "pi-messages"
+                ]
+                .contains(&shape.api.as_str())
                     && ["bearer", "x-api-key", "anthropic-oauth", "copilot"]
                         .contains(&shape.auth.as_str()),
                 "unsupported provider shape"
@@ -752,7 +764,10 @@ impl Token {
     }
 
     fn get(&self) -> String {
-        self.0.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     fn set(&self, value: String) {
@@ -781,13 +796,20 @@ struct TokenSigner {
 impl RequestSigner for TokenSigner {
     async fn sign(&self, request: &SigningRequest) -> Result<SignedRequestHeaders, AuthError> {
         let token = self.token.get();
-        let text = if self.bearer { format!("Bearer {token}") } else { token.clone() };
+        let text = if self.bearer {
+            format!("Bearer {token}")
+        } else {
+            token.clone()
+        };
         let mut headers = request.headers().clone();
         headers.insert(
             self.header.clone(),
             http::HeaderValue::from_str(&text).map_err(|_| AuthError::Resolve)?,
         );
-        Ok(SignedRequestHeaders::new(headers, vec![octet_ai::Secret::from(token.as_str())]))
+        Ok(SignedRequestHeaders::new(
+            headers,
+            vec![octet_ai::Secret::from(token.as_str())],
+        ))
     }
 }
 
@@ -815,8 +837,10 @@ fn copilot_initiator(body: &Value) -> &'static str {
 fn copilot_vision(value: &Value) -> bool {
     match value {
         Value::Object(map) => {
-            matches!(map.get("type").and_then(Value::as_str), Some("image" | "image_url" | "input_image"))
-                || map.values().any(copilot_vision)
+            matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("image" | "image_url" | "input_image")
+            ) || map.values().any(copilot_vision)
         }
         Value::Array(items) => items.iter().any(copilot_vision),
         _ => false,
@@ -872,7 +896,9 @@ fn session_replies(session: &Session) -> pig::Transcript {
     let mut path = Vec::new();
     let mut at = session.head();
     while let Some(id) = at {
-        let Some(entry) = session.entry(&id) else { break };
+        let Some(entry) = session.entry(&id) else {
+            break;
+        };
         at = entry.parent.clone();
         path.push(entry);
     }
@@ -885,15 +911,25 @@ fn session_replies(session: &Session) -> pig::Transcript {
             continue;
         }
         if let EntryValue::Message(octet_ai::Message::User(user)) = &entry.value {
-            let took = entry.metadata.as_ref().and_then(|metadata| metadata.tool_duration_us).map(|micros| micros / 1000);
+            let took = entry
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.tool_duration_us)
+                .map(|micros| micros / 1000);
             for part in &user.content {
                 if matches!(part, octet_ai::UserPart::ToolResult(_)) {
                     results.push(took);
                 }
             }
         }
-        if matches!(entry.value, EntryValue::Message(octet_ai::Message::Assistant(_))) {
-            let synthetic = entry.metadata.as_ref().is_some_and(|metadata| metadata.local_synthetic_assistant);
+        if matches!(
+            entry.value,
+            EntryValue::Message(octet_ai::Message::Assistant(_))
+        ) {
+            let synthetic = entry
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.local_synthetic_assistant);
             match usage.get(&entry.id).filter(|_| !synthetic) {
                 Some(record) => replies.push(pig::Reply {
                     input: record.usage.input_tokens,
@@ -901,7 +937,10 @@ fn session_replies(session: &Session) -> pig::Transcript {
                     cache_read: record.usage.cache_read_tokens,
                     cache_write: record.usage.cache_write_tokens,
                     total: record.usage.total_tokens,
-                    millis: entry.timestamp_unix_ms.zip(before).map(|(end, start): (u64, u64)| end.saturating_sub(start)),
+                    millis: entry
+                        .timestamp_unix_ms
+                        .zip(before)
+                        .map(|(end, start): (u64, u64)| end.saturating_sub(start)),
                     counts: true,
                 }),
                 None => replies.push(pig::Reply::default()),
@@ -909,7 +948,11 @@ fn session_replies(session: &Session) -> pig::Transcript {
         }
         before = entry.timestamp_unix_ms;
     }
-    pig::Transcript { replies, results, ..Default::default() }
+    pig::Transcript {
+        replies,
+        results,
+        ..Default::default()
+    }
 }
 
 fn open_session(path: &Path, turn: &Turn) -> Result<Session> {
@@ -1543,7 +1586,11 @@ async fn run_turn(
     if let Some(slot) = &slot {
         extensions.provider_request_hook(SlotFactory(slot.clone()));
     }
-    let token = Token::new(if turn.api_key.is_empty() { "fixture" } else { &turn.api_key });
+    let token = Token::new(if turn.api_key.is_empty() {
+        "fixture"
+    } else {
+        &turn.api_key
+    });
     if let Some(shape) = &turn.shape {
         extensions.provider_request_hook(PigFactory(pig::PigWire {
             refresh: turn.refresh_credentials.then(|| pig::Refresh {
@@ -1582,7 +1629,9 @@ async fn run_turn(
     };
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let refused_body = Arc::new(std::sync::Mutex::new(None));
-    let mut client = turn.http_client()?.capture_rejection_body(refused_body.clone());
+    let mut client = turn
+        .http_client()?
+        .capture_rejection_body(refused_body.clone());
     if turn.provider_diagnostics || turn.shape.is_some() {
         client = client.capture_polymux_rejection(rejection.clone());
     }
@@ -1735,10 +1784,13 @@ async fn run_turn(
     let mut output = String::new();
     let mut pending = None;
     let mut started = false;
-    let known: std::collections::HashSet<&str> = turn.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let known: std::collections::HashSet<&str> =
+        turn.tools.iter().map(|tool| tool.name.as_str()).collect();
     let mut unknown = std::collections::HashMap::new();
     while let Some(event) = active.next().await {
-        if let (Some(slot), AgentEvent::TurnFinished { .. } | AgentEvent::RunFinished { .. }) = (&slot, &event) {
+        if let (Some(slot), AgentEvent::TurnFinished { .. } | AgentEvent::RunFinished { .. }) =
+            (&slot, &event)
+        {
             slot.end();
         }
         if let AgentEvent::ToolFinished { duration, .. } = &event {
@@ -1769,7 +1821,12 @@ async fn run_turn(
                 };
                 events.emit("model_delta", json!({"channel": channel, "text": text}))?;
             }
-            AgentEvent::TurnFinished { message, usage, turn_usage, .. } => {
+            AgentEvent::TurnFinished {
+                message,
+                usage,
+                turn_usage,
+                ..
+            } => {
                 pig::note_reply(&history, &requested, &turn_usage, true);
                 output = message
                     .content
@@ -1942,7 +1999,7 @@ async fn main() -> Result<()> {
         );
         write(&json!({
             "protocol_version": 1, "request_id": hello.request_id, "seq": 1, "type": "hello",
-            "data": {"sdk_version": "0.10.7", "features": {
+            "data": {"sdk_version": "0.10.10", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
                 "historical_images": true, "provider_https": true,
@@ -1995,9 +2052,15 @@ mod tests {
         ]);
         assert_eq!(copilot_initiator(&json!({"messages": user})), "user");
         assert_eq!(copilot_initiator(&json!({"input": responses_user})), "user");
-        assert_eq!(copilot_initiator(&json!({"messages": anthropic_tool})), "agent");
+        assert_eq!(
+            copilot_initiator(&json!({"messages": anthropic_tool})),
+            "agent"
+        );
         assert_eq!(copilot_initiator(&json!({"messages": chat_tool})), "agent");
-        assert_eq!(copilot_initiator(&json!({"input": responses_tool})), "agent");
+        assert_eq!(
+            copilot_initiator(&json!({"input": responses_tool})),
+            "agent"
+        );
         assert_eq!(copilot_initiator(&json!({"messages": []})), "user");
         assert!(!copilot_vision(&json!({"messages": chat_tool})));
         for image in [

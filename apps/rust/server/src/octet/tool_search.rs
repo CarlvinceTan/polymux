@@ -1,7 +1,7 @@
 //! Go's `tool_search` (`packages/durable/toolsearch`): finds a rarely used tool
 //! by name or description and reports it so the model calls it next.
 //!
-//! Octet 0.10.7 has no deferred-tool control: `Capabilities.deferred_tool_loading`
+//! Octet 0.10.10 has no deferred-tool control: `Capabilities.deferred_tool_loading`
 //! is rejected, and a host cannot add schemas to a request already sent. Rust
 //! therefore declares the deferred tools directly and this search only helps the
 //! model find them; Go hides them until a search loads them. The schema, the

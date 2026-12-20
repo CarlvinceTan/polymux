@@ -216,7 +216,7 @@ func (s *octetSession) turn(ctx context.Context, parts []string, emit func(agent
 		} `json:"features"`
 	}
 	if err := json.Unmarshal(hello.Data, &capabilities); err != nil || hello.Type != "hello" ||
-		capabilities.Version != "0.10.7" || !capabilities.Features.Streaming || !capabilities.Features.Wire ||
+		capabilities.Version != "0.10.10" || !capabilities.Features.Streaming || !capabilities.Features.Wire ||
 		os.Getenv("POLYMUX_OCTET_STEER") == "1" && !capabilities.Features.Steering {
 		return agentruntime.Result{}, errors.New("expected the experimental Octet worker")
 	}

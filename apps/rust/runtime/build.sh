@@ -12,10 +12,10 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 mkdir -p -- "$1"
 build=$(CDPATH='' cd -- "$1" && pwd -P)
 source="$build/octet"
-revision=ac07781a0019e8989f453b54276d50f516d80b50
+revision=2c81345628f64020e8f8f6f5f4d2dff70d1d7a42
 
 if [ ! -d "$source/.git" ]; then
-    git clone --depth 1 --branch v0.10.7 https://github.com/skaft-software/octet.git "$source" >&2
+    git clone --depth 1 --branch v0.10.10 https://github.com/skaft-software/octet.git "$source" >&2
 fi
 if [ "$(git -C "$source" rev-parse HEAD)" != "$revision" ]; then
     echo "expected Octet $revision in $source" >&2

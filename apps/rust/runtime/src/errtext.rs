@@ -26,7 +26,9 @@ impl Reader<'_> {
     }
 
     fn eat(&mut self, word: &str) -> Option<()> {
-        self.text[self.at..].starts_with(word.as_bytes()).then(|| self.at += word.len())
+        self.text[self.at..]
+            .starts_with(word.as_bytes())
+            .then(|| self.at += word.len())
     }
 
     fn value(&mut self, depth: usize) -> Option<Js> {
@@ -114,7 +116,11 @@ impl Reader<'_> {
                     (self.text.get(self.at)?.is_ascii_digit()).then_some(())?;
                     self.digits();
                 }
-                std::str::from_utf8(&self.text[start..self.at]).ok()?.parse().ok().map(Js::Num)
+                std::str::from_utf8(&self.text[start..self.at])
+                    .ok()?
+                    .parse()
+                    .ok()
+                    .map(Js::Num)
             }
             _ => None,
         }
@@ -162,10 +168,10 @@ impl Reader<'_> {
                                 let save = self.at;
                                 self.at += 2;
                                 match self.hex4() {
-                                    Some(low) if (0xdc00..0xe000).contains(&low) => {
-                                        char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00))
-                                            .unwrap_or('\u{fffd}')
-                                    }
+                                    Some(low) if (0xdc00..0xe000).contains(&low) => char::from_u32(
+                                        0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00),
+                                    )
+                                    .unwrap_or('\u{fffd}'),
                                     _ => {
                                         self.at = save;
                                         '\u{fffd}'
@@ -207,8 +213,10 @@ fn order(value: Js) -> Js {
     match value {
         Js::Arr(items) => Js::Arr(items.into_iter().map(order).collect()),
         Js::Obj(members) => {
-            let mut members: Vec<(String, Js)> =
-                members.into_iter().map(|(name, value)| (name, order(value))).collect();
+            let mut members: Vec<(String, Js)> = members
+                .into_iter()
+                .map(|(name, value)| (name, order(value)))
+                .collect();
             let mut indexed: Vec<(u32, (String, Js))> = Vec::new();
             let mut named = Vec::new();
             for member in members.drain(..) {
@@ -218,7 +226,13 @@ fn order(value: Js) -> Js {
                 }
             }
             indexed.sort_by_key(|(at, _)| *at);
-            Js::Obj(indexed.into_iter().map(|(_, member)| member).chain(named).collect())
+            Js::Obj(
+                indexed
+                    .into_iter()
+                    .map(|(_, member)| member)
+                    .chain(named)
+                    .collect(),
+            )
         }
         other => other,
     }
@@ -324,7 +338,10 @@ fn truthy(value: &Js) -> bool {
 
 fn member<'a>(value: &'a Js, name: &str) -> Option<&'a Js> {
     match value {
-        Js::Obj(members) => members.iter().find(|(key, _)| key == name).map(|(_, value)| value),
+        Js::Obj(members) => members
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value),
         _ => None,
     }
 }
@@ -366,7 +383,9 @@ fn stream_message(error: Option<&Js>) -> (String, bool) {
 
 /// `FormatProviderError` over a status, an SDK message and a body.
 fn format(status: u16, message: String, body: Option<String>, prefix: Option<&str>) -> String {
-    let carried = body.as_ref().is_none_or(|body| message.contains(body.as_str()));
+    let carried = body
+        .as_ref()
+        .is_none_or(|body| message.contains(body.as_str()));
     let shown = match (&body, carried) {
         (Some(body), false) => body.clone(),
         _ => message.clone(),
@@ -401,7 +420,8 @@ fn openai(status: u16, raw: &[u8], prefix: Option<&str>) -> String {
     let body = match &sdk_error {
         Some(object @ Js::Obj(members)) if !members.is_empty() => {
             let text = stringify(object);
-            let text = text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+            let text = text
+                .trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
             (!text.is_empty()).then(|| truncate(text, 4000))
         }
         _ => None,
@@ -435,7 +455,13 @@ fn display(value: &Js) -> String {
         Js::Str(text) => text.clone(),
         Js::Arr(items) => items
             .iter()
-            .map(|item| if matches!(item, Js::Null) { String::new() } else { display(item) })
+            .map(|item| {
+                if matches!(item, Js::Null) {
+                    String::new()
+                } else {
+                    display(item)
+                }
+            })
             .collect::<Vec<_>>()
             .join(","),
         Js::Obj(_) => "[object Object]".into(),
@@ -472,11 +498,19 @@ fn codex(status: u16, raw: &[u8]) -> String {
         return message;
     };
     let field = |name: &str| member(error, name).filter(|value| truthy(value));
-    let code = field("code").or_else(|| field("type")).map(display).unwrap_or_default().to_lowercase();
+    let code = field("code")
+        .or_else(|| field("type"))
+        .map(display)
+        .unwrap_or_default()
+        .to_lowercase();
     if status == 429
-        || ["usage_limit_reached", "usage_not_included", "rate_limit_exceeded"]
-            .iter()
-            .any(|pattern| code.contains(pattern))
+        || [
+            "usage_limit_reached",
+            "usage_not_included",
+            "rate_limit_exceeded",
+        ]
+        .iter()
+        .any(|pattern| code.contains(pattern))
     {
         let plan = match field("plan_type") {
             Some(Js::Str(plan)) => format!(" ({} plan)", plan.to_lowercase()),
@@ -497,7 +531,9 @@ fn codex(status: u16, raw: &[u8]) -> String {
                 format!(" Try again in ~{} min.", number(minutes))
             })
             .unwrap_or_default();
-        return format!("You have hit your ChatGPT usage limit{plan}.{when}").trim().to_owned();
+        return format!("You have hit your ChatGPT usage limit{plan}.{when}")
+            .trim()
+            .to_owned();
     }
     if let Some(words) = field("message") {
         message = display(words);
@@ -510,7 +546,11 @@ pub fn refusal(api: &str, provider: &str, status: u16, raw: &[u8]) -> Option<Str
     Some(match api {
         "openai-completions" => openai(status, raw, None),
         "openai-responses" => {
-            let name = if provider == "openai" { "OpenAI" } else { provider };
+            let name = if provider == "openai" {
+                "OpenAI"
+            } else {
+                provider
+            };
             openai(status, raw, Some(&format!("{name} API error")))
         }
         "anthropic-messages" => anthropic(status, raw),
@@ -553,11 +593,31 @@ mod tests {
         for row in &rows {
             let status = row["status"].as_u64().unwrap() as u16;
             let body = row["body"].as_str().unwrap();
-            let got = refusal(row["api"].as_str().unwrap(), row["provider"].as_str().unwrap(), status, body.as_bytes());
+            let got = refusal(
+                row["api"].as_str().unwrap(),
+                row["provider"].as_str().unwrap(),
+                status,
+                body.as_bytes(),
+            );
             if got.as_deref() != row["text"].as_str() {
-                failures.push(format!("{} {} {status} {:.80?}: {:?} != {:?}", row["api"], row["provider"], body, got.map(|t| t.chars().take(100).collect::<String>()), row["text"].as_str().map(|t| t.chars().take(100).collect::<String>())));
+                failures.push(format!(
+                    "{} {} {status} {:.80?}: {:?} != {:?}",
+                    row["api"],
+                    row["provider"],
+                    body,
+                    got.map(|t| t.chars().take(100).collect::<String>()),
+                    row["text"]
+                        .as_str()
+                        .map(|t| t.chars().take(100).collect::<String>())
+                ));
             }
         }
-        assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), rows.len(), failures.join("\n"));
+        assert!(
+            failures.is_empty(),
+            "{} of {} differ:\n{}",
+            failures.len(),
+            rows.len(),
+            failures.join("\n")
+        );
     }
 }

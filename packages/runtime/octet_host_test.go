@@ -262,9 +262,9 @@ func (s *octetText) send(ctx context.Context, message Message, emit func(Delta) 
 	if err := json.Unmarshal(hello.Data, &capabilities); err != nil {
 		return Result{}, err
 	}
-	if hello.Type != "hello" || capabilities.Version != "0.10.7" ||
+	if hello.Type != "hello" || capabilities.Version != "0.10.10" ||
 		!capabilities.Features.Streaming || !capabilities.Features.Inline || !capabilities.Features.Persist || !capabilities.Features.DisplayText {
-		return Result{}, errors.New("expected Octet native host 0.10.7 with streaming, inline models and persistence")
+		return Result{}, errors.New("expected Octet native host 0.10.10 with streaming, inline models and persistence")
 	}
 
 	text := strings.Join(texts, "\n")

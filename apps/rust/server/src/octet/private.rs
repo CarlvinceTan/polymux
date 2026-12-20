@@ -169,7 +169,7 @@ impl Runtime {
             1,
         )?;
         if hello.kind != "hello"
-            || hello.data["sdk_version"] != "0.10.7"
+            || hello.data["sdk_version"] != "0.10.10"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
         {

@@ -8,10 +8,10 @@ use async_trait::async_trait;
 use octet_ai::{AiError, ProviderRequestContext, ProviderRequestHook};
 use serde_json::json;
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{mpsc, Mutex};
 
 #[derive(Clone)]
 pub struct Slot {

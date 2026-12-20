@@ -398,7 +398,7 @@ impl Runtime {
         drop(input);
         timeout_at(deadline, child.wait()).await??;
         if hello.kind != "hello"
-            || hello.data["sdk_version"] != "0.10.7"
+            || hello.data["sdk_version"] != "0.10.10"
             || [
                 "streaming",
                 "polymux_wire",
@@ -2368,7 +2368,7 @@ impl Runtime {
         let line = timeout_at(deadline, output.next_line()).await??;
         let hello = frame(serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?, "hello", 1)?;
         if hello.kind != "hello"
-            || hello.data["sdk_version"] != "0.10.7"
+            || hello.data["sdk_version"] != "0.10.10"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
             || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true

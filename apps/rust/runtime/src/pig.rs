@@ -118,8 +118,8 @@ pub fn provider_failure(
         .any(|pattern| lowered.contains(pattern));
         if matches!(status, 400 | 413 | 422) && !quota {
             report["kind"] = json!("rejected");
-            if let Some(text) = refused_body
-                .and_then(|raw| crate::errtext::refusal(api, provider, status, &raw))
+            if let Some(text) =
+                refused_body.and_then(|raw| crate::errtext::refusal(api, provider, status, &raw))
             {
                 report["detail"] = json!(text);
                 report["worded"] = json!(true);
@@ -135,12 +135,18 @@ pub fn provider_failure(
                 _ => "Unprocessable Entity",
             };
             let parsed: Option<Value> = serde_json::from_str(&body).ok();
-            let fields = parsed.as_ref().and_then(|value| value.get("error")).filter(|field| field.is_object());
+            let fields = parsed
+                .as_ref()
+                .and_then(|value| value.get("error"))
+                .filter(|field| field.is_object());
             let message = fields
                 .and_then(|field| field["message"].as_str())
                 .map_or_else(|| body.clone(), str::to_owned);
             let mut text = format!("{status} {reason}: {message}");
-            if let Some(code) = fields.and_then(|field| field["code"].as_str()).filter(|code| !code.is_empty()) {
+            if let Some(code) = fields
+                .and_then(|field| field["code"].as_str())
+                .filter(|code| !code.is_empty())
+            {
                 text.push_str(&format!(" ({code})"));
             }
             report["detail"] = json!(text);
@@ -187,15 +193,25 @@ impl PigWire {
         let Some(messages) = payload["context"]["messages"].as_array_mut() else {
             return;
         };
-        let tools = messages.iter().filter(|message| message["role"] == "toolResult").count();        if tools == results.len() {
+        let tools = messages
+            .iter()
+            .filter(|message| message["role"] == "toolResult")
+            .count();
+        if tools == results.len() {
             let mut known = results.iter();
-            for message in messages.iter_mut().filter(|message| message["role"] == "toolResult") {
+            for message in messages
+                .iter_mut()
+                .filter(|message| message["role"] == "toolResult")
+            {
                 if let Some(Some(millis)) = known.next() {
                     message["durationMs"] = (*millis).into();
                 }
             }
         }
-        let mut sent: Vec<&mut Value> = messages.iter_mut().filter(|message| message["role"] == "assistant").collect();
+        let mut sent: Vec<&mut Value> = messages
+            .iter_mut()
+            .filter(|message| message["role"] == "assistant")
+            .collect();
         if sent.len() != replies.len() {
             return;
         }
@@ -215,7 +231,12 @@ impl PigWire {
 }
 
 /// Records the reply a turn just ended with.
-pub fn note_reply(history: &History, requested: &std::sync::Mutex<Option<std::time::Instant>>, usage: &octet_ai::Usage, counts: bool) {
+pub fn note_reply(
+    history: &History,
+    requested: &std::sync::Mutex<Option<std::time::Instant>>,
+    usage: &octet_ai::Usage,
+    counts: bool,
+) {
     // The entry now comes before a reply, which is what the estimate starts from.
     history.lock().unwrap_or_else(|e| e.into_inner()).change = None;
     let millis = requested
@@ -223,15 +244,19 @@ pub fn note_reply(history: &History, requested: &std::sync::Mutex<Option<std::ti
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .map(|started| started.elapsed().as_millis() as u64);
-    history.lock().unwrap_or_else(|e| e.into_inner()).replies.push(Reply {
-        input: usage.input_tokens,
-        output: usage.output_tokens,
-        cache_read: usage.cache_read_tokens,
-        cache_write: usage.cache_write_tokens,
-        total: usage.total_tokens,
-        millis,
-        counts,
-    });
+    history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replies
+        .push(Reply {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            cache_read: usage.cache_read_tokens,
+            cache_write: usage.cache_write_tokens,
+            total: usage.total_tokens,
+            millis,
+            counts,
+        });
 }
 
 /// PiG sizes a transcript at 3.5 characters a token, counted in UTF-16 units, and an image at 4800 characters.
@@ -311,7 +336,11 @@ impl Entry {
             message["toolsAdded"] = Value::Array(self.added.clone());
         }
         if !self.removed.is_empty() {
-            message["toolsRemoved"] = self.removed.iter().map(|name| json!({ "name": name })).collect();
+            message["toolsRemoved"] = self
+                .removed
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect();
         }
         message
     }
@@ -342,12 +371,29 @@ fn plan_tools(offered: &[&Value], desired: &[Value]) -> (Vec<Value>, Vec<String>
     let kept: Vec<&Value> = offered
         .iter()
         .copied()
-        .filter(|tool| desired.iter().any(|want| tool_name(want) == tool_name(tool) && declaration(want) == declaration(tool)))
+        .filter(|tool| {
+            desired.iter().any(|want| {
+                tool_name(want) == tool_name(tool) && declaration(want) == declaration(tool)
+            })
+        })
         .collect();
-    let added: Vec<&Value> = desired.iter().filter(|tool| !kept.iter().any(|kept| tool_name(kept) == tool_name(tool))).collect();
-    let reordered = kept.iter().chain(added.iter()).zip(desired).any(|(replayed, wanted)| tool_name(replayed) != tool_name(wanted));
+    let added: Vec<&Value> = desired
+        .iter()
+        .filter(|tool| !kept.iter().any(|kept| tool_name(kept) == tool_name(tool)))
+        .collect();
+    let reordered = kept
+        .iter()
+        .chain(added.iter())
+        .zip(desired)
+        .any(|(replayed, wanted)| tool_name(replayed) != tool_name(wanted));
     if reordered {
-        return (desired.to_vec(), offered.iter().map(|tool| tool_name(tool).to_owned()).collect());
+        return (
+            desired.to_vec(),
+            offered
+                .iter()
+                .map(|tool| tool_name(tool).to_owned())
+                .collect(),
+        );
     }
     let removed = offered
         .iter()
@@ -358,7 +404,9 @@ fn plan_tools(offered: &[&Value], desired: &[Value]) -> (Vec<Value>, Vec<String>
 }
 
 fn tool_name(tool: &Value) -> &str {
-    tool.get("function").unwrap_or(tool)["name"].as_str().unwrap_or_default()
+    tool.get("function").unwrap_or(tool)["name"]
+        .as_str()
+        .unwrap_or_default()
 }
 
 /// What a configuration change put into PiG's history: the instructions when they changed, and the tools declared again
@@ -385,9 +433,9 @@ impl Change {
             .added
             .iter()
             .filter_map(|name| {
-                tools
-                    .iter()
-                    .find(|tool| tool.get("function").unwrap_or(tool)["name"].as_str() == Some(name))
+                tools.iter().find(|tool| {
+                    tool.get("function").unwrap_or(tool)["name"].as_str() == Some(name)
+                })
             })
             .map(declaration)
             .collect();
@@ -395,7 +443,11 @@ impl Change {
             total += tokens(json_units(&Value::Array(declared)));
         }
         if !self.removed.is_empty() {
-            let named: Vec<Value> = self.removed.iter().map(|name| json!({ "name": name })).collect();
+            let named: Vec<Value> = self
+                .removed
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect();
             total += tokens(json_units(&Value::Array(named)));
         }
         total
@@ -418,7 +470,9 @@ fn block_chars(block: &Value) -> usize {
         Value::String(text) => units(text),
         Value::Array(blocks) => blocks.iter().map(block_chars).sum(),
         Value::Object(map) => match map.get("type").and_then(Value::as_str).unwrap_or_default() {
-            "text" | "input_text" | "output_text" => units(block["text"].as_str().unwrap_or_default()),
+            "text" | "input_text" | "output_text" => {
+                units(block["text"].as_str().unwrap_or_default())
+            }
             "image" | "image_url" | "input_image" => 4800,
             "thinking" => units(block["thinking"].as_str().unwrap_or_default()),
             "reasoning" => block["summary"]
@@ -427,8 +481,12 @@ fn block_chars(block: &Value) -> usize {
                 .flatten()
                 .map(|part| units(part["text"].as_str().unwrap_or_default()))
                 .sum(),
-            "tool_use" => units(block["name"].as_str().unwrap_or_default()) + json_units(&block["input"]),
-            "toolCall" => units(block["name"].as_str().unwrap_or_default()) + json_units(&block["arguments"]),
+            "tool_use" => {
+                units(block["name"].as_str().unwrap_or_default()) + json_units(&block["input"])
+            }
+            "toolCall" => {
+                units(block["name"].as_str().unwrap_or_default()) + json_units(&block["arguments"])
+            }
             "function_call" => {
                 units(block["name"].as_str().unwrap_or_default())
                     + units(block["arguments"].as_str().unwrap_or_default())
@@ -453,7 +511,13 @@ fn declaration(tool: &Value) -> Value {
 
 /// PiG's estimate of the request before it is reshaped: the system text, each message, and the tool declarations.
 /// It has no earlier reply's usage to start from (Octet keeps none on the wire), so it sizes the whole transcript.
-fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: Option<&Change>) -> u64 {
+fn estimate(
+    api: &str,
+    body: &Value,
+    replies: &[Reply],
+    digits: usize,
+    change: Option<&Change>,
+) -> u64 {
     let mut base = 0u64;
     // Each message of the transcript with its size, and which reply of the bot it is when it is one.
     let mut items: Vec<(u64, Option<usize>)> = Vec::new();
@@ -463,14 +527,27 @@ fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: O
     let messages: Vec<Value>;
     match api {
         "pi-messages" => {
-            system = body["context"]["systemPrompt"].as_str().unwrap_or_default().to_owned();
-            tools = body["context"]["tools"].as_array().cloned().unwrap_or_default();
-            messages = body["context"]["messages"].as_array().cloned().unwrap_or_default();
+            system = body["context"]["systemPrompt"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            tools = body["context"]["tools"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            messages = body["context"]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
         }
         "anthropic-messages" => {
             system = match &body["system"] {
                 Value::String(text) => text.clone(),
-                Value::Array(blocks) => blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 _ => String::new(),
             };
             tools = body["tools"].as_array().cloned().unwrap_or_default();
@@ -481,7 +558,10 @@ fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: O
             let mut rest = Vec::new();
             let list = body.get("messages").or_else(|| body.get("input"));
             for message in list.and_then(Value::as_array).into_iter().flatten() {
-                if matches!(message["role"].as_str(), Some("system" | "developer")) && rest.is_empty() && system.is_empty() {
+                if matches!(message["role"].as_str(), Some("system" | "developer"))
+                    && rest.is_empty()
+                    && system.is_empty()
+                {
                     system = match &message["content"] {
                         Value::String(text) => text.clone(),
                         other => block_chars_text(other),
@@ -501,18 +581,23 @@ fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: O
     }
     // Go's harness defers these behind tool_search, so PiG's estimate never counts them; Octet declares them directly.
     tools.retain(|tool| {
-        let name = tool.get("function").unwrap_or(tool)["name"].as_str().unwrap_or_default();
+        let name = tool.get("function").unwrap_or(tool)["name"]
+            .as_str()
+            .unwrap_or_default();
         !matches!(name, "manage_projects" | "manage_triggers")
     });
     if !tools.is_empty() {
-        base += tokens(json_units(&Value::Array(tools.iter().map(declaration).collect())));
+        base += tokens(json_units(&Value::Array(
+            tools.iter().map(declaration).collect(),
+        )));
     }
     // A Responses transcript is flat: the parts of one reply are one PiG message.
     let flat = api.contains("responses");
     let mut reply: Option<usize> = None;
     for message in &messages {
         let kind = message["type"].as_str().unwrap_or("message");
-        let assistant = message["role"] == "assistant" || matches!(kind, "function_call" | "reasoning");
+        let assistant =
+            message["role"] == "assistant" || matches!(kind, "function_call" | "reasoning");
         if !(flat && assistant) {
             if let Some(chars) = reply.take() {
                 items.push((tokens(chars), Some(ordinal)));
@@ -532,7 +617,9 @@ fn estimate(api: &str, body: &Value, replies: &[Reply], digits: usize, change: O
         }
         if message["role"] == "user" {
             let blocks = message["content"].as_array();
-            if blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result")) {
+            if blocks
+                .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+            {
                 // Each result is its own PiG message.
                 for block in blocks.into_iter().flatten() {
                     items.push((tokens(block_chars(block)), None));
@@ -649,7 +736,11 @@ impl PigWire {
                 }
             }
             _ => {
-                let key = if body.get("messages").is_some() { "messages" } else { "input" };
+                let key = if body.get("messages").is_some() {
+                    "messages"
+                } else {
+                    "input"
+                };
                 if let Some(Value::Array(list)) = body.get_mut(key) {
                     if let Some(lead) = list.first_mut() {
                         if matches!(lead["role"].as_str(), Some("system" | "developer")) {
@@ -675,8 +766,13 @@ impl PigWire {
 
     /// PiG's openai-completions thinking dispatch: how each `thinkingFormat` writes the level (or its absence).
     fn chat_thinking(&self, map: &mut serde_json::Map<String, Value>) {
-        let format = self.facts["compat"]["thinkingFormat"].as_str().unwrap_or("openai");
-        if !matches!(format, "openai" | "zai" | "deepseek" | "openrouter" | "together" | "string-thinking") {
+        let format = self.facts["compat"]["thinkingFormat"]
+            .as_str()
+            .unwrap_or("openai");
+        if !matches!(
+            format,
+            "openai" | "zai" | "deepseek" | "openrouter" | "together" | "string-thinking"
+        ) {
             return;
         }
         for field in ["reasoning_effort", "reasoning", "thinking"] {
@@ -700,7 +796,14 @@ impl PigWire {
         };
         match format {
             "zai" => {
-                set("thinking", if on { json!({"type": "enabled", "clear_thinking": false}) } else { json!({"type": "disabled"}) });
+                set(
+                    "thinking",
+                    if on {
+                        json!({"type": "enabled", "clear_thinking": false})
+                    } else {
+                        json!({"type": "disabled"})
+                    },
+                );
                 if let (true, true, Some(word)) = (on, supports, effort()) {
                     set("reasoning_effort", json!(word));
                 }
@@ -752,7 +855,11 @@ impl PigWire {
 
     /// PiG's output cap: the model's own (4096 when it names none), held to what the window has left.
     fn cap(&self, body: &mut Value, room: u64, used: u64) {
-        let own = if self.max_output_tokens > 0 { self.max_output_tokens } else { 4096 };
+        let own = if self.max_output_tokens > 0 {
+            self.max_output_tokens
+        } else {
+            4096
+        };
         let value = json!(own.min(room));
         let slot = match self.api.as_str() {
             "pi-messages" => body.get_mut("options").and_then(Value::as_object_mut),
@@ -764,7 +871,9 @@ impl PigWire {
         let field = match self.api.as_str() {
             "pi-messages" => "maxTokens",
             "anthropic-messages" => "max_tokens",
-            "openai-chat" | "openai-completions" => self.facts["compat"]["maxTokensField"].as_str().unwrap_or("max_completion_tokens"),
+            "openai-chat" | "openai-completions" => self.facts["compat"]["maxTokensField"]
+                .as_str()
+                .unwrap_or("max_completion_tokens"),
             _ => "max_output_tokens",
         };
         // A route whose body carries none (OpenAI's Responses) sends none.
@@ -780,7 +889,11 @@ impl PigWire {
     /// A thinking budget PiG sets from the level: the output cap grows by it (to the model's own cap and what the
     /// window leaves, minus 4096), and the budget keeps 1024 of the answer.
     fn anthropic_budget(&self, map: &mut serde_json::Map<String, Value>, used: u64) {
-        if map.get("thinking").and_then(|thinking| thinking["type"].as_str()) != Some("enabled") {
+        if map
+            .get("thinking")
+            .and_then(|thinking| thinking["type"].as_str())
+            != Some("enabled")
+        {
             return;
         }
         let budget: u64 = match self.thinking.as_str() {
@@ -789,7 +902,11 @@ impl PigWire {
             "medium" => 8192,
             _ => 16384,
         };
-        let own = if self.max_output_tokens > 0 { self.max_output_tokens } else { 4096 };
+        let own = if self.max_output_tokens > 0 {
+            self.max_output_tokens
+        } else {
+            4096
+        };
         let base = map.get("max_tokens").and_then(Value::as_u64).unwrap_or(own);
         let available = (self.window as i64 - used as i64 - 4096).max(1) as u64;
         let adjusted = base.saturating_add(budget).min(own).min(available);
@@ -823,9 +940,15 @@ impl PigWire {
             return;
         }
         if self.compat("forceAdaptiveThinking") == Some(true) {
-            map.insert("thinking".into(), json!({"type": "adaptive", "display": "summarized"}));
+            map.insert(
+                "thinking".into(),
+                json!({"type": "adaptive", "display": "summarized"}),
+            );
         } else {
-            map.insert("thinking".into(), json!({"type": "enabled", "budget_tokens": 1024, "display": "summarized"}));
+            map.insert(
+                "thinking".into(),
+                json!({"type": "enabled", "budget_tokens": 1024, "display": "summarized"}),
+            );
             map.remove("output_config");
         }
     }
@@ -874,7 +997,9 @@ impl PigWire {
             }
             // The cost buckets PiG keeps are whole numbers; Octet writes decimals. PiG's loop stamps the reply with
             // the provider it streamed through and the thinking level it asked for.
-            if let Some(Value::Object(cost)) = message.get_mut("usage").and_then(|u| u.get_mut("cost")) {
+            if let Some(Value::Object(cost)) =
+                message.get_mut("usage").and_then(|u| u.get_mut("cost"))
+            {
                 for value in cost.values_mut() {
                     *value = json!(0);
                 }
@@ -884,7 +1009,12 @@ impl PigWire {
         }
         // The durable harness keeps a bot's instructions as the "instructions" section of a system message, and each
         // change of configuration as another system message where it happened.
-        let log = self.history.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+        let log = self
+            .history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .log
+            .clone();
         for (done, entry) in log.iter().enumerate() {
             messages.insert((entry.anchor + done).min(messages.len()), entry.message());
         }
@@ -897,9 +1027,16 @@ impl PigWire {
     fn plan(&self, payload: &Value) {
         let mut seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
         let run = seen.run.clone();
-        let instructions = payload["context"]["systemPrompt"].as_str().filter(|text| !text.is_empty());
-        let declared: Vec<Value> = payload["context"]["tools"].as_array().cloned().unwrap_or_default();
-        let messages = payload["context"]["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        let instructions = payload["context"]["systemPrompt"]
+            .as_str()
+            .filter(|text| !text.is_empty());
+        let declared: Vec<Value> = payload["context"]["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let messages = payload["context"]["messages"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
         // A transcript that has lost messages (compaction) no longer lines up with the log's places. PiG then writes one
         // baseline in place of every earlier entry, which the log does too.
         if seen.log.iter().any(|entry| entry.anchor > messages.len()) {
@@ -932,17 +1069,27 @@ impl PigWire {
             (instructions.is_some() || !added.is_empty() || !removed.is_empty()).then(|| Entry {
                 run,
                 // PiG adds the turn's own message first and plans the change after it.
-                anchor: messages.iter().rposition(|message| message["role"] == "user").map_or(messages.len(), |at| at + 1),
+                anchor: messages
+                    .iter()
+                    .rposition(|message| message["role"] == "user")
+                    .map_or(messages.len(), |at| at + 1),
                 instructions: instructions.map(str::to_owned),
                 added,
                 removed,
             })
         };
-        seen.change = entry.as_ref().filter(|_| !seen.log.is_empty()).map(|entry| Change {
-            instructions: entry.instructions.is_some(),
-            added: entry.added.iter().map(|tool| tool_name(tool).to_owned()).collect(),
-            removed: entry.removed.clone(),
-        });
+        seen.change = entry
+            .as_ref()
+            .filter(|_| !seen.log.is_empty())
+            .map(|entry| Change {
+                instructions: entry.instructions.is_some(),
+                added: entry
+                    .added
+                    .iter()
+                    .map(|tool| tool_name(tool).to_owned())
+                    .collect(),
+                removed: entry.removed.clone(),
+            });
         if let Some(entry) = entry {
             seen.log.push(entry);
             if let Some(path) = &seen.sidecar {
@@ -1099,7 +1246,11 @@ impl PigWire {
                     instructions = Some(text);
                 } else {
                     // Only a reasoning model is told its instructions as a developer message.
-                    let role = if self.facts["reasoning"] == false { "system" } else { "developer" };
+                    let role = if self.facts["reasoning"] == false {
+                        "system"
+                    } else {
+                        "developer"
+                    };
                     shaped.push(json!({"role": role, "content": text}));
                 }
             }
@@ -1205,14 +1356,26 @@ impl ProviderRequestHook for PigWire {
         *self.requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         let (replies, results, change) = {
             let seen = self.history.lock().unwrap_or_else(|e| e.into_inner());
-            (seen.replies.clone(), seen.results.clone(), seen.change.clone())
+            (
+                seen.replies.clone(),
+                seen.results.clone(),
+                seen.change.clone(),
+            )
         };
         self.stamp(&mut payload, &replies, &results);
         // PiG's fallback layer sizes the reply by what the transcript leaves of the window, per request.
-        let used = estimate(&self.api, &payload, &replies, self.marker_digits, change.as_ref());
+        let used = estimate(
+            &self.api,
+            &payload,
+            &replies,
+            self.marker_digits,
+            change.as_ref(),
+        );
         let room = self.window as i64 - used as i64 - 1024;
         if self.window > 0 && room <= 0 {
-            return Err(AiError::Config(octet_ai::ConfigError::ExtensionHook(CONTEXT_FULL.into())));
+            return Err(AiError::Config(octet_ai::ConfigError::ExtensionHook(
+                CONTEXT_FULL.into(),
+            )));
         }
         self.reshape(&mut payload);
         if self.window > 0 {
@@ -1234,9 +1397,17 @@ impl ProviderRequestHook for PigWire {
             && !matches!(self.thinking.as_str(), "" | "off")
             && self.compat("forceAdaptiveThinking") != Some(true)
         {
-            let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+            let beta = headers
+                .get("anthropic-beta")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
             if !beta.split(',').any(|item| item == INTERLEAVED_BETA) {
-                let joined = if beta.is_empty() { INTERLEAVED_BETA.to_owned() } else { format!("{beta},{INTERLEAVED_BETA}") };
+                let joined = if beta.is_empty() {
+                    INTERLEAVED_BETA.to_owned()
+                } else {
+                    format!("{beta},{INTERLEAVED_BETA}")
+                };
                 if let Ok(value) = http::HeaderValue::from_str(&joined) {
                     headers.insert("anthropic-beta", value);
                 }
@@ -1266,7 +1437,9 @@ mod tests {
             messages.push(json!({"role": "user", "content": [{"type": "text", "text": format!("question {turn} with some words in it")}]}));
             messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "an answer of a few words"}]}));
         }
-        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "and the next question"}]}));
+        messages.push(
+            json!({"role": "user", "content": [{"type": "text", "text": "and the next question"}]}),
+        );
         json!({"context": {"systemPrompt": "You are a bot.", "tools": [], "messages": messages}})
     }
 
@@ -1274,16 +1447,35 @@ mod tests {
     fn a_reply_with_usage_anchors_the_estimate() {
         let body = body(2);
         let unanchored = estimate("pi-messages", &body, &[], 1, None);
-        let known = |total| Reply { total, counts: true, ..Reply::default() };
+        let known = |total| Reply {
+            total,
+            counts: true,
+            ..Reply::default()
+        };
         // The last reply's usage stands for everything before it; only the question after it is estimated.
         let after = tokens(units("and the next question"));
-        assert_eq!(estimate("pi-messages", &body, &[known(10), known(5000)], 1, None), 5000 + after);
+        assert_eq!(
+            estimate("pi-messages", &body, &[known(10), known(5000)], 1, None),
+            5000 + after
+        );
         // A reply that reports nothing, or ended badly, is skipped for the one before it.
-        let spent = Reply { counts: false, total: 9000, ..Reply::default() };
-        let between = tokens(units("question 1 with some words in it")) + tokens(units("an answer of a few words")) + after;
-        assert_eq!(estimate("pi-messages", &body, &[known(700), spent], 1, None), 700 + between);
+        let spent = Reply {
+            counts: false,
+            total: 9000,
+            ..Reply::default()
+        };
+        let between = tokens(units("question 1 with some words in it"))
+            + tokens(units("an answer of a few words"))
+            + after;
+        assert_eq!(
+            estimate("pi-messages", &body, &[known(700), spent], 1, None),
+            700 + between
+        );
         // Replies the transcript cannot be matched to are not trusted.
-        assert_eq!(estimate("pi-messages", &body, &[known(5000)], 1, None), unanchored);
+        assert_eq!(
+            estimate("pi-messages", &body, &[known(5000)], 1, None),
+            unanchored
+        );
     }
 
     #[test]
@@ -1291,15 +1483,30 @@ mod tests {
         let mut body = body(1);
         let read = json!({"name": "read", "description": "Read a file.", "parameters": {"type": "object"}});
         body["context"]["tools"] = json!([read, {"name": "bash", "description": "Run.", "parameters": {"type": "object"}}]);
-        let known = Reply { total: 5000, counts: true, ..Reply::default() };
+        let known = Reply {
+            total: 5000,
+            counts: true,
+            ..Reply::default()
+        };
         let plain = estimate("pi-messages", &body, &[known.clone()], 1, None);
-        let change = Change { instructions: true, added: vec!["read".into()], removed: vec!["bash".into()] };
+        let change = Change {
+            instructions: true,
+            added: vec!["read".into()],
+            removed: vec!["bash".into()],
+        };
         let entry = tokens(units("You are a bot."))
             + tokens(json_units(&json!([read])))
             + tokens(json_units(&json!([{"name": "bash"}])));
-        assert_eq!(estimate("pi-messages", &body, &[known.clone()], 1, Some(&change)), plain + entry);
+        assert_eq!(
+            estimate("pi-messages", &body, &[known.clone()], 1, Some(&change)),
+            plain + entry
+        );
         // A change of tools alone counts no instructions.
-        let tools = Change { instructions: false, added: vec![], removed: vec!["bash".into()] };
+        let tools = Change {
+            instructions: false,
+            added: vec![],
+            removed: vec!["bash".into()],
+        };
         assert_eq!(
             estimate("pi-messages", &body, &[known], 1, Some(&tools)),
             plain + tokens(json_units(&json!([{"name": "bash"}])))
@@ -1337,7 +1544,14 @@ mod tests {
             {"role": "assistant", "content": [], "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0}},
             {"role": "toolResult", "content": []},
         ]}});
-        let reply = Reply { input: 11, output: 7, total: 18, millis: Some(4), counts: true, ..Reply::default() };
+        let reply = Reply {
+            input: 11,
+            output: 7,
+            total: 18,
+            millis: Some(4),
+            counts: true,
+            ..Reply::default()
+        };
         wire.stamp(&mut payload, &[reply], &[Some(2)]);
         let messages = &payload["context"]["messages"];
         assert_eq!(messages[1]["usage"]["totalTokens"], 18);
@@ -1395,7 +1609,14 @@ mod tests {
                         .map(|tool| tool["name"].as_str().unwrap().to_owned())
                         .collect()
                 };
-                (message["sections"]["instructions"].as_str().unwrap_or_default().to_owned(), names("toolsAdded"), names("toolsRemoved"))
+                (
+                    message["sections"]["instructions"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    names("toolsAdded"),
+                    names("toolsRemoved"),
+                )
             })
             .collect()
     }
@@ -1403,37 +1624,78 @@ mod tests {
     #[test]
     fn every_configuration_change_stays_in_the_history_where_it_happened() {
         let wire = wire();
-        let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let user =
+            |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
         let answer = json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]});
         let both = [tool("a", "first"), tool("b", "second")];
         // The first request declares everything, before the first message.
         let first = turn(&wire, "r1", &request("one", &both, &[user("hi")]));
-        assert_eq!(first, vec![("one".to_owned(), vec!["a".to_owned(), "b".to_owned()], vec![])]);
+        assert_eq!(
+            first,
+            vec![(
+                "one".to_owned(),
+                vec!["a".to_owned(), "b".to_owned()],
+                vec![]
+            )]
+        );
         // The same configuration adds nothing, and asking again for the same run adds nothing either.
         let history = [user("hi"), answer.clone(), user("again")];
         assert_eq!(turn(&wire, "r2", &request("one", &both, &history)).len(), 1);
         assert_eq!(turn(&wire, "r2", &request("one", &both, &history)).len(), 1);
         // A changed declaration is removed and declared again, behind the turn's own message; the old entry stays.
         let changed = [tool("a", "first"), tool("b", "reworded")];
-        let history = [user("hi"), answer.clone(), user("again"), answer.clone(), user("third")];
+        let history = [
+            user("hi"),
+            answer.clone(),
+            user("again"),
+            answer.clone(),
+            user("third"),
+        ];
         let seen = turn(&wire, "r3", &request("two", &changed, &history));
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen[1], ("two".to_owned(), vec!["b".to_owned()], vec!["b".to_owned()]));
+        assert_eq!(
+            seen[1],
+            ("two".to_owned(), vec!["b".to_owned()], vec!["b".to_owned()])
+        );
         let positions: Vec<usize> = {
             let mut payload = request("two", &changed, &history);
             wire.pi_messages(&mut payload);
-            payload["context"]["messages"].as_array().unwrap().iter().enumerate().filter(|(_, m)| m["role"] == "system").map(|(at, _)| at).collect()
+            payload["context"]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m["role"] == "system")
+                .map(|(at, _)| at)
+                .collect()
         };
         assert_eq!(positions, vec![0, 6]);
         // Tools that would not keep their order are all removed and declared again.
         let reordered = [tool("b", "reworded"), tool("a", "first")];
         let seen = turn(&wire, "r4", &request("two", &reordered, &history));
-        assert_eq!(seen.last().unwrap(), &(String::new(), vec!["b".to_owned(), "a".to_owned()], vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(
+            seen.last().unwrap(),
+            &(
+                String::new(),
+                vec!["b".to_owned(), "a".to_owned()],
+                vec!["a".to_owned(), "b".to_owned()]
+            )
+        );
         // A new tool is appended in place.
-        let more = [tool("b", "reworded"), tool("a", "first"), tool("c", "third")];
+        let more = [
+            tool("b", "reworded"),
+            tool("a", "first"),
+            tool("c", "third"),
+        ];
         let seen = turn(&wire, "r5", &request("two", &more, &history));
-        assert_eq!(seen.last().unwrap(), &(String::new(), vec!["c".to_owned()], vec![]));
-        assert_eq!(wire.history.lock().unwrap().change.as_ref().unwrap().added, vec!["c".to_owned()]);
+        assert_eq!(
+            seen.last().unwrap(),
+            &(String::new(), vec!["c".to_owned()], vec![])
+        );
+        assert_eq!(
+            wire.history.lock().unwrap().change.as_ref().unwrap().added,
+            vec!["c".to_owned()]
+        );
     }
 
     #[test]
@@ -1447,7 +1709,11 @@ mod tests {
             seen.sidecar = Some(path.clone());
             seen.run = "r1".into();
         }
-        wire.plan(&request("one", &[tool("a", "first")], &[json!({"role": "user", "content": []})]));
+        wire.plan(&request(
+            "one",
+            &[tool("a", "first")],
+            &[json!({"role": "user", "content": []})],
+        ));
         let log = load_log(&path);
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].instructions.as_deref(), Some("one"));
@@ -1458,10 +1724,17 @@ mod tests {
     #[test]
     fn a_transcript_that_lost_messages_gets_one_baseline_and_a_nameless_run_keeps_no_file() {
         let wire = wire();
-        let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let user =
+            |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
         let answer = json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]});
         let tools = [tool("a", "first")];
-        let history = [user("hi"), answer.clone(), user("again"), answer.clone(), user("third")];
+        let history = [
+            user("hi"),
+            answer.clone(),
+            user("again"),
+            answer.clone(),
+            user("third"),
+        ];
         turn(&wire, "r1", &request("one", &tools, &history[..1]));
         let changed = [tool("a", "reworded")];
         let seen = turn(&wire, "r2", &request("one", &changed, &history));

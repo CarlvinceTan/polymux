@@ -1306,7 +1306,7 @@ binary so the stub can be reached.
 
 ### Octet runtime
 
-The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.7. Its
+The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.10. Its
 explicit Polymux profile preserves ordered text parts and PiG's OpenAI Chat
 request settings. The [fixture](../packages/runtime/octet_parity_test.go)
 compares it with the PiG 0.7.0 library Polymux embeds, using the same scripted
@@ -1671,7 +1671,7 @@ once. Private consultations keep Go's stored memory and add no reminder. Go's
 "A server update is pending" notice, which joins the same per-request text, is
 not sent by Rust. A memory store that
 can't be read fails the turn before the model is dialled, as Go's `turnInput`
-does. `tool_search` is a host-side tool: Octet 0.10.7 rejects
+does. `tool_search` is a host-side tool: Octet 0.10.10 rejects
 `deferred_tool_loading` and has no add-tools control, so Rust declares the
 deferred tools directly and `tool_search` only describes the ones the turn
 already declares, ranked by an exact/term score (not Go's BM25), returning Go's
@@ -1750,8 +1750,8 @@ context and give the model Go's quote block ahead of the message.
 
 `TestOctetExactRequests` compares the entire provider JSON body apart from
 the generated UTC clock. As a negative control, point `POLYMUX_OCTET_HOST`
-at the stock [`octet-host` v0.10.7](https://github.com/skaft-software/octet/releases/tag/v0.10.7):
-it joins plain user parts, adds `max_completion_tokens`, and omits
+at the stock [`octet-host` v0.10.10](https://github.com/skaft-software/octet/releases/tag/v0.10.10).
+In the 0.10.7 baseline, the stock host joined plain user parts, added `max_completion_tokens`, and omitted
 `store: false`. The Rust worker refuses hard ceilings rather than relying on
 a provider limit it does not send.
 

@@ -46,7 +46,7 @@ func octetBinary(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv("POLYMUX_OCTET_HOST")
 	if binary == "" {
-		t.Skip("set POLYMUX_OCTET_HOST to polymux-runtime or Octet v0.10.7 octet-host")
+		t.Skip("set POLYMUX_OCTET_HOST to polymux-runtime or Octet v0.10.10 octet-host")
 	}
 	if !filepath.IsAbs(binary) {
 		t.Fatal("POLYMUX_OCTET_HOST must be an absolute path")
