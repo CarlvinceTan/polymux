@@ -22,6 +22,7 @@ Paths below are relative to the repository root.
 | [`plugins/`](../plugins/) | The official plugins and the scripts that package them. See [Plugins](plugins.md). |
 | [`scripts/`](../scripts/) | Build, run, test, installation, and delivery commands. |
 | [`e2e/`](../e2e/) | UI test flows and fixtures. |
+| [`tear/`](../tear/guide.md) | Tear model tests that drive the app and the Rust server, with frame-level layout and motion assertions. |
 | [`.agents/skills/`](../.agents/skills/) | Task-specific guidance and helper tools for coding agents. See [Project skills](skills.md). |
 | [`docs/`](./) | Developer overviews and focused references, indexed below. |
 | [`.github/workflows/`](../.github/workflows/) | CI checks and release workflows. |
