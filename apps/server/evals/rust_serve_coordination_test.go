@@ -117,7 +117,7 @@ func TestRustServeCoordination(t *testing.T) {
 				if strings.Contains(text, "This thread is one task") {
 					return ToolReply("call-update", "update_task", map[string]any{"status": "done"})
 				}
-				if strings.Contains(text, "You are working on a task for the user's bot") {
+				if strings.Contains(text, "You are carrying out a delegated task for the user's bot") {
 					return TextReply("Child found three ripe plums.")
 				}
 				return TextReply("NO_RESPONSE")
