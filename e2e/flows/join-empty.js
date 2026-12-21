@@ -30,8 +30,16 @@ for (let i = 0; i < 40; i++) {
 }
 await app.click({ role: "button", name: "Settings" });
 await app.click({ role: "button", name: "Network" });
-await app.waitFor({ role: "checkbox", name: "Run a server here", timeout_ms: 10000 });
-const [toggle] = await app.query({ role: "checkbox", name: "Run a server here" });
-if (["1", "true"].includes(String(toggle.value))) throw new Error("This Mac's server is still running");
+// Stopping waits out the server's grace for the open chat's stream, then closes Settings.
+for (let i = 0; ; i++) {
+  const [toggle] = await app.query({ role: "checkbox", name: "Run a server here" });
+  if (toggle && !["1", "true"].includes(String(toggle.value))) break;
+  if (i === 40) throw new Error("This Mac's server is still running");
+  if (!toggle && (await app.query({ role: "button", name: "Settings" })).length) {
+    await app.click({ role: "button", name: "Settings" });
+    await app.click({ role: "button", name: "Network" });
+  }
+  await cua.sleep(250);
+}
 await app.pressKey("escape");
 return "ok";
