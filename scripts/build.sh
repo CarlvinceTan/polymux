@@ -151,7 +151,7 @@ server() {
       POLYMUX_BUILD_SHA="$SHA" cargo build --locked
     fi
   ) || return 1
-  cp "$ROOT/apps/rust/server/target/$profile/polymux-server-fixture" "$out/polymux" || return 1
+  cp "${CARGO_TARGET_DIR:-$ROOT/apps/rust/server/target}/$profile/polymux-server-fixture" "$out/polymux" || return 1
   octet=${POLYMUX_OCTET_DIR:-"$ROOT/.build/octet"}
   if [ "$profile" = release ]; then
     worker=$(sh "$ROOT/apps/rust/runtime/build.sh" "$octet" --release) || return 1
