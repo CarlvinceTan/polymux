@@ -38,8 +38,8 @@ against a fixture does not qualify any of those [activation gates](development.m
 
 [`apps/rust/canvas`](../apps/rust/canvas/) is the native Rust Canvas service.
 It keeps the Go plugin's routes, authorization, HTTP framing, error text,
-`reports.json` format and per-chat board files. It is not wired into packaging
-or a running installation.
+`reports.json` format and per-chat board files. `plugins/scripts/package.sh
+canvas` builds and packages it; it is not installed in a running installation.
 
 ```sh
 cd apps/rust/canvas
@@ -53,8 +53,32 @@ differential run compared the Go and Rust services on disposable data and
 matched status, headers, bodies and stored files; only JPEG encoder bytes differ
 for thumbnails, though type, status, cache header and 400×225 dimensions match.
 The differential runner was not kept in this commit, so that run is not
-reproducible from the branch alone. Packaging, install, uninstall and the
-installed app are unverified.
+reproducible from the branch alone. Install, uninstall and the installed app
+are unverified.
+
+### Computer Use, Context, OpenTunnel and Tailscale plugins
+
+[`apps/rust/plugins`](../apps/rust/plugins/) is a Cargo workspace with the four
+plugins and their shared `polymux-plugin-kit` crate. Each keeps the Go
+plugin's routes, JSON shapes, status codes, error text, environment contract,
+shell-outs and files written. `computer-use` is what the Mac app ships in
+`Contents/Helpers` (`scripts/lib/server-app.sh` builds it with cargo).
+
+```sh
+scripts/test.sh plugins-rust
+```
+
+Unit tests port every Go case, and each crate has an HTTP test that starts the
+binary with the plugin environment. `computer-use` tests run against a fake
+`cua-driver` (the `fake_cua` example), never the real desktop. A differential
+runner, [`differential.py`](../apps/rust/plugins/differential.py), starts the
+Go and Rust builds with the same environment and fake programs and diffs
+their answers; it needs the Go binaries built from the `golang` branch. The Go
+mux's redirect of unclean paths, percent-decoded routes and `Allow` headers are
+matched. Known differences: a raw `"` in a request target is refused with 400
+(hyper's parser), and a window title's unassigned Unicode code points may print
+differently (`unicode.IsPrint` is approximated). `computer-use/verify.py` needs a
+Mac with CuaDriver.app and has not been run against the Rust binary.
 
 ### Search core
 
@@ -1645,9 +1669,9 @@ directly instead, a deliberate divergence, so the eval runs those two calls on
 the Rust turn and seeds Go's rows to match.
 
 Bundled skills, the card reference and the turn's memory are ported.
-`octet/skills.rs` embeds Go's `polymux`, `bot-creator`, `report`,
+`octet/skills.rs` embeds the `polymux`, `bot-creator`, `report`,
 `skill-creator` and `plugin-creator` guides and the `html-cards` reference
-straight from `apps/server/internal/skills/`, substitutes the issue repo and
+from `apps/rust/server/skills/`, substitutes the issue repo and
 parses the front-matter name and description. `chat_prompt.rs` lists the skills
 and the card reference the way Go's `skillPrompt` and `cardPrompt` do: an agent
 with file `read` gets each `<skill>` element's `location` and the card's path,
