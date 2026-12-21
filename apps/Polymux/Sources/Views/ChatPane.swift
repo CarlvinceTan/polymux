@@ -576,13 +576,13 @@ struct ChatPane: View {
 
     private var serverIssue: ReplyIssue? {
         guard let message = store.messages.last else { return nil }
-        if let notice = store.activity.notice(for: message) {
-            return ReplyIssue(id: message.id, message: notice)
+        // A failed reply shows why it failed, not a switch to a model that failed too.
+        if message.role == MessageRole.assistant, message.status == MessageStatus.error,
+           let error = store.activity.issue(for: message), !error.message.isEmpty {
+            return ReplyIssue(id: message.id, message: error.message)
         }
-        guard message.role == MessageRole.assistant, message.status == MessageStatus.error,
-              let error = store.activity.issue(for: message),
-              !error.message.isEmpty else { return nil }
-        return ReplyIssue(id: message.id, message: error.message)
+        guard let notice = store.activity.notice(for: message) else { return nil }
+        return ReplyIssue(id: message.id, message: notice)
     }
 
     private var latestButton: some View {
