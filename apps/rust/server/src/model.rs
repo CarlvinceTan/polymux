@@ -108,6 +108,32 @@ pub(crate) struct Model {
 
 impl Model {
     pub(crate) fn load(dir: &Path, registered: impl FnOnce() -> Result<Self>) -> Result<Self> {
+        Self::load_with(dir, nonempty_env, registered)
+    }
+
+    /// As Go's autoModel: the server's own endpoint serves only a bot no provider can.
+    pub(crate) fn or_server(data: &Path, turn: Result<Self>) -> Result<Self> {
+        Self::or_endpoint(data, nonempty_env, turn)
+    }
+
+    fn or_endpoint(
+        data: &Path,
+        env: impl Fn(&str) -> Option<String>,
+        turn: Result<Self>,
+    ) -> Result<Self> {
+        match turn {
+            Err(error) if matches!(error.downcast_ref(), Some(Unconfigured::None)) => {
+                Self::load_with(data, env, || Err(error))
+            }
+            model => model,
+        }
+    }
+
+    fn load_with(
+        dir: &Path,
+        env: impl Fn(&str) -> Option<String>,
+        registered: impl FnOnce() -> Result<Self>,
+    ) -> Result<Self> {
         let mut config: Self = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -127,7 +153,7 @@ impl Model {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if ["POLYMUX_MODEL_URL", "POLYMUX_MODEL", "POLYMUX_MODEL_KEY"]
                     .iter()
-                    .any(|name| nonempty_env(name).is_some())
+                    .any(|name| env(name).is_some())
                 {
                     Self::default()
                 } else {
@@ -143,7 +169,7 @@ impl Model {
         if config.registry_key.is_some() || config.route.is_some() {
             return Ok(config);
         }
-        if let Some(url) = nonempty_env("POLYMUX_MODEL_URL") {
+        if let Some(url) = env("POLYMUX_MODEL_URL") {
             if config.configured_https && url != config.url {
                 return Err("POLYMUX_MODEL_URL cannot override a configured HTTPS provider".into());
             }
@@ -151,7 +177,7 @@ impl Model {
             config.image_input &= url == config.url;
             config.url = url;
         }
-        if let Some(model) = nonempty_env("POLYMUX_MODEL") {
+        if let Some(model) = env("POLYMUX_MODEL") {
             config.image_input &= model == config.model;
             config.model = model;
         }
@@ -710,6 +736,27 @@ mod tests {
         assert!(matches!(err.downcast_ref(), Some(Unconfigured::Missing)));
         let err = Model::for_turn(dir, &unset, &[], ("", "")).err().unwrap();
         assert!(matches!(err.downcast_ref(), Some(Unconfigured::None)));
+    }
+
+    #[test]
+    fn own_provider_precedes_server_endpoint() {
+        let fixture = "http://127.0.0.1:9/v1";
+        let vars = |name: &str| (name == "POLYMUX_MODEL_URL").then(|| fixture.to_owned());
+        let data = env::temp_dir().join(format!("polymux-no-profile-{}", std::process::id()));
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([
+            {"id":"p","type":"custom","enabled":true,"models":[{"id":"m","enabled":true}]}
+        ])).unwrap();
+        let unset = polymux_store::Agent::default();
+        let turn = |providers: &[polymux_settings::Provider]| {
+            Model::for_turn(&data, &unset, providers, ("", ""))
+        };
+        let own = Model::or_endpoint(&data, vars, turn(&providers)).unwrap();
+        assert_eq!(own.model, "m");
+        assert_ne!(own.url, fixture);
+        assert_eq!(own.chain.unwrap().own.0, "p");
+        let server = Model::or_endpoint(&data, vars, turn(&[])).unwrap();
+        assert_eq!(server.url, fixture);
+        assert!(server.chain.is_none());
     }
 
     #[test]

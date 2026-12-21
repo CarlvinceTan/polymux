@@ -332,18 +332,15 @@ impl Roster {
     ) -> Result<Runtime> {
         let data = self.db.parent().ok_or("missing profile directory")?;
         let snapshot = settings.store.snapshot();
-        // As Go's autoModel: the server's own endpoint serves only a bot no provider can.
-        let model = match Model::for_turn(
-            &settings.key_dir,
-            &store.agent_model(agent)?,
-            &settings.store.providers(),
-            (&snapshot.default_provider, &snapshot.default_model),
-        ) {
-            Err(error) if matches!(error.downcast_ref(), Some(crate::model::Unconfigured::None)) => {
-                Model::load(data, || Err(error))?
-            }
-            model => model?,
-        };
+        let model = Model::or_server(
+            data,
+            Model::for_turn(
+                &settings.key_dir,
+                &store.agent_model(agent)?,
+                &settings.store.providers(),
+                (&snapshot.default_provider, &snapshot.default_model),
+            ),
+        )?;
         let definition = store
             .stored_definition(agent)?
             .ok_or("missing bot definition")?;
