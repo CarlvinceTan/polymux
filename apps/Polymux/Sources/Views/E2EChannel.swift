@@ -28,7 +28,8 @@ final class E2EChannel {
         guard VerifyControls.enabled, let data = ProcessInfo.processInfo.environment["POLYMUX_DATA_DIR"] else { return }
         shared.observe()
         shared.serving = true
-        let path = URL(fileURLWithPath: data).appendingPathComponent("e2e.sock").path
+        // Beside the data folder, which a server move renames.
+        let path = URL(fileURLWithPath: data).deletingLastPathComponent().appendingPathComponent("e2e.sock").path
         Thread.detachNewThread { Self.serve(path) }
     }
 

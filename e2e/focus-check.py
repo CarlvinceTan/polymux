@@ -64,7 +64,7 @@ def main():
             sys.exit("The fixture app didn't start")
         pid = open(record).read().strip()
         time.sleep(4)
-        reply = trip(os.path.join(os.path.dirname(record), "fixture/data/e2e.sock"))
+        reply = trip(os.path.join(os.path.dirname(record), "fixture/e2e.sock"))
         output = run.communicate()[0]
     named = run.returncode != 0 and re.search(r"became active during the flow \(pid: %s\)" % pid, output) is not None
     print(json.dumps({"test_pid": pid, "trip_reply": reply, "front_before": before, "front_after": front(),

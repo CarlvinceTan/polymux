@@ -257,12 +257,12 @@ class E2ETests(unittest.TestCase):
     def test_adapter_gets_the_instance_channel(self):
         self.assertIn("ok   flow.js", self.run_flow("return 'ok';"))
         run, = (args for args in self.calls if args[0] == "node")
-        self.assertEqual(run[2:6], [str(self.root / "data/e2e.sock"), "800", "Polymux 123", str(self.app)])
+        self.assertEqual(run[2:6], [str(self.root / "e2e.sock"), "800", "Polymux 123", str(self.app)])
         self.assertFalse(any(Path(args[0]).name in ("agent-desktop", "cua-driver") for args in self.calls))
         self.run_flow("// @fixture --verify-fixture\nreturn 'ok';")
-        self.assertIn(str(self.root / "fixture/data/e2e.sock"), self.sockets)
+        self.assertIn(str(self.root / "fixture/e2e.sock"), self.sockets)
         run = [args for args in self.calls if args[0] == "node"][-1]
-        self.assertEqual(run[2:5], [str(self.root / "fixture/data/e2e.sock"), "901", "Polymux 123 Fixture"])
+        self.assertEqual(run[2:5], [str(self.root / "fixture/e2e.sock"), "901", "Polymux 123 Fixture"])
 
     def test_fixture_reuses_bundle_but_not_data_or_preferences(self):
         source = "// @fixture --verify-fixture --verify-tools\nreturn 'ok';"

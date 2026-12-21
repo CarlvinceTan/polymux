@@ -119,7 +119,7 @@ ui_time = 0
 def channel(data, command, timeout=5):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(timeout)
-        conn.connect(data + "/e2e.sock")
+        conn.connect(os.path.dirname(data) + "/e2e.sock")
         conn.sendall(json.dumps({"cmd": command}).encode() + b"\n")
         reply = b""
         while not reply.endswith(b"\n"):
@@ -333,7 +333,7 @@ for index, part in enumerate(parts):
     bundle = fixture_args[0] if fixture else "%s/%s.app" % (state, app)
     try:
         data = (state + "/fixture/data") if fixture else (state + "/data")
-        run = subprocess.run(["node", os.environ["POLYMUX_ROOT"] + "/e2e/desktop.cjs", data + "/e2e.sock", str(pid), app, bundle],
+        run = subprocess.run(["node", os.environ["POLYMUX_ROOT"] + "/e2e/desktop.cjs", os.path.dirname(data) + "/e2e.sock", str(pid), app, bundle],
                              input=script, capture_output=True, text=True, timeout=300)
         out = json.loads(run.stdout)
         ok = run.returncode == 0
