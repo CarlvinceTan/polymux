@@ -61,6 +61,7 @@ public struct NetworkInfo: Codable, Sendable {
     }
 
     public var server: Server
+    public var reactionEmojiVersion: Int?
     public var devices: [Device]
     /// The device making the request, when the server identifies it.
     public let current: String?

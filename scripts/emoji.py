@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Generate the picker catalogue from Unicode 17.0 keyboard data."""
+"""Generate the picker catalogue from Unicode 18.0 keyboard data."""
 
 import json
 from pathlib import Path
 import re
 import urllib.request
 
-SOURCE = "https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt"
+SOURCE = "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt"
+COUNT = 3963
 ICONS = {
     "Smileys & Emotion": "face.smiling",
     "People & Body": "hand.wave",
@@ -39,7 +40,7 @@ def catalogue(text):
                 "name": match[2],
                 "tone": any(0x1F3FB <= point <= 0x1F3FF for point in points),
             })
-    if len(groups) != len(ICONS) or sum(len(group["emoji"]) for group in groups) != 3944:
+    if len(groups) != len(ICONS) or sum(len(group["emoji"]) for group in groups) != COUNT:
         raise ValueError("Unexpected Unicode keyboard catalogue")
     return groups
 
@@ -48,4 +49,4 @@ if __name__ == "__main__":
     text = urllib.request.urlopen(SOURCE, timeout=30).read().decode("utf-8")
     target = Path(__file__).resolve().parents[1] / "apps/Polymux/Sources/Resources/Emoji.json"
     target.write_text(json.dumps(catalogue(text), ensure_ascii=False, separators=(",", ":")) + "\n")
-    print("Generated 3944 emoji in 9 categories")
+    print(f"Generated {COUNT} emoji in {len(ICONS)} categories")

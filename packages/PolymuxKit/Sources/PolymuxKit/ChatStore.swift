@@ -22,6 +22,7 @@ public final class ChatStore {
     @ObservationIgnored private var historyStart: Int64?
     @ObservationIgnored public var onUpdate: (@MainActor (Event, ContinuousClock.Instant) -> Void)?
     @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private let network: NetworkStore?
     @ObservationIgnored private let cacheActor: LocalCacheActor
     @ObservationIgnored private let uploader: AttachmentUploader
     @ObservationIgnored private weak var sidebar: SidebarStore?
@@ -38,8 +39,9 @@ public final class ChatStore {
 
     /// `resumes` off leaves interrupted uploads for `start`, for a chat read ahead of being opened.
     public init(client: APIClient, actor: LocalCacheActor, threadID: String, sidebar: SidebarStore? = nil,
-                uploadClient: (any UploadClient)? = nil, resumes: Bool = true) {
+                network: NetworkStore? = nil, uploadClient: (any UploadClient)? = nil, resumes: Bool = true) {
         self.client = client
+        self.network = network
         self.cacheActor = actor
         self.threadID = threadID
         self.sidebar = sidebar
@@ -126,7 +128,7 @@ public final class ChatStore {
     }
 
     public func react(messageID: String, emoji: String) async {
-        guard pendingReactions[messageID] == nil, Reaction.isEmoji(emoji),
+        guard pendingReactions[messageID] == nil, Reaction.isEmoji(emoji, version: network?.reactionEmojiVersion ?? 17),
               let message = messages.first(where: { $0.id == messageID }), message.seq > 0,
               [MessageStatus.done, MessageStatus.error].contains(message.status) else { return }
         let remove = (message.reactions ?? []).contains { $0.emoji == emoji && $0.agentID == nil }

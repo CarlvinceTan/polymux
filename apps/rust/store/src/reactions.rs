@@ -96,6 +96,16 @@ impl Store {
 }
 
 #[test]
+fn legacy_reactions_still_require_one_emoji() {
+    for emoji in ["👍🏽", "👩🏾‍💻", "🇦🇺", "1️⃣", "❤️", "\u{1faea}"] {
+        assert!(valid_reaction(emoji), "{emoji}");
+    }
+    for invalid in ["1", "👍👍", "🇦🇺🇨", "👍\u{1ade}", "👍\u{200d}\u{1f7f1}"] {
+        assert!(!valid_reaction(invalid), "{invalid}");
+    }
+}
+
+#[test]
 fn reactions_are_scoped_idempotent_and_atomic() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(
@@ -172,16 +182,67 @@ fn reactions_are_scoped_idempotent_and_atomic() {
     assert_eq!(state, "indexed");
 }
 
+#[test]
+fn unicode18_reactions() {
+    for base in [
+        '\u{1f6d9}',
+        '\u{1fa8b}',
+        '\u{1fa8c}',
+        '\u{1fa8d}',
+        '\u{1facc}',
+        '\u{1fadd}',
+        '\u{1faeb}',
+        '\u{1faf9}',
+        '\u{1fafa}',
+    ] {
+        assert!(valid_reaction(&base.to_string()));
+        for tone in '🏻'..='🏿' {
+            assert_eq!(
+                valid_reaction(&format!("{base}{tone}")),
+                matches!(base, '\u{1faf9}' | '\u{1fafa}')
+            );
+        }
+    }
+    for invalid in [
+        "\u{1faf9}🏻🏻",
+        "\u{1fafa}\u{fe0f}",
+        "👍\u{200d}\u{1faeb}",
+        "\u{1f6d9}\u{200d}👍",
+        "\u{1faec}",
+    ] {
+        assert!(!valid_reaction(invalid));
+    }
+}
+
+fn unicode18(c: char) -> bool {
+    matches!(c as u32, 0x1f6d9 | 0x1fa8b..=0x1fa8d | 0x1facc | 0x1fadd | 0x1faeb | 0x1faf9..=0x1fafa)
+}
+
 fn valid_reaction(emoji: &str) -> bool {
-    let Some(first) = emoji.chars().next() else {
+    if emoji.len() > 128 {
+        return false;
+    }
+    let mut chars = emoji.chars();
+    let Some(first) = chars.next() else {
         return false;
     };
-    emoji.len() <= 128
-        && emoji.graphemes(true).count() == 1
-        && emoji_base(first)
+    if !emoji_base(first) {
+        return false;
+    }
+    // Only the two new thumb signs have multi-scalar Unicode 18 forms.
+    if unicode18(first) {
+        return match chars.next() {
+            None => true,
+            Some('🏻'..='🏿') => {
+                matches!(first, '\u{1faf9}' | '\u{1fafa}') && chars.next().is_none()
+            }
+            _ => false,
+        };
+    }
+    emoji.graphemes(true).count() == 1
         && (!first.is_ascii() || emoji.contains('\u{20e3}'))
-        && emoji.chars().all(|c| {
-            emoji_base(c)
+        && chars.all(|c| {
+            (emoji_base(c) && !unicode18(c))
                 || matches!(
                     c,
                     '\u{200d}' | '\u{20e3}' | '\u{fe0e}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}'
@@ -189,7 +250,7 @@ fn valid_reaction(emoji: &str) -> bool {
         })
 }
 
-// Unicode 17 Emoji property; see apps/rust/store/Emoji-LICENSE.txt.
+// Unicode 18 Emoji property; see apps/rust/store/Emoji-LICENSE.txt.
 fn emoji_base(c: char) -> bool {
     matches!(c as u32,
         0x23 | 0x2a | 0x30..=0x39 | 0xa9 | 0xae | 0x203c | 0x2049 | 0x2122 | 0x2139 |
@@ -214,8 +275,8 @@ fn emoji_base(c: char) -> bool {
         0x1f595..=0x1f596 | 0x1f5a4..=0x1f5a5 | 0x1f5a8 | 0x1f5b1..=0x1f5b2 | 0x1f5bc |
         0x1f5c2..=0x1f5c4 | 0x1f5d1..=0x1f5d3 | 0x1f5dc..=0x1f5de | 0x1f5e1 | 0x1f5e3 |
         0x1f5e8 | 0x1f5ef | 0x1f5f3 | 0x1f5fa..=0x1f64f | 0x1f680..=0x1f6c5 | 0x1f6cb..=0x1f6d2 |
-        0x1f6d5..=0x1f6d8 | 0x1f6dc..=0x1f6e5 | 0x1f6e9 | 0x1f6eb..=0x1f6ec | 0x1f6f0 |
+        0x1f6d5..=0x1f6d9 | 0x1f6dc..=0x1f6e5 | 0x1f6e9 | 0x1f6eb..=0x1f6ec | 0x1f6f0 |
         0x1f6f3..=0x1f6fc | 0x1f7e0..=0x1f7eb | 0x1f7f0 | 0x1f90c..=0x1f93a | 0x1f93c..=0x1f945 |
-        0x1f947..=0x1f9ff | 0x1fa70..=0x1fa7c | 0x1fa80..=0x1fa8a | 0x1fa8e..=0x1fac6 | 0x1fac8 |
-        0x1facd..=0x1fadc | 0x1fadf..=0x1faea | 0x1faef..=0x1faf8)
+        0x1f947..=0x1f9ff | 0x1fa70..=0x1fa7c | 0x1fa80..=0x1fac6 | 0x1fac8 |
+        0x1facc..=0x1fadd | 0x1fadf..=0x1faeb | 0x1faef..=0x1fafa)
 }

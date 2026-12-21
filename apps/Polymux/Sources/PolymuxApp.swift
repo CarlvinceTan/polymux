@@ -93,10 +93,12 @@ final class AppSession {
         await sidebar.load()
         let api = client
         let store = sidebar
+        let devices = NetworkStore(client: api, cache: store.cacheActor)
+        network = devices
         let selected = UserDefaults.standard.string(forKey: "lastChat.\(address)")
             .flatMap { id in store.displayed(id)?.id } ?? store.threads.first?.id
         let opening = selected.map {
-            ChatStore(client: api, actor: store.cacheActor, threadID: $0, sidebar: store, resumes: false)
+            ChatStore(client: api, actor: store.cacheActor, threadID: $0, sidebar: store, network: devices, resumes: false)
         }
         async let chatCache: Void = opening?.ready() ?? ()
         layout = SidebarLayout(client: client, cache: sidebar.cacheActor)
@@ -110,7 +112,6 @@ final class AppSession {
         hub = HubStore(client: client, cache: sidebar.cacheActor)
         await hub.restore()
         providers = ProviderStore(client: client, cache: sidebar.cacheActor)
-        network = NetworkStore(client: client, cache: sidebar.cacheActor)
         async let providerCache: () = providers.restore()
         async let deviceCache: () = network.restore()
         _ = await (providerCache, deviceCache)
@@ -130,7 +131,7 @@ final class AppSession {
             }
             return store
         }
-        let store = ChatStore(client: client, actor: sidebar.cacheActor, threadID: id, sidebar: sidebar, resumes: false)
+        let store = ChatStore(client: client, actor: sidebar.cacheActor, threadID: id, sidebar: sidebar, network: network, resumes: false)
         chats[id] = store
         recentChats.append(id)
         if recentChats.count > 12 { chats[recentChats.removeFirst()] = nil }

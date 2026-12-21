@@ -32,6 +32,7 @@ extension View {
 }
 
 private struct ReactionPicker: ViewModifier {
+    @Environment(NetworkStore.self) private var network: NetworkStore?
     @Environment(\.colorScheme) private var scheme
     @AppStorage("recentReactions") private var recent = ""
     @State private var showing = false
@@ -43,9 +44,10 @@ private struct ReactionPicker: ViewModifier {
             .background(alignment: .topTrailing) {
                 Color.clear.frame(width: 1, height: 1)
                     .reactionPopover(isPresented: $showing, alignment: .topTrailing) {
-                        EmojiPicker { emoji in
+                        EmojiPicker(reactionVersion: network?.reactionEmojiVersion ?? 17) { emoji in
+                            guard Reaction.isEmoji(emoji, version: network?.reactionEmojiVersion ?? 17) else { return }
                             showing = false
-                            recent = Reaction.suggestions(recent: [emoji] + recent.components(separatedBy: ",")).joined(separator: ",")
+                            recent = Reaction.suggestions(recent: [emoji] + recent.components(separatedBy: ","), version: 18).joined(separator: ",")
                             react(emoji)
                         }
                         .appAppearance(scheme == .dark ? "dark" : "light")
@@ -60,13 +62,15 @@ struct EmojiPicker: View {
     @State private var category: String?
     /// What picking one does, for its accessible name.
     var action = "React"
+    var reactionVersion: Int? = nil
     let select: (String) -> Void
 
     private var matches: [EmojiGroup] {
         groups.compactMap { group in
             if search.isEmpty, let category, category != group.name { return nil }
             let emoji = group.emoji.filter {
-                search.isEmpty ? !$0.tone : $0.name.localizedStandardContains(search) || $0.emoji == search
+                if let reactionVersion, !Reaction.isEmoji($0.emoji, version: reactionVersion) { return false }
+                return search.isEmpty ? !$0.tone : $0.name.localizedStandardContains(search) || $0.emoji == search
             }
             return emoji.isEmpty ? nil : EmojiGroup(name: group.name, icon: group.icon, emoji: emoji)
         }

@@ -34,18 +34,33 @@ extension Reaction {
     /// Apple's starting recents, minus the fixed tapbacks; fills the row until there is history.
     public static let defaultRecents = ["😍", "😒", "👌", "😊", "😘"]
 
-    public static func isEmoji(_ text: String) -> Bool {
-        guard text.utf8.count <= 128, text.count == 1,
-              let first = text.unicodeScalars.first, first.properties.isEmoji else { return false }
+    private static let emoji18: Set<UInt32> = [
+        0x1F6D9, 0x1FA8B, 0x1FA8C, 0x1FA8D, 0x1FACC, 0x1FADD, 0x1FAEB, 0x1FAF9, 0x1FAFA
+    ]
+
+    public static func isEmoji(_ text: String, version: Int = 17) -> Bool {
+        let scalars = text.unicodeScalars
+        guard text.utf8.count <= 128, let first = scalars.first else { return false }
+        // Unicode 18 adds nine standalone emoji and five tones for each sideways thumb.
+        if emoji18.contains(first.value) {
+            guard version == 18 else { return false }
+            if scalars.count == 1 { return true }
+            guard first.value == 0x1FAF9 || first.value == 0x1FAFA,
+                  scalars.count == 2, let tone = scalars.last else { return false }
+            return (0x1F3FB...0x1F3FF).contains(tone.value)
+        }
+        guard text.count == 1, first.properties.isEmoji else { return false }
         guard first.value > 127 || text.unicodeScalars.contains(where: { $0.value == 0x20E3 }) else { return false }
-        return text.unicodeScalars.allSatisfy {
-            $0.properties.isEmoji || [0x200D, 0x20E3, 0xFE0E, 0xFE0F].contains($0.value) || (0xE0020...0xE007F).contains($0.value)
+        return scalars.allSatisfy {
+            ($0.properties.isEmoji && !emoji18.contains($0.value))
+                || [0x200D, 0x20E3, 0xFE0E, 0xFE0F].contains($0.value)
+                || (0xE0020...0xE007F).contains($0.value)
         }
     }
 
-    public static func suggestions(recent: [String]) -> [String] {
+    public static func suggestions(recent: [String], version: Int = 17) -> [String] {
         var choices: [String] = []
-        for emoji in recent where isEmoji(emoji) && !emojis.contains(emoji) {
+        for emoji in recent where isEmoji(emoji, version: version) && !emojis.contains(emoji) {
             if !choices.contains(emoji) { choices.append(emoji) }
             if choices.count == 5 { break }
         }

@@ -2,6 +2,7 @@ import SwiftUI
 import PolymuxKit
 
 struct ReactionMenu: View {
+    @Environment(NetworkStore.self) private var network: NetworkStore?
     @Environment(\.reactionPicker) private var more
     @Environment(\.colorScheme) private var scheme
     @AppStorage("recentReactions") private var recent = ""
@@ -28,7 +29,8 @@ struct ReactionMenu: View {
         .labelsHidden()
         ControlGroup("Recent reactions") {
             let picks = recent.components(separatedBy: ",")
-            ForEach(Reaction.suggestions(recent: picks + Self.systemRecents + Reaction.defaultRecents), id: \.self) { emoji in
+            ForEach(Reaction.suggestions(recent: picks + Self.systemRecents + Reaction.defaultRecents,
+                                        version: network?.reactionEmojiVersion ?? 17), id: \.self) { emoji in
                 choice(emoji)
             }
             Button { more() } label: {
@@ -45,7 +47,8 @@ struct ReactionMenu: View {
         Toggle(isOn: Binding(
             get: { reactions.contains { $0.emoji == emoji && $0.agentID == nil } },
             set: { _ in
-                recent = Reaction.suggestions(recent: [emoji] + recent.components(separatedBy: ",")).joined(separator: ",")
+                guard Reaction.isEmoji(emoji, version: network?.reactionEmojiVersion ?? 17) else { return }
+                recent = Reaction.suggestions(recent: [emoji] + recent.components(separatedBy: ","), version: 18).joined(separator: ",")
                 react(emoji)
             }
         )) {
@@ -86,6 +89,7 @@ private enum ReactionIcons {
 }
 
 struct ReactionsView: View {
+    @Environment(NetworkStore.self) private var network: NetworkStore?
     let reactions: [Reaction]
     let agents: [Agent]
     let react: (String) -> Void
@@ -109,6 +113,7 @@ struct ReactionsView: View {
                     set: { _ in react(emoji) }
                 ))
                 .toggleStyle(.button)
+                .disabled(!Reaction.isEmoji(emoji, version: network?.reactionEmojiVersion ?? 17))
                 .controlSize(.small)
                 .font(.caption)
                 .help(authors)

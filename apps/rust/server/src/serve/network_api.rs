@@ -198,6 +198,7 @@ fn read(http: &Http, self_id: &str) -> Response<Body> {
             "build": super::BUILD, "platform": platform(), "role": "server",
         },
         "devices": devices,
+        "reactionEmojiVersion": 18,
         "current": self_id,
         "host": host,
         "online": online,

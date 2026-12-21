@@ -1337,6 +1337,47 @@ struct TransportTests {
         #expect(try await reopened.offMain { try $0.threadEdits() }.isEmpty)
     }
 
+    @Test func reactionVersionFollowsLiveSession() async throws {
+        let url = cacheURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let cache = try await CacheWork.open(url)
+        let original = Message(id: "target", threadID: "one", role: "user", status: "done", seq: 1)
+        try await cache.offMain { try $0.apply(Event(seq: 1, conversationID: "one", type: "message.start", message: original)) }
+        let actor = LocalCacheActor(cache)
+        let emoji = "\u{1FAF9}🏽"
+        for version in [18, nil, 17, 19] {
+            let host = ProbeProtocol.routes.add { request in
+                if request.url?.path == "/network" {
+                    let field = version.map { ",\"reactionEmojiVersion\":\($0)" } ?? ""
+                    return (200, Data(#"{"server":{"name":"test","build":"1","platform":"mac","role":"server"},"devices":[]\#(field)}"#.utf8))
+                }
+                #expect(version == 18)
+                #expect(request.url?.path == "/threads/one/messages/target/reaction")
+                let change = try JSONDecoder().decode(ReactionRequest.self, from: requestBody(request))
+                #expect(change.emoji == emoji)
+                var updated = original
+                updated.reactions = change.remove ? [] : [Reaction(emoji: emoji)]
+                return (200, try JSONEncoder().encode(updated))
+            }
+            defer { ProbeProtocol.routes.remove(host) }
+            let api = client(host: host)
+            let network = NetworkStore(client: api, cache: actor)
+            await network.restore()
+            if version == nil { #expect(network.value?.reactionEmojiVersion == 18) }
+            #expect(network.reactionEmojiVersion == 17)
+            let chat = ChatStore(client: api, actor: actor, threadID: "one", network: network)
+            await chat.ready()
+            let before = chat.messages.first?.reactions
+            await chat.react(messageID: "target", emoji: emoji)
+            #expect(chat.messages.first?.reactions == before)
+            await network.refresh()
+            #expect(network.isConnected)
+            #expect(network.reactionEmojiVersion == (version == 18 ? 18 : 17))
+            await chat.react(messageID: "target", emoji: emoji)
+            #expect(chat.messages.first?.reactions == [Reaction(emoji: emoji)])
+        }
+    }
+
     @Test(arguments: [false, true], ["👍", "👩🏽‍💻"]) func reactionsAreOptimisticAndPreserveBotIdentity(fails: Bool, emoji: String) async throws {
         let original = Message(id: "target", threadID: "one", role: "user", status: "done", seq: 1,
                                reactions: [Reaction(emoji: emoji, agentID: "bot")])

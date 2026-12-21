@@ -4,6 +4,8 @@ import Observation
 @MainActor @Observable
 public final class NetworkStore {
     public private(set) var value: NetworkInfo?
+    /// Never enable newer reactions from a cached server snapshot.
+    public private(set) var reactionEmojiVersion = 17
     public private(set) var isConnected = false
     public private(set) var hasChecked = false
     public private(set) var issue: String?
@@ -34,6 +36,7 @@ public final class NetworkStore {
         let task = Task {
             do {
                 let fresh = try await client.network()
+                reactionEmojiVersion = fresh.reactionEmojiVersion == 18 ? 18 : 17
                 isConnected = true
                 hasChecked = true
                 issue = nil
@@ -43,6 +46,7 @@ public final class NetworkStore {
                 checkedAt = .now
                 await cache.saveSnapshot("network", fresh)
             } catch {
+                reactionEmojiVersion = 17
                 isConnected = false
                 hasChecked = true
                 issue = error.isOffline ? nil : "Couldn’t load devices."
