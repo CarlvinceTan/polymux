@@ -272,7 +272,10 @@ final class SidebarAnchor: NSView {
         if abs(window.contentMinSize.width - minimum) > 0.5 {
             window.contentMinSize.width = minimum
             if window.contentLayoutRect.width < minimum {
-                window.setContentSize(NSSize(width: minimum, height: window.contentLayoutRect.height))
+                // Widen the frame alone: the layout rect leaves out the titlebar, so it can't size the content.
+                var frame = window.frame
+                frame.size.width += minimum - window.contentLayoutRect.width
+                window.setFrame(frame, display: true)
             }
         }
         if split == nil || item == nil { attach() }
