@@ -43,10 +43,10 @@ It never applies to task prompts, delegated work, messages to other bots, tool i
 | Assistant tells | `Tell` in [`chatstyle`](../apps/server/internal/chatstyle/chatstyle.go) | `send_to_user` and `ask_user` bounce a message with a tell once per turn, with the fix |
 | Straight quotes | `Tidy` in [`chatstyle`](../apps/server/internal/chatstyle/chatstyle.go) | Applied on every user-facing path. Capitals and "I" stay with the model, since rewriting them blind breaks code and other languages |
 | Walls, bubble cap, parroting | `pace` in [`server/pacing.go`](../apps/server/internal/server/pacing.go) | Direct chat only |
-| Measurement | `hygiene` in [`bench/run.go`](../apps/server/bench/run.go) | Counts the same `Tell` in what the user saw; tone itself is the planned conversational-quality judge in the [catalogue](../apps/server/bench/catalog.md#conversational-quality) |
+| Measurement | `hygiene` in [`bench/src/run.rs`](../apps/rust/bench/src/run.rs) | Counts the same `Tell` in what the user saw; tone itself is the planned conversational-quality judge in the [catalogue](../apps/rust/bench/catalog.md#conversational-quality) |
 
 ## Changing it
 
 - Add a tell only when a careful person would almost never write it, so a bounce is rarely wrong. Add it to both lists in `chatstyle_test.go`: what it catches, and the human texts it must leave alone.
 - `Tidy` makes only changes that can't alter meaning.
-- A change to the voice or the tells changes how bots run: pass `go test -tags sqlite_fts5 ./bench` and compare a bench run against a baseline ([Benchmarks](benchmarks.md)).
+- A change to the voice or the tells changes how bots run: pass `cargo test` in `apps/rust/bench` and compare a bench run against a baseline ([Benchmarks](benchmarks.md)).

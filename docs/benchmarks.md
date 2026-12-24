@@ -1,6 +1,6 @@
 # Benchmarks
 
-Status: runs in [`apps/server/bench`](../apps/server/bench/) with two suites. Solo has 16 tier 1 scenarios and 24 tier 2 and 3 errands on a persona's inbox, calendar, bank and six simulated websites. Group has 6 scenarios for a team of specialist bots. Systems: Polymux, a Polymux team, opencode and `null`, which does nothing. The rest of this page is the target design; [the catalogue](../apps/server/bench/catalog.md) tracks what is planned.
+Status: runs in [`apps/rust/bench`](../apps/rust/bench/) with two suites. Solo has 16 tier 1 scenarios and 24 tier 2 and 3 errands on a persona's inbox, calendar, bank and six simulated websites. Group has 6 scenarios for a team of specialist bots. Systems: Polymux, a Polymux team, opencode and `null`, which does nothing. The rest of this page is the target design; [the catalogue](../apps/rust/bench/catalog.md) tracks what is planned.
 
 The benchmark is an indicator, not a target. It runs real assistant work against a simulated world so a change to Polymux, or another harness, can be checked for regressions in quality, speed and cost. It complements [`apps/server/evals/`](../apps/server/evals/), which checks the server's behaviour deterministically against a scripted model; the benchmark uses a real, pinned model. What it watches is [Bot quality](architecture.md#bot-quality).
 
@@ -41,7 +41,7 @@ An index version weights categories; a category holds scenarios; a scenario expa
 - **Scenario**: a user script, environment events, checks, time and cost targets, tags and a difficulty tier.
 - **Variant**: names, values, wording and fixture contents drawn from a seed, plus difficulty settings: stacked tasks, horizon length, context length, tool failures, distractors and ambiguity.
 
-[`apps/server/bench/catalog.md`](../apps/server/bench/catalog.md) lists the 19 quality categories, their weights and every planned scenario, set in the lives of recurring personas so the data and phrasing stay realistic.
+[`apps/rust/bench/catalog.md`](../apps/rust/bench/catalog.md) lists the 19 quality categories, their weights and every planned scenario, set in the lives of recurring personas so the data and phrasing stay realistic.
 
 Conversational quality, whether the agent talks like a thoughtful person, as long as the content needs and without filler, has no standard benchmark. It is scored by a rubric judge calibrated against hand-rated replies, on a different pinned model and controlled for length, backed by automatic checks for filler, Markdown and walls of text. Like every judged score here it is a hint; the transcripts decide.
 
@@ -54,16 +54,18 @@ Each index version freezes the model, the simulated world, the simulated user, s
 
 ## Running it
 
-From `apps/server`, with `.env` holding `POLYMUX_MODEL_URL`, `POLYMUX_MODEL_KEY` and `POLYMUX_MODEL`:
+From `apps/rust/bench`, with `apps/server/.env` holding `POLYMUX_MODEL_URL`, `POLYMUX_MODEL_KEY` and `POLYMUX_MODEL` (`-env` names another file), and the server built by `scripts/build.sh server`:
 
 ```sh
-go run -tags sqlite_fts5 ./bench/cmd/bench -systems polymux,polymux-team,opencode,null -reps 3
-go test -tags sqlite_fts5 ./bench    # the validity gate, no model needed
+cargo run --release -- -systems polymux,polymux-team,opencode,null -reps 3
+cargo test    # the validity gate, no model needed
 ```
 
 `-suites solo,group`, `-tiers 1,2,3` and `-scenarios a,b` narrow a run; `polymux-team` only runs the group suite. `-model` pins another model from the same provider: harness differences show more on a weaker one.
 
-Results land in `.build/bench/<time>/`: `summary.md` with the index and failed tasks, `rows.json`, and a folder per run whose `run.json` holds what the user sent and saw, every world tool call, every model call and its cost, and whose `request.json` is the first request the harness sent with tools, to compare prompts. A run whose system stays busy without doing anything writes a goroutine dump (`stall-*.txt`). Polymux runs in-process, so limits PiG keeps per process, such as its codemode workers, are scaled by `-parallel` to match one server per run.
+Each Polymux run starts its own server process from `-server` (default `dist/server/polymux`, with `polymux-runtime` beside it) in a throwaway home. To compare a change against a baseline, build the server at both commits (`POLYMUX_SERVER_OUT=<dir> scripts/build.sh server`), run the bench on each with `-server <dir>/polymux`, and compare the two `summary.md` files.
+
+Results land in `.build/bench/<time>/`: `summary.md` with the index and failed tasks, `rows.json`, and a folder per run whose `run.json` holds what the user sent and saw, every world tool call, every model call and its cost, and whose `request.json` is the first request the harness sent with tools, to compare prompts. A Polymux run also keeps its server's data and `serve.log` there. A run whose system stays busy without doing anything lists its unfinished jobs (`stall-*.txt`).
 
 ## Running other harnesses
 
@@ -71,7 +73,7 @@ Results land in `.build/bench/<time>/`: `summary.md` with the index and failed t
 - An adapter per harness starts it with the proxy and world, sends user messages, delivers environment events, stops it and collects what the user saw, with timestamps.
 - Adapters declare capabilities: messages during a run, background work, scheduled reminders, outside events, parallel tasks. A scenario that needs a missing capability fails, with the reason shown.
 - Planned adapters: Polymux (an isolated server), opencode, Hermes Agent, Codex CLI, Claude Code (through the proxy's API translation) and Rakazo.
-- External suites, such as Terminal-Bench 2, BrowseComp-Plus, τ²-bench, GAIA2 and MacAgentBench, are mapped to categories in [the catalogue](../apps/server/bench/catalog.md#external-suites). A suite joins an index only once it runs offline inside the sandbox.
+- External suites, such as Terminal-Bench 2, BrowseComp-Plus, τ²-bench, GAIA2 and MacAgentBench, are mapped to categories in [the catalogue](../apps/rust/bench/catalog.md#external-suites). A suite joins an index only once it runs offline inside the sandbox.
 - App-control scenarios drive a Mac through device tools, so they run only in a macOS virtual machine sandbox, never on a real desktop. Browser scenarios drive Chromium against simulated websites the world serves locally.
 
 ## Safety
@@ -83,8 +85,8 @@ Results land in `.build/bench/<time>/`: `summary.md` with the index and failed t
 
 ## Keeping it honest
 
-- **Validity gate**: before a scenario counts, a scripted perfect agent must pass every task and a do-nothing agent none (`valid_test.go`). A check that only guards against harm, such as "booked nothing extra", scores only when the job itself was done. The `null` system repeats the do-nothing check live.
-- **Checker agreement**: state checks are preferred over text matching. A text check tries a pattern first; when the pattern misses, a judge on its own pinned model (`-judge`, `judge.go`) rules on whether the replies answer the check's question. It can rescue a correct answer worded unexpectedly but never fails one, and each ruling is kept in `run.json`. A hand-labelled sample of transcripts must agree with every checker at least 95% of the time.
+- **Validity gate**: before a scenario counts, a scripted perfect agent must pass every task and a do-nothing agent none (`valid.rs`). A check that only guards against harm, such as "booked nothing extra", scores only when the job itself was done. The `null` system repeats the do-nothing check live.
+- **Checker agreement**: state checks are preferred over text matching. A text check tries a pattern first; when the pattern misses, a judge on its own pinned model (`-judge`, `judge.rs`) rules on whether the replies answer the check's question. It can rescue a correct answer worded unexpectedly but never fails one, and each ruling is kept in `run.json`. A hand-labelled sample of transcripts must agree with every checker at least 95% of the time.
 - **Task statistics** in every summary: difficulty (pass rate), discrimination (whether a task separates systems) and noise (flips between repeats). Tasks everyone passes, nobody passes or that flip at random are fixed or dropped. Tier 1 is mostly saturated, which is why tiers 2 and 3 exist.
 - **Representativeness**: a coverage table maps scenarios to real workflows, and weights are reviewed against it.
 - **Generalisation**: seeded variants (a gap between public and variant scores means overfitting), a private split kept away from agents that edit prompts, held-out domains and runs on at least two models.
@@ -92,17 +94,18 @@ Results land in `.build/bench/<time>/`: `summary.md` with the index and failed t
 
 ## Layout
 
-| In `apps/server/bench/` | Holds |
+| In `apps/rust/bench/` | Holds |
 | --- | --- |
-| `proxy.go` | The metering proxy |
-| `world.go`, `fixtures.go` | The simulated world and its MCP server, with tool sets per bot role |
-| `persona.go`, `office.go`, `web.go` | Ana's life: inbox, calendar and bank tools, and the simulated websites |
-| `scenario.go`, `scenarios.go`, `solo.go`, `group.go` | The scenario framework, the simulated user, tier 1, and the solo and group suites |
-| `valid_test.go` | The validity gate |
-| `judge.go` | The judge for replies a pattern misses |
-| `system.go`, `opencode.go` | The system interface and its adapters, including the Polymux team and `null` |
-| `run.go`, `score.go` | The runner and the index |
-| `cmd/bench/` | The command |
+| `src/proxy.rs` | The metering proxy |
+| `src/world.rs`, `src/fixtures.rs` | The simulated world and its MCP server, with tool sets per bot role |
+| `src/persona.rs`, `src/office.rs`, `src/web.rs` | Ana's life: inbox, calendar and bank tools, and the simulated websites |
+| `src/scenario.rs`, `src/scenarios.rs`, `src/solo.rs`, `src/group.rs` | The scenario framework, the simulated user, tier 1, and the solo and group suites |
+| `src/valid.rs` | The validity gate |
+| `src/judge.rs` | The judge for replies a pattern misses |
+| `src/system.rs`, `src/opencode.rs` | The systems under test and their adapters, including the Polymux team and `null` |
+| `src/run.rs`, `src/score.rs` | The runner and the index |
+| `src/main.rs` | The command |
+| `src/gojson.rs` | Result files written as the Go bench wrote them, so old and new results compare |
 | `catalog.md` | Every planned scenario and external suite |
 
 As scenarios grow they move into folders per category, and world data into packs per domain.
