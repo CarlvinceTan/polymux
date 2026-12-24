@@ -34,11 +34,19 @@ elif ! git -C "$source" -c core.abbrev=7 diff --unified=0 --no-ext-diff --no-col
     exit 1
 fi
 
-mkdir -p "$source/crates/polymux-runtime/src"
-cp "$here/Cargo.toml" "$source/crates/polymux-runtime/Cargo.toml"
-cp "$here"/src/*.rs "$source/crates/polymux-runtime/src/"
-mkdir -p "$source/crates/polymux-runtime/tests"
-cp "$here"/tests/*.json "$source/crates/polymux-runtime/tests/"
+# Copy only changed files: a fresh mtime alone makes cargo rebuild the crate.
+sync() {
+    dir=$1
+    shift
+    for file; do
+        cmp -s "$file" "$dir/${file##*/}" || cp "$file" "$dir/"
+    done
+}
+crate="$source/crates/polymux-runtime"
+mkdir -p "$crate/src" "$crate/tests"
+sync "$crate" "$here/Cargo.toml"
+sync "$crate/src" "$here"/src/*.rs
+sync "$crate/tests" "$here"/tests/*.json
 export CARGO_TARGET_DIR="$build/target"
 if [ "$profile" = release ]; then
     cargo build --locked --release --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
