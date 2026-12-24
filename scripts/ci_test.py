@@ -19,13 +19,11 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(all(affected([path])[name] for name in ("server", "swift", "plugins")))
 
     def test_component_inputs_include_tests_locks_and_deletions(self):
-        for path in ("apps/server/internal/example_test.go", "apps/rust/server/src/main.rs", "go.work.sum",
-                     "packages/runtime/runtime.go", "packages/memory/memory_test.go", "packages/vault/go.mod",
-                     "packages/search/search_test.go"):
+        for path in ("apps/rust/server/src/main.rs", "apps/rust/server/Cargo.toml", "apps/rust/store/Cargo.lock"):
             self.assertEqual(affected([path]), {"server": True, "swift": False, "plugins": False, "site": False})
         for path in ("Package.resolved", "apps/Polymux/Info.plist", "packages/AvatarKit/removed.swift"):
             self.assertEqual(affected([path]), {"server": False, "swift": True, "plugins": False, "site": False})
-        for path in ("plugins/permissions/plugin.json", "plugins/go.mod", "plugins/scripts/package.sh"):
+        for path in ("plugins/permissions/plugin.json", "plugins/canvas/ui/canvas.js", "plugins/scripts/package.sh"):
             self.assertEqual(affected([path]), {"server": False, "swift": False, "plugins": True, "site": False})
         for path in ("apps/rust/permissions/src/main.rs", "apps/rust/plugins/Cargo.lock", "apps/rust/canvas/Cargo.toml"):
             self.assertTrue(affected([path])["plugins"])
@@ -33,11 +31,10 @@ class SelectionTests(unittest.TestCase):
     def test_dev_combines_promotion_and_latest_push_changes(self):
         event = {"ref": "refs/heads/dev", "before": "prev"}
         cases = [
-            (["apps/server/main.go"], [], {"server"}),  # A revert still needs dev deployment checks.
-            ([], ["apps/server/main.go"], {"server"}),  # An earlier push is still part of the promotion.
+            (["apps/rust/server/src/main.rs"], [], {"server"}),  # A revert still needs dev deployment checks.
+            ([], ["apps/rust/server/src/main.rs"], {"server"}),  # An earlier push is still part of the promotion.
             (["apps/site/src/main.ts"], ["apps/Polymux/Info.plist"], {"swift", "site"}),
             (["plugins/index.json"], [], {"plugins", "site"}),
-            ([], ["apps/server/go.mod"], {"server", "plugins"}),
             ([], ["docs/development.md"], set()),
         ]
         for before, main, checks in cases:
@@ -66,12 +63,12 @@ class SelectionTests(unittest.TestCase):
                 subprocess.run(["git", "-c", "user.name=ci", "-c", "user.email=ci@example.com",
                                 "-c", "commit.gpgsign=false", *args], cwd=repo, check=True, capture_output=True)
             git("init")
-            (repo / "apps/server").mkdir(parents=True)
+            (repo / "apps/rust/server").mkdir(parents=True)
             (repo / "docs").mkdir()
-            (repo / "apps/server/main.go").write_text("package main\n" * 20)
+            (repo / "apps/rust/server/main.rs").write_text("fn main() {}\n" * 20)
             git("add", ".")
             git("commit", "-m", "add")
-            git("mv", "apps/server/main.go", "docs/main.go")
+            git("mv", "apps/rust/server/main.rs", "docs/main.rs")
             git("commit", "-m", "move")
             event = {"ref": "refs/heads/dev", "before": "HEAD~1"}
             result, _ = plan(event, "push", "HEAD", lambda base: changed(base, repo))

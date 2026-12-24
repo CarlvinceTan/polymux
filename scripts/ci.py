@@ -12,14 +12,12 @@ import promotion
 
 def affected(paths):
     shared = any(path.startswith(("scripts/", ".github/workflows/", "contracts/")) for path in paths)
-    go_packages = ("packages/runtime/", "packages/memory/", "packages/search/", "packages/vault/")
-    server = shared or any(path.startswith(("apps/server/", "apps/rust/", "go.work", *go_packages)) for path in paths)
+    server = shared or any(path.startswith("apps/rust/") for path in paths)
     swift = shared or any(
-        path.startswith(("apps/Polymux/", "packages/", "Package.", ".agents/skills/avatar-preview/"))
-        and not path.startswith(go_packages) for path in paths
+        path.startswith(("apps/Polymux/", "packages/", "Package.", ".agents/skills/avatar-preview/")) for path in paths
     )
     plugin_paths = ("plugins/", "apps/rust/plugins/", "apps/rust/permissions/", "apps/rust/canvas/")
-    plugins = shared or any(path.startswith(plugin_paths) or path == "apps/server/go.mod" for path in paths)
+    plugins = shared or any(path.startswith(plugin_paths) for path in paths)
     site_inputs = {"apps/Polymux/Polymux.xcodeproj/project.pbxproj", "plugins/index.json", "scripts/ci.py"}
     site = any(path.startswith(("apps/site/", ".github/workflows/")) or path in site_inputs for path in paths)
     return {"server": server, "swift": swift, "plugins": plugins, "site": site}

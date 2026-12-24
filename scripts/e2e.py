@@ -33,8 +33,8 @@ HOPELESS = 6
 BUSY = 1.6
 CROWDED = 2.2
 RESULT = re.compile(r"^\s*(ok|FAIL)\s+(\S+\.js)\b(?:.*?\(([\d.]+)s)?")
-APP_SOURCES = ("apps/Polymux/", "apps/rust/", "apps/server/", "packages/", "contracts/", "Package.swift", "go.work",
-               "scripts/run", "e2e/desktop.cjs", "e2e/focus-watch.swift")
+APP_SOURCES = ("apps/Polymux/", "apps/rust/", "packages/", "contracts/", "Package.swift", "scripts/run",
+               "e2e/desktop.cjs", "e2e/focus-watch.swift")
 
 
 def matches(path, pattern):

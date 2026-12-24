@@ -42,49 +42,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        if: needs.changes.outputs.server == 'true'
-        with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: |
-            apps/server/go.sum
-            packages/*/go.sum
       - uses: dtolnay/rust-toolchain@stable
         if: needs.changes.outputs.server == 'true'
       - name: Test Rust server
         if: needs.changes.outputs.server == 'true'
         run: scripts/test.sh server
-      - name: Test Go reference (race, evals included)
-        if: needs.changes.outputs.server == 'true'
-        run: |
-          scripts/test.sh go -race -count=1 -timeout=600s ./...
-          scripts/test.sh packages -race -count=1 -timeout=600s ./...
-      - name: Verification fixture
-        if: needs.changes.outputs.server == 'true'
-        working-directory: apps/server
-        run: go test -tags 'sqlite_fts5 verifyfixture' -count=1 ./internal/fixture
       - name: Server unchanged
         if: needs.changes.outputs.server != 'true'
         run: echo 'No server inputs changed; retain a successful server check for the deployer.'
-
-  vet:
-    needs: changes
-    if: needs.changes.outputs.server == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: |
-            apps/server/go.sum
-            packages/*/go.sum
-      - name: Vet
-        run: |
-          (cd apps/server && go vet -tags sqlite_fts5 ./...)
-          for package in runtime memory search vault; do
-            (cd "packages/$package" && GOWORK=off go vet ./...)
-          done
 
   plugins:
     needs: changes
@@ -92,35 +57,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: plugins/go.mod
-          cache-dependency-path: plugins/go.mod
-      - name: Vet
-        working-directory: plugins
-        run: GOWORK=off go vet ./...
-      - name: Test (race)
-        run: scripts/test.sh plugins -race -count=1 -timeout=600s ./...
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test Rust plugins
-        run: scripts/test.sh plugins-rust
+      - name: Test
+        run: scripts/test.sh plugins
 
   contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: |
-            apps/server/go.sum
-            packages/*/go.sum
       - run: python3 contracts/generate.py --check
       - run: scripts/test.sh tools
       - name: Shell and workflow checks
         run: |
           shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh plugins/scripts/*.sh
-          GOWORK=off go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint
 
   swift:
     needs: changes

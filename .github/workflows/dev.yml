@@ -131,10 +131,6 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: apps/server/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - name: Compile the Mac app and server
         run: scripts/build.sh macos-stage
