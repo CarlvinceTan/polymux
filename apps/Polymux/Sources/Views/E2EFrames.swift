@@ -107,6 +107,7 @@ final class E2EFrames {
 private struct Source {
     #if os(macOS)
     private var refs: [String: AXUIElement] = [:]
+    private var ticks = 0
     #else
     private var found: [String: NSObject] = [:]
     #endif
@@ -135,7 +136,9 @@ private struct Source {
         let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         let area = window.convertToScreen(content.convert(content.bounds, to: nil))
         let originX = area.minX, originY = screenHeight - area.maxY
-        if ids.contains(where: { refs[$0] == nil }) { resolve(ids) }
+        // Re-walk the tree for missing elements at most twice a second, so an absent id costs little.
+        ticks += 1
+        if ticks % 30 == 1, ids.contains(where: { refs[$0] == nil }) { resolve(ids) }
         var views: [String: Any] = [:]
         for id in ids {
             guard let element = refs[id] else { continue }
@@ -189,14 +192,33 @@ private struct Source {
     private mutating func resolve(_ ids: [String]) {
         let app = AXUIElementCreateApplication(getpid())
         AXUIElementSetMessagingTimeout(app, 2)
-        let wanted = Set(ids)
+        // A selector is an accessibility identifier, or `@AXRole`, `@AXRole#2` (third in tree order),
+        // `@AXRole=Label` (title or description).
+        let specs = ids.map { id -> (String, String?, String?, Int?) in
+            guard id.hasPrefix("@") else { return (id, nil, nil, nil) }
+            var role = String(id.dropFirst()), label: String?, nth: Int?
+            if let eq = role.firstIndex(of: "=") { label = String(role[role.index(after: eq)...]); role = String(role[..<eq]) }
+            if let hash = role.firstIndex(of: "#") { nth = Int(role[role.index(after: hash)...]); role = String(role[..<hash]) }
+            return (id, role, label, nth)
+        }
+        var counts: [String: Int] = [:]
         var seen = 0
+        func text(_ element: AXUIElement, _ name: String) -> String? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value as? String : nil
+        }
         func visit(_ element: AXUIElement, _ depth: Int) {
             guard depth < 60, seen < 20000 else { return }
             seen += 1
-            var id: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, "AXIdentifier" as CFString, &id) == .success,
-               let id = id as? String, wanted.contains(id) { refs[id] = element }
+            let identifier = text(element, "AXIdentifier"), role = text(element, "AXRole")
+            for (id, wantRole, label, nth) in specs where refs[id] == nil {
+                if wantRole == nil { if identifier == id { refs[id] = element }; continue }
+                guard role == wantRole else { continue }
+                if let label, label != text(element, "AXTitle"), label != text(element, "AXDescription") { continue }
+                let n = counts[id, default: 0]
+                counts[id] = n + 1
+                if n == (nth ?? 0) { refs[id] = element }
+            }
             var children: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, "AXChildren" as CFString, &children) == .success else { return }
             for child in children as? [AXUIElement] ?? [] { visit(child, depth + 1) }

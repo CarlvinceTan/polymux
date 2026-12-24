@@ -57,7 +57,13 @@ export function noJump(s: Series, o: { max: number; follow?: number; motions?: M
       const ea = edge(a), eb = edge(b);
       const d = Math.max(Math.abs(ea.l - eb.l), Math.abs(ea.t - eb.t), Math.abs(ea.r - eb.r), Math.abs(ea.b - eb.b));
       const allowed = o.max + (o.follow ?? 0);
-      if (d > allowed + EPS) out.push({ rule: "no-jump", id, frame: i, t: s[i].t, detail: `moved ${d.toFixed(1)} pt in one frame (allowed ${allowed})` });
+      if (d > allowed + EPS) {
+        const geometry = ({ window: w }: Frame) => `${w.w}x${w.h} (safe top ${w.safe.t})`;
+        const detail = `moved ${d.toFixed(1)} pt in one frame (allowed ${allowed}); ` +
+          `left ${ea.l} -> ${eb.l}, top ${ea.t} -> ${eb.t}, right ${ea.r} -> ${eb.r}, bottom ${ea.b} -> ${eb.b}, ` +
+          `window ${geometry(s[i - 1])} -> ${geometry(s[i])}`;
+        out.push({ rule: "no-jump", id, frame: i, t: s[i].t, detail });
+      }
     }
   }
   return out;

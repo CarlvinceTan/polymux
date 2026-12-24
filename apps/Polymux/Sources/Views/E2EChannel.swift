@@ -200,7 +200,9 @@ final class E2EChannel {
             // Only for the focus guard's negative check: the tripwire's own notification, without activating the app.
             NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
             reply([:])
-        default: reply(["error": "unknown command \(command)"])
+        default:
+            // Frames, geometry and environment control live in E2EDriver.
+            if !E2EDriver.handle(command, request, reply: reply) { reply(["error": "unknown command \(command)"]) }
         }
     }
 

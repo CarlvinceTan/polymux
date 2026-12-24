@@ -229,11 +229,15 @@ enum E2EGeometry {
         var current = number(request["from"]) ?? (height ? content.bounds.height : content.bounds.width)
         let fixed = height ? content.bounds.width : content.bounds.height
         var frames = 0
+        // A planted bug for the sweep's own proof: the window snaps 48 pt wider for one frame as it crosses 790 pt.
+        var snap = request["bug"] as? String == "layout-jump" && to <= 790
         let link = window.displayLink(target: ResizeTicker.shared, selector: #selector(ResizeTicker.tick(_:)))
         ResizeTicker.shared.step = {
             let delta = to - current
             current += abs(delta) <= step ? delta : step * (delta < 0 ? -1 : 1)
-            window.setContentSize(height ? NSSize(width: fixed, height: current) : NSSize(width: current, height: fixed))
+            var shown = current
+            if snap, current <= 790 { snap = false; shown += 48 }
+            window.setContentSize(height ? NSSize(width: fixed, height: shown) : NSSize(width: shown, height: fixed))
             frames += 1
             guard current == to else { return }
             link.invalidate()

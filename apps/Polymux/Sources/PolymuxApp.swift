@@ -25,12 +25,17 @@ struct PolymuxApp: App {
         #if DEBUG
         E2EChannel.start()
         #endif
+        #elseif DEBUG
+        E2EDial.start()
         #endif
     }
     var body: some Scene {
         WindowGroup {
             AppRoot()
                 .tint(Color("AccentColor"))
+                #if DEBUG
+                .e2eEnvironment()
+                #endif
         }
         #if os(macOS)
         .defaultSize(width: 1060, height: 760)
