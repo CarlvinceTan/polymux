@@ -235,7 +235,7 @@ struct Onboarding: View {
         case .permissions:
             "Bots inherit what Polymux Server is granted."
         case .plugins:
-            "Add a chat hub, permission rules, and remote access."
+            "Add permission rules and remote access."
         case .ready:
             #if os(macOS)
             "Start a chat with a bot, or pair your iPhone to chat from anywhere."
@@ -947,44 +947,10 @@ private struct PluginBanner: View {
 
     @ViewBuilder private var mock: some View {
         switch name {
-        case "hub": hubMock
         case "permissions": permissionsMock
         case "tailscale": tailscaleMock
         default: genericMock
         }
-    }
-
-    private var hubMock: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(0..<4) { index in
-                    Capsule()
-                        .fill(tint.opacity(0.18))
-                        .frame(width: index == 0 ? 42 : 32, height: 6)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .frame(width: 64, alignment: .topLeading)
-            Rectangle()
-                .fill(.primary.opacity(0.08))
-                .frame(width: 1)
-            VStack(alignment: .leading, spacing: 6) {
-                bubble(width: 62, alignment: .leading)
-                bubble(width: 82, alignment: .trailing)
-                bubble(width: 50, alignment: .leading)
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private func bubble(width: CGFloat, alignment: Alignment) -> some View {
-        Capsule()
-            .fill(tint.opacity(0.26))
-            .frame(width: width, height: 14)
-            .frame(maxWidth: .infinity, alignment: alignment)
     }
 
     private var permissionsMock: some View {
@@ -1041,7 +1007,6 @@ private struct PluginBanner: View {
 
     private var tint: Color {
         switch name {
-        case "hub": .purple
         case "permissions": .green
         case "tailscale": .blue
         default: .accentColor
