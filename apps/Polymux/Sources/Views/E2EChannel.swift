@@ -27,10 +27,28 @@ final class E2EChannel {
     static func start() {
         guard VerifyControls.enabled, let data = ProcessInfo.processInfo.environment["POLYMUX_DATA_DIR"] else { return }
         shared.observe()
+        suppressSheetActivation()
         shared.serving = true
         // Beside the data folder, which a server move renames.
         let path = URL(fileURLWithPath: data).deletingLastPathComponent().appendingPathComponent("e2e.sock").path
         Thread.detachNewThread { Self.serve(path) }
+    }
+
+    // An alert sheet beginning in an inactive app activates it, where a person's click would already have.
+    // Only that caller is dropped, and counted; every other activation still reaches the tripwire.
+    private static func suppressSheetActivation() {
+        let selector = NSSelectorFromString("activateIgnoringOtherApps:")
+        guard let method = class_getInstanceMethod(NSApplication.self, selector) else { return }
+        typealias Activate = @convention(c) (NSApplication, Selector, Bool) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Activate.self)
+        let replacement: @convention(block) (NSApplication, Bool) -> Void = { app, ignoring in
+            if Thread.callStackSymbols.prefix(4).contains(where: { $0.contains("_beginWindowBlockingModalSessionForSheet") }) {
+                MainActor.assumeIsolated { E2EChannel.shared.counts["sheet-activation", default: 0] += 1 }
+                return
+            }
+            original(app, selector, ignoring)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
     }
 
     private func observe() {
@@ -485,16 +503,15 @@ final class E2EChannel {
 
     // Opening the running app again, as `open` or the Dock does: the reopen Apple Event, dispatched
     // in-process rather than through LaunchServices, which would bring the app forward.
+    // A relaunch of the running app, through File > New Window: AppKit's reopen event would also activate the app.
     private func reopen() -> [String: Any] {
-        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
-                                           targetDescriptor: NSAppleEventDescriptor(processIdentifier: getpid()),
-                                           returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-        guard let event = event.aeDesc else { return ["error": "no event"] }
-        var reply = AEDesc()
-        var context = 0
-        let error = NSAppleEventManager.shared().dispatchRawAppleEvent(event, withRawReply: &reply, handlerRefCon: &context)
-        AEDisposeDesc(&reply)
-        return error == noErr ? ["pid": getpid()] : ["error": "reopen failed (\(error))"]
+        if NSApp.windows.contains(where: { $0.isVisible && isDocument($0) }) { return ["pid": getpid()] }
+        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
+            guard let index = menu.items.firstIndex(where: { $0.keyEquivalent == "n" && $0.keyEquivalentModifierMask == .command }) else { continue }
+            menu.performActionForItem(at: index)
+            return ["pid": getpid()]
+        }
+        return ["error": "no New Window command"]
     }
 
     // Open and save panels draw out of process, out of the AX walk's reach; a flow dismisses them here.

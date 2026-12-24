@@ -452,7 +452,7 @@ const cua = {
       case "list_apps": return { apps: [{ name: appName, pid, launch_path: bundle }] };
       case "launch_app":
         if (args.name !== bundle) throw new Error("Unowned bundle");
-        hooked("reopen-event");
+        hooked("new-window");
         return call("reopen");
       default: throw new Error(`Unsupported call: ${command}`);
     }
@@ -468,6 +468,9 @@ async function main() {
   const run = new AsyncFunction("cua", readFileSync(0, "utf8"));
   const value = await run(cua);
   const { counts, isActive } = await call("active");
+  // Alert sheets whose activation the app dropped in this part.
+  const sheets = (counts["sheet-activation"] ?? 0) - (state.counts["sheet-activation"] ?? 0);
+  if (sheets > 0) stats.hooks["sheet-activation"] = sheets;
   return { value, counts, isActive };
 }
 main().then(({ value, counts, isActive }) => {
