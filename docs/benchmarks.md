@@ -54,7 +54,7 @@ Each index version freezes the model, the simulated world, the simulated user, s
 
 ## Running it
 
-From `apps/rust/bench`, with `apps/server/.env` holding `POLYMUX_MODEL_URL`, `POLYMUX_MODEL_KEY` and `POLYMUX_MODEL` (`-env` names another file), and the server built by `scripts/build.sh server`:
+From `apps/rust/bench`, with `apps/rust/server/.env` holding `POLYMUX_MODEL_URL`, `POLYMUX_MODEL_KEY` and `POLYMUX_MODEL` (`-env` names another file), and the server built by `scripts/build.sh server`:
 
 ```sh
 cargo run --release -- -systems polymux,polymux-team,opencode,null -reps 3

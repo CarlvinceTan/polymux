@@ -257,11 +257,11 @@ halt() {
   rm -f "$STATE/$1.pid"
 }
 
-# Model settings come from apps/server/.env so every instance gets the same key.
+# Model settings come from apps/rust/server/.env so every instance gets the same key.
 load_env() {
   [ "${POLYMUX_E2E:-}" != 1 ] || return 0
-  [ -f "$ROOT/apps/server/.env" ] || return 0
-  set -a; . "$ROOT/apps/server/.env"; set +a
+  [ -f "$ROOT/apps/rust/server/.env" ] || return 0
+  set -a; . "$ROOT/apps/rust/server/.env"; set +a
   # The opencode-go endpoint rejects requests without a session header.
   case ${POLYMUX_MODEL_URL:-} in
     *opencode.ai*) echo '{"sessionHeader":"x-opencode-session"}' >"$STATE/data/model.json" ;;

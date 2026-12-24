@@ -25,7 +25,7 @@ use tokio::{
 const FLAGS: [(&str, &str, &str); 13] = [
     (
         "env",
-        "../../server/.env",
+        "../server/.env",
         "file with POLYMUX_MODEL_URL, POLYMUX_MODEL_KEY and POLYMUX_MODEL",
     ),
     (
