@@ -208,6 +208,9 @@ impl octet_agent::extension_provider::ProviderRequestHookFactory for UnlistedFac
     }
 }
 
+const GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/";
+
 fn fixture_key() -> String {
     "fixture".into()
 }
@@ -657,6 +660,16 @@ impl Turn {
             &self.api_key
         };
         let (protocol, auth, runtime) = match &self.shape {
+            // Google's endpoint, even by its OpenAI-compatible path, is served natively as PiG served it:
+            // the compatible path loses the thought signatures Gemini needs between tool calls.
+            None if self.base_url.host_str() == Some(GEMINI_HOST) => {
+                url = Url::parse(GEMINI_BASE)?;
+                (
+                    Protocol::GoogleGenerativeAi,
+                    Auth::header(http::HeaderName::from_static("x-goog-api-key"), key),
+                    RequestRuntime::default(),
+                )
+            }
             None => (
                 Protocol::OpenAiChat,
                 if self.api_key.is_empty() {
@@ -2109,6 +2122,26 @@ mod tests {
             "base_url": "http://127.0.0.1:1234/v1", "context_window_tokens": 32768,
             "input_parts": ["clock", "message"], "display_text": "message", "system_prompt": "system"
         })
+    }
+
+    // A Gemini host is never spoken to over its OpenAI-compatible path, whatever path the URL names.
+    #[test]
+    fn a_gemini_host_is_served_natively() -> Result<()> {
+        for thinking in [None, Some("minimal"), Some("high")] {
+            let mut request = turn();
+            request["base_url"] = json!("https://generativelanguage.googleapis.com/v1beta/openai");
+            request["model"] = json!("gemini-3.8-flash");
+            request["api_key"] = json!("key");
+            if let Some(level) = thinking {
+                request["thinking"] = json!(level);
+            }
+            let model = serde_json::from_value::<Turn>(request)?.model()?;
+            assert_eq!(model.spec.protocol, Protocol::GoogleGenerativeAi);
+            assert_eq!(model.endpoint.base_url.as_str(), GEMINI_BASE);
+        }
+        let other = serde_json::from_value::<Turn>(turn())?.model()?;
+        assert_eq!(other.spec.protocol, Protocol::OpenAiChat);
+        Ok(())
     }
 
     #[test]
