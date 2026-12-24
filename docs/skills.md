@@ -39,32 +39,7 @@ Use these when the task calls for them.
 | [mobile-native](../.agents/skills/mobile-native/SKILL.md) | Web fixes for phones, such as sticky hover and input zoom. For the website only; the app is native. |
 | [agent-browser](../.agents/skills/agent-browser/SKILL.md) | Exploratory browser checks, using your own `--session`. It drives Chrome, so regression coverage stays in `apps/site/test/`, which also runs WebKit. Native app UI uses cua-driver. Needs the CLI; its `skills get core` command serves the guide for the installed version. |
 
-## Servers
-
-The server is Rust (`apps/rust/`); use the [Rust skills](#rust-server). The Go skills below apply only to the Go reference on the `golang` branch.
-
-### Go reference
-
-Start with **golang-how-to** for Go work. It identifies the relevant topic skills; use more than one when the task spans several areas.
-
-| Skill | What it's for |
-| --- | --- |
-| [golang-how-to](../.agents/skills/golang-how-to/SKILL.md) | Choosing and combining Go skills for a task. |
-| [golang-code-style](../.agents/skills/golang-code-style/SKILL.md) | Clear control flow, formatting, variable declarations, and comments. |
-| [golang-naming](../.agents/skills/golang-naming/SKILL.md) | Naming packages, types, functions, variables, and tests. |
-| [golang-data-structures](../.agents/skills/golang-data-structures/SKILL.md) | Choosing and using slices, maps, collections, pointers, and copy semantics. |
-| [golang-database](../.agents/skills/golang-database/SKILL.md) | Database queries, transactions, connection pools, and database testing. |
-| [golang-design-patterns](../.agents/skills/golang-design-patterns/SKILL.md) | API construction, architecture, resource lifecycles, shutdown, and retries. |
-| [golang-error-handling](../.agents/skills/golang-error-handling/SKILL.md) | Creating, wrapping, inspecting, and logging errors. |
-| [golang-safety](../.agents/skills/golang-safety/SKILL.md) | Preventing accidental bugs such as nil panics, aliasing, and unsafe conversions. |
-| [golang-security](../.agents/skills/golang-security/SKILL.md) | Preventing exploitable bugs involving input, secrets, authentication, files, and networks. |
-| [golang-testing](../.agents/skills/golang-testing/SKILL.md) | Tests, fixtures, mocks, fuzzing, and coverage. |
-| [golang-troubleshooting](../.agents/skills/golang-troubleshooting/SKILL.md) | Finding the root cause of crashes, races, deadlocks, and unexpected behaviour. |
-| [golang-refactoring](../.agents/skills/golang-refactoring/SKILL.md) | Restructuring code while preserving behaviour. |
-| [golang-modernize](../.agents/skills/golang-modernize/SKILL.md) | Adopting newer Go features and replacing deprecated patterns. |
-| [golang-documentation](../.agents/skills/golang-documentation/SKILL.md) | Go documentation, API comments, and runnable examples. |
-
-### Rust server
+## Rust server
 
 Follow [the project rules](../AGENTS.md#rust) for `apps/rust/`. Load the skills that fit the task.
 
