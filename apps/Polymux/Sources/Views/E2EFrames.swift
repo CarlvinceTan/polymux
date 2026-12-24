@@ -110,6 +110,7 @@ private struct Source {
     private var ticks = 0
     #else
     private var found: [String: NSObject] = [:]
+    private var ticks = 0
     #endif
 
     mutating func read(ids: [String], scrollIDs: [String]) -> [String: Any] {
@@ -234,7 +235,8 @@ private struct Source {
         guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else {
             return ["views": [:], "scroll": [:], "focus": NSNull()]
         }
-        if ids.contains(where: { found[$0] == nil }) { resolve(ids, in: window) }
+        ticks += 1
+        if ticks % 30 == 1, ids.contains(where: { found[$0] == nil }) { resolve(ids, in: window) }
         var views: [String: Any] = [:]
         for id in ids {
             guard let object = found[id] else { continue }
@@ -278,23 +280,25 @@ private struct Source {
     }
 
     private mutating func resolve(_ ids: [String], in window: UIWindow) {
+        // A selector is an accessibility identifier, or `@=Label` for the first element with that label.
         let wanted = Set(ids)
         var seen = 0
         func visit(_ object: NSObject, _ depth: Int) {
             guard depth < 80, seen < 20000 else { return }
             seen += 1
             if let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, wanted.contains(id) { found[id] = object }
+            if let label = object.accessibilityLabel, wanted.contains("@=" + label), found["@=" + label] == nil { found["@=" + label] = object }
             if let view = object as? UIView {
                 view.subviews.forEach { visit($0, depth + 1) }
                 for case let element as NSObject in view.accessibilityElements ?? [] { visit(element, depth + 1) }
                 // A SwiftUI host builds its elements on demand.
                 if view.accessibilityElements == nil, view.isAccessibilityElement == false {
-                    for index in 0..<max(0, view.accessibilityElementCount()) {
+                    for index in 0..<children(view) {
                         if let element = view.accessibilityElement(at: index) as? NSObject { visit(element, depth + 1) }
                     }
                 }
             } else {
-                for index in 0..<max(0, object.accessibilityElementCount()) {
+                for index in 0..<children(object) {
                     if let element = object.accessibilityElement(at: index) as? NSObject { visit(element, depth + 1) }
                 }
             }
@@ -305,6 +309,12 @@ private struct Source {
 }
 
 #if os(iOS)
+/// An element's child count; a non-container answers NSNotFound, which counts as none.
+@MainActor func children(_ object: NSObject) -> Int {
+    let count = object.accessibilityElementCount()
+    return count == NSNotFound ? 0 : min(max(0, count), 1000)
+}
+
 private extension UIView {
     func firstResponder() -> UIResponder? {
         if isFirstResponder { return self }
