@@ -39,11 +39,11 @@ Use these when the task calls for them.
 | [mobile-native](../.agents/skills/mobile-native/SKILL.md) | Web fixes for phones, such as sticky hover and input zoom. For the website only; the app is native. |
 | [agent-browser](../.agents/skills/agent-browser/SKILL.md) | Exploratory browser checks, using your own `--session`. It drives Chrome, so regression coverage stays in `apps/site/test/`, which also runs WebKit. Native app UI uses cua-driver. Needs the CLI; its `skills get core` command serves the guide for the installed version. |
 
-## Go and Rust servers
+## Servers
 
-The Go server (`apps/server/`) and the Rust server (`apps/rust/`) both ship. Use the Go skills below for Go and the [Rust skills](#rust-server) for Rust.
+The server is Rust (`apps/rust/`); use the [Rust skills](#rust-server). The Go skills below apply only to the Go reference on the `golang` branch.
 
-### Go server
+### Go reference
 
 Start with **golang-how-to** for Go work. It identifies the relevant topic skills; use more than one when the task spans several areas.
 

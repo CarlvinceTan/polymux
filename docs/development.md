@@ -251,14 +251,13 @@ Use the shared entrypoints rather than duplicating build commands:
 | Command | Purpose |
 | --- | --- |
 | `scripts/test.sh server [args...]` | Rust server crate tests (`cargo test --locked`); arguments are forwarded. |
-| `scripts/test.sh go [args...]` | Go reference server and parity eval tests with the required SQLite tag. |
-| `scripts/test.sh packages [args...]` | Standalone Go module tests with the workspace disabled. |
+| `scripts/test.sh plugins [args...]` | Rust plugin workspace, Permissions and Canvas tests; arguments are forwarded. |
 | `scripts/test.sh swift [args...]` | Swift package tests; filters and other arguments are forwarded. |
 | `scripts/test.sh tools` | Script regression tests, without contacting deployment services. |
-| `scripts/test.sh all` | All suites, Rust and Go; select an explicit suite to pass arguments. |
+| `scripts/test.sh all` | All suites; select an explicit suite to pass arguments. |
 | `scripts/check.sh [macos\|ios\|all]` | Compile without launching, with no index store. A new worktree's build folder starts from the dev checkout's resolved packages (an APFS clone, so it costs no disk). Shares the build lock with app runners and packaging. |
 | `scripts/prune.sh [--apply] [--days n]` | Remove build output from agent worktrees idle for n days (default 2); a dry run unless `--apply`. Rarely needed by hand: `wt` does this after every start and finish. |
-| `scripts/run.sh --server` | A server with throwaway data; also used by `make run` in `apps/server`. |
+| `scripts/run.sh --server` | A server with throwaway data. |
 | `scripts/run.sh --fixture <flags>` | An isolated fixture app without building or launching the server. |
 | `scripts/run.sh --fresh` | The app as a new install: no server is started, so it runs its own under a launchd job of that instance's. |
 | `scripts/run-e2e.sh [flows...]` | Shared UI flows, driven through the app's own DEBUG E2E channel (a socket beside the instance's data dir, `e2e/desktop.cjs` on the flow side), so they need no outside driver or permission grants; the app's activation tripwire and an outside frontmost-app watcher fail a flow whose app takes focus. Secrets stay in throwaway files, never the Keychain. Fixture-only selections skip the server. A `// @fresh` line runs the flow on `run.sh --fresh`, which opens on the first-run welcome once its server is up. A `// @second-server` line starts another live server and gives the flow `SECOND_LINK`, a pairing link to it; `// @linked-job` links that server with the first and runs it under launchd. Every flow gets `ADDRESS`, the instance's own server, which works as a provider that refuses every model request. |
@@ -273,7 +272,7 @@ Simulator capture creates a device from an available iPhone hardware/runtime pai
 
 Outstanding manual checks include live theme-switch colour refresh, the scroll-to-latest pill's final appearance, and Quick Look file contents. Simulator pairing is not physical-iPhone coverage; cross-machine ticket pairing and restart recovery require separate native checks outside normal CI.
 
-CI selects native jobs from changed inputs, including shared scripts/contracts. Site-only changes skip native compilation, while the server job still reports a successful check for the deployer's exact-commit requirement. Manual and release validation runs the full selection. Releases reuse the test and site workflows, and Sparkle signing uses the package resolved by the app build. A push to `main` whose tree equals the merged `dev` head, with that commit's Tests, Site and Skills push runs passed and covering the previous `main`, skips the native, plugin and site jobs (`scripts/ci.py` using `promotion.reusable`); the server job still reports success, and any doubt falls back to a full run. `go vet` runs in its own job beside the server tests. The AvatarKit C client check runs in the `swift` job after `swift test`, which already built it; the macOS job runs only `scripts/test-avatar.sh --reuse-build render`. Run `scripts/test-avatar.sh` with no mode to do both locally. Title validation has one workflow.
+CI selects native jobs from changed inputs, including shared scripts/contracts. Site-only changes skip native compilation, while the server job still reports a successful check for the deployer's exact-commit requirement. Manual and release validation runs the full selection. Releases reuse the test and site workflows, and Sparkle signing uses the package resolved by the app build. A push to `main` whose tree equals the merged `dev` head, with that commit's Tests, Site and Skills push runs passed and covering the previous `main`, skips the native, plugin and site jobs (`scripts/ci.py` using `promotion.reusable`); the server job still reports success, and any doubt falls back to a full run. The AvatarKit C client check runs in the `swift` job after `swift test`, which already built it; the macOS job runs only `scripts/test-avatar.sh --reuse-build render`. Run `scripts/test-avatar.sh` with no mode to do both locally. Title validation has one workflow.
 
 The remaining tooling work is targeted: add client-facing maintenance status; generator inputs should be pinned before regenerating reference assets; and the polling watcher should be replaced only if measured overhead warrants another dependency.
 
@@ -285,3 +284,26 @@ scripts/check.sh all
 ```
 
 The deployment tests use temporary HOME directories, fake CI/launchd, and disposable databases. They never install a crashing binary on the real server. TestFlight tests check the signing guards and export options without contacting Apple. Neither test suite proves real store delivery, notarization, or an installed update.
+
+## Go reference
+
+The Go server, its packages and evals are kept on the `golang` branch. Some Rust tests replay files the Go code wrote; regenerate one from a temporary worktree of that branch, copy the rewritten file into this branch, then remove the worktree.
+
+```sh
+git worktree add --detach ../polymux-golang golang
+cd ../polymux-golang/apps/server
+```
+
+| File | Command, from that worktree's apps/server folder |
+| --- | --- |
+| `apps/rust/settings/tests/go-golden.json` | `POLYMUX_SETTINGS_GOLDEN=1 go test -tags sqlite_fts5 -run TestGoGoldenForRust ./internal/settings` |
+| `apps/rust/providers/tests/go-golden.json`, `apps/rust/providers/tests/meta.json` | `POLYMUX_PROVIDERS_GOLDEN=1 go test -tags sqlite_fts5 -run TestGoGoldenForRust ./internal/providers`, after `scripts/providers-corpus.py` adds cases |
+| `apps/rust/collate/src/tables.bin` | `go run ./tools/lscollategen` |
+| `apps/rust/collate/tests/ls-order.golden`, `apps/rust/collate/tests/ls-names.golden` | `UPDATE_LS_ORDER=1 go test -tags sqlite_fts5 -run TestRustLsCollationGolden ./evals` |
+| `apps/rust/server/src/octet/tool_search_golden.json` | `POLYMUX_UPDATE_GOLDEN=1 go test -tags sqlite_fts5 -run TestToolSearchGolden ./evals` |
+| `apps/rust/server/src/octet/codemode/formats_golden.json` | `POLYMUX_FORMATS_WRITE=1 go test -tags sqlite_fts5 -run TestFormatsGolden ./evals` |
+| `apps/rust/server/src/octet/codemode/validate_golden.json` | `POLYMUX_VALIDATOR_WRITE=1 go test -tags sqlite_fts5 -run TestRustValidatorGolden ./evals` |
+| `apps/rust/search/src/word_ranges.rs` | `cd ../../packages/search && POLYMUX_RUST_WORDS_WRITE=1 GOWORK=off go test -run TestRustQueryWordRanges` |
+| `apps/rust/server/tests/oauth-*.json` | `cd ../../packages/runtime && POLYMUX_OAUTH_GOLDEN=1 GOWORK=off go test -run 'TestRecordOAuth'` |
+
+The Permissions differential test builds the Go classifier from that branch itself: `apps/rust/permissions/tests/go_helper/build.sh OUT`, then `POLYMUX_PERMISSIONS_GO=OUT cargo test --test differential` in `apps/rust/permissions`.

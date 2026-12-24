@@ -15,6 +15,10 @@ The existing Polymux build is the reference. A replacement must preserve
 public APIs, saved state, and user-visible behavior on the same platforms
 before it can take over. Port behavior first; compare performance separately.
 
+The Go server, packages and evals this log compares against now live on the
+`golang` branch. Run the Go commands and tests named below from a temporary
+worktree of it ([Go reference](development.md#go-reference)).
+
 Chat has no Stop button. The public `POST /threads/{id}/stop` endpoint is
 live on the experimental server for direct and group conversations and for
 running tools (`TestRustServeStopLive`). Rust matches Go's cancellation and queue
@@ -65,7 +69,7 @@ shell-outs and files written. `computer-use` is what the Mac app ships in
 `Contents/Helpers` (`scripts/lib/server-app.sh` builds it with cargo).
 
 ```sh
-scripts/test.sh plugins-rust
+scripts/test.sh plugins
 ```
 
 Unit tests port every Go case, and each crate has an HTTP test that starts the
@@ -1332,7 +1336,7 @@ binary so the stub can be reached.
 
 The [Rust worker](../apps/rust/runtime/src/main.rs) embeds Octet 0.10.10. Its
 explicit Polymux profile preserves ordered text parts and PiG's OpenAI Chat
-request settings. The [fixture](../packages/runtime/octet_parity_test.go)
+request settings. The fixture (`golang:packages/runtime/octet_parity_test.go`)
 compares it with the PiG 0.7.0 library Polymux embeds, using the same scripted
 provider. The worker uses a fresh home, no tools or workspace context, and
 can reach only the fixture's port. Use a trusted binary: the test process has

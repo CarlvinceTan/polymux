@@ -6,7 +6,7 @@ Add, edit and import stay inside the existing Settings view. There is no vault s
 
 ## Reusable component boundary
 
-The standalone Go module [`packages/vault`](../packages/vault/) owns the vault file, merging, sync, imports and the `Keys` interface. Callers supply a folder, secure storage for the vault password and authorization. HTTP routes, agent tools and private cards are server adapters. See [Packages](packages.md#vault).
+The [`apps/rust/vault`](../apps/rust/vault/) crate owns the vault file, merging, sync, imports and the `Keys` interface. Callers supply a folder, secure storage for the vault password and authorization. HTTP routes, agent tools and private cards are server adapters.
 
 ## Security boundary
 
@@ -126,15 +126,9 @@ Group moves and deletions aren't merged. An empty `location` turns sync off and 
 Tests use throwaway vault folders, synthetic credentials, and disposable Chromium profiles—not the user's vault or browser profile.
 
 ```sh
-cd apps/server
-go test -race -tags sqlite_fts5 ./internal/server -run 'Test(Vault|Credential|Merge)'
-go test -race ./internal/device -run TestFill
-(cd ../../packages/vault && GOWORK=off go test -race ./... && GOWORK=off go test -tags integration -run '^TestChromium' -v)
-```
-
-From the repository root:
-
-```sh
+(cd apps/rust/vault && cargo test --locked)
+(cd apps/rust/vault && POLYMUX_CHROME=/path/to/chromium cargo test --locked --test browser)
+scripts/test.sh server vault
 swift test --filter VaultTests
 scripts/check.sh all
 scripts/run-e2e.sh e2e/flows/vault.js e2e/flows/vault_kdbx.js e2e/flows/settings.js e2e/flows/vault_browser.js e2e/flows/vault_values.js

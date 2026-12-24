@@ -115,7 +115,7 @@ name = os.path.basename(flow)
 ui_time = 0
 
 
-# The app's own DEBUG E2E channel, a unix socket in its data dir.
+# The app's own DEBUG E2E channel, a unix socket beside its data dir.
 def channel(data, command, timeout=5):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(timeout)

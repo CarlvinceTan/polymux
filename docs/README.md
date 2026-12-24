@@ -4,7 +4,7 @@ Start here for a quick map of Polymux and its documentation. These docs explain 
 
 ## The big picture
 
-Polymux is a native macOS and iOS client for AI agents running on your own server. The Rust server runs agents and owns the data; the app connects to it through a shared API. The Go server remains as the parity reference for evals and benchmarks. The website is a separate project, not the app client.
+Polymux is a native macOS and iOS client for AI agents running on your own server. The Rust server runs agents and owns the data; the app connects to it through a shared API. The website is a separate project, not the app client.
 
 Read [Architecture](architecture.md) first for the boundaries every change must respect.
 
@@ -15,10 +15,9 @@ Paths below are relative to the repository root.
 | Directory | What lives here |
 | --- | --- |
 | [`apps/Polymux/`](../apps/Polymux/) | SwiftUI app, platform integrations, and app-specific tests. Start with `Sources/Views/` for screens. |
-| [`apps/rust/`](../apps/rust/) | Rust server, Octet worker, and shared crates that ship as Polymux. `server/` is the CLI and HTTP server; `runtime/` builds the worker; parity evals live beside the Go reference in `apps/server/evals/`. |
-| [`apps/server/`](../apps/server/) | Go reference server and CLI, kept on `dev` for parity evals and benchmarks. `evals/` checks agent behaviour against both servers; `bench/` scores quality, speed and cost against a real model. |
+| [`apps/rust/`](../apps/rust/) | Rust server, Octet worker, and shared crates that ship as Polymux. `server/` is the CLI and HTTP server; `runtime/` builds the worker; `bench/` scores quality, speed and cost against a real model. The Go reference server is kept on the `golang` branch. |
 | [`apps/site/`](../apps/site/) | Public website and user-facing documentation. |
-| [`packages/`](../packages/) | Reusable Go backend modules (`runtime`, `memory`, `vault`, `search`) and shared Swift app code. See [Backend packages](packages.md) for backend usage and boundaries. |
+| [`packages/`](../packages/) | Shared Swift app code. |
 | [`contracts/`](../contracts/) | Shared API schema and code generation for the server and clients. |
 | [`plugins/`](../plugins/) | The official plugins and the scripts that package them. See [Plugins](plugins.md). |
 | [`scripts/`](../scripts/) | Build, run, test, installation, and delivery commands. |
@@ -33,8 +32,7 @@ Generated output is separate from source: `.build/` holds caches and local build
 
 | Document | Read it for |
 | --- | --- |
-| [Architecture](architecture.md) | Server/client responsibilities, ownership, privacy, dependency rules, and the prompt-layer hierarchy. |
-| [Backend packages](packages.md) | Reusable Go backend modules, import examples and product adapters. |
+| [Architecture](architecture.md) | Server/client responsibilities, ownership, privacy, dependency rules, the prompt-layer hierarchy, and bot memory. |
 | [Project skills](skills.md) | Available coding-agent skills, what they do, and when to use them. |
 | [Development delivery](development.md) | Development-channel builds, deployment, TestFlight, and delivery status—not general local setup. |
 | [Vault](vault.md) | Credential handling, private cards, secret references, and security boundaries. |

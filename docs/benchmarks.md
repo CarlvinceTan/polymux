@@ -2,7 +2,7 @@
 
 Status: runs in [`apps/rust/bench`](../apps/rust/bench/) with two suites. Solo has 16 tier 1 scenarios and 24 tier 2 and 3 errands on a persona's inbox, calendar, bank and six simulated websites. Group has 6 scenarios for a team of specialist bots. Systems: Polymux, a Polymux team, opencode and `null`, which does nothing. The rest of this page is the target design; [the catalogue](../apps/rust/bench/catalog.md) tracks what is planned.
 
-The benchmark is an indicator, not a target. It runs real assistant work against a simulated world so a change to Polymux, or another harness, can be checked for regressions in quality, speed and cost. It complements [`apps/server/evals/`](../apps/server/evals/), which checks the server's behaviour deterministically against a scripted model; the benchmark uses a real, pinned model. What it watches is [Bot quality](architecture.md#bot-quality).
+The benchmark is an indicator, not a target. It runs real assistant work against a simulated world so a change to Polymux, or another harness, can be checked for regressions in quality, speed and cost. It complements the server's tests, which check behaviour deterministically; the benchmark uses a real, pinned model. What it watches is [Bot quality](architecture.md#bot-quality).
 
 ## Reading it
 

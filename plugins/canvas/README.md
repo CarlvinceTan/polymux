@@ -23,4 +23,4 @@ Nodes can have a parent, connections and details. A node's `preview` names a PNG
 
 ## Testing
 
-Run `scripts/test.sh plugins ./canvas/...` for unit tests. `python3 plugins/canvas/verify.py` installs the real package on a throwaway server with a scripted model and GitHub CLI. Add `--ui` to install and open Canvas in the throwaway Mac app instead.
+Run `cargo test --locked` in `apps/rust/canvas` for unit tests. `python3 plugins/canvas/verify.py` installs the real package on a throwaway server with a scripted model and GitHub CLI. Add `--ui` to install and open Canvas in the throwaway Mac app instead.

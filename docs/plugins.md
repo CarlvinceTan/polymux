@@ -25,7 +25,7 @@ The server has no permission policy, no approval prompts, no usage limits and no
 - **Index**: [`plugins/index.json`](../plugins/index.json) on `dev`, served at `https://polymux.com/plugins/index.json`. The server reads it from `POLYMUX_PLUGIN_INDEX`, an `index-url` file in its plugins folder, or that default address. The last good copy is kept for offline use.
 - **Website**: `apps/site` fetches the same index when it builds and lists it at `/plugins/`, so a new release shows there at the next site build. A failed fetch stops the build. `POLYMUX_SITE_REGISTRY` points a build at a local index instead.
 - **Package**: a `.tgz` with a `plugin.json` at its root. The package decides what a plugin is, not its index row. Downloads are checked against the index's SHA-256 before unpacking.
-- **Install state and layout**: on the server (`internal/plugins`, `plugins` tables), shared by every client.
+- **Install state and layout**: on the server (`apps/rust/server/src/serve/plugins_api.rs`, `plugins` tables), shared by every client.
 - **Service**: a package may run one process. The server supervises it, gives it a port and token, and forwards `/plugins/{name}/api/*` to it through the normal device authentication. It gets its own folder for data, and uninstalling removes that folder.
 - **Screens**: a plugin can name a native `surface` the app already ships or package a web page. An app without the requested surface shows Needs update. See [Web pages](#web-pages).
 - **Skills**: `skills` in `plugin.json` lists Markdown skill files, and `plugins/scripts/package.sh` ships them. A Global or both plugin's apply to every chat, and a Scoped plugin's to its active chats. They reach an agent when its session next opens.
@@ -54,12 +54,12 @@ A `tools` plugin gives agents tools its service answers. `tools` in `plugin.json
 
 - **Asking**: `POST /tools/{name}` on the service receives `{chat, agent, args}` and answers `{text}`, which goes back to the model marked as untrusted. With plugin API 7 it may add `images: [{data, mimeType}]`, base64 pictures such as screenshots (at most four are kept), and `structured`, JSON a codemode script reads as `structuredContent`.
 - **Which chats**: tools follow the same rule as skills, and reach an agent when its session next opens.
-- **Codemode**: like MCP tools, plugin tools aren't offered to the model one by one. They sit inside the one `codemode` tool beside every MCP server's tools, and a script calls them as `tools.plugin_name__tool_name(args)` (`CodeTools` in `packages/runtime`). A script hands a picture to the model with `image()`.
+- **Codemode**: like MCP tools, plugin tools aren't offered to the model one by one. They sit inside the one `codemode` tool beside every MCP server's tools, and a script calls them as `tools.plugin_name__tool_name(args)` (`apps/rust/server/src/octet/codemode`). A script hands a picture to the model with `image()`.
 - **Names**: an agent sees `plugin_name__tool_name`, with the plugin's hyphens as underscores. Gates decide these calls like any other.
 
 ## Gates
 
-A gate is a Scoped plugin that decides agent tool calls in its active chats. Polymux asks it from `beforeTool` (`internal/server/coordination.go`), which every tool call passes, MCP calls inside codemode and voice turns included.
+A gate is a Scoped plugin that decides agent tool calls in its active chats. Polymux asks it from `before_tool` (`apps/rust/server/src/octet/gate.rs`), which every tool call passes, MCP calls inside codemode and voice turns included.
 
 - **Asking**: `POST /gate` on the service receives `{chat, agent, dir, tool, args}` and answers `{allow, reason}` or `{ask}`. A refused call never runs, and `reason` goes back to the model as its result.
 - **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
@@ -99,7 +99,7 @@ A Scoped plugin can set `"surface": "web"` and `"page": "ui/index.html"` instead
 
 A bot can build a plugin in a folder and install it without an index, so it never reaches the Marketplace. The bundled [`plugin-creator`](../apps/rust/server/skills/plugin-creator/SKILL.md) skill teaches the format.
 
-- **Installing**: `install_plugin` checks the folder and copies it to `.pending/`, then posts a card. Only a person answering that card installs it (`internal/plugins/local.go`, `internal/server/plugin_install.go`), and it turns on in that chat. The card's install answer is out of reach of `ask_user`.
+- **Installing**: `install_plugin` checks the folder and copies it to `.pending/`, then posts a card. Only a person answering that card installs it (`apps/rust/server/src/serve/plugins_api.rs`), and it turns on in that chat. The card's install answer is out of reach of `ask_user`.
 - **Limits**: direct chats only, never a chat under a gate. A local plugin is Scoped or tools-only, can't be a transport or a gate, can't use a built-in surface, and can't replace a plugin from an index.
 - **Source**: shows as `Made by <bot>` under Installed. A plugin's service runs as the server's user, so the card says so. A bot with a shell can already do what a plugin can; the card is consent, not a sandbox.
 
@@ -142,7 +142,7 @@ Both are Scoped tools plugins for the computer the server runs on, so they're tu
 
 [`plugins/`](../plugins/) holds each official plugin's manifest, page and skills, and the scripts that package them. Its [README](../plugins/README.md) covers packaging and releasing.
 
-`computer-use`, `context`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins-rust` runs the workspace and Permissions tests.
+`computer-use`, `context`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.
 
 ## Hub
 

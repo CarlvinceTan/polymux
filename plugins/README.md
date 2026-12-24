@@ -13,14 +13,14 @@ Plugins maintained by the Polymux team. The app and server don't include them: e
 
 ## Layout
 
-- `<name>/`: one folder per plugin, with its `plugin.json` and the Go program its `service` runs.
+- `<name>/`: one folder per plugin, with its `plugin.json`, page and skills. The program its `service` runs is a Rust crate under `apps/rust` (see [`docs/plugins.md`](../docs/plugins.md#official-plugins)).
 - `index.json`: the registry. CI adds each release to it on `dev`, and that copy is what polymux.com serves.
 - `scripts/package.sh <plugin>`: builds `dist/plugins/<plugin>/<plugin>-<version>-<target>.tgz` and its checksum. A plugin that ships other programs gives a `prepare.sh` and packages them with `POLYMUX_PLUGIN_BINARIES`.
 - `scripts/index.py`: merges a built package into an `index.json`.
 - `permissions/verify.py`: runs the real package on a throwaway server with a scripted model, and checks that rules hold across file tools, commands, MCP calls, group chats and handed-off work. Run it after changing the gate.
 - `computer-use/verify.py`: runs the real Computer Use and Context packages the same way, through codemode, and checks that a screenshot reaches the model. It needs a Mac with CuaDriver.app running.
 
-This is one Go module, kept out of `go.work` so a plugin's dependencies can't change the server's build. Run its tests with `scripts/test.sh plugins`, and other `go` commands here with `GOWORK=off`.
+Run the plugin services' tests with `scripts/test.sh plugins`.
 
 ## Release
 
