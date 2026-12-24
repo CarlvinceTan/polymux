@@ -269,12 +269,18 @@ final class SidebarAnchor: NSView {
         window.standardWindowButton(.closeButton)?.setAccessibilityLabel("Close")
         window.standardWindowButton(.miniaturizeButton)?.setAccessibilityLabel("Minimize")
         window.standardWindowButton(.zoomButton)?.setAccessibilityLabel("Full screen")
-        if abs(window.contentMinSize.width - minimum) > 0.5 {
-            window.contentMinSize.width = minimum
-            if window.contentLayoutRect.width < minimum {
-                // Widen the frame alone: the layout rect leaves out the titlebar, so it can't size the content.
+        // SwiftUI replaces the window's minimum size at launch; restore both sides.
+        let floor = NSSize(width: minimum, height: PaneWidth.windowHeight)
+        if abs(window.contentMinSize.width - floor.width) > 0.5 || abs(window.contentMinSize.height - floor.height) > 0.5 {
+            window.contentMinSize = floor
+            // Grow the frame alone, keeping its top edge: the layout rect leaves out the titlebar.
+            let wider = max(0, floor.width - window.contentLayoutRect.width)
+            let taller = max(0, floor.height - window.contentRect(forFrameRect: window.frame).height)
+            if wider > 0 || taller > 0 {
                 var frame = window.frame
-                frame.size.width += minimum - window.contentLayoutRect.width
+                frame.size.width += wider
+                frame.size.height += taller
+                frame.origin.y -= taller
                 window.setFrame(frame, display: true)
             }
         }

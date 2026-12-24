@@ -53,7 +53,7 @@ final class WindowFillView: NSView {
             window.center()
         } else {
             window.isMovableByWindowBackground = wasMovable ?? false
-            window.contentMinSize = NSSize(width: PaneWidth.window, height: 720)
+            window.contentMinSize = NSSize(width: PaneWidth.window, height: PaneWidth.windowHeight)
             window.setFrame(screen.visibleFrame, display: false)
         }
     }
