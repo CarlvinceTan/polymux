@@ -9,9 +9,9 @@ import PolymuxKit
 
     static var available: Set<String> {
         #if DEBUG
-        if VerifyFixture.enabled { return ["hub", "permissions", web, workspace, SampleSurface.name] }
+        if VerifyFixture.enabled { return ["permissions", web, workspace, SampleSurface.name] }
         #endif
-        return ["hub", "permissions", web, workspace]
+        return ["permissions", web, workspace]
     }
 
     /// A Scoped plugin's content in the side panel. The panel itself stays the app's.
@@ -39,59 +39,42 @@ import PolymuxKit
 
     /// The switcher's count for a tab.
     static func unread(_ tab: PluginTab, session: AppSession) -> Int {
-        guard session.settings.value?.switcherBadges != false else { return 0 }
-        if tab.plugin?.surface == "hub" { return session.hub.unread }
-        guard tab.plugin == nil else { return 0 }
+        guard session.settings.value?.switcherBadges != false, tab.plugin == nil else { return 0 }
         return Int(session.sidebar.chats.reduce(0) { $0 + $1.unreadCount })
     }
 
     /// A Global plugin's whole page on iPhone.
     @ViewBuilder static func page(_ plugin: Plugin, session: AppSession, settings: @escaping () -> Void) -> some View {
-        #if os(iOS)
-        if plugin.surface == "hub" { HubRoot(store: session.hub, client: session.client, settings: settings) }
+        #if DEBUG
+        if plugin.surface == SampleSurface.name { SampleSurface(plugin: plugin) }
         #endif
-    }
-
-    /// What the sidebar's + offers while a Global plugin is on show.
-    static func actions(_ plugin: Plugin, session: AppSession) -> [PluginAction] {
-        plugin.surface == "hub" ? session.hub.actions : []
-    }
-
-    /// The sidebar's search button while a Global plugin is on show.
-    static func search(_ plugin: Plugin, session: AppSession) {
-        if plugin.surface == "hub" { session.hub.panel = .search }
-    }
-
-    /// A plugin's own settings, under its page in Settings.
-    @ViewBuilder static func settings(_ plugin: Plugin, open: @escaping () -> Void) -> some View {
-        if plugin.surface == "hub" { HubPluginSettings(open: open) }
-    }
-
-    /// A page that a plugin's settings open, in place of its page in Settings.
-    @ViewBuilder static func subpage(_ plugin: Plugin, back: @escaping () -> Void) -> some View {
-        if plugin.surface == "hub" { HubAccountsPage(back: back) }
     }
 
     /// A Global plugin's sidebar.
     @ViewBuilder static func sidebar(_ plugin: Plugin, session: AppSession) -> some View {
-        if plugin.surface == "hub" { HubSidebar(store: session.hub, client: session.client) }
+        #if DEBUG
+        if plugin.surface == SampleSurface.name { SampleSurface(plugin: plugin, part: "sidebar") }
+        #endif
     }
 
     /// A Global plugin's content to the right of its sidebar.
     @ViewBuilder static func detail(_ plugin: Plugin, session: AppSession) -> some View {
-        if plugin.surface == "hub" { HubDetail(store: session.hub, client: session.client) }
+        #if DEBUG
+        if plugin.surface == SampleSurface.name { SampleSurface(plugin: plugin) }
+        #endif
     }
 }
 
 #if DEBUG
-/// A Scoped surface for checks of the buttons and side panel.
+/// A surface for checks of the switcher, buttons and side panel.
 struct SampleSurface: View {
     nonisolated static let name = "sample"
     let plugin: Plugin
-    let thread: PolymuxKit.Thread
+    var thread: PolymuxKit.Thread?
+    var part = "content"
 
     var body: some View {
-        Text("\(plugin.title) for \(thread.id)").foregroundStyle(.muted)
+        Text(thread.map { "\(plugin.title) for \($0.id)" } ?? "\(plugin.title) \(part)").foregroundStyle(.muted)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -41,7 +41,7 @@ await app.click({ role: "button", name: "Continue" });
 await app.waitFor({ role: "statictext", name: "System Permissions", timeout_ms: 5000 });
 await app.click({ role: "button", name: "Continue" });
 await app.waitFor({ role: "statictext", name: "Plugins", timeout_ms: 5000 });
-await app.waitFor({ role: "statictext", name: "Hub", timeout_ms: 10000 });
+await app.waitFor({ role: "statictext", name: "Board", timeout_ms: 10000 });
 await app.click({ role: "button", name: "Continue" });
 
 // The last page sums up what is ready and offers the iPhone pairing code.

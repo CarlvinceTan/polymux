@@ -364,13 +364,7 @@ final class VerifyFixture: URLProtocol, @unchecked Sendable {
         }
         if SiteFixture.handle(self) { return }
         if CommandLine.arguments.contains("--verify-plugins"), path.hasPrefix("/plugins"), !onSecondServer {
-            // Hub's wait for changes holds its request, as the real server does.
-            let waits = path.hasSuffix("/chats") && request.url?.query?.contains("since") == true
-            let task = Task { @Sendable [self] in
-                if waits { try? await Task.sleep(for: .seconds(2)) }
-                if let data = try? Self.plugins.response(request) { reply(data, mime: path.hasSuffix(".html") ? "text/html" : "application/json") }
-            }
-            responseLock.withLock { responseTask = task }
+            if let data = try? Self.plugins.response(request) { reply(data, mime: path.hasSuffix(".html") ? "text/html" : "application/json") }
             return
         }
         if CommandLine.arguments.contains("--verify-model-levels"), path == "/providers" {

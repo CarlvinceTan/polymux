@@ -30,10 +30,6 @@ extension View {
             }
         }
     }
-
-    func verifyPicker(_ title: String) -> some View {
-        verifyMenu(title) { self.pickerStyle(.inline) }
-    }
 }
 
 // Hidden scroll indicators leave no AX scrollbar for the driver to adjust.

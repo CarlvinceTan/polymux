@@ -91,7 +91,6 @@ struct ShellView: View {
         #if DEBUG
         // Screenshots of a chat's side panel need it open without a click: --verify-panel <chat id>.
         let arguments = CommandLine.arguments
-        if arguments.contains("--verify-hub-mail-view") { UserDefaults.standard.set(HubStore.plugin, forKey: "lastSurface.\(session.address)") }
         #if os(macOS)
         if arguments.contains("--verify-sidebar-collapsed") {
             _visibility = State(initialValue: .detailOnly)
@@ -226,15 +225,8 @@ struct ShellView: View {
     }
     #endif
 
-    /// Hub's sync runs whenever it's installed, so its count stays right with Hub closed.
-    private var hubActive: Bool {
-        session.plugins.plugin(named: HubStore.plugin)?.state == PluginState.ready && scenePhase != .background
-    }
-
     var body: some View {
-        root.task(id: hubActive) {
-            if hubActive { await session.hub.run() }
-        }
+        root
         #if os(iOS)
         .onChange(of: place) { Keyboard.close() }
         #endif
@@ -243,9 +235,9 @@ struct ShellView: View {
     /// The tab, chat and side panel on show.
     private var place: [String?] { [surface, selection, panelPlugin, profileOpen ? "profile" : nil] }
 
-    /// What + offers: a Global plugin's own actions while it's on show.
+    /// What + offers: nothing while a Global plugin is on show.
     private var createActions: [PluginAction] {
-        if let globalPlugin { return PluginSurface.actions(globalPlugin, session: session) }
+        if globalPlugin != nil { return [] }
         return [botAction(), PluginAction(title: "New Group Chat", symbol: "person.2", icon: .group) { creation = .group }]
     }
 
@@ -268,7 +260,7 @@ struct ShellView: View {
     }
 
     private func openSearch() {
-        if let globalPlugin { PluginSurface.search(globalPlugin, session: session) } else { searching = true }
+        if globalPlugin == nil { searching = true }
     }
 
     @ViewBuilder private var root: some View {

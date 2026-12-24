@@ -3,7 +3,7 @@
 const app = await cua.getApp(APP);
 const home = { role: "button", name: "Home server" };
 const studio = { role: "button", name: "Studio" };
-const hub = { role: "button", name: "Hub on Home server" };
+const board = { role: "button", name: "Board on Home server" };
 const entry = (target) => ({ role: "button", name: `Chats on ${target.name}` });
 
 async function selected(target) {
@@ -25,7 +25,7 @@ async function open(name) {
   await app.click(rows[0].element_token);
 }
 
-for (const target of [entry(home), entry(studio), hub]) await app.waitFor({ ...target, timeout_ms: 10000 });
+for (const target of [entry(home), entry(studio), board]) await app.waitFor({ ...target, timeout_ms: 10000 });
 await selected(entry(home));
 await open("Chief");
 
@@ -33,10 +33,10 @@ await app.click(entry(studio));
 await selected(entry(studio));
 await open("Aria");
 
-// Hub belongs to the first server, so its entry moves the app back there.
-await app.click(hub);
-await selected(hub);
-await app.waitFor({ text: "Priya Raman", timeout_ms: 10000 });
+// Board belongs to the first server, so its entry moves the app back there.
+await app.click(board);
+await selected(board);
+await app.waitFor({ text: "Board sidebar", timeout_ms: 10000 });
 
 // Each server reopens on the chat it was left on.
 await app.click(entry(home));

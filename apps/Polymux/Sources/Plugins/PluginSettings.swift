@@ -183,16 +183,10 @@ struct PluginDetail: View {
     @Environment(SidebarStore.self) private var sidebar: SidebarStore?
     @Environment(\.panelClose) private var close
     @State private var removing = false
-    @State private var subpage = false
-    @Environment(\.pageNav) private var nav
 
     var body: some View {
         if let store, let plugin = store.plugin(named: name) {
-            if subpage {
-                PluginSurface.subpage(plugin) { nav.pop { subpage = false } }
-            } else {
-                page(plugin, store: store)
-            }
+            page(plugin, store: store)
         }
     }
 
@@ -210,7 +204,6 @@ struct PluginDetail: View {
                 }
                 .panelRow()
                 PluginOptions(plugin: plugin, store: store)
-                PluginSurface.settings(plugin) { nav.push { subpage = true } }
                 if plugin.kind != PluginKind.global { chats(plugin, store: store) }
                 Section {
                     Button("Uninstall", role: .destructive) { removing = true }

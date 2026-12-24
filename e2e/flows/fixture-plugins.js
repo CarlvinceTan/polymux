@@ -50,15 +50,15 @@ const middle = async (name) => {
   if (!button) throw new Error(`${name} is missing`);
   return button.frame.y + button.frame.h / 2;
 };
-const offset = await middle("Hub") - await middle("Add attachment");
+const offset = await middle("Board") - await middle("Add attachment");
 
 await chat("Aria");
 await app.waitFor({ role: "button", name: "Drive" });
 if ((await app.query({ role: "button", name: "Notes" })).length) throw new Error("Notes isn't active in this chat");
-await app.click({ role: "button", name: "Hub" });
-await app.waitFor({ role: "button", name: "Priya Raman" });
+await app.click({ role: "button", name: "Board" });
+await app.waitFor({ text: "Board sidebar" });
 await app.waitFor({ role: "button", name: "Search" });
 await app.click({ role: "button", name: "Chats" });
-await app.waitFor({ role: "button", name: "Priya Raman", gone: true });
+await app.waitFor({ text: "Board sidebar", gone: true });
 if (Math.abs(offset) > 1) throw new Error(`The switcher isn't level with the composer: ${offset} pt`);
 return "ok";

@@ -1031,8 +1031,6 @@ struct MessageBubble: View, @MainActor Equatable {
     let agents: [Agent]
     let react: (String) -> Void
     let scrollSpace: Namespace.ID
-    /// Hub draws its own reaction bar beneath the bubble.
-    var showsReactions = true
 
     /// Bubbles redraw for what they show. Their actions never change for a given message.
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1094,7 +1092,7 @@ struct MessageBubble: View, @MainActor Equatable {
                             client: client, jump: { jump(reply) },
                              width: replyWidth(reply))
             }
-            if showsReactions, !reactions.isEmpty {
+            if !reactions.isEmpty {
                 ReactionsView(reactions: reactions, agents: agents, react: react)
                     .disabled(!canReact || reacting)
             }

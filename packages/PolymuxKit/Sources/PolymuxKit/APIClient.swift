@@ -520,15 +520,6 @@ public struct APIClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    public func pluginPerform(_ name: String, _ path: String, method: String = "POST",
-                              query: [URLQueryItem] = [], body: some Encodable) async throws {
-        _ = try await pluginCall(name, path, method: method, query: query, body: JSONEncoder().encode(body))
-    }
-
-    public func pluginDelete(_ name: String, _ path: String) async throws {
-        _ = try await pluginCall(name, path, method: "DELETE", body: nil)
-    }
-
     /// A plugin's API waits as long as its work does, such as a QR code being scanned.
     public func pluginCall(_ name: String, _ path: String, method: String, query: [URLQueryItem] = [],
                            body: Data?, contentType: String = "application/json", timeout: TimeInterval = 200) async throws -> Data {

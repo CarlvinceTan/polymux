@@ -55,7 +55,6 @@ final class AppSession {
     let avatars: AvatarStore
     let vault: VaultLibrary
     let plugins: PluginStore
-    let hub: HubStore
     let providers: ProviderStore
     let network: NetworkStore
     /// Recent chats stay in memory, so reopening one draws its messages in the first frame.
@@ -109,8 +108,6 @@ final class AppSession {
         vault = VaultLibrary(client: client.vaultClient())
         plugins = PluginStore(client: client, cache: sidebar.cacheActor, surfaces: PluginSurface.available)
         await plugins.restore()
-        hub = HubStore(client: client, cache: sidebar.cacheActor)
-        await hub.restore()
         providers = ProviderStore(client: client, cache: sidebar.cacheActor)
         async let providerCache: () = providers.restore()
         async let deviceCache: () = network.restore()
@@ -151,7 +148,6 @@ final class AppSession {
     /// Warms what's likely to be opened after cached content appears.
     func prepare() async {
         EmojiCatalogue.warm()
-        Task { await prepareHub() }
         await sidebar.refresh()
         await layout.refresh()
         let placed = sidebar.chats.map(layout.applying)
@@ -174,21 +170,6 @@ final class AppSession {
             for image in images.suffix(8) {
                 group.addTask { await DecodedImages.warm(image, client: self.client) }
             }
-        }
-    }
-
-    /// Hub's recent chats, faces and images, so opening it shows them at once. Nothing here marks a chat read.
-    private func prepareHub() async {
-        await plugins.refresh()
-        guard plugins.plugin(named: HubStore.plugin)?.state == PluginState.ready else { return }
-        let recent = await hub.preload()
-        for chat in hub.chats.filter({ !$0.avatar.isEmpty }).sorted(by: { $0.at > $1.at }).prefix(40) {
-            await DecodedImages.warm(HubAvatar.address(chat.avatar, client: client), name: HubAvatar.file(chat.name), client: client)
-        }
-        for chat in recent.prefix(3) {
-            let messages = (hub.messages[chat.id] ?? []).suffix(30).map(\.bubble)
-            let images = messages.flatMap(\.attachments).filter { $0.kind == AttachmentKind.image }
-            for image in images.suffix(8) { await DecodedImages.warm(image, client: client) }
         }
     }
 
@@ -341,7 +322,6 @@ struct AppRoot: View {
         .environment((activeSession ?? pool.latest)?.avatars)
         .environment(activeSession?.vault)
         .environment(activeSession?.plugins)
-        .environment(activeSession?.hub)
         .environment(activeSession?.sidebar)
         .environment(activeSession?.providers)
         .environment(activeSession?.network)

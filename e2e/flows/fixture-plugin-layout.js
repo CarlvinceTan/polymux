@@ -7,7 +7,7 @@ await app.click({ role: "button", name: "Plugins" });
 await app.click({ role: "button", name: "Arrange plugins" });
 await app.click({ role: "button", name: "Move Drive up" });
 await app.click({ role: "button", name: "Move Drive up" });
-await app.click({ role: "button", name: "Move Hub up" });
+await app.click({ role: "button", name: "Move Board up" });
 await app.click({ role: "button", name: "Close Settings" });
 let rows = [];
 for (let i = 0; i < 40 && !rows.length; i++) {
@@ -24,5 +24,5 @@ async function centre(name) {
 const order = [];
 for (const name of ["Drive", "Notes", "Tasks", "Speech conversation"]) order.push(await centre(name));
 if (order.some((value, index) => index && value <= order[index - 1])) throw new Error("The new order didn't reach the chat");
-if (await centre("Hub") >= await centre("Chats")) throw new Error("The switcher didn't reorder");
+if (await centre("Board") >= await centre("Chats")) throw new Error("The switcher didn't reorder");
 return "ok";

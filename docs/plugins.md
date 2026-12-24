@@ -146,4 +146,4 @@ Both are Scoped tools plugins for the computer the server runs on, so they're tu
 
 ## Hub
 
-Hub, your messages and mail in one place, is published from the external plugins repository. Its screens ship in the app (`surface: "hub"`) and its routes sit under `/plugins/hub/api`. The Go service source is kept on the `hub-plugin` branch, and `cli/hub` is the Matrix CLI.
+Hub, your messages and mail in one place, is published from the external plugins repository. Its routes sit under `/plugins/hub/api`. Its app screens (`surface: "hub"`) and the Go service source are kept on the `hub-plugin` branch, and `cli/hub` is the Matrix CLI.
