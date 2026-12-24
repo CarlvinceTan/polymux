@@ -1,9 +1,8 @@
 # Coverage matrix and slices
 
 The matrix is the plan; a cell is **evidence only when a run ends on it**. Expand it with
-`python3 tear/matrix.py --csv` (`--slice 04` for one slice). Today it expands to 133 E2E-script rows
-(Mac examples), 2,700 assigned cells and 6,000 cells blocked on the iOS simulator (below). 16 native
-Hub flows are parked and belong to no slice.
+`python3 tear/matrix.py --csv` (`--slice 04` for one slice). Today it expands to 134 E2E-script rows
+(Mac examples), 3,868 assigned cells and 4,832 cells blocked on iPad (below).
 
 ## Axes
 
@@ -53,7 +52,6 @@ this machine; the rest is a guess to be replaced by the first run). cvmini has 1
 slice: run it once per revision with `tear/run.sh --seeds 1..16 --runs 50 --max-steps 8`, cost
 ≈ 0.2 GB / 1 core, plus `--plant-bug` as the standing proof that it can fail.
 
-Parked (no slice): `fixture-hub*` (16 flows). Hub plugin and native Hub UI: see `inventory.md`.
 
 ### Which slices share a platform pass
 
@@ -94,4 +92,3 @@ copy per instance (`scripts/run.sh` does the copy). No slice builds.
 | Hardware keyboard, Stage Manager, external display, real notch devices | physical-device behaviour; the simulator reports the iPhone 17's safe-area insets only |
 | Pinch and other synthetic gestures | `AGENTS.local.md`: never post raw input events |
 | Real provider replies | no claude-agent bridge on this branch; the fake LLM stands in |
-| Native Hub UI | parked, undecided |

@@ -16,8 +16,7 @@ quoted by section.
 | Mac Catalyst, visionOS | none | `SUPPORTS_MACCATALYST = NO`, no xros platform in `Package.swift`. |
 
 `Package.swift` platforms are `.iOS("27.0")`, `.macOS("27.0")`; there is a single app scheme. The
-native Hub UI (`Views` and `Hub/`) is inventoried and **parked**: its fate is undecided, so no sweep
-slice invests in it (see the Hub rows below and `coverage.md`).
+native Hub UI and its flows are removed from this tree.
 
 ## Window and size rules (from code)
 
@@ -96,7 +95,6 @@ isolated Rust server.
 | 13 | Plugins: tabs, switcher, layout editor, badges, brands, web view, settings | all | Fix `--verify-plugins*` | iPhone tab bar vs sidebar switcher |
 | 14 | Voice overlay, dictation, call readiness | all | Fix `--verify-voice/-call-ready` | max 400 wide overlay |
 | 15 | Dropdowns / context menus / row menus / share menu | all | Fix `fixture-dropdowns` | |
-| 16 | **Native Hub UI** (mail, threads, spaces, accounts, compose, create, search, tools, WeChat) | all | Fix `--verify-hub-*` | **PARKED**: undecided; not in any slice |
 | 17 | Updates (Sparkle) | M only | Fix `fixture-updates` | |
 | 18 | Call Live Activity | iPhone | extension | out of scope |
 
@@ -116,9 +114,3 @@ rotation; size-class change (iPad); fullscreen enter/exit (Mac); relaunch/crash 
 | Window size | DEBUG `setContentSize` per frame (no mouse, no focus) | DEBUG container clamp + trait override; orientation via `requestGeometryUpdate`/`simctl` |
 | Keyboard | first-responder moves via the channel | software keyboard show/hide via first responder; hardware-keyboard toggle is a simulator menu: not available |
 | Focus moves | `makeFirstResponder` via the channel | `becomeFirstResponder` via the channel |
-
-## Hub rows (parked)
-
-`Views/*` and `Hub/*` carry the native Hub UI; its e2e flows (`fixture-hub*`) are listed in
-`slices.md` under *Parked* and excluded from every slice. The Hub plugin (`plugins/hub`) is out of
-this branch.

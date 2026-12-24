@@ -27,7 +27,7 @@ Hub, mail and plugin services, never personal bridges. An assigned cell is a pla
 not evidence: log unsupported hardware or unavailable test services as blocked.
 
 ## 01 Launch and navigation
-fresh setup-resume relaunch fixture-launch fixture-startup fixture-onboarding fixture-window-reopen fixture-site smoke
+fresh default-bot setup-resume relaunch fixture-launch fixture-startup fixture-onboarding fixture-window-reopen fixture-site smoke
 
 1. Kill during first setup; resume the last confirmed step without a second default bot.
 2. Delete the default bot then reconnect twice; a previously used profile stays empty.
@@ -169,8 +169,3 @@ fixture-card-cases fixture-card-kit fixture-cards fixture-plugin-web fixture-plu
 3. Present and dismiss sheets, fullScreenCover pages and the settings list→page push at Dynamic Type default and the largest accessibility size; no truncation or overlap where DESIGN.md forbids it.
 4. Switch appearance, Reduce Motion and Increase Contrast with a sheet open; the sheet keeps position and no flicker is recorded.
 5. Show and hide the keyboard across tab switches and panel changes; it closes exactly when the place changes and never leaves a gap.
-
-## Parked: native Hub UI
-fixture-hub fixture-hub-account fixture-hub-account-picker fixture-hub-cache fixture-hub-compose fixture-hub-create fixture-hub-mail fixture-hub-mentions fixture-hub-search fixture-hub-signatures fixture-hub-spaces fixture-hub-wechat fixture-hub-tools fixture-hub-media fixture-hub-reactions fixture-hub-reply
-
-The native Hub UI's fate is undecided and the Hub plugin is moving to its own branch. These flows stay as Mac examples and belong to no slice.
