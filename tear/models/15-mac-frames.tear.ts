@@ -12,10 +12,10 @@ const IDS = ["@AXSplitGroup", "@AXOutline=Sidebar", "@AXSplitter", "@AXButton=Ne
 const THRESHOLD = 780;
 
 type Act = { op: "resize"; to: number; step: number } | { op: "reset" };
-interface App { c: Channel; bug?: string; last: F.Series; width: number; minW: number }
-interface Snap { width: number; minW: number }
+interface App { c: Channel; bug?: string; last: F.Series; width: number; height: number; minW: number }
+interface Snap { width: number; height: number; minW: number }
 
-const mac = host<App, Act, { steps: number; width: number }, Snap>({
+const mac = host<App, Act, { steps: number; width: number; height: number }, Snap>({
   async open(ctx) {
     const inst = await instance();
     const c = await Channel.unix(inst.sock);
@@ -23,14 +23,19 @@ const mac = host<App, Act, { steps: number; width: number }, Snap>({
     await new Promise(r => setTimeout(r, 1500));
     await c.call("window", { w: 1060, h: 760 });
     await c.call("env", { appearance: "light", reduceMotion: false });
-    const w = (await c.call("window", { w: 1060, h: 760 })).window;
-    return { c, bug: ctx.bug, last: [], width: w.w, minW: w.minW };
+    let w = (await c.call("window", { w: 1060, h: 760 })).window;
+    // The minimum width is briefly 0 at launch until the sidebar sets it; start from the settled value.
+    for (let i = 0; i < 50 && w.minW < 1; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      w = (await c.call("size")).window;
+    }
+    return { c, bug: ctx.bug, last: [], width: w.w, height: w.h, minW: w.minW };
   },
   async act(a, action) {
     if (action.op === "reset") {
       const w = (await a.c.call("window", { w: 1060, h: 760 })).window;
-      a.width = w.w; a.minW = w.minW; a.last = [];
-      return { steps: 0, width: a.width };
+      a.width = w.w; a.height = w.h; a.minW = w.minW; a.last = [];
+      return { steps: 0, width: a.width, height: a.height };
     }
     await a.c.call("frames", { op: "start", ids: IDS, scroll: [], max: 3000 });
     const r = await a.c.call("resize", { to: action.to, step: action.step, bug: a.bug }, 60_000);
@@ -44,11 +49,13 @@ const mac = host<App, Act, { steps: number; width: number }, Snap>({
       if (!d.more) break;
     }
     a.last = series;
-    a.width = r.window.w; a.minW = r.window.minW;
+    // Read the window after the hold: the app may still correct it once the resize command has replied.
+    const w = (await a.c.call("size")).window;
+    a.width = w.w; a.height = w.h; a.minW = w.minW;
     // The resize ticks are deterministic; the display samples during the 400 ms hold are not.
-    return { steps: r.frames, width: a.width };
+    return { steps: r.frames, width: a.width, height: a.height };
   },
-  observe: a => ({ width: a.width, minW: a.minW }),
+  observe: a => ({ width: a.width, height: a.height, minW: a.minW }),
   close: a => a.c.close(),
 });
 
@@ -60,9 +67,11 @@ export default test<Act, { belowMinimum: boolean }, { mac: typeof mac }>({
   cover: { "below-minimum": 0 },
   choices(w): Choice<Act>[] {
     const at = w.snapshots.mac?.width ?? 1060;
+    // One point per frame near the minimum; long resizes go faster so each act stays within Tear's 10 s call limit.
+    const near = (to: number) => (Math.abs(at - to) > 200 ? 8 : 1);
     const options: Choice<Act>[] = [
-      ...(at > THRESHOLD + 1 ? [choice<Act>({ op: "resize", to: THRESHOLD + 1, step: 1 }, 3)] : []),
-      choice<Act>({ op: "resize", to: THRESHOLD - 1, step: 1 }, 2),
+      ...(at > THRESHOLD + 1 ? [choice<Act>({ op: "resize", to: THRESHOLD + 1, step: near(THRESHOLD + 1) }, 3)] : []),
+      choice<Act>({ op: "resize", to: THRESHOLD - 1, step: near(THRESHOLD - 1) }, 2),
       choice<Act>({ op: "resize", to: 1060, step: 4 }, 2),
       choice<Act>({ op: "resize", to: 1440, step: 8 }, 1),
       choice<Act>({ op: "reset" }, 1),
@@ -70,9 +79,12 @@ export default test<Act, { belowMinimum: boolean }, { mac: typeof mac }>({
     return options;
   },
   act(w, a) { w.hosts.mac.send(a); },
-  reply(w, sent) {
+  reply(w, sent, reply) {
     const a = sent.action as Act;
     if (a.op !== "resize") return;
+    // A width resize never changes the height, including when the app clamps to its minimum width.
+    const height = (reply as { height: number }).height;
+    assert(height === 760, "keeps-height", `height ${height} after resizing the width to ${a.to}`);
     const frames = w.apps.mac.last;
     if (a.to < THRESHOLD) w.state.belowMinimum = true;
     // Keep wall-clock timestamps and display-link sample indices out of the replay transcript.

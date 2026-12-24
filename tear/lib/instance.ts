@@ -30,5 +30,5 @@ async function start(): Promise<Instance> {
     });
   });
   const name = out.match(/^(Polymux \d+) running/m)![1];
-  return { name, data, sock: path.join(data, "e2e.sock"), stop, pid: child.pid! };
+  return { name, data, sock: path.join(path.dirname(data), "e2e.sock"), stop, pid: child.pid! };
 }
