@@ -195,6 +195,19 @@ impl octet_agent::extension_provider::ProviderRequestHookFactory for PigFactory 
     }
 }
 
+/// Binds the request shaping of an endpoint with no catalogue entry.
+struct UnlistedFactory(pig::Unlisted);
+
+impl octet_agent::extension_provider::ProviderRequestHookFactory for UnlistedFactory {
+    fn bind_provider_request_hook(
+        &self,
+        _resource_owner: &str,
+        _warnings: &octet_agent::extension_provider::ProviderHookWarnings,
+    ) -> std::result::Result<Option<Arc<dyn octet_ai::ProviderRequestHook>>, String> {
+        Ok(Some(Arc::new(self.0.clone())))
+    }
+}
+
 fn fixture_key() -> String {
     "fixture".into()
 }
@@ -1591,6 +1604,11 @@ async fn run_turn(
     } else {
         &turn.api_key
     });
+    if turn.shape.is_none() {
+        extensions.provider_request_hook(UnlistedFactory(pig::Unlisted {
+            base_url: turn.base_url.to_string(),
+        }));
+    }
     if let Some(shape) = &turn.shape {
         extensions.provider_request_hook(PigFactory(pig::PigWire {
             refresh: turn.refresh_credentials.then(|| pig::Refresh {

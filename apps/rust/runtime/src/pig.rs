@@ -1339,6 +1339,57 @@ fn only_text(content: &Value) -> Option<String> {
     Some(text)
 }
 
+/// Whether an OpenAI-compatible endpoint takes `store`, by its base URL as PiG's detectCompat reads it. Google's
+/// endpoint is here too: PiG served it through its Gemini provider, and its compatible path refuses the field.
+pub fn takes_store(base_url: &str) -> bool {
+    const REFUSES: [&str; 14] = [
+        "integrate.api.nvidia.com",
+        "cerebras.ai",
+        "api.x.ai",
+        "api.together.ai",
+        "api.together.xyz",
+        "chutes.ai",
+        "api.z.ai",
+        "open.bigmodel.cn",
+        "api.moonshot.",
+        "opencode.ai",
+        "api.cloudflare.com",
+        "gateway.ai.cloudflare.com",
+        "api.ant-ling.com",
+        "generativelanguage.googleapis.com",
+    ];
+    !REFUSES.iter().any(|part| base_url.contains(part))
+        && !base_url.to_lowercase().contains("deepseek.com")
+}
+
+/// Shapes a request for an endpoint with no catalogue entry: the server's own, or a custom provider's.
+#[derive(Clone)]
+pub struct Unlisted {
+    pub base_url: String,
+}
+
+impl Unlisted {
+    fn shape(&self, body: &mut Value) {
+        if !takes_store(&self.base_url) {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("store");
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl ProviderRequestHook for Unlisted {
+    async fn before_request(
+        &self,
+        _context: &ProviderRequestContext,
+        mut payload: Value,
+    ) -> Result<Option<Value>, AiError> {
+        self.shape(&mut payload);
+        Ok(Some(payload))
+    }
+}
+
 #[async_trait]
 impl ProviderRequestHook for PigWire {
     async fn before_request(
@@ -1430,6 +1481,32 @@ impl ProviderRequestHook for PigWire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Gemini's compatible path answers 400 to `store`, and PiG never sent it to the others listed.
+    #[test]
+    fn store_goes_only_to_endpoints_that_take_it() {
+        for (url, takes) in [
+            ("https://api.openai.com/v1", true),
+            ("http://127.0.0.1:1234/v1", true),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                false,
+            ),
+            ("https://opencode.ai/zen/go/v1", false),
+            ("https://api.DeepSeek.com/v1", false),
+            ("https://api.cerebras.ai/v1", false),
+            ("https://api.x.ai/v1", false),
+            ("https://api.moonshot.cn/v1", false),
+        ] {
+            let mut body = json!({"model": "m", "messages": [], "store": false});
+            Unlisted {
+                base_url: url.into(),
+            }
+            .shape(&mut body);
+            assert_eq!(body.get("store").is_some(), takes, "{url}");
+            assert_eq!(body["model"], "m");
+        }
+    }
 
     fn body(replies: usize) -> Value {
         let mut messages = Vec::new();
