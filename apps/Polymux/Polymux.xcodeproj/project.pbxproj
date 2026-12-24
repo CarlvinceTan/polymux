@@ -212,6 +212,9 @@
 			buildActionMask = 2147483647;
 			files = (
 			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
 			name = "Stamp commit";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
