@@ -199,6 +199,8 @@ Maintenance uses the normal authenticated API. All paired clients may read statu
 
 Responses contain `state`, `active`, `blocked`, `buildSHA`, and `instance`. `instance` changes on every server start. `active` counts admitted operations, not agents; `blocked` is the persisted-work safety check populated by `seal`.
 
+`buildSHA` is the commit, with `-dirty.<UTC time>` appended when tracked files differ from it. Update detection compares it for equality, so a clean rebuild of one commit is the same build and a dirty build never matches a clean one. `polymux version --long` adds the UTC build time, which is never compared. The macOS and iOS app record their commit as `PolymuxCommit` in Info.plist (suffix `-dirty` when dirty) and show it beside the version in Settings.
+
 | State | Behaviour |
 | --- | --- |
 | `running` | Normal admission. |

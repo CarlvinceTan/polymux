@@ -77,9 +77,10 @@ struct UpdatesSettings: View {
         let short = (info["CFBundleShortVersionString"] as? String) ?? ""
         let build = (info["CFBundleVersion"] as? String) ?? ""
         let channel = channel(info).map { " \($0)" } ?? ""
-        if !short.isEmpty && !build.isEmpty { return "\(short) (\(build))\(channel)" }
-        if !short.isEmpty { return short + channel }
-        if !build.isEmpty { return build + channel }
+        let commit = (info["PolymuxCommit"] as? String).map { " \($0.prefix(7))\($0.hasSuffix("-dirty") ? "-dirty" : "")" } ?? ""
+        if !short.isEmpty && !build.isEmpty { return "\(short) (\(build))\(channel)\(commit)" }
+        if !short.isEmpty { return short + channel + commit }
+        if !build.isEmpty { return build + channel + commit }
         return "Development"
     }
 
