@@ -8,7 +8,7 @@ use crate::{
     response, route, stop,
     stop::Turns,
     tls,
-    tunnel::Tunnel,
+    tunnel::{Binary, Tunnel},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http_body_util::{BodyExt, Limited};
@@ -94,7 +94,7 @@ struct Config {
     listen: SocketAddr,
     device: Option<SocketAddr>,
     public: Option<SocketAddr>,
-    tunnel: Option<PathBuf>,
+    tunnel: Option<Binary>,
     worker: Option<(OsString, String)>,
     multi: Option<(OsString, Vec<String>)>,
     first_bot: Option<OsString>,
@@ -294,6 +294,7 @@ impl Config {
                 device,
                 public,
                 public_url,
+                no_tunnel,
             })?));
         }
         if no_tunnel == tunnel.is_some() || data.is_empty() || bootstrap && import_pig {
@@ -372,7 +373,7 @@ impl Config {
             listen,
             device,
             public,
-            tunnel,
+            tunnel: tunnel.map(Binary::Fixed),
             worker,
             multi,
             first_bot,
@@ -399,6 +400,7 @@ impl Config {
             device,
             public,
             public_url,
+            no_tunnel,
         } = settings;
         let public_url = (!public_url.is_empty())
             .then(|| origin(&public_url))
@@ -459,7 +461,7 @@ impl Config {
             listen,
             device: Some(device),
             public,
-            tunnel: None,
+            tunnel: (!no_tunnel).then_some(Binary::Find),
             worker: None,
             multi: None,
             first_bot: None,
@@ -488,6 +490,7 @@ struct Production {
     device: String,
     public: String,
     public_url: String,
+    no_tunnel: bool,
 }
 
 /// Go's remoteURL: an HTTPS origin with no credentials, path, query or fragment. It follows
@@ -1789,15 +1792,17 @@ impl Http {
             if let Some(url) = self.pick_invite().await {
                 return self.auth.invite(&url, role, None);
             }
-            if let Some(tunnel) = &self.tunnel {
-                let Some(ticket) = tunnel.ticket().await else {
+            if let Some(tunnel) = self.tunnel.as_ref().filter(|tunnel| tunnel.only) {
+                let Some(endpoint) = tunnel.ticket().await else {
                     return fail(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "tunnel_unavailable",
                         "The tunnel is not ready. Try again shortly.",
                     );
                 };
-                return self.auth.invite(&tunnel.origin, role, Some(&ticket));
+                return self
+                    .auth
+                    .invite(&endpoint.origin, role, Some(&endpoint.ticket));
             }
             let origin = if lane == Lane::Public {
                 self.public_origin
@@ -1806,7 +1811,12 @@ impl Http {
             } else {
                 &self.local_origin
             };
-            return self.auth.invite(origin, role, None);
+            // Go's invite: the direct address, with a ticket when the tunnel is ready.
+            let ticket = match &self.tunnel {
+                Some(tunnel) => tunnel.ticket().await.map(|endpoint| endpoint.ticket),
+                None => None,
+            };
+            return self.auth.invite(origin, role, ticket.as_deref());
         }
         if self.pairing && request.uri().path() == "/redeem" {
             return not_found();
@@ -2120,6 +2130,33 @@ async fn proof(key: &hmac::Key, port: u16, request: Request<Incoming>) -> Respon
         header::HeaderValue::from_static("no-store"),
     );
     reply
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+
+    fn tunnel(args: &[&str]) -> Option<Binary> {
+        let args = ["--data", "/nonexistent/polymux"].iter().chain(args);
+        Config::parse(args.map(OsString::from))
+            .unwrap()
+            .unwrap()
+            .tunnel
+    }
+
+    #[test]
+    fn production_runs_the_tunnel_unless_disabled() {
+        assert!(matches!(tunnel(&[]), Some(Binary::Find)));
+        assert!(tunnel(&["--no-tunnel"]).is_none());
+        assert!(tunnel(&["-no-tunnel=true"]).is_none());
+        assert!(matches!(tunnel(&["--no-tunnel=false"]), Some(Binary::Find)));
+    }
+
+    #[test]
+    fn a_fixture_runs_only_the_given_sidecar() {
+        let fixture = ["--bootstrap-only", "--no-tunnel"];
+        assert!(tunnel(&fixture).is_none());
+    }
 }
 
 /// Live Bonjour check: advertise on a non-loopback address through the real

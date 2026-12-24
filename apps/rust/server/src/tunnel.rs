@@ -2,6 +2,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Read, Write},
@@ -19,50 +20,95 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) struct Tunnel {
+const VERSION: &str = "0.40.0";
+const ARCHIVE_LIMIT: u64 = 64 << 20;
+
+/// Pinned release archives; a download that does not match is never run.
+const CHECKSUMS: [(&str, &str); 4] = [
+    (
+        "darwin-aarch64",
+        "69cbaf8beb0e1278a02e4c79b26507ac9fb87216c830a587e225ec59337ab30e",
+    ),
+    (
+        "darwin-x86_64",
+        "423d3bde2e480320e20dc630136bbc61b6d20f0a27e2d6c8c845c43a82df74d2",
+    ),
+    (
+        "linux-aarch64",
+        "9b5797cdfeb3d4a91575e1a7696971eec9403e400121744c88891b8ecbf2d26f",
+    ),
+    (
+        "linux-x86_64",
+        "bce08ab425dbe2642f8e89ba7e0d8e910a2da36cca662e56f793054a69f68b30",
+    ),
+];
+
+/// Where the dumbpipe sidecar comes from.
+pub(crate) enum Binary {
+    /// The fixture's `--tunnel-sidecar PATH`.
+    Fixed(PathBuf),
+    /// Go's lookup: `POLYMUX_DUMBPIPE`, then PATH, then a verified download in the data.
+    Find,
+}
+
+/// A tunnel published once dumbpipe prints its ticket.
+#[derive(Clone)]
+pub(crate) struct Endpoint {
     pub origin: String,
-    ticket: watch::Receiver<Option<String>>,
+    pub ticket: String,
+}
+
+pub(crate) struct Tunnel {
+    /// Fixture invitations reach the server only through the tunnel.
+    pub only: bool,
+    start: watch::Sender<bool>,
+    endpoint: watch::Receiver<Option<Endpoint>>,
 }
 
 impl Tunnel {
+    /// Prepares a tunnel to target. As in Go, the sidecar starts at once only when this
+    /// server has a tunnel identity already, so existing pairings keep working; otherwise
+    /// it waits for the first ticket request.
     pub(crate) fn open(
         data: &Path,
-        binary: PathBuf,
+        binary: Binary,
         target: SocketAddr,
     ) -> io::Result<(Self, Sidecar)> {
-        let binary = binary.canonicalize()?;
-        if !binary.is_file() {
-            return Err(io::Error::other("tunnel sidecar is not a regular file"));
-        }
-        let secret = secret(data)?;
-        let mut seed = Zeroizing::new([0u8; 32]);
-        for (index, byte) in seed.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&secret[index * 2..index * 2 + 2], 16)
-                .map_err(|_| io::Error::other("invalid tunnel secret"))?;
-        }
-        let key = Ed25519KeyPair::from_seed_unchecked(seed.as_slice())
-            .map_err(|_| io::Error::other("invalid tunnel secret"))?;
-        let id: String = key.public_key().as_ref()[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let (published, ticket) = watch::channel(None);
+        let only = matches!(binary, Binary::Fixed(_));
+        let binary = match binary {
+            Binary::Fixed(path) => {
+                let path = path.canonicalize()?;
+                if !path.is_file() {
+                    return Err(io::Error::other("tunnel sidecar is not a regular file"));
+                }
+                Binary::Fixed(path)
+            }
+            Binary::Find => Binary::Find,
+        };
+        let dir = data.join("tunnel");
+        let (start, wake) = watch::channel(dir.join("secret").exists());
+        let (published, endpoint) = watch::channel(None);
         Ok((
             Self {
-                origin: format!("http://{id}.tunnel.invalid"),
-                ticket,
+                only,
+                start,
+                endpoint,
             },
             Sidecar {
+                dir,
                 binary,
                 target,
-                secret,
+                wake,
                 published,
             },
         ))
     }
 
-    pub(crate) async fn ticket(&self) -> Option<String> {
-        let mut current = self.ticket.clone();
+    /// Starts the sidecar if needed and waits briefly for its ticket.
+    pub(crate) async fn ticket(&self) -> Option<Endpoint> {
+        self.start
+            .send_if_modified(|started| !std::mem::replace(started, true));
+        let mut current = self.endpoint.clone();
         timeout(Duration::from_secs(15), current.wait_for(Option::is_some))
             .await
             .ok()?
@@ -72,24 +118,33 @@ impl Tunnel {
 }
 
 pub(crate) struct Sidecar {
-    binary: PathBuf,
+    dir: PathBuf,
+    binary: Binary,
     target: SocketAddr,
-    secret: Zeroizing<String>,
-    published: watch::Sender<Option<String>>,
+    wake: watch::Receiver<bool>,
+    published: watch::Sender<Option<Endpoint>>,
 }
 
 impl Sidecar {
-    pub(crate) async fn run(self, mut stop: watch::Receiver<bool>) {
+    pub(crate) async fn run(mut self, mut stop: watch::Receiver<bool>) {
+        tokio::select! {
+            _ = stop.wait_for(|stopped| *stopped) => return,
+            _ = self.wake.wait_for(|started| *started) => {}
+        }
         let mut delay = Duration::from_secs(2);
         while !*stop.borrow() {
             let started = tokio::time::Instant::now();
-            let _ = self.once(&mut stop).await;
+            let result = self.once(&mut stop).await;
             self.published.send_replace(None);
             if *stop.borrow() {
                 return;
             }
-            eprintln!("level=WARN msg=\"tunnel sidecar exited; retrying\"");
-            if started.elapsed() >= Duration::from_secs(60) {
+            let error = match result {
+                Ok(()) => "the sidecar exited".to_owned(),
+                Err(err) => err.to_string(),
+            };
+            eprintln!("level=WARN msg=\"tunnel unavailable\" error={error:?}");
+            if started.elapsed() > Duration::from_secs(60) {
                 delay = Duration::from_secs(2);
             }
             tokio::select! {
@@ -101,12 +156,18 @@ impl Sidecar {
     }
 
     async fn once(&self, stop: &mut watch::Receiver<bool>) -> io::Result<()> {
-        let mut child = Command::new(&self.binary)
+        let binary = tokio::select! {
+            _ = stop.changed() => return Ok(()),
+            binary = self.binary() => binary?,
+        };
+        let secret = secret(&self.dir)?;
+        let origin = origin(&secret)?;
+        let mut child = Command::new(&binary)
             .arg("listen-tcp")
             .arg("--host")
             .arg(self.target.to_string())
             .env_clear()
-            .env("IROH_SECRET", self.secret.as_str())
+            .env("IROH_SECRET", secret.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -127,27 +188,143 @@ impl Sidecar {
                 line = lines.next_line() => {
                     let Some(line) = line? else { return child.kill().await };
                     // dumbpipe writes its private key to stderr too; never forward its output.
-                    if let Some(ticket) = line.split_whitespace().find(|word| {
-                        (41..=4096).contains(&word.len())
-                            && word.starts_with("endpoint")
-                            && word.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    }) {
-                        self.published.send_replace(Some(ticket.to_owned()));
+                    if let Some(ticket) = parse_ticket(&line) {
+                        self.published.send_replace(Some(Endpoint {
+                            origin: origin.clone(),
+                            ticket: ticket.to_owned(),
+                        }));
+                        eprintln!("level=INFO msg=\"tunnel ready\"");
                     }
                 }
             }
         }
     }
+
+    async fn binary(&self) -> io::Result<PathBuf> {
+        if let Binary::Fixed(path) = &self.binary {
+            return Ok(path.clone());
+        }
+        if let Some(path) = std::env::var_os("POLYMUX_DUMBPIPE").filter(|path| !path.is_empty()) {
+            return Ok(PathBuf::from(path));
+        }
+        if let Some(path) = crate::acp::registry::look("dumbpipe") {
+            return Ok(path);
+        }
+        let path = self.dir.join(format!("dumbpipe-{VERSION}"));
+        if !path.exists() {
+            download(&path).await?;
+        }
+        Ok(path)
+    }
 }
 
-fn secret(data: &Path) -> io::Result<Zeroizing<String>> {
-    let dir = data.join("tunnel");
-    match DirBuilder::new().mode(0o700).create(&dir) {
+fn parse_ticket(line: &str) -> Option<&str> {
+    line.split_whitespace().find(|word| {
+        (41..=4096).contains(&word.len())
+            && word.starts_with("endpoint")
+            && word.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
+/// The host name the app derives from a ticket: the first 8 bytes of the endpoint id.
+fn origin(secret: &str) -> io::Result<String> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    for (index, byte) in seed.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&secret[index * 2..index * 2 + 2], 16)
+            .map_err(|_| io::Error::other("invalid tunnel secret"))?;
+    }
+    let key = Ed25519KeyPair::from_seed_unchecked(seed.as_slice())
+        .map_err(|_| io::Error::other("invalid tunnel secret"))?;
+    let id: String = key.public_key().as_ref()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("http://{id}.tunnel.invalid"))
+}
+
+async fn download(path: &Path) -> io::Result<()> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let platform = format!("{os}-{}", std::env::consts::ARCH);
+    let want = CHECKSUMS
+        .iter()
+        .find(|(name, _)| *name == platform)
+        .map(|(_, sum)| *sum)
+        .ok_or_else(|| io::Error::other(format!("no tunnel build for {platform}")))?;
+    let url = format!(
+        "https://github.com/n0-computer/dumbpipe/releases/download/v{VERSION}/dumbpipe-v{VERSION}-{platform}.tar.gz"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(io::Error::other)?;
+    let mut response = client.get(url).send().await.map_err(io::Error::other)?;
+    if !response.status().is_success() {
+        return Err(io::Error::other(format!(
+            "tunnel download returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    let mut archive = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
+        if (archive.len() + chunk.len()) as u64 > ARCHIVE_LIMIT {
+            return Err(io::Error::other("tunnel download is too large"));
+        }
+        archive.extend_from_slice(&chunk);
+    }
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || install(&archive, want, &path))
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// Extracts the archive only when it matches the pinned checksum.
+fn install(archive: &[u8], want: &str, path: &Path) -> io::Result<()> {
+    let sum: String = Sha256::digest(archive)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if sum != want {
+        return Err(io::Error::other("tunnel download failed its checksum"));
+    }
+    let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    for entry in entries.entries()? {
+        let entry = entry?;
+        if entry.header().entry_type() != tar::EntryType::Regular
+            || entry.path()?.file_name() != Some("dumbpipe".as_ref())
+        {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let mut partial = path.as_os_str().to_owned();
+        partial.push(".partial");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o700)
+            .open(&partial)?;
+        io::copy(&mut entry.take(ARCHIVE_LIMIT), &mut file)?;
+        file.sync_all()?;
+        return fs::rename(partial, path);
+    }
+    Err(io::Error::other("tunnel archive has no dumbpipe binary"))
+}
+
+fn secret(dir: &Path) -> io::Result<Zeroizing<String>> {
+    match DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),
     }
-    let info = fs::symlink_metadata(&dir)?;
+    let info = fs::symlink_metadata(dir)?;
     if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::other(
             "tunnel directory must be private and not a symlink",
@@ -193,4 +370,160 @@ fn secret(data: &Path) -> io::Result<Zeroizing<String>> {
         Err(err) => return Err(err),
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TICKET: &str = "endpointaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "polymux-tunnel-{name}-{}-{}",
+            std::process::id(),
+            polymux_store::new_id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A stand-in dumbpipe that records each start and its pid, then prints a ticket.
+    fn fake(dir: &Path) -> PathBuf {
+        let path = dir.join("dumbpipe");
+        let starts = dir.join("starts");
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho $$ >> '{}'\necho \"connect with: dumbpipe connect-tcp {TICKET}\" >&2\nexec /bin/sleep 60\n",
+                starts.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    fn starts(dir: &Path) -> Vec<i32> {
+        fs::read_to_string(dir.join("starts"))
+            .unwrap_or_default()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
+
+    fn alive(pid: i32) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn target() -> SocketAddr {
+        "127.0.0.1:9".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_an_identity_the_sidecar_waits_for_a_ticket_request() {
+        let dir = scratch("lazy");
+        let (tunnel, sidecar) = Tunnel::open(&dir, Binary::Fixed(fake(&dir)), target()).unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let run = tokio::spawn(sidecar.run(stopped));
+        sleep(Duration::from_millis(500)).await;
+        assert!(starts(&dir).is_empty(), "started before any ticket request");
+        assert!(!dir.join("tunnel/secret").exists());
+        let endpoint = tunnel.ticket().await.expect("ticket after a request");
+        assert_eq!(endpoint.ticket, TICKET);
+        assert!(endpoint.origin.ends_with(".tunnel.invalid"));
+        assert_eq!(starts(&dir).len(), 1);
+        stop.send_replace(true);
+        run.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_existing_identity_starts_at_once_and_stops_with_the_server() {
+        let dir = scratch("eager");
+        secret(&dir.join("tunnel")).unwrap();
+        let (_tunnel, sidecar) = Tunnel::open(&dir, Binary::Fixed(fake(&dir)), target()).unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let run = tokio::spawn(sidecar.run(stopped));
+        let mut waited = 0;
+        while starts(&dir).is_empty() && waited < 50 {
+            sleep(Duration::from_millis(100)).await;
+            waited += 1;
+        }
+        let pid = *starts(&dir)
+            .first()
+            .expect("started without a ticket request");
+        assert!(alive(pid));
+        stop.send_replace(true);
+        run.await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        assert!(!alive(pid), "sidecar outlived the server");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_identity_survives_a_restart() {
+        let dir = scratch("identity").join("tunnel");
+        let first = secret(&dir).unwrap();
+        let written = fs::read(dir.join("secret")).unwrap();
+        let second = secret(&dir).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(fs::read(dir.join("secret")).unwrap(), written);
+        assert_eq!(origin(&first).unwrap(), origin(&second).unwrap());
+        assert_eq!(
+            fs::metadata(dir.join("secret"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_identity_is_never_replaced() {
+        let dir = scratch("damaged").join("tunnel");
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        fs::write(dir.join("secret"), "short\n").unwrap();
+        fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(secret(&dir).is_err());
+        assert_eq!(fs::read_to_string(dir.join("secret")).unwrap(), "short\n");
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    fn archive(body: &[u8]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "dumbpipe-v0.40.0/dumbpipe", body)
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn a_download_installs_only_when_it_matches_the_pin() {
+        let dir = scratch("install");
+        let path = dir.join("tunnel/dumbpipe-0.40.0");
+        let bytes = archive(b"binary");
+        let sum: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(install(&bytes, &"0".repeat(64), &path).is_err());
+        assert!(!path.exists());
+        install(&bytes, &sum, &path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"binary");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

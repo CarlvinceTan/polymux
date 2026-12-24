@@ -359,7 +359,7 @@ fn environ(env: &HashMap<String, String>) -> Vec<String> {
 }
 
 /// Go's `exec.LookPath`: the first executable named on PATH.
-fn look(name: &str) -> Option<PathBuf> {
+pub(crate) fn look(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return executable(Path::new(name)).then(|| PathBuf::from(name));
     }

@@ -245,7 +245,11 @@ pub(crate) async fn start_move(http: &Arc<Http>, request: Request<Incoming>) -> 
 /// reads from the relay.
 async fn move_ticket(http: &Http) -> String {
     match &http.tunnel {
-        Some(tunnel) => tunnel.ticket().await.unwrap_or_default(),
+        Some(tunnel) => tunnel
+            .ticket()
+            .await
+            .map(|endpoint| endpoint.ticket)
+            .unwrap_or_default(),
         None => String::new(),
     }
 }

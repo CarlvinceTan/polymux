@@ -493,19 +493,22 @@ pub(super) async fn announce(http: &Http) {
 }
 
 async fn back_invite(http: &Http, code: &str) -> Invite {
-    if let Some(tunnel) = &http.tunnel
-        && let Some(ticket) = tunnel.ticket().await
-    {
-        return Invite {
-            url: tunnel.origin.clone(),
+    let endpoint = match &http.tunnel {
+        Some(tunnel) => tunnel.ticket().await,
+        None => None,
+    };
+    match endpoint {
+        Some(endpoint) if http.tunnel.as_ref().is_some_and(|tunnel| tunnel.only) => Invite {
+            url: endpoint.origin,
             token: code.to_owned(),
-            ticket,
-        };
-    }
-    Invite {
-        url: http.local_origin.clone(),
-        token: code.to_owned(),
-        ticket: String::new(),
+            ticket: endpoint.ticket,
+        },
+        // Go's peer invite: the direct address, with a ticket when the tunnel is ready.
+        endpoint => Invite {
+            url: http.local_origin.clone(),
+            token: code.to_owned(),
+            ticket: endpoint.map(|endpoint| endpoint.ticket).unwrap_or_default(),
+        },
     }
 }
 

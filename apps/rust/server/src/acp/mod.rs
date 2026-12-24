@@ -5,7 +5,7 @@
 //! deltas, and returns its final text.
 mod client;
 mod install;
-mod registry;
+pub(crate) mod registry;
 mod types;
 
 pub(crate) use client::{Config, Delta, Failure, Session};
