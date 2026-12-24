@@ -1,5 +1,7 @@
 # Hub
 
+This branch has no Hub code. Hub's native app screens (`surface: "hub"`) and its Go service are kept on the `hub-plugin` branch, which is what this page describes.
+
 Hub lets you read and send messages and mail from Polymux. `polymux-hub` (`plugins/hub/internal/hub`) runs Tuwunel on loopback with federation off, one account, and the mautrix bridges as children. The app only talks to `polymux-hub`, never to Matrix. Mail uses IMAP and SMTP directly, always over TLS. Contact links and broadcast lists stay on the server.
 
 Routes, relative to `/plugins/hub/api`: `status`, `settings`, `chats?since=`, `chats/{id}/messages`, `chats/{id}/members`, `chats/{id}/name`, `stickers`, `media`, `platforms/{id}/logins`, `people`, `chats` (POST starts one), `links`, `broadcasts`, `mail`, `mail/send`, `mail/uploads`, `mail/{id}`, `mail/{id}/health`, `mail/{id}/signatures`, `mail/{id}/folders`, `mail/{id}/messages?folder=&page=&query=&sort=`, `mail/{id}/messages/{uid}`, `mail/{id}/messages/{uid}/files/{part}`, `mail/oauth/{provider}`. Agents get `tools/email_*`, listed in `plugin.json`, with `skills/email.md`.
