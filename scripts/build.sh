@@ -137,11 +137,15 @@ dmg() (
 )
 
 # Build identity: the commit, plus `-dirty.<UTC time>` when tracked files differ from it, so a
-# dirty build never equals the clean one or another dirty build. Clean rebuilds keep the same id.
+# dirty build never equals the clean one or another dirty build. A clean build takes the commit's
+# committer time, so rebuilding one commit stamps the same values and doesn't recompile the server.
 build_id() {
   BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
-  if [ "$SHA" != unknown ] && ! git -C "$ROOT" diff --quiet HEAD 2>/dev/null; then
+  [ "$SHA" = unknown ] && return
+  if git -C "$ROOT" diff --quiet HEAD 2>/dev/null; then
+    BUILT=$(TZ=UTC git -C "$ROOT" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+  else
     SHA="$SHA-dirty.$(printf '%s' "$BUILT" | tr -d ':-')"
   fi
 }
