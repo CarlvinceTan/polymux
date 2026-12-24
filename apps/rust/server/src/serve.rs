@@ -80,6 +80,11 @@ pub(crate) const BUILD: &str = match option_env!("POLYMUX_BUILD_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
+/// UTC build time. Display only; never part of the build identity compared for updates.
+pub(crate) const BUILT: &str = match option_env!("POLYMUX_BUILD_TIME") {
+    Some(time) => time,
+    None => "unknown",
+};
 const USAGE: &str = "usage: polymux-server-fixture serve (--bootstrap-only | --octet-worker PATH [--octet-agent ID [--import-pig] | --octet-agents ID,ID [--import-pig] | --octet-first-bot]) --data DIR [--no-mdns] (--no-tunnel | --tunnel-sidecar PATH) [--listen IP:PORT] [--device-listen 127.0.0.1:PORT [--public-listen LOOPBACK:PORT]] [--log-dir DIR] | serve --version";
 const GRACE: Duration = Duration::from_secs(5);
 

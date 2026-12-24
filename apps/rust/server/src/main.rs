@@ -103,7 +103,11 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
         #[cfg(unix)]
         Some("version") => {
-            println!("{}", serve::BUILD);
+            match args.next().map(|arg| arg.to_string_lossy().into_owned()).as_deref() {
+                None => println!("{}", serve::BUILD),
+                Some("--long") => println!("{} built {}", serve::BUILD, serve::BUILT),
+                Some(_) => return Err("usage: polymux version [--long]".into()),
+            }
             return Ok(());
         }
         // Go's `move` hands the copy to a `move-worker` process once the server has sealed
