@@ -9,6 +9,8 @@ case ${1:-} in
     udid=$(xcrun simctl create "Tear $$" "$2" "$3")
     xcrun simctl boot "$udid"
     xcrun simctl bootstatus "$udid" -b >/dev/null
+    # SwiftUI builds its accessibility elements, which the frame sampler reads, only with this on.
+    xcrun simctl spawn "$udid" defaults write com.apple.Accessibility ApplicationAccessibilityEnabled -bool true
     echo "$udid" ;;
   install)
     work=$(mktemp -d "${TMPDIR:-/tmp}/tear-sim.XXXXXX")

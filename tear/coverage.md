@@ -79,7 +79,7 @@ checked once before each wave (`df -k /` × 1024).
 | Rust server + chat-race host | `tear/run.sh build` | uses the warm `.build/rust` cache; ≈ 1–2 GB growth |
 | Octet worker | `POLYMUX_RUNTIME_BIN=<copy of an existing worker>`; else `apps/rust/runtime/build.sh` (clones and compiles Octet) | copy ≈ 0.1 GB; rebuild is large: avoid |
 | macOS app (DEBUG, with lane 3's channel) | `scripts/check.sh macos <out.app>` into `.build/xcode-test` | ≈ 0.4 GB growth from the moved cache |
-| iOS simulator app | `scripts/check.sh ios <out.app>` | ≈ 1 GB; **blocked** (below) |
+| iOS simulator app | `scripts/check.sh ios <out.app>` | ≈ 1 GB |
 
 All slices reuse these: `POLYMUX_E2E_PREBUILT=1 POLYMUX_E2E_APP=<shared app>` and one server binary
 copy per instance (`scripts/run.sh` does the copy). No slice builds.
@@ -88,7 +88,7 @@ copy per instance (`scripts/run.sh` does the copy). No slice builds.
 
 | Gap | Why |
 | --- | --- |
-| iPhone and iPad runs | `simctl` hangs: CoreSimulator service 1174.21 is older than the 1215.3 that Xcode 27.3 requires. Fixing it installs Apple software (`xcodebuild -runFirstLaunch`, admin), which is outside this task. Cells are marked Blocked in `matrix.py`. |
+| iPad runs | iOS 27.1 offers no iPad device type; the iOS 27.3 runtime (8.4 GiB) would breach the 25 GiB disk reserve. |
 | Real Split View, Slide Over, Stage Manager | not scriptable headless; simulated as container widths with a `horizontalSizeClass` override, so OS-level multitasking transitions (the scene resize animation itself) are not exercised |
 | System Reduce Motion / Increase Contrast / Dynamic Type on Mac | changing them needs a permission or foreground focus; a DEBUG override is injected instead, so the system plumbing (`NSWorkspace` notification) is not exercised, only the app's reaction to the value |
 | Hardware keyboard, Stage Manager, external display, real notch devices | physical-device behaviour; the simulator reports the iPhone 17's safe-area insets only |

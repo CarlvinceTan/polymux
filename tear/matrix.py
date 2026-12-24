@@ -29,7 +29,7 @@ ACCESS = {
 }
 APPEARANCE = ["light", "dark"]
 GEOMETRY_SLICES = {"15": "Mac", "16": "touch"}
-BLOCKED = {"iPhone": "CoreSimulator mismatch: simctl hangs (see channel.md)", "iPad": "CoreSimulator mismatch: simctl hangs (see channel.md)"}
+BLOCKED = {"iPad": "no iPad device type on iOS 27.1; the 27.3 runtime breaches the disk reserve (see channel.md)"}
 
 
 def roster():

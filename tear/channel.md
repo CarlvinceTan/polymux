@@ -119,9 +119,10 @@ replay-token pipeline, `--twice` and revert. It is **not** evidence about any pl
 
 ## Blocked
 
-- **iPhone/iPad simulator**: `simctl` hangs on this Mac (CoreSimulator service 1174.21 vs the 1215.3
-  Xcode 27.3 expects; `xcodebuild -list` prints the same). The fix is Apple software installation
-  (`xcodebuild -runFirstLaunch`, run as admin), which this task may not do. Everything iOS above is
-  designed but unrun.
-- **macOS commands** wait for lane 3 (`E2EChannel.swift`, `e2e/desktop.cjs` are not on
-  `port/rust-onto-dev`; it has no E2E channel at all yet).
+- **iPad**: iOS 27.1, the only installed runtime, offers no iPad device type. The iOS 27.3 runtime
+  (8.4 GiB) would leave less than the 25 GiB disk reserve.
+
+The Mac model (`models/15-mac-frames.tear.ts`) and the iPhone model (`models/16-touch-frames.tear.ts`
+on a throwaway device from `sim.sh create`) run. On iOS the app dials in through `E2EDial`, its server
+address points at a closed port (the simulator shares the Mac's loopback), and SwiftUI exposes its
+elements to the sampler only with application accessibility on, which `sim.sh create` sets.

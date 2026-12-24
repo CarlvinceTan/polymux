@@ -1,4 +1,4 @@
-// Slice 15 on iPhone and iPad simulators: rotation, Dynamic Type and (iPad) multitasking widths on the real
+// Slice 16 on iPhone and iPad simulators: rotation, Dynamic Type and (iPad) multitasking widths on the real
 // app, frame by frame. TEAR_SIM names a throwaway booted simulator (tear/sim.sh create) and TEAR_APP the
 // simulator build; each trial reinstalls it for a clean container, and it dials this host's loopback listener
 // (E2EDial.swift). The simulator shares the Mac's loopback, so the app's server address points at a closed

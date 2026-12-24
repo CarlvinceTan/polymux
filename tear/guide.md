@@ -20,7 +20,8 @@ The server is Rust only; nothing here adds Go.
 | `server/` | Rust Tear host: isolated-server chat races (needs `tear/run.sh build`) |
 | `run.sh`, `bugs/` | build and run the Rust host; the planted-bug patch for it |
 | `window.py`, `window.tear.ts` | the earlier Mac handshake spike (needs lane 3's channel; see below) |
-| `models/`, `lib/` | to add: per-slice models and the Channel client (after lane 3 lands) |
+| `models/`, `lib/` | per-slice models and the Channel client and instance helper |
+| `sim.sh` | a throwaway simulator for the touch model: create, install, delete |
 
 ## Run
 
@@ -46,8 +47,8 @@ tear test frames/synthetic.tear.ts --test frames-synthetic --bug-name teleport -
 - `--replay <token> --twice` with the bug planted: `reproduced the failure (2 steps)`.
 - Same token with the bug reverted: `passed (2 steps)`.
 
-This proves the assertions, the shrinking and the replay token. It does not touch the app: the real
-Mac, iPhone and iPad proofs are **not done** (see `channel.md`, Blocked).
+This proves the assertions, the shrinking and the replay token over a synthetic app. The Mac and iPhone
+models run against the real app (`channel.md`); iPad is blocked (`channel.md`, Blocked).
 
 ## The Rust chat races and the Mac spike (ported, not re-verified)
 
