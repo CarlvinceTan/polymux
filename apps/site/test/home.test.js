@@ -96,18 +96,14 @@ test('the hero keeps the voxel island and sample window with nothing supplementa
   assert.equal(hero.querySelector('.native-preview').nextElementSibling, null);
 });
 
-test('the connection map shows wide example breadth and marks Hub groups as an optional plugin', () => {
+test('the connection map shows wide example breadth and no optional plugin tier', () => {
   const document = home.window.document;
   const section = document.querySelector('#connections');
   const map = section.querySelector('.connection-map');
   assert.match(map.querySelector('.connection-core').textContent, /Polymux/);
   const groups = [...map.querySelectorAll('.connection-group')].map((group) => [group.querySelector('h3').textContent, group.querySelectorAll('li').length]);
-  assert.deepEqual(groups, [['Browser', 6], ['Mac apps', 6], ['Messaging via Hub', 8], ['Email via Hub', 4]]);
-  assert.equal(map.querySelectorAll('.hub .connection-group').length, 2, 'Only Hub groups sit behind the optional plugin.');
-  assert.match(map.querySelector('.connection-plugin').textContent, /Optional Hub plugin/);
-  assert.match(section.textContent, /optional Hub plugin/);
-  // Frozen: 12 bridges plus WeChat through its relay. The Hub plugin source lives on the hub-plugin branch.
-  assert.match(map.querySelector('.hub .connection-group header span').textContent, /^13 services$/);
+  assert.deepEqual(groups, [['Browser', 6], ['Mac apps', 6]]);
+  assert.doesNotMatch(section.textContent, /\bHub\b/);
   const setup = document.querySelector('#how-it-works');
   assert.match(setup.textContent, /own server.*local model.*recurring work.*optional Permissions plugin/s);
 });

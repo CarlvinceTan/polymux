@@ -138,11 +138,11 @@ for (const engine of [webkit, chromium]) {
             assert.ok(box.x >= -1 && box.x + box.width <= viewport.width + 1 && box.height > 100, `${label} at ${viewport.width}px: ${JSON.stringify(box)}`);
           }
           const groups = await page.locator('#connections .connection-group').all();
-          assert.equal(groups.length, 4);
+          assert.equal(groups.length, 2);
           for (const [index, group] of groups.entries()) {
             await group.scrollIntoViewIfNeeded();
             await contained(group, 'App group');
-            assert.equal(await group.getByRole('listitem').count(), [6, 6, 8, 4][index]);
+            assert.equal(await group.getByRole('listitem').count(), [6, 6][index]);
           }
           await noOverflow(page, 'Apps and capabilities');
         }

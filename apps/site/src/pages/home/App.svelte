@@ -103,7 +103,7 @@
   <section class="connections" id="connections" aria-labelledby="connections-title">
     <div class="section-heading">
       <h2 id="connections-title">Work with the apps you already use.</h2>
-      <p>Give your agents access to the browser and Mac apps you choose. Connect messaging accounts separately with the optional Hub plugin.</p>
+      <p>Give your agents access to the browser and Mac apps you choose.</p>
     </div>
     <Connections />
   </section>

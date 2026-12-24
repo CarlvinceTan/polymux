@@ -8,7 +8,7 @@ const config = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url
 
 test('removed documentation URLs redirect only to existing guides and fragments', () => {
   const docs = loadContent().docs;
-  for (const slug of ['browser', 'drive', 'hub', 'memory', 'privacy-and-permissions', 'quickstart', 'schedules-and-tasks', 'troubleshooting']) {
+  for (const slug of ['browser', 'drive', 'memory', 'privacy-and-permissions', 'quickstart', 'schedules-and-tasks', 'troubleshooting']) {
     const redirect = config.redirects.find((redirect) => redirect.source === `/docs/${slug}`);
     assert.ok(redirect, slug);
     assert.equal(redirect.permanent, true);
