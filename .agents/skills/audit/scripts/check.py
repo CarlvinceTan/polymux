@@ -41,8 +41,8 @@ LOCKS = {
     "Package.swift": "Package.resolved",
     "apps/Polymux/Package.swift": "apps/Polymux/Package.resolved",
     "apps/site/package.json": "apps/site/package-lock.json",
-    "apps/server/go.mod": "apps/server/go.sum",
 }
+TOOLCHAINS = ("rust-toolchain", "rust-toolchain.toml")
 
 
 def git(root, *args, optional=False):
@@ -110,33 +110,29 @@ def snapshot(root, path, target):
     return decode(result.stdout) if result.returncode == 0 else None
 
 
-def versions(root, changed, target):
-    files = ("go.work", "apps/server/go.mod")
-    if not set(files).intersection(changed):
-        return []
-    findings, directives = [], {}
-    for path in files:
+def cargo_lock(root, manifest, target):
+    """The Cargo.lock a manifest resolves into: its own folder's, else the nearest enclosing workspace's."""
+    for folder in Path(manifest).parents:
+        lock = str(folder / "Cargo.lock") if str(folder) != "." else "Cargo.lock"
+        if snapshot(root, lock, target) is not None:
+            return lock
+    return None
+
+
+def toolchains(root, changed, target):
+    findings = []
+    for path in sorted(changed):
+        if Path(path).name not in TOOLCHAINS:
+            continue
         content = snapshot(root, path, target)
         if content is None:
             continue
-        match = re.search(r"(?m)^go\s+(\d+\.\d+(?:\.\d+)?)\s*(?://.*)?$", content)
-        if not match:
-            findings.append(Finding("FAIL", "go-version", path, 0,
-                                    "Missing or invalid Go directive.", "AGENTS.md / Versions and Upgrades"))
-            continue
-        directives[path] = match[1]
-        toolchain = re.search(r"(?m)^toolchain\s+go(\d+\.\d+(?:\.\d+)?)\s*(?://.*)?$", content)
-        if toolchain:
-            version = lambda value: tuple((list(map(int, value.split("."))) + [0])[:3])
-            lagging = version(toolchain[1]) < version(match[1])
-            findings.append(Finding("FAIL" if lagging else "REVIEW", "go-toolchain", path, 0,
-                                    "Lagging toolchain directive." if lagging else
-                                    "Confirm this toolchain directive preserves one Go version.",
+        match = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"', content)
+        channel = match[1] if match else content.strip().splitlines()[0].strip() if content.strip() else ""
+        if channel != "stable":
+            findings.append(Finding("FAIL", "rust-toolchain", path, 0,
+                                    "Toolchain pinned to " + json.dumps(channel) + "; CI installs stable.",
                                     "AGENTS.md / Versions and Upgrades"))
-    if len(set(directives.values())) > 1:
-        findings.append(Finding("FAIL", "go-version", "go.work", 0,
-                                "Go directives differ between go.work and apps/server/go.mod.",
-                                "AGENTS.md / Versions and Upgrades"))
     return findings
 
 
@@ -184,11 +180,14 @@ def check(root, args):
             findings.append(Finding("REVIEW", "permission", path, 0,
                                     "Confirm the user authorized this protected-file change.",
                                     "AGENTS.md / Working on Polymux"))
-        if path in LOCKS and LOCKS[path] not in changed:
+        lock = LOCKS.get(path)
+        if Path(path).name == "Cargo.toml":
+            lock = cargo_lock(root, path, target)
+        if lock and lock not in changed:
             findings.append(Finding("REVIEW", "lockfile", path, 0,
-                                    "If dependencies changed, check the unchanged lockfile: " + LOCKS[path],
+                                    "If dependencies changed, check the unchanged lockfile: " + lock,
                                     "AGENTS.md / Versions and Upgrades"))
-    findings.extend(versions(root, changed, target))
+    findings.extend(toolchains(root, changed, target))
     print("Scope: " + scope)
     print("Changed paths: " + str(len(changed)))
     findings = set(findings)

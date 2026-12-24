@@ -10,9 +10,8 @@ Run from the repository root. Read the current rules and scripts before relying 
 | --- | --- | --- |
 | `whitespace` | FAIL | Trailing spaces/tabs on added lines. Run `git diff --check` for the complete configured Git rules. |
 | `conflict`, `unmerged` | FAIL | Apparent opening/closing conflict markers or unresolved index entries. |
-| `go-version` | FAIL | When either Go version file is in scope, compare the selected snapshots of `go.work` and `apps/server/go.mod`; missing/invalid directives in present files also fail. `AGENTS.md`, Versions and Upgrades. |
-| `go-toolchain` | FAIL or REVIEW | A lagging toolchain fails; other explicit toolchain pins need review against the one-version rule. `AGENTS.md`, Versions and Upgrades. |
-| `lockfile` | REVIEW | A manifest changed without its paired lockfile in scope. Determine whether dependencies actually changed; metadata-only edits need not change the lock. `AGENTS.md`, Versions and Upgrades. |
+| `rust-toolchain` | FAIL | A `rust-toolchain` or `rust-toolchain.toml` in scope, in the selected snapshot, whose channel isn't `stable`. CI installs stable, so a pin lags it. `AGENTS.md`, Versions and Upgrades. |
+| `lockfile` | REVIEW | A manifest changed without its paired lockfile in scope. A `Cargo.toml` pairs with the `Cargo.lock` in its folder, or else the nearest enclosing workspace's. Determine whether dependencies actually changed; metadata-only edits need not change the lock. `AGENTS.md`, Versions and Upgrades. |
 | `permission` | REVIEW | Changes to root `AGENTS.md`, root `DESIGN.md`, or any `README.md` require checking the user's authorization. `AGENTS.md`, Working on Polymux. |
 | `fixed-size` | REVIEW | Swift `.fixedSize(...)`: prohibited on text in flexible rows/panels, not everywhere. `DESIGN.md`, Text. |
 | `alert`, `retry-button` | REVIEW | Swift alert APIs and simple `Button("Retry")` declarations. Check actual purpose and context. `DESIGN.md`, Status and errors. |
@@ -35,9 +34,8 @@ Select commands according to the scope and affected components. Do not run this 
 | Area | Checks |
 | --- | --- |
 | Patch hygiene | Staged: `git diff --cached --check`; worktree: `git diff HEAD --check`; range: `git diff BASE CANDIDATE --check`. These do not include untracked files; the helper covers their trailing whitespace. |
-| Go formatting | `gofmt -l` on affected Go files. For staged content, pipe `git show ':path/to/file.go'` to `gofmt -d`; for a range use `git show 'CANDIDATE:path/to/file.go'`. Inspect locally and report paths, not sensitive diff contents. Never use `gofmt -w` during an audit. |
-| Go vet/tests | `(cd apps/server && go vet -tags sqlite_fts5 ./...)`; use `scripts/test.sh server` with the affected packages first. Broader release coverage: `scripts/test.sh server -race -count=1 -timeout=600s ./...`. These run worktree sources. |
-| Server fixture | `(cd apps/server && go test -tags 'sqlite_fts5 verifyfixture' -count=1 ./internal/fixture)` when fixture behaviour changes. |
+| Rust formatting | `cargo fmt --check` in each affected crate (`rustfmt --edition 2021 --check apps/rust/runtime/src/*.rs` for the worker). Report paths, not sensitive diff contents. Never run `cargo fmt` without `--check` during an audit. |
+| Rust lints/tests | `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` in each affected crate under `apps/rust` and `cli`; `scripts/test.sh server` and `scripts/test.sh plugins` cover the server and plugin crates, and pass filters through. These run worktree sources. |
 | Contracts | `python3 contracts/generate.py --check` when contracts or generated clients change; do not regenerate during a read-only audit. |
 | Swift packages | `scripts/test.sh swift`, or the relevant Swift test filter. Check `Package.resolved` alongside manifest/dependency changes. |
 | App compilation | `scripts/check.sh macos`, `ios`, or `all`, as affected. A build does not prove UI behaviour. |

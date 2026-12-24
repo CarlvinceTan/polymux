@@ -12,7 +12,7 @@ Find actionable problems in the requested scope, with evidence. Fast checks redu
 
 - Start only on the user intent described above. A request to create or edit this skill is not itself a request to audit the project.
 - A user-requested `pre-commit` or `pre-release` workflow may delegate its audit here without another confirmation. Keep the parent's scope.
-- Read the repository's `AGENTS.md`, `AGENTS.local.md` if present, and applicable nested instructions. Read `DESIGN.md` and the UI skills for UI review; use the relevant Go/Svelte skills for those areas.
+- Read the repository's `AGENTS.md`, `AGENTS.local.md` if present, and applicable nested instructions. Read `DESIGN.md` and the UI skills for UI review; use the relevant Rust/Svelte skills for those areas.
 - Audit without modifying source, staging files, committing, stashing, switching branches, making worktrees/backups, merging, tagging, pushing, deploying, or publishing. Findings do not authorize fixes. Explicitly requested fixes are a separate implementation step, followed by focused rechecks.
 - Preserve concurrent work. List recent changes as required by `AGENTS.md`, re-read changing files, and report another agent's in-progress breakage instead of repairing it.
 - Never print credentials, private-key contents, or raw sensitive source in reports. Use paths, line numbers, rule IDs, and redacted descriptions.
@@ -36,13 +36,13 @@ Read [the check guide](references/checks.md). Resolve `scripts/check.py` relativ
 ```sh
 AUDIT="$(git rev-parse --show-toplevel)/.agents/skills/audit"
 python3 -B "$AUDIT/scripts/check.py" --staged
-python3 -B "$AUDIT/scripts/check.py" --worktree -- apps/server
+python3 -B "$AUDIT/scripts/check.py" --worktree -- apps/rust/server
 python3 -B "$AUDIT/scripts/check.py" --base BASE --head CANDIDATE
 ```
 
 Choose **one** invocation matching the requested scope; replace placeholder refs. Optional paths are literal repository-relative files or directories, not glob patterns.
 
-- The helper inspects selected added lines and snapshot-aware Go directives. It does not change files or run builds/tests.
+- The helper inspects selected added lines and snapshot-aware Rust toolchain pins. It does not change files or run builds/tests.
 - `FAIL` means a concrete fast-check problem. `REVIEW` is a candidate to inspect, not a proven violation. Exit 0 can still include unresolved review candidates; exit 1 means failures; exit 2 means the check is unverified.
 - Run the matching `git diff --check` command too; it covers Git's configured patch-hygiene rules beyond the helper's trailing-whitespace check.
 - Use targeted `rg` searches for other applicable rules, tracing each search back to the current project instructions. Review full matches in context. Search results in unchanged code are not newly introduced defects by default.

@@ -26,8 +26,10 @@ class CheckTests(unittest.TestCase):
             "GIT_COMMITTER_EMAIL": "audit@example.invalid",
         }
         self.git("init", "-q")
-        self.put("go.work", "go 1.26.0\n")
-        self.put("apps/server/go.mod", "module example.invalid/audit\n\ngo 1.26.0\n")
+        self.put("apps/rust/server/Cargo.toml", '[package]\nname = "server"\n')
+        self.put("apps/rust/server/Cargo.lock", "version = 4\n")
+        self.put("apps/rust/plugins/Cargo.lock", "version = 4\n")
+        self.put("apps/rust/plugins/kit/Cargo.toml", '[package]\nname = "kit"\n')
         self.put("apps/site/package.json", '{"dependencies": {}}\n')
         self.put("apps/site/package-lock.json", "{}\n")
         self.put("View.swift", "let value = 1\n")
@@ -123,21 +125,29 @@ class CheckTests(unittest.TestCase):
         self.assertIn("nested/other.txt", output)
         self.assertNotIn('"new.txt"', output)
 
-    def test_go_versions_use_index_and_range_snapshots(self):
+    def test_toolchain_pins_use_index_and_range_snapshots(self):
         base = self.git("rev-parse", "HEAD").stdout.decode().strip()
-        self.put("go.work", "go 1.27.0\n")
-        self.git("add", "go.work")
-        self.put("apps/server/go.mod", "module example.invalid/audit\n\ngo 1.27.0\n")
-        self.assertIn("Go directives differ", self.run_check("--staged", code=1))
-        self.run_check("--worktree")
-        self.git("commit", "-qm", "mismatched staged fixture")
-        self.assertIn("Go directives differ", self.run_check("--base", base, code=1))
+        self.put("rust-toolchain.toml", '[toolchain]\nchannel = "1.89"\n')
+        self.git("add", "rust-toolchain.toml")
+        self.put("rust-toolchain.toml", '[toolchain]\nchannel = "stable"\n')
+        self.assertIn("[rust-toolchain]", self.run_check("--staged", code=1))
+        self.assertNotIn("[rust-toolchain]", self.run_check("--worktree"))
+        self.git("commit", "-qm", "pinned staged fixture")
+        self.assertIn("[rust-toolchain]", self.run_check("--base", base, code=1))
 
-    def test_lagging_toolchain_fails(self):
-        self.put("go.work", "go 1.26.0\ntoolchain go1.25.0\n")
-        self.assertIn("Lagging toolchain", self.run_check(code=1))
-        self.put("go.work", "go 1.26.0\ntoolchain go1.26.0\n")
-        self.assertIn("REVIEW", self.run_check())
+    def test_plain_toolchain_file_pin_fails(self):
+        self.put("apps/rust/server/rust-toolchain", "1.88.0\n")
+        self.assertIn("pinned to \"1.88.0\"", self.run_check(code=1))
+
+    def test_cargo_manifest_pairs_with_its_own_or_workspace_lock(self):
+        self.put("apps/rust/server/Cargo.toml", '[package]\nname = "server"\nversion = "1"\n')
+        self.put("apps/rust/plugins/kit/Cargo.toml", '[package]\nname = "kit"\nversion = "1"\n')
+        output = self.run_check()
+        self.assertIn("unchanged lockfile: apps/rust/server/Cargo.lock", output)
+        self.assertIn("unchanged lockfile: apps/rust/plugins/Cargo.lock", output)
+        self.put("apps/rust/server/Cargo.lock", "version = 4\n# changed\n")
+        self.put("apps/rust/plugins/Cargo.lock", "version = 4\n# changed\n")
+        self.assertNotIn("[lockfile]", self.run_check())
 
     def test_lockfile_and_permissions_are_review_candidates(self):
         self.put("apps/site/package.json", '{"dependencies": {"example": "1.0.0"}}\n')
