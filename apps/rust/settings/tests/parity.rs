@@ -1,7 +1,7 @@
 //! Parity against the Go store: `tests/cases.json` holds settings documents and
 //! step scripts, `tests/go-golden.json` the recorded behaviour of
-//! `apps/server/internal/settings` for each one. Regenerate the golden with
-//! `POLYMUX_SETTINGS_GOLDEN=1 go test -run TestGoGoldenForRust ./apps/server/internal/settings`.
+//! `golang:apps/server/internal/settings` for each one. Regenerate the golden from a
+//! `golang` worktree with `POLYMUX_SETTINGS_GOLDEN=1 go test -run TestGoGoldenForRust ./apps/server/internal/settings`.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use polymux_settings::{

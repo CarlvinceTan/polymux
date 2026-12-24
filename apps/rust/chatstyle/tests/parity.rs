@@ -1,5 +1,5 @@
 //! Parity against the Go package: `tests/go-golden.json` holds the output of
-//! `apps/server/internal/chatstyle` for every string in `tests/corpus.json`.
+//! `golang:apps/server/internal/chatstyle` for every string in `tests/corpus.json`.
 
 use serde_json::Value;
 

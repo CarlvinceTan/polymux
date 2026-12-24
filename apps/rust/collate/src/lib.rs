@@ -3,7 +3,7 @@
 //!
 //! Go's tables are not ICU's (CLDR 23 and Unicode 6.2 weights, its own handling of combining marks), so
 //! this is a port of x/text's collation element iterator and key builder running on the tables
-//! `tables.bin`, which `go run ./tools/lscollategen` in apps/server dumps from x/text itself.
+//! `tables.bin`, which `go run ./tools/lscollategen` in `golang:apps/server` dumps from x/text itself.
 
 use std::sync::OnceLock;
 

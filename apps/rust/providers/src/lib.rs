@@ -1,4 +1,4 @@
-//! Provider rules, ported from `apps/server/internal/providers`.
+//! Provider rules, ported from `golang:apps/server/internal/providers`.
 //!
 //! PiG itself is not ported: the provider and model lists it serves arrive as a
 //! fixture (`tests/meta.json`, recorded by Go), so every rule in this crate runs

@@ -24,7 +24,6 @@ __pycache__/
 /apps/*/server
 !/apps/rust/server/
 /apps/rust/server/target/
-/apps/server/cmd/polymux/polymux
 __debug_bin*
 *.test
 *.out

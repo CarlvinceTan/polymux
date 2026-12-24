@@ -1,4 +1,4 @@
-//! The order Go's collator gives, written by `TestRustLsCollationGolden` in apps/server/evals.
+//! The order Go's collator gives, written by `TestRustLsCollationGolden` in `golang:apps/server/evals`.
 
 use polymux_collate::sort_like_locale_compare;
 

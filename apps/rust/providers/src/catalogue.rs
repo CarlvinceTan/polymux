@@ -1,4 +1,4 @@
-//! The provider tables `apps/server/internal/providers` keeps, and the lookups
+//! The provider tables `golang:apps/server/internal/providers` keeps, and the lookups
 //! over them.
 
 /// The reasoning levels an OpenAI-compatible endpoint takes before its model

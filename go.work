@@ -1,9 +1,0 @@
-go 1.27.4
-
-use (
-	./apps/server
-	./packages/runtime
-	./packages/memory
-	./packages/search
-	./packages/vault
-)

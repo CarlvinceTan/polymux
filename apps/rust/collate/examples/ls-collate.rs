@@ -1,4 +1,4 @@
-//! Differential-test driver for the Go-vs-Rust ls ordering check (apps/server/evals). Names come on
+//! Differential-test driver for the Go-vs-Rust ls ordering check (`golang:apps/server/evals`). Names come on
 //! stdin as one hex-encoded UTF-8 string per line and answers go to stdout one per line:
 //!
 //! - `key`: the collation key of the name as given, in hex;

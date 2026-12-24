@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Writes the provider parity corpus: apps/rust/providers/tests/cases.json.
 
-The Go package replays this corpus into go-golden.json (see
-apps/server/internal/providers/golden_test.go); the Rust crate replays it the
-same way and compares. Re-run this script only to add cases; both ports read the
-same file.
+The Go package on the golang branch replays this corpus into go-golden.json (see
+golang:apps/server/internal/providers/golden_test.go); the Rust crate replays it
+the same way and compares. Re-run this script only to add cases; both ports read
+the same file.
 """
 
 import json

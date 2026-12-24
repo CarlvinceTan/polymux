@@ -294,7 +294,6 @@
         "updateChannel": {
           "type": "string",
           "description": "Which builds the server's automatic deploys follow.",
-          "x-go-value": true,
           "enum": [
             "nightly",
             "stable"
@@ -303,7 +302,6 @@
         "updateMode": {
           "type": "string",
           "description": "Whether the server applies updates itself or waits for a manual update.",
-          "x-go-value": true,
           "enum": [
             "automatic",
             "manual"
@@ -314,8 +312,7 @@
         },
         "transport": {
           "type": "string",
-          "description": "Transport used in new pairing links: empty for automatic, iroh, public, or a transport plugin's name.",
-          "x-go-value": true
+          "description": "Transport used in new pairing links: empty for automatic, iroh, public, or a transport plugin's name."
         }
       },
       "required": [
@@ -592,8 +589,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "Settings provider serving the model; empty means the server's fallback endpoint.",
-          "x-go-value": true
+          "description": "Settings provider serving the model; empty means the server's fallback endpoint."
         },
         "reasoning": {
           "type": "string",
@@ -605,16 +601,14 @@
             "high",
             "xhigh",
             "max"
-          ],
-          "x-go-value": true
+          ]
         },
         "fallback": {
           "$ref": "#/$defs/AgentFallback"
         },
         "createdBy": {
           "type": "string",
-          "description": "ID of the bot that created this one; empty when the user did.",
-          "x-go-value": true
+          "description": "ID of the bot that created this one; empty when the user did."
         }
       },
       "required": [
@@ -1032,8 +1026,7 @@
       "additionalProperties": false,
       "properties": {
         "detail": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "code": {
           "type": "string"
@@ -1418,8 +1411,7 @@
       "properties": {
         "agent": {
           "type": "string",
-          "description": "ACP registry ID, such as claude-acp. Empty when a command was given.",
-          "x-go-value": true
+          "description": "ACP registry ID, such as claude-acp. Empty when a command was given."
         },
         "name": {
           "type": "string",
@@ -1427,8 +1419,7 @@
         },
         "command": {
           "type": "string",
-          "description": "Executable to launch when no registry agent was named.",
-          "x-go-value": true
+          "description": "Executable to launch when no registry agent was named."
         },
         "args": {
           "type": "array",
@@ -2910,8 +2901,7 @@
         },
         "contextWindow": {
           "type": "integer",
-          "description": "Input tokens the model accepts, when the provider reports it; zero means unknown.",
-          "x-go-value": true
+          "description": "Input tokens the model accepts, when the provider reports it; zero means unknown."
         },
         "reasoning": {
           "type": "array",
@@ -2953,19 +2943,16 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
-          },
-          "x-go-value": true
+          }
         },
         "sessionHeader": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "enabled": {
           "type": "boolean"
         },
         "order": {
-          "type": "integer",
-          "x-go-type": "int"
+          "type": "integer"
         },
         "models": {
           "type": "array",
@@ -3004,12 +2991,10 @@
         },
         "status": {
           "type": "string",
-          "x-go-value": true,
           "description": "How it is signed in, set by the server: oauth or api_key; empty when it has no credential."
         },
         "keyHint": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         }
       }
     },
@@ -3063,8 +3048,7 @@
           "type": "string"
         },
         "description": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         }
       }
     },
@@ -3079,7 +3063,6 @@
       "properties": {
         "id": {
           "type": "integer",
-          "x-go-type": "int",
           "description": "Answers name the prompt they reply to."
         },
         "type": {
@@ -3095,8 +3078,7 @@
           "type": "string"
         },
         "placeholder": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "options": {
           "type": "array",
@@ -3123,24 +3105,19 @@
           ]
         },
         "message": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "url": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "instructions": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "userCode": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "verificationUri": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         }
       }
     },
@@ -3160,7 +3137,6 @@
         },
         "revision": {
           "type": "integer",
-          "x-go-type": "int",
           "description": "Increases with every change; polling with it waits for the next one."
         },
         "events": {
@@ -3176,8 +3152,7 @@
           "type": "boolean"
         },
         "error": {
-          "type": "string",
-          "x-go-value": true
+          "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/Provider",

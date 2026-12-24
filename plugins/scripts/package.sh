@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build one plugin's package. Usage: plugins/scripts/package.sh <plugin> [out dir]
 # POLYMUX_PLUGIN_TARGET names the target (default: this machine's os-arch).
-# Rust plugins build with cargo (scripts/rust-build.sh); the rest are Go programs.
+# Each plugin's service builds with cargo (scripts/rust-build.sh).
 # POLYMUX_PLUGIN_BINARIES is a folder whose files ship in bin/ beside the service.
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -31,10 +31,7 @@ python3 -c "import json,sys;print('\n'.join(json.load(open(sys.argv[1])).get('sk
   mkdir -p "$STAGE/$(dirname "$skill")"
   cp "$ROOT/$NAME/$skill" "$STAGE/$skill"
 done
-case $NAME in
-  canvas | computer-use | context | opentunnel | permissions | tailscale) "$ROOT/scripts/rust-build.sh" "$NAME" "$STAGE/$SERVICE" "$TARGET" ;;
-  *) (cd "$ROOT" && GOWORK=off CGO_ENABLED=0 go build -trimpath -o "$STAGE/$SERVICE" "./$NAME") ;;
-esac
+"$ROOT/scripts/rust-build.sh" "$NAME" "$STAGE/$SERVICE" "$TARGET"
 if [ -n "${POLYMUX_PLUGIN_BINARIES:-}" ]; then
   find "$POLYMUX_PLUGIN_BINARIES" -maxdepth 1 -type f -exec cp {} "$STAGE/$(dirname "$SERVICE")/" \;
 fi
