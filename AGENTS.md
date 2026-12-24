@@ -36,17 +36,18 @@ When asked to make something like another app or implementation:
 - Run tests and manual verification in an isolated instance: a temporary server and app named "Polymux N" (N is a number, unique per run) with their own throwaway configuration and app data. Never touch the user's real configuration or app data, or the installed copy of the app.
 - Use `scripts/run.sh` to start it, in the background. Stop it by killing that process (`kill -TERM <pid>`), which also deletes its data. Kill by PID, never by pattern: another agent's instance can match. Always stop it when done. Several runs can go at once without affecting each other.
 - To check the app compiles without launching it, run `scripts/check.sh [macos|ios|all]`; it shares `run.sh`'s build lock. For an iPhone screenshot, run `scripts/sim.sh out.png [app flags]` in a headless simulator, then `scripts/sim.sh --stop`.
-- E2E UI tests are cua-driver flows in `e2e/flows/*.js`. Run them with `scripts/run-e2e.sh [flow.js ...]`; it starts a `run.sh` instance, runs the flows, fails if the test app takes focus, and stops the instance. Flows target elements by role and name, never by pixel position, and `APP` holds the app name.
+- E2E UI tests are flows in `e2e/flows/*.js`, driven through the app's own DEBUG E2E channel (`e2e/desktop.cjs`, over a socket beside the instance's data folder): no outside driver and no permission grants. Run them with `scripts/run-e2e.sh [flow.js ...]`; it starts a `run.sh` instance, runs the flows, fails if the test app takes focus (the app's activation tripwire and an outside watcher of the frontmost app), and stops the instance. Flows target elements by role and name, never by pixel position, and `APP` holds the app name. Nothing in the suite brings an app forward. `scripts/e2e_test.py` proves with fakes that a test app reported in front, a tripped tripwire or a silent watcher fails the run; `e2e/focus-check.py` proves the real tripwire fails one, through a DEBUG channel command that posts the app's activation notification without activating it.
   - Most flows cover behaviour against a real server (create a chat and send, search, relaunch persistence).
   - Flows whose first line is `// @fixture <flags>` cover states a real server can't produce on demand (failed, slow, approvals). They run against a copy of the instance's app on the DEBUG fixture server, started with those flags. `--verify-fixture` alone shows no window; add a view flag such as `--verify-tools`.
   - A `// @relaunch` line quits and reopens the app midway, and `// @crash` kills it; the next part gets the previous result as `PREVIOUS`.
   - A `// @fresh` line runs the flow on `run.sh --fresh`, where the app runs its own server. A `// @second-server` line starts another live server and gives the flow its pairing link as `SECOND_LINK`; `// @linked-job` links that server with the first and runs it under launchd.
-- Follow the user's GUI control preference in `AGENTS.local.md`, which may allow background control, foreground control, or both. If no preference is saved, use background control. For manual checks, use the `cua-driver` skill.
+- Follow the user's GUI control preference in `AGENTS.local.md`, which may allow background control, foreground control, or both. If no preference is saved, use background control. For manual checks, use the `cua-driver` skill; E2E flows need no GUI control.
 - Clean up after manual testing: close every browser window, tab, app, and server you opened, including Chrome windows used to check a site or docs. Verify they are closed; nothing should still be running or cluttering the dock when the task is done.
 - Add or change an E2E test without asking when it is genuinely useful: it covers behaviour that is easy to break, or keeps a flow true to an intended change. Mention it in the report.
 - Tests cover non-trivial behaviour that other changes could easily break. Don't test trivial things, such as a single value like a width.
 - After a change, check whether existing tests need updating or new coverage is warranted, scoped to that change.
-- For changes to how bots run, also pass `go test -tags sqlite_fts5 ./bench` and compare a bench run against a baseline (see `docs/benchmarks.md`).
+- For changes to how bots run, also pass `cargo test` in `apps/rust/bench` and compare a bench run against a baseline (see `docs/benchmarks.md`).
+- Go-to-Rust upgrade checks run from a temporary `golang` branch worktree against the Rust binaries. Normal build and test need no Go.
 
 ## Rust
 
@@ -59,8 +60,8 @@ When asked to make something like another app or implementation:
 
 Keep toolchains and dependencies on the latest stable release unless that breaks something; prefer upgrading in one scoped change over mixing it with feature work.
 
-- Keep one Go version. `go.work` and `apps/server/go.mod` carry the same `go` directive, and CI reads `apps/server/go.mod`; don't leave a lagging `toolchain` line. Update any doc that states the Go version (`apps/site/src/content/docs/`).
-- Swift packages are locked by `Package.resolved` (`Package.swift` at the root and under `apps/Polymux`); the site uses `apps/site/package-lock.json`. Refresh the lock file with the upgrade, not separately.
+- Keep one Rust toolchain: stable, as CI installs it, with no lagging pin; the worker's floor is Octet's `rust-version` (1.89). Update any doc that states the Rust version (`apps/site/src/content/docs/`).
+- Rust crates are locked by their own `Cargo.lock` under `apps/rust` and `cli`; Swift packages by `Package.resolved` (`Package.swift` at the root and under `apps/Polymux`); the site uses `apps/site/package-lock.json`. Refresh the lock file with the upgrade, not separately.
 - Read the release notes for each major or minor bump, then apply only the migration it requires. Drop deprecated APIs the upgrade obsoletes instead of leaving compatibility shims.
 - Preserve behaviour. An upgrade should not change what the app does; a visible or behavioural difference is a bug to fix, or an intentional change to state explicitly and verify against the reference.
 - Verify with the build plus existing tests and the E2E flows that cover the upgraded area (`scripts/check.sh`, `scripts/run-e2e.sh`). Say which checks you ran and which you could not.
@@ -69,9 +70,9 @@ Keep toolchains and dependencies on the latest stable release unless that breaks
 
 When instructed to update, look beyond the lock files at everything Polymux takes from upstream, and report what is stale even if you leave it:
 
-- Toolchains and packages: Go, Swift packages, the site's npm packages, and the skills pinned in `skills-lock.json`.
-- External agents: the ACP protocol version in `apps/server/internal/acp`, and the agent logos in the app. Run `python3 scripts/acp-icons.py` to pull them from the ACP registry, so new agents get a logo and changed ones update. The server reads the registry itself at runtime.
-- Model defaults: the recommended models in `apps/server/internal/providers/catalogue.go`, so new bots don't start on retired or superseded models.
+- Toolchains and packages: Rust and its crates, Swift packages, the site's npm packages, and the skills pinned in `skills-lock.json`.
+- External agents: the ACP protocol version in `apps/rust/server/src/acp`, and the agent logos in the app. Run `python3 scripts/acp-icons.py` to pull them from the ACP registry, so new agents get a logo and changed ones update. The server reads the registry itself at runtime.
+- Model defaults: the recommended models in `apps/rust/providers/src/catalogue.rs`, so new bots don't start on retired or superseded models.
 - Anything else that copies an upstream list, version or asset you come across. Mention it so it can be added here.
 
 ## Documentation
