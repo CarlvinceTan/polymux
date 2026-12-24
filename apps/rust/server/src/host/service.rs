@@ -598,6 +598,7 @@ fn wanted_keys(dir: &Path, old: &Path) -> Vec<(String, String)> {
             "vault".to_owned(),
             "/password".to_owned(),
         ),
+        // Serves Hub plugins already installed from the hub-plugin branch.
         (
             "com.polymux.hub".to_owned(),
             "plugins/hub/data".to_owned(),

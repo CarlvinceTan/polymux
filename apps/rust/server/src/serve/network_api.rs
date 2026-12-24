@@ -828,6 +828,7 @@ fn stays_behind(http: &Http) -> Vec<&'static str> {
         "Tool logins on this Mac",
         "Files outside Polymux's data folder",
     ];
+    // Serves Hub plugins already installed from the hub-plugin branch.
     if http
         .state
         .lock()
@@ -844,6 +845,7 @@ fn preview_merge(http: &Http, preview: &mut serde_json::Map<String, Value>, chec
     preview.insert(
         "stays".into(),
         json!([
+            // The Hub line serves Hub plugins already installed from the hub-plugin branch.
             "Plugins, including Hub's linked accounts",
             "Bots' working context; their chats and memory come along",
             "Alert history"

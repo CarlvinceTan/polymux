@@ -14,9 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 // The plugin routes and the manager behind them: installed records, the layout,
 // the marketplace index, installs, settings, workspace pages and the forwarding
-// ladder. A plugin's own service process is not run here yet, so a plugin with
-// a service installs, pages and reads activity like Go but never answers api
-// routes through its service.
+// ladder. Services run in `plugin_service`, which answers a plugin's api routes.
 
 const DEFAULT_INDEX: &str = "https://polymux.com/plugins/index.json";
 const KIND_GLOBAL: &str = "global";

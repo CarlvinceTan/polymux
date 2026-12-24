@@ -102,6 +102,7 @@ const NOTE: &str = ".move-keys.json";
 const VAULT_FILE: &str = "vault.kdbx";
 
 const VAULT_SERVICE: &str = "com.polymux.vault";
+// Serves Hub plugins already installed from the hub-plugin branch.
 const HUB_SERVICE: &str = "com.polymux.hub";
 const PROVIDER_SERVICE: &str = "com.polymux.provider";
 
