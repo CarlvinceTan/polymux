@@ -38,7 +38,7 @@ Generated output is separate from source: `.build/` holds caches and local build
 | [Development delivery](development.md) | Development-channel builds, deployment, TestFlight, and delivery status—not general local setup. |
 | [Vault](vault.md) | Credential handling, private cards, secret references, and security boundaries. |
 | [Experiments](experiments.md) | Experimental branches kept out of `dev` and `main`, and what each is about. |
-| [Plugins](plugins.md) | Global and Scoped plugins, packages, the index, and Hub. |
+| [Plugins](plugins.md) | Global and Scoped plugins, packages and the index. |
 | [References](references.md) | Other products that inform Polymux's behaviour. |
 | [Chat style](chat-style.md) | How bots' messages to the user read, what the style is modelled on, and where it is enforced. |
 | [Proactivity](proactivity.md) | Design for proactive behaviour: the goal hierarchy, intentions, ambient ingestion through an attention filter, and dreaming. |

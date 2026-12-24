@@ -8,7 +8,7 @@ The app and server ship no plugin code. A plugin is a versioned package listed i
 | --- | --- | --- | --- |
 | Applies to | Everything | The chats it's active in, direct or group | Everything, with a button in the chats it's active in |
 | UI | A switcher entry that replaces the sidebar and content | A button left of the call button, opening the side panel; optional | A row above the chats that fills the content beside them, plus the Scoped button |
-| Example | Hub | A chat's notes | Canvas |
+| Example | Tailscale | A chat's notes | Canvas |
 
 The switcher only appears once a Global plugin can be shown or a second server is known, and always keeps Chats. With more than one server it lists each server's Chats, named after the server, and its Global plugins, and picking one moves the app to that server. iPhone's icons show the server's initial instead, or a number when initials clash. It's the native tab bar on iPhone and sits at the foot of the sidebar elsewhere. The sidebar's Search and + buttons stay in place and act on the plugin on show. Unread badges on the switcher can be turned off in Settings. Scoped buttons share one layout, and each chat shows only those active in it. On iPhone they collapse into a menu. The call button, the sidebar button and the side panel's close button belong to the app.
 
@@ -107,19 +107,20 @@ A bot can build a plugin in a folder and install it without an index, so it neve
 
 ```json
 {
-  "name": "hub",
-  "title": "Hub",
-  "description": "Your messages and mail in one place.",
-  "symbol": "tray.2",
-  "selectedSymbol": "tray.2.fill",
-  "version": "0.1.1",
-  "kind": "global",
-  "surface": "hub",
-  "engines": { "plugins": 3 },
-  "service": "bin/polymux-hub",
-  "skills": ["skills/email.md"],
+  "name": "canvas",
+  "title": "Canvas",
+  "description": "See how your bots, people, devices and repositories work together.",
+  "symbol": "map",
+  "selectedSymbol": "map.fill",
+  "version": "0.1.0",
+  "kind": "both",
+  "surface": "web-workspace",
+  "page": "ui/index.html",
+  "engines": { "plugins": 6 },
+  "service": "bin/polymux-canvas",
+  "skills": ["skills/report-work.md"],
   "provides": ["tools"],
-  "tools": [{ "name": "email_accounts", "description": "List the user's mailboxes.", "parameters": { "type": "object", "properties": {} } }]
+  "tools": [{ "name": "read_work", "description": "List the IDs Canvas holds, so a report can link to them, such as a repository you're working in.", "parameters": { "type": "object", "additionalProperties": false, "properties": {} } }]
 }
 ```
 
@@ -143,7 +144,3 @@ Both are Scoped tools plugins for the computer the server runs on, so they're tu
 [`plugins/`](../plugins/) holds each official plugin's manifest, page and skills, and the scripts that package them. Its [README](../plugins/README.md) covers packaging and releasing.
 
 `computer-use`, `context`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.
-
-## Hub
-
-Hub, your messages and mail in one place, is published from the external plugins repository. Its routes sit under `/plugins/hub/api`. Its app screens (`surface: "hub"`) and the Go service source are kept on the `hub-plugin` branch, and `cli/hub` is the Matrix CLI.
