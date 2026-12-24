@@ -60,6 +60,24 @@ await app.waitFor({ role: "textfield", name: "Section name" });
 await app.setValue({ role: "textfield", name: "Section name" }, section);
 await app.pressKey("return", { role: "textfield", name: "Section name" });
 await app.waitFor({ role: "button", name: "Collapse " + section });
+// Whether a chat's row sits under the new section's header.
+const filed = async label => {
+  const buttons = await app.query({ role: "button" });
+  const start = buttons.findIndex(item => item.label === "Collapse " + section);
+  if (start < 0) return false;
+  for (const item of buttons.slice(start + 1)) {
+    if (/^(Collapse|Expand) /.test(item.label)) return false;
+    if (item.label.startsWith(label + ", ")) return true;
+  }
+  return false;
+};
+const settle = async label => {
+  for (let i = 0; i < 50 && !(await filed(label)); i++) await cua.sleep(100);
+  if (!(await filed(label))) throw new Error(label + " did not move into " + section);
+};
+// The section shows before the server returns it and the test chat moves in; until then the
+// sidebar is mid-change and Unassigned's header can be missing.
+await settle(name);
 // Move the earlier chats into the new section, so Unassigned holds only the test chat.
 if ((await app.query({ role: "button", name: "Expand Unassigned" })).length) {
   await app.click({ role: "button", name: "Expand Unassigned" });
@@ -74,6 +92,7 @@ for (let i = 0; i < 100 && (await app.query(header)).length; i++) {
   }
   await menu(chat.label, "Move to");
   await app.click({ role: "menuitem", name: section });
+  await settle(chat.label.split(", ")[0]);
 }
 await app.waitFor({ ...header, gone: true });
 await menu(name, "Move to");
