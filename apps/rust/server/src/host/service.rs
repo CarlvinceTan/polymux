@@ -592,19 +592,11 @@ fn key_account(data: &Path, folder: &str, suffix: &str) -> String {
 
 /// Every Keychain item a server that lived at `dir` left for a copy at `old`.
 fn wanted_keys(dir: &Path, old: &Path) -> Vec<(String, String)> {
-    let mut wanted = vec![
-        (
-            "com.polymux.vault".to_owned(),
-            "vault".to_owned(),
-            "/password".to_owned(),
-        ),
-        // Serves Hub plugins already installed from the hub-plugin branch.
-        (
-            "com.polymux.hub".to_owned(),
-            "plugins/hub/data".to_owned(),
-            String::new(),
-        ),
-    ];
+    let mut wanted = vec![(
+        "com.polymux.vault".to_owned(),
+        "vault".to_owned(),
+        "/password".to_owned(),
+    )];
     if let Ok(store) = polymux_settings::Store::open(&old.join("settings.json")) {
         for provider in store.providers() {
             let connections = provider.connections.0.unwrap_or_default();
@@ -879,7 +871,6 @@ mod tests {
         let keys = wanted_keys(&dir, &old);
         let want = [
             ("com.polymux.vault", key_account(&dir, "vault", "/password")),
-            ("com.polymux.hub", key_account(&dir, "plugins/hub/data", "")),
             (
                 "com.polymux.provider",
                 key_account(&dir, "provider-keys", "/c1"),

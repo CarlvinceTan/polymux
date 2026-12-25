@@ -102,8 +102,6 @@ const NOTE: &str = ".move-keys.json";
 const VAULT_FILE: &str = "vault.kdbx";
 
 const VAULT_SERVICE: &str = "com.polymux.vault";
-// Serves Hub plugins already installed from the hub-plugin branch.
-const HUB_SERVICE: &str = "com.polymux.hub";
 const PROVIDER_SERVICE: &str = "com.polymux.provider";
 
 /// Files about this machine's state, not the server's.
@@ -716,20 +714,12 @@ fn move_keys(data: &Path) -> Result<Vec<MovedKey>, Box<dyn std::error::Error + S
     if !cfg!(target_os = "macos") || polymux_providers::keychain::file_backend() {
         return Ok(Vec::new());
     }
-    let mut wanted = vec![
-        MovedKey {
-            service: VAULT_SERVICE.to_owned(),
-            folder: "vault".to_owned(),
-            suffix: "/password".to_owned(),
-            value: String::new(),
-        },
-        MovedKey {
-            service: HUB_SERVICE.to_owned(),
-            folder: "plugins/hub/data".to_owned(),
-            suffix: String::new(),
-            value: String::new(),
-        },
-    ];
+    let mut wanted = vec![MovedKey {
+        service: VAULT_SERVICE.to_owned(),
+        folder: "vault".to_owned(),
+        suffix: "/password".to_owned(),
+        value: String::new(),
+    }];
     for id in provider_keys(data)? {
         wanted.push(MovedKey {
             service: PROVIDER_SERVICE.to_owned(),

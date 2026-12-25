@@ -76,8 +76,6 @@ fn note(folder: &Path) -> Result<MoveNote> {
     for key in &note.keys {
         let known = match (key.service.as_str(), key.folder.as_str()) {
             (VAULT_SERVICE, "vault") => key.suffix == "/password",
-            // Serves Hub plugins already installed from the hub-plugin branch.
-            (HUB_SERVICE, "plugins/hub/data") => key.suffix.is_empty(),
             (PROVIDER_SERVICE, "provider-keys") => key.suffix.strip_prefix('/').is_some_and(|id| {
                 !id.is_empty()
                     && id
