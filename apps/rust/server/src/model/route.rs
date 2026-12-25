@@ -22,7 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// PiG's pi-messages wire to its gateway, which the worker speaks through Octet's
 /// native pi-messages codec; its sign-in ends at once in both servers and a key
 /// saves the same (`TestRustServeRadius`).
-pub(crate) const KINDS: [&str; 9] = [
+const OAUTH: [&str; 9] = [
     "anthropic",
     "openai-codex",
     "openai",
@@ -33,6 +33,21 @@ pub(crate) const KINDS: [&str; 9] = [
     "openrouter",
     "radius",
 ];
+
+/// PiG's key-only providers (recorded in tests/key-models.json) whose recorded requests the worker sends unchanged.
+/// The rest of that recording differ in PiG's provider-detected compat (system role, token field, thinking switches).
+const KEYED: [&str; 5] = [
+    "ant-ling",
+    "deepseek",
+    "huggingface",
+    "minimax",
+    "minimax-cn",
+];
+
+/// Whether chat can use a PiG built-in provider of this type.
+pub(crate) fn known(kind: &str) -> bool {
+    OAUTH.contains(&kind) || KEYED.contains(&kind)
+}
 
 /// PiG's wire API, endpoint, headers and capabilities for every model of every
 /// signed-in provider, recorded from the pinned catalogue: a row is the API,
@@ -46,6 +61,14 @@ static MODELS: LazyLock<Models> = LazyLock::new(|| {
         .expect("invalid PiG v0.9.5 provider models");
     for (kind, rows) in additions {
         models.get_mut(&kind).expect("known provider").extend(rows);
+    }
+    let keyed: Models = serde_json::from_str(include_str!("../../tests/key-models.json"))
+        .expect("invalid embedded key provider models");
+    for (kind, rows) in keyed {
+        assert!(
+            models.insert(kind, rows).is_none(),
+            "provider recorded twice"
+        );
     }
     models
 });
@@ -108,7 +131,7 @@ impl Route {
         account: &str,
         key_dir: &std::path::Path,
     ) -> Result<Self> {
-        if !KINDS.contains(&kind) {
+        if !known(kind) {
             return Err("serve model does not support this provider's sign-in".into());
         }
         let row = MODELS
@@ -151,7 +174,7 @@ impl Route {
             &self.source,
             &self.hosts,
             &self.kind,
-            true,
+            OAUTH.contains(&self.kind.as_str()),
             &self.account,
             crate::serve::provider::scope::copilot_model_known,
         )
@@ -203,9 +226,8 @@ impl Route {
                         headers.insert("x-app".to_owned(), "cli".to_owned());
                         ("anthropic-messages", "anthropic-oauth")
                     }
-                    "anthropic" => ("anthropic-messages", "x-api-key"),
-                    "openrouter" => ("anthropic-messages", "x-api-key"),
-                    _ => ("anthropic-messages", "copilot"),
+                    "github-copilot" => ("anthropic-messages", "copilot"),
+                    _ => ("anthropic-messages", "x-api-key"),
                 }
             }
             "openai-codex-responses" => {
@@ -229,8 +251,7 @@ impl Route {
             }
             "openai-responses" => {
                 if !session.is_empty() {
-                    headers.insert("session_id".to_owned(), session.clone());
-                    headers.insert("x-client-request-id".to_owned(), session.clone());
+                    self.affinity(&mut headers, &session, false);
                 }
                 (
                     "openai-responses",
@@ -243,8 +264,8 @@ impl Route {
             }
             "pi-messages" => ("pi-messages", "bearer"),
             "openai-completions" => {
-                if kind == "openrouter" && !session.is_empty() {
-                    headers.insert("x-session-id".to_owned(), session.clone());
+                if !session.is_empty() && self.compat_bool("sendSessionAffinityHeaders") {
+                    self.affinity(&mut headers, &session, true);
                 }
                 (
                     "openai-chat",
@@ -257,8 +278,16 @@ impl Route {
             }
             _ => return Err("serve model does not support this provider's API".into()),
         };
-        if kind == "openrouter" && api == "anthropic-messages" && !session.is_empty() {
-            headers.insert("x-session-id".to_owned(), session);
+        if api == "anthropic-messages"
+            && !session.is_empty()
+            && self.compat_bool("sendSessionAffinityHeaders")
+        {
+            let name = if self.affinity_format() == "openrouter" {
+                "x-session-id"
+            } else {
+                "x-session-affinity"
+            };
+            headers.insert(name.to_owned(), session);
         }
         if api == "pi-messages" {
             headers.insert("accept".to_owned(), "text/event-stream".to_owned());
@@ -293,6 +322,45 @@ impl Route {
             window: self.facts["window"].as_u64().unwrap_or_default(),
             thinking: clamp_thinking(&self.reasoning, &self.facts["levels"]),
         })
+    }
+}
+
+impl Route {
+    fn openrouter(&self) -> bool {
+        self.kind == "openrouter" || self.base.contains("openrouter.ai")
+    }
+
+    /// A compat flag of the model's, or PiG's default for it: on for OpenRouter only.
+    fn compat_bool(&self, name: &str) -> bool {
+        self.facts["compat"][name]
+            .as_bool()
+            .unwrap_or_else(|| self.openrouter())
+    }
+
+    fn affinity_format(&self) -> &str {
+        self.facts["compat"]["sessionAffinityFormat"]
+            .as_str()
+            .unwrap_or(if self.openrouter() {
+                "openrouter"
+            } else {
+                "openai"
+            })
+    }
+
+    /// PiG's session-affinity headers for the OpenAI wires.
+    fn affinity(&self, headers: &mut BTreeMap<String, String>, session: &str, completions: bool) {
+        let format = self.affinity_format();
+        if format == "openrouter" {
+            headers.insert("x-session-id".to_owned(), session.to_owned());
+            return;
+        }
+        if format == "openai" {
+            headers.insert("session_id".to_owned(), session.to_owned());
+        }
+        headers.insert("x-client-request-id".to_owned(), session.to_owned());
+        if completions {
+            headers.insert("x-session-affinity".to_owned(), session.to_owned());
+        }
     }
 }
 

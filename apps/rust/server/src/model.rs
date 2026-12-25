@@ -316,11 +316,11 @@ impl Model {
         });
         let provider = matching
             .next()
-            .filter(|p| p.kind == "custom" || route::KINDS.contains(&p.kind.as_str()))
+            .filter(|p| servable(&p.kind))
             .ok_or(
                 "serve registry model requires a configured custom OpenAI-compatible provider",
             )?;
-        let signed_in = provider.kind != "custom";
+        let signed_in = !local(&provider.kind);
         // Go registers each enabled connection as an endpoint, and the agent names that ID.
         if matching.next().is_some()
             || providers
@@ -376,7 +376,7 @@ impl Model {
                 ..Self::default()
             });
         }
-        Ok(Self {
+        let mut local = Self {
             url: provider.base_url.trim_end_matches('/').to_owned(),
             model: model_id.to_owned(),
             headers,
@@ -394,7 +394,14 @@ impl Model {
                 id: provider_id.into(),
             }),
             ..Self::default()
-        })
+        };
+        local.validate_profile()?;
+        Ok(local)
+    }
+
+    /// A Settings provider, which Go serves at whatever HTTP or HTTPS URL Settings holds.
+    pub(crate) fn registry(&self) -> bool {
+        self.registry_key.is_some()
     }
 
     pub(crate) fn provider_ca(&self) -> Result<Option<String>> {
@@ -468,6 +475,16 @@ impl Model {
         }
         Ok(Zeroizing::new(key.to_owned()))
     }
+}
+
+/// Go serves a type PiG has no provider for (custom, Ollama, LM Studio) over the OpenAI-compatible API at its URL.
+fn local(kind: &str) -> bool {
+    polymux_providers::catalogue(kind).is_some()
+}
+
+/// Whether chat can reach a provider of this type: a local one at its URL, or a PiG built-in this server routes.
+pub(crate) fn servable(kind: &str) -> bool {
+    local(kind) || route::known(kind)
 }
 
 pub(crate) fn check_registry_header(name: &str, names: &mut HashSet<String>) -> Result<()> {

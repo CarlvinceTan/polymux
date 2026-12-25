@@ -529,9 +529,7 @@ pub(crate) struct Catalogue {
 pub(crate) fn catalogue(providers: &[polymux_settings::Provider]) -> Catalogue {
     let mut catalogue = Catalogue::default();
     for provider in providers {
-        if provider.kind != "custom"
-            && !crate::model::route::KINDS.contains(&provider.kind.as_str())
-        {
+        if !crate::model::servable(&provider.kind) {
             continue;
         }
         let models: Vec<String> = provider

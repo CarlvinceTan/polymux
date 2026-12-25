@@ -543,13 +543,14 @@ impl Turn {
                 "unsupported provider shape"
             );
         }
+        // A foreground turn may reach a Settings provider at any HTTP host, as Go's did; the host vets the URL.
         let local_http = self.base_url.scheme() == "http"
-            && match self.base_url.host() {
-                Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                _ => false,
-            }
-            && self.base_url.port().is_some()
+            && (self.stop_on_host_eof && self.base_url.host().is_some()
+                || match self.base_url.host() {
+                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                    _ => false,
+                } && self.base_url.port().is_some())
             && !self.provider_https
             && self.provider_ca.is_none();
         let https = self.provider_https
@@ -567,7 +568,7 @@ impl Turn {
                 && self.base_url.password().is_none()
                 && self.base_url.query().is_none()
                 && self.base_url.fragment().is_none(),
-            "expected literal loopback HTTP or a configured foreground HTTPS provider"
+            "expected loopback or foreground HTTP, or a configured foreground HTTPS provider"
         );
         Ok(())
     }
@@ -2181,6 +2182,20 @@ mod tests {
                 serde_json::from_value::<Turn>(request)?.validate().is_err(),
                 "{field}"
             );
+        }
+        Ok(())
+    }
+
+    // A Settings provider on a LAN or tailnet host is plain HTTP, as Go served it; only a foreground turn reaches it.
+    #[test]
+    fn a_foreground_turn_reaches_a_remote_http_provider() -> Result<()> {
+        for url in ["http://100.64.0.7:8080/v1", "http://llama.local/v1"] {
+            let mut request = turn();
+            request["base_url"] = json!(url);
+            request["stop_on_host_eof"] = json!(true);
+            serde_json::from_value::<Turn>(request.clone())?.validate()?;
+            request["base_url"] = json!(format!("{url}?key=x"));
+            assert!(serde_json::from_value::<Turn>(request)?.validate().is_err());
         }
         Ok(())
     }

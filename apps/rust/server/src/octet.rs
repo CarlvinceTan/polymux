@@ -600,10 +600,12 @@ impl Runtime {
             !authority.host().is_empty() && !authority.as_str().contains('@')
         }) && worker_url.host().is_some();
         let https = config.configured_https && provider.scheme_str() == Some("https");
-        let local = provider.scheme_str() == Some("http")
-            && provider.host() == Some("127.0.0.1")
-            && worker_url.port().is_some();
-        if !has_host || !(https || local) || provider.query().is_some() || config.url.contains('#')
+        let http = provider.scheme_str() == Some("http");
+        let local = http && provider.host() == Some("127.0.0.1") && worker_url.port().is_some();
+        if !has_host
+            || !(https || local || http && config.registry())
+            || provider.query().is_some()
+            || config.url.contains('#')
         {
             return Err(
                 "serve provider requires a model.json HTTPS URL or literal loopback HTTP".into(),
@@ -5261,6 +5263,53 @@ mod tests {
             assert_eq!(runtime.model, entry.model);
             assert_eq!(runtime.image_input, index == 1);
         }
+        drop(runtime);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Settings Go ran bots on: a custom HTTPS endpoint with its own header, plain HTTP on a tailnet or LAN host,
+    // a local server type and a built-in that takes only a key.
+    #[test]
+    fn a_bot_runs_on_every_provider_go_served() {
+        let dir = std::env::temp_dir().join(format!("polymux-go-providers-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let db = dir.join("test.db");
+        fs::write(&db, []).unwrap();
+        let mut runtime = Runtime::build(
+            &db,
+            std::env::current_exe().unwrap().into_os_string(),
+            "http://127.0.0.1:1".parse().unwrap(),
+            "plain".into(),
+            RequestProfile::default(),
+        ).unwrap();
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([
+            {"id":"zen","type":"custom","baseURL":"https://gateway.example.com/zen/v1","enabled":true,
+                "headers":{"x-opencode-session":"fixed"},"models":[{"id":"hy4-flash-free","enabled":true}]},
+            {"id":"tailnet","type":"custom","baseURL":"http://100.64.0.7:8080/v1","enabled":true,
+                "models":[{"id":"qwen","enabled":true}]},
+            {"id":"studio","type":"lmstudio","baseURL":"http://llama.local:1234/v1","enabled":true,
+                "models":[{"id":"gemma","enabled":true}]},
+            {"id":"deep","type":"deepseek","enabled":true,"models":[{"id":"deepseek-flash","enabled":true}]}
+        ])).unwrap();
+        for (provider, model, https) in [
+            ("zen", "hy4-flash-free", true),
+            ("tailnet", "qwen", false),
+            ("studio", "gemma", false),
+            ("deep", "deepseek-flash", false),
+        ] {
+            let agent = serde_json::from_value(json!({"provider":provider,"model":model,"reasoning":"medium"})).unwrap();
+            let config = crate::model::Model::for_turn(&dir, &agent, &providers, ("", "")).unwrap();
+            assert_eq!(config.route.is_some(), provider == "deep", "{provider}");
+            runtime.retarget(config, true).unwrap();
+            assert_eq!((runtime.model.as_str(), runtime.provider_https), (model, https), "{provider}");
+        }
+        assert_eq!(runtime.route.as_ref().map(|_| ()), Some(()));
+        // A model.json endpoint off the loopback still has to be HTTPS.
+        let mut config: crate::model::Model =
+            serde_json::from_value(json!({"url":"http://100.64.0.7:8080/v1","model":"m"})).unwrap();
+        config.validate_profile().unwrap();
+        let refused = runtime.retarget(config, true).unwrap_err().to_string();
+        assert!(refused.contains("literal loopback HTTP"), "{refused}");
         drop(runtime);
         fs::remove_dir_all(dir).unwrap();
     }

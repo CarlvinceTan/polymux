@@ -305,5 +305,6 @@ cd ../polymux-golang/apps/server
 | `apps/rust/server/src/octet/codemode/validate_golden.json` | `POLYMUX_VALIDATOR_WRITE=1 go test -tags sqlite_fts5 -run TestRustValidatorGolden ./evals` |
 | `apps/rust/search/src/word_ranges.rs` | `cd ../../packages/search && POLYMUX_RUST_WORDS_WRITE=1 GOWORK=off go test -run TestRustQueryWordRanges` |
 | `apps/rust/server/tests/oauth-*.json` | `cd ../../packages/runtime && POLYMUX_OAUTH_GOLDEN=1 GOWORK=off go test -run 'TestRecordOAuth'` |
+| `apps/rust/server/tests/key-*.json` | copy `apps/rust/server/tests/go/key_routes_test.go` from this branch into `../../packages/runtime`, then `cd ../../packages/runtime && POLYMUX_OAUTH_GOLDEN=1 GOWORK=off go test -run 'TestRecordKeyRoutes'` |
 
 The Permissions differential test builds the Go classifier from that branch itself: `apps/rust/permissions/tests/go_helper/build.sh OUT`, then `POLYMUX_PERMISSIONS_GO=OUT cargo test --test differential` in `apps/rust/permissions`.

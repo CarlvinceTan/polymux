@@ -272,6 +272,15 @@ beta marker are not replayed; request bodies come from Octet's codecs and are
 not compared with PiG's (only the Polymux chat profile has an exact-body eval);
 a turn that outlives the five-minute margin keeps its token, as Go's does for one
 request; API-key credentials on built-in providers are still refused.
+PiG's key-only providers (`tests/key-models.json`, recorded by
+`TestRecordKeyRoutes`) route the same way where the worker sends PiG's recorded
+requests unchanged: ant-ling, deepseek, huggingface, minimax and minimax-cn
+(`KEYED` in `model/route.rs`). The rest of that recording differ in PiG's
+provider-detected compat and stay refused, as do PiG providers on wires the
+worker lacks (Google, Mistral, Bedrock, Vertex, Azure, Cloudflare). Local types
+(custom, Ollama, LM Studio) use the OpenAI-compatible path at the Settings URL:
+HTTPS, or plain HTTP to any host in a foreground turn, as Go allowed. A
+`model.json` endpoint still needs HTTPS or literal loopback HTTP.
 
 The Linux runs also fixed two environment-dependent checks: IANA zone
 names are case-sensitive off APFS, and Stop recovery accepts the group-writable

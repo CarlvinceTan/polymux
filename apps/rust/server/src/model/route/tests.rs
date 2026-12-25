@@ -16,6 +16,7 @@ use tokio::{
 };
 
 const REQUESTS: &str = include_str!("../../../tests/oauth-requests.json");
+const KEY_REQUESTS: &str = include_str!("../../../tests/key-requests.json");
 
 #[derive(Clone, Debug, Default)]
 struct Seen {
@@ -274,7 +275,15 @@ fn url_tail(url: &str) -> String {
 }
 
 fn recorded() -> Vec<Value> {
-    serde_json::from_str(REQUESTS).unwrap()
+    let mut rows: Vec<Value> = serde_json::from_str(REQUESTS).unwrap();
+    let keyed: Vec<Value> = serde_json::from_str(KEY_REQUESTS).unwrap();
+    assert!(keyed.iter().any(|row| row["provider"] == "deepseek"));
+    rows.extend(
+        keyed
+            .into_iter()
+            .filter(|row| known(row["provider"].as_str().unwrap())),
+    );
+    rows
 }
 
 fn oauth(row: &Value) -> bool {
