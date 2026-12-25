@@ -36,8 +36,9 @@ const OAUTH: [&str; 9] = [
 
 /// PiG's key-only providers (recorded in tests/key-models.json) whose recorded requests the worker sends unchanged.
 /// The rest of that recording differ in PiG's provider-detected compat (system role, token field, thinking switches).
-const KEYED: [&str; 19] = [
+const KEYED: [&str; 23] = [
     "ant-ling",
+    "baseten",
     "cerebras",
     "deepseek",
     "fireworks",
@@ -48,6 +49,9 @@ const KEYED: [&str; 19] = [
     "moonshotai",
     "moonshotai-cn",
     "nvidia",
+    "qwen-token-plan",
+    "qwen-token-plan-cn",
+    "qwen-token-plan-individual",
     "together",
     "vercel-ai-gateway",
     "xiaomi",

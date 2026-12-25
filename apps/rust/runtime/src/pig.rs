@@ -771,11 +771,28 @@ impl PigWire {
             .unwrap_or("openai");
         if !matches!(
             format,
-            "openai" | "zai" | "deepseek" | "openrouter" | "together" | "string-thinking"
+            "openai"
+                | "zai"
+                | "deepseek"
+                | "openrouter"
+                | "together"
+                | "string-thinking"
+                | "qwen"
+                | "qwen-chat-template"
+                | "chat-template"
+                | "baseten"
+                | "ant-ling"
         ) {
             return;
         }
-        for field in ["reasoning_effort", "reasoning", "thinking"] {
+        for field in [
+            "reasoning_effort",
+            "reasoning",
+            "thinking",
+            "enable_thinking",
+            "chat_template_kwargs",
+            "chat_template_args",
+        ] {
             map.remove(field);
         }
         // Only a reasoning model carries a level at all.
@@ -830,6 +847,43 @@ impl PigWire {
                     set("reasoning_effort", json!(word));
                 }
             }
+            "qwen" => {
+                set("enable_thinking", json!(on));
+                if let (true, true, Some(word)) = (on, supports, effort()) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "qwen-chat-template" => {
+                set(
+                    "chat_template_kwargs",
+                    json!({"enable_thinking": on, "preserve_thinking": true}),
+                );
+            }
+            "chat-template" => {
+                if let Some(args) = self.template_values("chatTemplateKwargs", on) {
+                    set("chat_template_kwargs", args);
+                }
+            }
+            "baseten" => {
+                if let Some(args) = self.template_values("chatTemplateArgs", on) {
+                    set("chat_template_args", args);
+                }
+                if let (true, Some(word)) = (supports, self.template_effort(on)) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "ant-ling" => {
+                let level = self.thinking.as_str();
+                if on {
+                    if let Some(Value::String(word)) = self.facts["map"].get(level) {
+                        set("reasoning", json!({"effort": word}));
+                    }
+                } else if let (true, Some(Value::String(word))) =
+                    (supports, self.facts["map"].get("off"))
+                {
+                    set("reasoning_effort", json!(word));
+                }
+            }
             "string-thinking" => {
                 if let Some(word) = if on { effort() } else { off() } {
                     set("thinking", json!(word));
@@ -851,6 +905,51 @@ impl PigWire {
                 }
             }
         }
+    }
+
+    /// PiG's `templateEffort`: the model's word for the level asked (or for off), the level itself when it names none
+    /// for a level that is on, and nothing when the map says null.
+    fn template_effort(&self, on: bool) -> Option<String> {
+        let level = if on { self.thinking.as_str() } else { "off" };
+        match self.facts["map"].get(level) {
+            Some(Value::String(word)) => Some(word.clone()),
+            Some(_) => None,
+            None => on.then(|| level.to_owned()),
+        }
+    }
+
+    /// PiG's `resolveChatTemplateValues`: the model's template arguments with each placeholder filled in.
+    fn template_values(&self, name: &str, on: bool) -> Option<Value> {
+        let config = self.facts["compat"][name]
+            .as_object()
+            .filter(|c| !c.is_empty())?;
+        let mut resolved = serde_json::Map::new();
+        for (key, value) in config {
+            let variable = match value {
+                Value::Object(variable) => Some(Some(variable)),
+                Value::Array(_) => Some(None),
+                _ => None,
+            };
+            let Some(variable) = variable else {
+                resolved.insert(key.clone(), value.clone());
+                continue;
+            };
+            if variable.is_some_and(|v| v.get("omitWhenOff") == Some(&Value::Bool(true))) && !on {
+                continue;
+            }
+            match variable.and_then(|v| v.get("$var")).and_then(Value::as_str) {
+                Some("thinking.enabled") => {
+                    resolved.insert(key.clone(), json!(on));
+                }
+                Some("thinking.budget") => {}
+                _ => {
+                    if let Some(word) = self.template_effort(on) {
+                        resolved.insert(key.clone(), json!(word));
+                    }
+                }
+            }
+        }
+        (!resolved.is_empty()).then_some(Value::Object(resolved))
     }
 
     /// PiG's output cap: the model's own (4096 when it names none), held to what the window has left.
