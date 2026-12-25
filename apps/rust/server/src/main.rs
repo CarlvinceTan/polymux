@@ -23,6 +23,7 @@ mod model;
 mod octet;
 #[cfg(unix)]
 mod pig;
+mod plain;
 mod privacy;
 #[cfg(unix)]
 mod proxy;

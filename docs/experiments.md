@@ -279,7 +279,9 @@ requests unchanged: ant-ling, deepseek, huggingface, minimax and minimax-cn
 provider-detected compat and stay refused, as do PiG providers on wires the
 worker lacks (Google, Mistral, Bedrock, Vertex, Azure, Cloudflare). Local types
 (custom, Ollama, LM Studio) use the OpenAI-compatible path at the Settings URL:
-HTTPS, or plain HTTP to any host in a foreground turn, as Go allowed. A
+HTTPS, or plain HTTP in a foreground turn to loopback and private-network hosts only (RFC 1918,
+link-local, ULA, Tailscale's 100.64.0.0/10); the worker checks every address a name resolves
+to and follows no redirect, so a public host is refused. A
 `model.json` endpoint still needs HTTPS or literal loopback HTTP.
 
 The Linux runs also fixed two environment-dependent checks: IANA zone

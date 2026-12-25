@@ -602,6 +602,12 @@ impl Runtime {
         let https = config.configured_https && provider.scheme_str() == Some("https");
         let http = provider.scheme_str() == Some("http");
         let local = http && provider.host() == Some("127.0.0.1") && worker_url.port().is_some();
+        // A Settings provider may use plain HTTP, but only on loopback or a private network.
+        if http && !local && config.registry() {
+            if let Some(host) = worker_url.host_str() {
+                crate::plain::check(host)?;
+            }
+        }
         if !has_host
             || !(https || local || http && config.registry())
             || provider.query().is_some()
@@ -5287,9 +5293,10 @@ mod tests {
                 "headers":{"x-opencode-session":"fixed"},"models":[{"id":"hy4-flash-free","enabled":true}]},
             {"id":"tailnet","type":"custom","baseURL":"http://100.64.0.7:8080/v1","enabled":true,
                 "models":[{"id":"qwen","enabled":true}]},
-            {"id":"studio","type":"lmstudio","baseURL":"http://llama.local:1234/v1","enabled":true,
+            {"id":"studio","type":"lmstudio","baseURL":"http://192.168.1.9:1234/v1","enabled":true,
                 "models":[{"id":"gemma","enabled":true}]},
-            {"id":"deep","type":"deepseek","enabled":true,"models":[{"id":"deepseek-flash","enabled":true}]}
+            {"id":"deep","type":"deepseek","enabled":true,"models":[{"id":"deepseek-flash","enabled":true}]},
+            {"id":"open","type":"custom","baseURL":"http://8.8.8.8/v1","enabled":true,"models":[{"id":"m","enabled":true}]}
         ])).unwrap();
         for (provider, model, https) in [
             ("zen", "hy4-flash-free", true),
@@ -5304,6 +5311,11 @@ mod tests {
             assert_eq!((runtime.model.as_str(), runtime.provider_https), (model, https), "{provider}");
         }
         assert_eq!(runtime.route.as_ref().map(|_| ()), Some(()));
+        // Plain HTTP to a public host is refused, whatever the type.
+        let agent = serde_json::from_value(json!({"provider":"open","model":"m"})).unwrap();
+        let config = crate::model::Model::for_turn(&dir, &agent, &providers, ("", "")).unwrap();
+        let refused = runtime.retarget(config, true).unwrap_err().to_string();
+        assert!(refused.contains("loopback and private-network"), "{refused}");
         // A model.json endpoint off the loopback still has to be HTTPS.
         let mut config: crate::model::Model =
             serde_json::from_value(json!({"url":"http://100.64.0.7:8080/v1","model":"m"})).unwrap();
