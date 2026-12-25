@@ -135,6 +135,7 @@ A Scoped plugin can set `"surface": "web"` and `"page": "ui/index.html"` instead
 - **Reaching the server**: the page loads from `polymux-plugin://<name>/`, a scheme the app answers itself (`PluginWeb.swift`). Files come from `GET /plugins/{name}/ui/*`, only out of the folder holding the page, and `api/*` goes to the plugin's service. The page never holds the device's credential and can't reach other plugins or the rest of the API. Responses arrive whole, so streaming doesn't work.
 - **In the page**: `polymux.chat`, `?chat=`, and `document.documentElement.dataset.theme` with a `polymux:theme` event. Storage is thrown away with the view. Other sites can be loaded inside the page; following a link to one opens the browser.
 - **Activity**: a web workspace can declare `"activity": true` to read bot names, run states and handoffs at `api/_host/activity`. It does not receive messages, tool input or output, run summaries, or credentials.
+- **Channels**: a `channel` plugin's page links phones for the owner through `api/_host/channels`, which the server answers itself: `GET` lists the bots whose direct chats the plugin is on and the plugin's linked handles, `POST /code {bot, guest}` makes a pairing code for one of those bots, and `POST /unlink {handle}` unlinks one of its handles. The plugin's service can't reach these with its client token.
 
 ## Plugins made by bots
 

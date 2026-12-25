@@ -5,7 +5,8 @@ The plugin reads a synthetic chat.db (schema only, generated rows and typedstrea
 send instead of making it. Nothing touches the real Messages, its database or privacy permissions. The scripted
 model and the stub gate come from e2e/channel.py.
 
-Usage: python3 e2e/imessage.py
+Usage: python3 e2e/imessage.py [--ui]
+--ui runs plugins/imessage/verify-ui.js in a throwaway app instead, to drive the plugin's page.
 """
 import json
 import os
@@ -115,8 +116,10 @@ def package():
     runner = f'#!/bin/sh\nexec "$(dirname "$0")/polymux-imessage" --db "{DB}" --sender "record:{RECORD}" --macos 15 --poll 300\n'
     archive_path = os.path.join(WORK, "imessage.tgz")
     with tarfile.open(archive_path, "w:gz") as tar:
-        for path, data, mode in (("plugin.json", json.dumps(manifest).encode(), 0o644), ("bin/run", runner.encode(), 0o755),
-                                 ("bin/polymux-imessage", Path(stage, "bin", "polymux-imessage").read_bytes(), 0o755)):
+        files = [("plugin.json", json.dumps(manifest).encode(), 0o644), ("bin/run", runner.encode(), 0o755),
+                 ("bin/polymux-imessage", Path(stage, "bin", "polymux-imessage").read_bytes(), 0o755)]
+        files += [(f"ui/{page.name}", page.read_bytes(), 0o644) for page in sorted((ROOT / "plugins/imessage/ui").iterdir())]
+        for path, data, mode in files:
             info = tarfile.TarInfo(path)
             info.size, info.mode = len(data), mode
             tar.addfile(info, io.BytesIO(data))
@@ -146,7 +149,7 @@ def checks():
     def bot(name):
         made = api("POST", "/agents", {"name": name, "role": "Test", "prompt": "Test bot.", "provider": provider["id"], "model": "fake"})
         return made.get("id") or made["agent"]["id"]
-    alpha, beta = bot("Alpha"), bot("Beta")
+    alpha, beta, gamma = bot("Alpha"), bot("Beta"), bot("Gamma")
     # History already in Messages before the plugin starts is never read.
     add(OWNER, "old history before the plugin")
     for name in ("imessage", channel.NAME):
@@ -159,7 +162,17 @@ def checks():
     wait("reader", lambda: (data / "cursor").exists())
 
     print("pairing", flush=True)
-    code = api("POST", f"/threads/{alpha}/channels")["code"]
+    host = "/plugins/imessage/api/_host/channels"
+    status, page = channel.request("GET", "/plugins/imessage/ui/index.html", headers=channel.OWNER)
+    check("the plugin serves its page", status == 200 and b"Link a phone" in page, status)
+    listed = api("GET", host)
+    check("the page lists the bots the plugin is on, and no links yet",
+          sorted(b["name"] for b in listed["bots"]) == ["Alpha", "Beta"] and listed["links"] == [], listed)
+    status, _ = channel.request("POST", host + "/code", {"bot": gamma}, channel.OWNER)
+    check("no code for a bot the plugin isn't on", status == 404, status)
+    made = api("POST", host + "/code", {"bot": alpha})
+    check("the page makes a one-time code with its expiry", len(made["code"]) == 8 and made["expiresIn"] > 0, made)
+    code = made["code"]
     add(CONTACT, code)
     add(OWNER, code)
     linked = next_sent(0, lambda s: s["value"] == "Polymux: Linked to Alpha.")
@@ -247,6 +260,29 @@ def checks():
         got = next_sent(mark, lambda s: s["recipient"] == OWNER and s["value"].startswith("Polymux:"))
         check(f"{text} answers", got["value"] == expected, got)
 
+    print("restart mid-queue", flush=True)
+    mark = len(sent())
+    keys = [f"r{n}" for n in range(1, 6)]
+    queue = data / "queue.json"
+    def pending():
+        return [entry["item"]["Text"] for entry in json.loads(queue.read_text())["pending"] if "Text" in entry["item"]]
+    for key in keys:
+        # One at a time, so each is its own turn rather than steering the last; sends are slower, so they queue up.
+        add(OWNER, f"ECHO#{key}# please")
+        wait(f"reply {key} queued", lambda: f"Alpha: echo {key}" in pending() or any(s["value"] == f"Alpha: echo {key}" for s in sent()))
+    waiting = len(pending())
+    # The plugin's own process, found by the fake database only this run uses, killed outright.
+    ps = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines()
+    pids = [int(line.split()[0]) for line in ps if "polymux-imessage" in line and f"--db {DB}" in line]
+    check("the plugin is running once", len(pids) == 1, pids)
+    os.kill(pids[0], 9)
+    expected = [f"Alpha: echo {key}" for key in keys]
+    wait("every reply after the restart", lambda: all(any(s["value"] == e for s in sent()[mark:]) for e in expected), 120)
+    time.sleep(6)
+    values = [s["value"] for s in sent()[mark:]]
+    check(f"killed with {waiting} replies queued, every reply is sent exactly once after the restart",
+          waiting > 0 and all(values.count(e) == 1 for e in expected) and len(values) == len(set(values)), values)
+
     print("daily cap", flush=True)
     # Saving a setting restarts the service, which keeps its links and cursor on disk.
     api("PUT", "/plugins/imessage/settings", {"daily-cap": str(len(sent()) + 1)})
@@ -258,6 +294,15 @@ def checks():
     wait("over-cap reply", lambda: channel.request_with("over the cap"))
     time.sleep(8)
     check("nothing is sent past the daily cap", len(sent()) == mark + 1, sent()[mark:])
+
+    print("unlinking", flush=True)
+    listed = api("GET", host)["links"]
+    check("the page lists both linked handles with their bots", sorted((l["handle"], l["role"], l["bot"]["name"]) for l in listed)
+          == sorted([(OWNER, "owner", "Alpha"), (GUEST, "guest", "Alpha")]), listed)
+    status, _ = channel.request("POST", host + "/unlink", {"handle": CONTACT}, channel.OWNER)
+    check("a handle that isn't linked can't be unlinked", status == 404, status)
+    api("POST", host + "/unlink", {"handle": GUEST})
+    check("the page unlinks a handle", [l["handle"] for l in api("GET", host)["links"]] == [OWNER], "")
 
     print("sends", flush=True)
     check("every send went over iMessage to a linked handle or the group",
@@ -271,6 +316,9 @@ def main():
     server = None
     try:
         create()
+        if sys.argv[1:] == ["--ui"]:
+            env = {**os.environ, "POLYMUX_PLUGIN_INDEX": "file://" + index()}
+            return subprocess.run([ROOT / "scripts/run-e2e.sh", ROOT / "plugins/imessage/verify-ui.js"], cwd=ROOT, env=env).returncode
         server = channel.start(index())
         return checks()
     except Exception:

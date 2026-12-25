@@ -8,6 +8,7 @@
 mod client;
 mod config;
 mod macos;
+mod outbox;
 mod reader;
 mod send;
 mod service;

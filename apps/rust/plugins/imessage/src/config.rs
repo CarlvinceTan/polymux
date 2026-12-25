@@ -109,13 +109,15 @@ pub struct Watched<T> {
     path: PathBuf,
     seen: Option<Option<SystemTime>>,
     pub value: T,
+    /// Why the file last failed to parse, until it parses again.
+    pub error: Option<String>,
     parse: fn(&str) -> Result<T, String>,
     empty: T,
 }
 
 impl<T: Clone> Watched<T> {
     pub fn new(path: &Path, empty: T, parse: fn(&str) -> Result<T, String>) -> Self {
-        Self { path: path.to_path_buf(), seen: None, value: empty.clone(), parse, empty }
+        Self { path: path.to_path_buf(), seen: None, value: empty.clone(), error: None, parse, empty }
     }
 
     /// Rereads the file if it changed. Returns an error to log when it no longer parses.
@@ -127,6 +129,7 @@ impl<T: Clone> Watched<T> {
         self.seen = Some(stamp);
         let Some(_) = stamp else {
             self.value = self.empty.clone();
+            self.error = None;
             return Ok(true);
         };
         let parsed = std::fs::read_to_string(&self.path)
@@ -135,11 +138,14 @@ impl<T: Clone> Watched<T> {
         match parsed {
             Ok(value) => {
                 self.value = value;
+                self.error = None;
                 Ok(true)
             }
             Err(error) => {
                 self.value = self.empty.clone();
-                Err(format!("{}: {error}", self.path.display()))
+                let error = format!("{}: {error}", self.path.display());
+                self.error = Some(error.clone());
+                Err(error)
             }
         }
     }
@@ -186,6 +192,8 @@ mod tests {
         std::fs::write(&path, r#"{"handles": [}"#).unwrap();
         assert!(watched.refresh().is_err());
         assert!(watched.value.handles.is_empty());
+        assert_eq!(watched.refresh(), Ok(false));
+        assert!(watched.error.is_some(), "an unchanged broken file still reports why");
         let _ = std::fs::remove_file(&path);
     }
 }

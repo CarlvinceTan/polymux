@@ -4,6 +4,7 @@
 use crate::client::Client;
 use crate::config::{self, Allowlist, Watched};
 use crate::macos::{self, Automation};
+use crate::outbox::{self, Entry, Outbox};
 use crate::reader::{self, Reader, Row, normalise};
 use crate::send::{self, AppleScript, Cap, Item, Record, Sender, Target};
 use crate::Options;
@@ -13,7 +14,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
 
 /// The most inbound messages remembered for routing a reply back to the chat it came from.
 const ROUTES: usize = 500;
@@ -62,8 +62,12 @@ pub struct Plugin {
     allow: Mutex<Watched<Allowlist>>,
     settings: Mutex<Watched<u32>>,
     cards: Mutex<BTreeMap<String, Vec<Card>>>,
-    routes: Mutex<VecDeque<(String, Target)>>,
-    outbox: mpsc::UnboundedSender<(Target, Item)>,
+    /// Recent inbound messages by GUID: where a reply goes, and the row it holds until sent.
+    routes: Mutex<VecDeque<(String, Target, i64)>>,
+    outbox: Mutex<Outbox>,
+    queued: tokio::sync::Notify,
+    /// The row being handled and how many notes it has sent, so each note has a stable id.
+    current: Mutex<Option<(String, i64, u32)>>,
     wake: std::sync::mpsc::SyncSender<()>,
 }
 
@@ -171,12 +175,34 @@ impl Plugin {
         allow.value.clone()
     }
 
-    fn queue(&self, target: Target, item: Item) {
-        let _ = self.outbox.send((target, item));
+    fn queue(&self, id: String, target: Target, item: Item, row: Option<i64>) {
+        if self.outbox.lock().unwrap().push(Entry { id, target, item, row, attempts: 0 }) {
+            self.queued.notify_one();
+        }
     }
 
+    /// The plugin's own answer to the row being handled.
     fn note(&self, target: &Target, text: &str) {
-        self.queue(target.clone(), Item::Text(format!("Polymux: {text}")));
+        let (id, row) = match self.current.lock().unwrap().as_mut() {
+            Some((guid, row, count)) => {
+                *count += 1;
+                (format!("{guid}:note:{count}"), Some(*row))
+            }
+            None => (format!("note:{}", polymux_plugin_kit::random_text()), None),
+        };
+        self.queue(id, target.clone(), Item::Text(format!("Polymux: {text}")), row);
+    }
+
+    /// Handles a row once: rows already passed to Polymux are skipped when read again after a restart.
+    pub async fn handle(&self, row: Row) {
+        if self.outbox.lock().unwrap().handled(&row.guid) {
+            return;
+        }
+        let guid = row.guid.clone();
+        *self.current.lock().unwrap() = Some((guid.clone(), row.rowid, 0));
+        self.row(row).await;
+        *self.current.lock().unwrap() = None;
+        self.outbox.lock().unwrap().mark_handled(&guid);
     }
 
     /// One new row from an allowed handle.
@@ -344,10 +370,11 @@ impl Plugin {
         }
         {
             let mut routes = self.routes.lock().unwrap();
-            routes.push_back((row.guid.clone(), target));
+            routes.push_back((row.guid.clone(), target, row.rowid));
             while routes.len() > ROUTES {
                 routes.pop_front();
             }
+            let _ = std::fs::write(self.data.join("routes.json"), serde_json::to_vec(&*routes).unwrap());
         }
         let body = serde_json::json!({ "handle": handle, "id": row.guid, "sender": handle, "text": row.text, "attachments": ids });
         match self.client.post("/threads/inbound", &body).await {
@@ -371,22 +398,24 @@ impl Plugin {
                 return 403;
             }
             let (text, card) = card_text(&link.bot_name, &body["approval"]);
+            let id = format!("{}:approval:{}", body["messageID"].as_str().unwrap_or_default(), card.allow.clone().or(card.deny.clone()).unwrap_or_default());
             self.cards.lock().unwrap().entry(handle).or_default().push(card);
-            self.queue(direct, Item::Text(text));
+            self.queue(id, direct, Item::Text(text), None);
             return 200;
         }
         // A reply to a group message goes back to that group; everything else to the handle alone.
-        let target = body["replyTo"]
+        let Some(message) = body["messageID"].as_str().filter(|id| !id.is_empty()) else { return 400 };
+        let route = body["replyTo"]
             .as_str()
-            .and_then(|id| self.routes.lock().unwrap().iter().find(|(guid, _)| guid == id).map(|(_, t)| t.clone()))
-            .unwrap_or(direct);
+            .and_then(|id| self.routes.lock().unwrap().iter().find(|(guid, ..)| guid == id).map(|(_, t, row)| (t.clone(), *row)));
+        let (target, row) = route.map_or((direct, None), |(target, row)| (target, Some(row)));
         if let Some(text) = body["text"].as_str().filter(|t| !t.trim().is_empty()) {
-            self.queue(target.clone(), Item::Text(format!("{}: {text}", link.bot_name)));
+            self.queue(format!("{message}:text"), target.clone(), Item::Text(format!("{}: {text}", link.bot_name)), row);
         }
         for file in body["attachments"].as_array().into_iter().flatten() {
             let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { continue };
             match self.fetch(id, name).await {
-                Ok(path) => self.queue(target.clone(), Item::File(path)),
+                Ok(path) => self.queue(format!("{message}:file:{id}"), target.clone(), Item::File(path), row),
                 Err(error) => log("WARN", "attachment fetch failed", &[("error", &error)]),
             }
         }
@@ -423,6 +452,12 @@ impl Plugin {
     fn status(&self) -> serde_json::Value {
         let cap = self.daily_cap();
         let used = Cap::new(&self.data.join("sent"), cap).used(&today());
+        let allow_file = self.data.join("allowlist.json");
+        let allow_error = {
+            let mut allow = self.allow.lock().unwrap();
+            let _ = allow.refresh();
+            allow.error.clone()
+        };
         serde_json::json!({
             "fullDiskAccess": self.reading,
             "automation": self.automation.lock().unwrap().name(),
@@ -432,6 +467,12 @@ impl Plugin {
             "dailyCap": cap,
             "handles": self.allowlist().handles.len(),
             "links": self.links.lock().unwrap().len(),
+            // The allowlist as written, for the page to show; it's edited in the file itself.
+            "allowlist": {
+                "path": allow_file.display().to_string(),
+                "text": std::fs::read_to_string(&allow_file).ok(),
+                "error": allow_error,
+            },
         })
     }
 
@@ -474,22 +515,38 @@ impl App for Plugin {
 }
 
 /// Sends what's queued, one at a time, at a person's pace and within the daily cap.
-async fn sending(plugin: Arc<Plugin>, mut queue: mpsc::UnboundedReceiver<(Target, Item)>) {
-    while let Some((target, item)) = queue.recv().await {
-        if !plugin.automation.lock().unwrap().may_send() {
-            log("WARN", "not sent: Messages can't be automated", &[]);
+async fn sending(plugin: Arc<Plugin>) {
+    loop {
+        let Some(Entry { id, target, item, .. }) = plugin.outbox.lock().unwrap().next() else {
+            plugin.queued.notified().await;
             continue;
-        }
-        let cap = Cap::new(&plugin.data.join("sent"), plugin.daily_cap());
-        if !cap.take(&today()) {
-            log("WARN", "not sent: the daily cap is reached", &[("cap", &cap.limit.to_string())]);
+        };
+        if !plugin.automation.lock().unwrap().may_send() {
+            log("WARN", "not sent: Messages can't be automated", &[("id", &id)]);
+            plugin.outbox.lock().unwrap().finish(&id);
             continue;
         }
         tokio::time::sleep(send::pause(&item)).await;
+        let cap = Cap::new(&plugin.data.join("sent"), plugin.daily_cap());
+        if !cap.take(&today()) {
+            log("WARN", "not sent: the daily cap is reached", &[("cap", &cap.limit.to_string()), ("id", &id)]);
+            plugin.outbox.lock().unwrap().finish(&id);
+            continue;
+        }
+        plugin.outbox.lock().unwrap().start(&id);
         let sender = plugin.sender.clone();
         let sent = tokio::task::spawn_blocking(move || sender.send(&target, &item)).await;
-        if let Ok(Err(error)) | Err(error) = sent.map_err(|e| e.to_string()) {
-            log("WARN", "send failed", &[("error", &error)]);
+        match sent.map_err(|e| e.to_string()) {
+            Ok(Ok(())) => plugin.outbox.lock().unwrap().finish(&id),
+            Ok(Err(error)) | Err(error) => {
+                let dropped = plugin.outbox.lock().unwrap().failed(&id);
+                let tries = outbox::TRIES.to_string();
+                log("WARN", if dropped { "send failed and is dropped" } else { "send failed, trying again" },
+                    &[("error", &error), ("id", &id), ("tries", &tries)]);
+                if !dropped {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
         }
     }
 }
@@ -501,12 +558,13 @@ fn read_loop(plugin: Arc<Plugin>, db: PathBuf, poll: u64, wake: std::sync::mpsc:
         Err(error) => return log("WARN", "chat.db can't be read", &[("error", &format!("{error:?}"))]),
     };
     let cursor_file = plugin.data.join("cursor");
-    // A first start skips everything already there.
-    let mut cursor: i64 = match std::fs::read_to_string(&cursor_file).ok().and_then(|t| t.trim().parse().ok()) {
+    // A first start skips everything already there. The cursor stays before any row whose sends aren't done, and
+    // rows read again are skipped once handled.
+    let mut read: i64 = match std::fs::read_to_string(&cursor_file).ok().and_then(|t| t.trim().parse().ok()) {
         Some(cursor) => cursor,
         None => reader.newest().unwrap_or(0),
     };
-    let _ = std::fs::write(&cursor_file, cursor.to_string());
+    let _ = std::fs::write(&cursor_file, read.to_string());
     let watched = db.parent().is_some_and(|folder| macos::watch(folder, plugin.wake.clone()));
     let wait = Duration::from_millis(if watched { poll.max(30_000) } else { poll });
     let mut failing = String::new();
@@ -528,7 +586,7 @@ fn read_loop(plugin: Arc<Plugin>, db: PathBuf, poll: u64, wake: std::sync::mpsc:
         };
         failing.clear();
         loop {
-            let rows = match reader.read(cursor, top, &handles, &owners) {
+            let rows = match reader.read(read, top, &handles, &owners) {
                 Ok(rows) => rows,
                 Err(error) => {
                     log("WARN", "read failed", &[("error", &error.to_string())]);
@@ -538,9 +596,10 @@ fn read_loop(plugin: Arc<Plugin>, db: PathBuf, poll: u64, wake: std::sync::mpsc:
             let full = rows.len() as i64 == reader::PAGE;
             let last = rows.last().map(|row| row.rowid);
             for row in rows {
-                runtime.block_on(plugin.row(row));
+                runtime.block_on(plugin.handle(row));
             }
-            cursor = if full { last.unwrap_or(top) } else { top };
+            read = if full { last.unwrap_or(top) } else { top };
+            let cursor = outbox::cursor(read, plugin.outbox.lock().unwrap().held());
             let _ = std::fs::write(&cursor_file, cursor.to_string());
             if !full {
                 break;
@@ -568,8 +627,12 @@ pub async fn run(options: Options) -> Result<(), String> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let (outbox, queue) = mpsc::unbounded_channel();
     let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    let queue_file = data.join("queue.json");
+    let routes: VecDeque<(String, Target, i64)> = std::fs::read(data.join("routes.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     let plugin = Arc::new(Plugin {
         allow: Mutex::new(Watched::new(&data.join("allowlist.json"), Allowlist::default(), config::parse_allowlist)),
         settings: Mutex::new(Watched::new(
@@ -585,8 +648,10 @@ pub async fn run(options: Options) -> Result<(), String> {
         reading,
         links: Mutex::new(links),
         cards: Mutex::new(BTreeMap::new()),
-        routes: Mutex::new(VecDeque::new()),
-        outbox,
+        routes: Mutex::new(routes),
+        outbox: Mutex::new(Outbox::open(&queue_file)),
+        queued: tokio::sync::Notify::new(),
+        current: Mutex::new(None),
         wake,
     });
     log(
@@ -594,7 +659,7 @@ pub async fn run(options: Options) -> Result<(), String> {
         "polymux-imessage started",
         &[("reading", &reading.to_string()), ("automation", automation.name()), ("macos", &major.to_string())],
     );
-    tokio::spawn(sending(plugin.clone(), queue));
+    tokio::spawn(sending(plugin.clone()));
     if reading {
         let (plugin, db, runtime) = (plugin.clone(), options.db.clone(), tokio::runtime::Handle::current());
         std::thread::spawn(move || read_loop(plugin, db, options.poll, woken, runtime));

@@ -1,11 +1,12 @@
 //! Sending through Messages with AppleScript, always over iMessage and never as SMS. Values reach the script as
 //! arguments, never spliced into its source. A stub records each call instead, for tests.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Who a send goes to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     /// A person, by phone number or email.
     Handle(String),
@@ -14,7 +15,7 @@ pub enum Target {
 }
 
 /// One send.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Text(String),
     File(PathBuf),

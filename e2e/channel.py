@@ -138,6 +138,9 @@ class Fake(BaseHTTPRequestHandler):
                 return self.stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
         users = [text_of(m) for m in body.get("messages", []) if m.get("role") == "user"]
         guest = bool(users) and "GUEST" in users[-1]
+        echo = re.search(r"ECHO#(\w+)#", users[-1]) if users else None
+        if echo:
+            return self.stream({"role": "assistant", "content": "echo " + echo.group(1)}, "stop")
         self.stream({"role": "assistant", "content": "guest reply done" if guest else "channel reply done"}, "stop")
 
 
@@ -268,7 +271,8 @@ def checks():
     print("the client token's boundary", flush=True)
     for method, path in (("GET", "/agents"), ("GET", "/vault/items"), ("GET", "/plugins"), ("GET", "/settings"),
                          ("GET", "/network/devices"), ("GET", "/threads"), ("POST", f"/threads/{bot}/messages"),
-                         ("GET", f"/threads/{bot}/channels"), ("POST", f"/threads/{bot}/channels")):
+                         ("GET", f"/threads/{bot}/channels"), ("POST", f"/threads/{bot}/channels"),
+                         ("GET", f"/plugins/{NAME}/api/_host/channels"), ("POST", f"/plugins/{NAME}/api/_host/channels/code")):
         status, _ = as_client(method, path, {} if method == "POST" else None)
         check(f"{method} {path} is refused", status == 403, status)
     status, _ = as_client("GET", f"/threads/{bot}/messages")

@@ -250,6 +250,9 @@ pub(crate) async fn reply(
             if path == "_host/activity" {
                 return activity(state, request.method(), &name);
             }
+            if let Some(rest) = path.strip_prefix("_host/channels") {
+                return channels(state, request, &name, rest).await;
+            }
             let clean = clean_path(&format!("/{path}"));
             if clean == "/tools" || clean.starts_with("/tools/") || clean == "/gate" {
                 return not_found();
@@ -653,6 +656,83 @@ fn content_type(path: &Path, data: &[u8]) -> &'static str {
         return "application/octet-stream";
     }
     guessed
+}
+
+#[derive(Default, Deserialize)]
+struct ChannelAsk {
+    #[serde(default)]
+    bot: String,
+    #[serde(default)]
+    guest: bool,
+    #[serde(default)]
+    handle: String,
+}
+
+// channels lets a channel plugin's page link phones for the owner: `GET _host/channels` lists the bots it can link
+// (direct chats it is on) and its linked handles, `POST _host/channels/code {bot, guest}` makes a pairing code and
+// `POST _host/channels/unlink {handle}` unlinks one of its handles. Its service can't reach these.
+async fn channels(state: &State, request: Request<Incoming>, name: &str, rest: &str) -> Response<Body> {
+    let missing = || fail(StatusCode::NOT_FOUND, "not_found", "This plugin has no channels.");
+    let Some(chats) = records(state).ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|(saved, value, _)| {
+                saved == name
+                    && value.state == STATE_READY
+                    && value.manifest.provides.iter().any(|cap| cap == CAPABILITY_CHANNEL)
+            })
+            .map(|(_, _, chats)| chats)
+    }) else {
+        return missing();
+    };
+    let method = request.method().clone();
+    let bots = |store: &polymux_store::Store| -> Vec<(String, String)> {
+        store.channel_bots().unwrap_or_default().into_iter().filter(|(id, _)| chats.contains(id)).collect()
+    };
+    match (method, rest) {
+        (Method::GET, "") => {
+            let store = state.lock().unwrap();
+            let bots = bots(&store);
+            let links: Vec<Value> = store
+                .channel_links(Some(name))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|link| {
+                    let bot = store.channel_bot_of(&link.thread).unwrap_or_default();
+                    serde_json::json!({ "handle": link.handle, "role": link.role, "threadID": link.thread,
+                        "bot": { "id": bot.0, "name": bot.1 } })
+                })
+                .collect();
+            let bots: Vec<Value> = bots.into_iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
+            no_store(read::json_reply(serde_json::json!({ "bots": bots, "links": links }).to_string()))
+        }
+        (Method::POST, "/code" | "/unlink") => {
+            let ask = match body::object::<ChannelAsk>(request).await {
+                Ok(ask) => ask,
+                Err(reply) => return reply,
+            };
+            let mut store = state.lock().unwrap();
+            if rest == "/code" {
+                if !bots(&store).iter().any(|(id, _)| *id == ask.bot) {
+                    return fail(StatusCode::NOT_FOUND, "not_found", "That bot isn't available here.");
+                }
+                return match store.channel_pair_code(&ask.bot, ask.guest) {
+                    Ok(code) => no_store(read::json_reply(
+                        serde_json::json!({ "code": code, "expiresIn": polymux_store::PAIR_SECONDS }).to_string(),
+                    )),
+                    Err(_) => fail(StatusCode::TOO_MANY_REQUESTS, "channel", "A code can't be made right now."),
+                };
+            }
+            let linked = store.channel_links(Some(name)).is_ok_and(|links| links.iter().any(|link| link.handle == ask.handle));
+            if !linked {
+                return fail(StatusCode::NOT_FOUND, "not_found", "That handle isn't linked.");
+            }
+            match store.channel_unlink(name, &ask.handle) {
+                Ok(_) => response(StatusCode::NO_CONTENT, "application/json", full(Vec::new())),
+                Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "channel", "That handle couldn't be unlinked."),
+            }
+        }
+        _ => missing(),
+    }
 }
 
 // activity answers the workspace plugin's read of recent coordination state.

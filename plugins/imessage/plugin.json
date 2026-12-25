@@ -6,6 +6,8 @@
   "selectedSymbol": "message.fill",
   "version": "0.1.0",
   "kind": "scoped",
+  "surface": "web",
+  "page": "ui/index.html",
   "engines": { "plugins": 8 },
   "service": "bin/polymux-imessage",
   "provides": ["channel", "trigger"],
