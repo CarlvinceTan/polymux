@@ -36,7 +36,7 @@ const OAUTH: [&str; 9] = [
 
 /// PiG's key-only providers (recorded in tests/key-models.json) whose recorded requests the worker sends unchanged.
 /// The rest of that recording differ in PiG's provider-detected compat (system role, token field, thinking switches).
-const KEYED: [&str; 23] = [
+const KEYED: [&str; 25] = [
     "ant-ling",
     "baseten",
     "cerebras",
@@ -49,6 +49,8 @@ const KEYED: [&str; 23] = [
     "moonshotai",
     "moonshotai-cn",
     "nvidia",
+    "opencode",
+    "opencode-go",
     "qwen-token-plan",
     "qwen-token-plan-cn",
     "qwen-token-plan-individual",
@@ -384,6 +386,10 @@ impl Route {
                 "x-session-affinity"
             };
             headers.insert(name.to_owned(), session.clone());
+        }
+        // PiG's OpenCode providers name the conversation in a routing header of their own.
+        if matches!(kind, "opencode" | "opencode-go") && !session.is_empty() {
+            headers.insert("x-opencode-session".to_owned(), session.clone());
         }
         if api == "pi-messages" {
             headers.insert("accept".to_owned(), "text/event-stream".to_owned());

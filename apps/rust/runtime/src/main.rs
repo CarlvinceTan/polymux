@@ -612,6 +612,17 @@ impl Turn {
         Ok(octet_ai::AiClient::with_http_client(client.build()?))
     }
 
+    /// The route's cache conventions: a catalogue route that names no `session_id` header sends none.
+    fn cache(&self) -> octet_ai::CacheCompatibility {
+        let mut cache = octet_ai::CacheCompatibility::default();
+        if let Some(shape) = &self.shape {
+            if shape.facts["compat"]["sessionAffinityFormat"] == "openai-nosession" {
+                cache.send_session_id_header = false;
+            }
+        }
+        cache
+    }
+
     /// What the catalogue says shapes this model's requests, in Octet's own terms.
     fn preset(&self) -> octet_ai::ModelPreset {
         let mut preset = octet_ai::ModelPreset::default();
@@ -783,7 +794,7 @@ impl Turn {
             },
             context_window_options: None,
             pricing: None,
-            cache: Default::default(),
+            cache: self.cache(),
             preset: self.preset(),
         })?;
         Ok(catalog.resolve(&model)?)

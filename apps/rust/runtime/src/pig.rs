@@ -1326,6 +1326,11 @@ impl PigWire {
 
     fn responses(&self, body: &mut Value) {
         let codex = self.provider == "openai-codex";
+        // A route that takes mid-conversation system messages and additional tools declares every tool in an
+        // additional_tools item at the head of the input.
+        let spread = codex
+            || (self.compat("supportsMidConvoSystemMessages") == Some(true)
+                && self.compat("supportsAdditionalTools") == Some(true));
         let Some(map) = body.as_object_mut() else {
             return;
         };
@@ -1344,10 +1349,12 @@ impl PigWire {
             map.remove("max_output_tokens");
         }
         let mut tools = Vec::new();
-        if codex {
+        if spread {
             if let Some(Value::Array(listed)) = map.remove("tools") {
                 tools = listed;
             }
+        }
+        if codex {
             map.insert("parallel_tool_calls".into(), Value::Bool(true));
             map.insert("tool_choice".into(), json!("auto"));
         }
@@ -1355,6 +1362,20 @@ impl PigWire {
         if let Some(Value::Array(input)) = map.get_mut("input") {
             let mut items: Vec<Value> = std::mem::take(input);
             let mut shaped = Vec::with_capacity(items.len() + 1);
+            if spread && !tools.is_empty() {
+                let tools = tools
+                    .iter()
+                    .map(|tool| {
+                        let mut tool = tool.clone();
+                        if codex {
+                            tool["strict"] = Value::Null;
+                        }
+                        tool
+                    })
+                    .collect::<Vec<_>>();
+                shaped
+                    .push(json!({"type": "additional_tools", "role": "developer", "tools": tools}));
+            }
             // The system prompt: a developer string (codex: the instructions).
             if items
                 .first()
@@ -1375,18 +1396,6 @@ impl PigWire {
                     };
                     shaped.push(json!({"role": role, "content": text}));
                 }
-            }
-            if codex && !tools.is_empty() {
-                let tools = tools
-                    .iter()
-                    .map(|tool| {
-                        let mut tool = tool.clone();
-                        tool["strict"] = Value::Null;
-                        tool
-                    })
-                    .collect::<Vec<_>>();
-                shaped
-                    .push(json!({"type": "additional_tools", "role": "developer", "tools": tools}));
             }
             let mut index = 0usize;
             let mut open_assistant = false;
