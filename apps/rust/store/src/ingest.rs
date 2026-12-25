@@ -289,6 +289,8 @@ mod tests {
             store.ingest("t4", &foreign),
             Err(IngestError::Trigger)
         ));
+        // Windows cannot delete a database that is still open.
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
