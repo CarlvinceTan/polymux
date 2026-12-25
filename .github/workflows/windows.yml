@@ -2,6 +2,7 @@ name: Windows
 
 # Experimental Windows port. CI-only: nothing here has run on a real Windows PC.
 # GitHub has no Windows 10 image; windows-2022 (Server 2022) is the closest older build.
+# The macOS and Linux jobs check that the port leaves those platforms unchanged.
 on:
   push:
     branches: [experimental/windows]
@@ -20,10 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2022, windows-11-arm]
+        os: [windows-latest, windows-2022, windows-11-arm, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: never
     defaults:
       run:
