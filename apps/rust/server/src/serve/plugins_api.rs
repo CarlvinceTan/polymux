@@ -28,6 +28,8 @@ const SURFACE_WORKSPACE: &str = "web-workspace";
 const CAPABILITY_TRANSPORT: &str = "transport";
 const CAPABILITY_GATE: &str = "gate";
 const CAPABILITY_TOOLS: &str = "tools";
+pub(crate) const CAPABILITY_CHANNEL: &str = "channel";
+pub(crate) const CAPABILITY_TRIGGER: &str = "trigger";
 const CHATS: &str = "chats";
 pub(crate) const HOOK_TOOL_BEFORE: &str = "tool.before";
 pub(crate) const HOOK_MESSAGE_OUTGOING: &str = "message.outgoing";
@@ -469,6 +471,7 @@ async fn remove(state: &State, dir: &Path, host: &Arc<PluginHost>, name: &str) -
         return fail(StatusCode::NOT_FOUND, "not_found", UNKNOWN);
     }
     host.stop_service(name).await;
+    host.forget_client(name);
     let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     if state.lock().unwrap().remove_plugin(name).is_err()
         || std::fs::remove_dir_all(dir.join(name)).is_err_and(|err| !missing(&err))
@@ -1130,6 +1133,8 @@ impl Manifest {
             if capability != CAPABILITY_TRANSPORT
                 && capability != CAPABILITY_GATE
                 && capability != CAPABILITY_TOOLS
+                && capability != CAPABILITY_CHANNEL
+                && capability != CAPABILITY_TRIGGER
             {
                 return Err("The package provides an unknown capability.".into());
             }
@@ -1649,6 +1654,20 @@ pub(crate) fn ready_hooks(state: &State, hook: &str, chat: &str, event: bool) ->
                     title: record.title.clone(),
                 }
             })
+        })
+        .collect()
+}
+
+/// The ready plugins that provide `capability`, in plugin order.
+pub(crate) fn ready_capable(state: &State, capability: &str) -> Vec<String> {
+    let Ok(rows) = plugin_rows(&state.lock().unwrap()) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|saved| {
+            let record = saved.info.as_ref()?;
+            (record.state == STATE_READY && record.manifest.provides.iter().any(|known| known == capability))
+                .then(|| saved.name.clone())
         })
         .collect()
 }

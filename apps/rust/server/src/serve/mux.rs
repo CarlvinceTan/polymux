@@ -3,7 +3,7 @@ use percent_encoding::percent_decode_str;
 
 // ServeMux parity: every method and pattern Go's server registers, so unhandled
 // requests answer with Go's own 405 Allow lists and plain 404 page.
-const ROUTES: &[(&str, &str)] = &[
+pub(super) const ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/agents/{id}"),
     ("DELETE", "/agents/{id}/routines/{routineID}"),
     ("DELETE", "/network/devices/{id}"),

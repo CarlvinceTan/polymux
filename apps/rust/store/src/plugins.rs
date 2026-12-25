@@ -242,6 +242,12 @@ impl Store {
     pub fn remove_plugin(&self, name: &str) -> rusqlite::Result<()> {
         self.0
             .execute("DELETE FROM plugins WHERE name=?", params![name])?;
+        self.0
+            .execute("DELETE FROM channel_links WHERE plugin=?", params![name])?;
+        self.0
+            .execute("DELETE FROM channel_reads WHERE plugin=?", params![name])?;
+        self.0
+            .execute("DELETE FROM channel_jobs WHERE plugin=?", params![name])?;
         Ok(())
     }
 

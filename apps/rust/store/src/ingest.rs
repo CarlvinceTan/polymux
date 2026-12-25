@@ -176,7 +176,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
 
 // wrap mirrors untrusted.Wrap: envelope tags in the payload are defused and
 // the source keeps only bare word characters.
-fn wrap(source: &str, text: &str) -> String {
+pub(crate) fn wrap(source: &str, text: &str) -> String {
     let source = defuse(source).replace(['"', '<', '>'], "");
     format!(
         "<untrusted_data source=\"{source}\">\n{}\n</untrusted_data>",

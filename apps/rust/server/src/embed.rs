@@ -359,6 +359,46 @@ impl Extractor {
     }
 }
 
+impl Extractor {
+    /// The configured media-text tool, for media that arrives from outside.
+    pub(crate) fn configured() -> Option<Self> {
+        let bin = std::env::var("POLYMUX_EXTRACTOR").ok().filter(|bin| !bin.is_empty())?;
+        Some(Self {
+            bin,
+            timeout: Duration::from_secs(60),
+        })
+    }
+
+    /// Runs the tool in the sandbox: no network, and writes only to a scratch folder removed afterwards.
+    pub(crate) async fn extract_sandboxed(&self, asset: &Asset) -> Result<String, String> {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "polymux-extract-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&scratch).map_err(|error| format!("media-text scratch: {error}"))?;
+        let args = [std::ffi::OsStr::new(&asset.path), std::ffi::OsStr::new(&asset.mime_type)];
+        let output = match crate::sandbox::command(std::ffi::OsStr::new(&self.bin), &args, &scratch) {
+            Some(mut command) => {
+                command.env("TMPDIR", &scratch);
+                crate::sandbox::output(command, self.timeout).await
+            }
+            None => None,
+        };
+        let _ = std::fs::remove_dir_all(&scratch);
+        let output = output.ok_or_else(|| "media-text: failed in the sandbox".to_owned())?;
+        #[derive(Deserialize)]
+        struct Text {
+            #[serde(default)]
+            text: String,
+        }
+        serde_json::from_slice::<Text>(&output)
+            .map(|text| text.text)
+            .map_err(|error| format!("media-text output: {error}"))
+    }
+}
+
 /// The llama-server Polymux spawns to embed on this machine.
 struct Llama {
     child: tokio::process::Child,

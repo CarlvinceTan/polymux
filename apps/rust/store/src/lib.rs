@@ -3,6 +3,7 @@
 mod activity;
 mod agents;
 mod attachments;
+mod channels;
 mod choice;
 mod clock;
 mod default_bot;
@@ -51,6 +52,7 @@ pub use open_work::{WorkError, WorkItem};
 pub use agents::session_revision;
 pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};
 pub use memory::{Document, MemoryError, MemoryStore, NOTE_FADE_SECONDS, tier_rank};
+pub use channels::{APPROVAL_SECONDS, GUEST, OWNER, ApprovalCode, Approved, ChannelError, ChannelLink, Inbound, PAIR_SECONDS};
 pub use plugins::{PluginEvent, PluginRecord};
 pub use projects::{Project, ProjectError, valid_slug};
 
@@ -68,7 +70,7 @@ pub use choice::ChoiceError;
 pub use delete::DeleteError;
 pub use devices::{
     Device, DeviceStore, Enrollment, Fill, Identity, Pairing, Peer, PeerRecord, Redemption,
-    new_token,
+    client_device, new_token,
 };
 pub use files::{adopt_merge_folders, merge_folders};
 pub use history::{HistoryMessage, HistoryScope};

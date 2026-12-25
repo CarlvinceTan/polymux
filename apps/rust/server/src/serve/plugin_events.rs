@@ -16,6 +16,7 @@ const DELIVERIES: usize = 16;
 pub(crate) fn start(state: State, host: Arc<PluginHost>) {
     let (events, mut queue) = Events::new();
     let reader = state.clone();
+    let channels = host.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -23,10 +24,13 @@ pub(crate) fn start(state: State, host: Arc<PluginHost>) {
             tick.tick().await;
             let taken = {
                 let store = reader.lock().unwrap();
-                let keep = plugins_api::has_subscribers(&store);
+                let keep = plugins_api::has_subscribers(&store) || store.has_channel_links();
                 store.take_plugin_events(keep).unwrap_or_default()
             };
             for queued in taken {
+                if queued.kind == plugins_api::EVENT_MESSAGE_CREATED && queued.role == "assistant" {
+                    super::channel_api::deliver(&reader, &channels, &queued.thread, &queued.item);
+                }
                 let Some(event) = event_of(queued) else {
                     continue;
                 };

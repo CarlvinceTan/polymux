@@ -32,7 +32,7 @@ The server has no permission policy, no approval prompts, no usage limits and no
 
 ## Capabilities and settings
 
-Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate` and `tools`; each needs a `service`, as do [`hooks` and `events`](#hooks-and-events).
+Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate`, `tools`, [`channel` and `trigger`](#channels-and-triggers); each needs a `service`, as do [`hooks` and `events`](#hooks-and-events).
 
 `settings` lists options as `key`, `title`, `type` (`bool` or `text`) and `default`. The server keeps the values in the plugin's data folder (`GET`/`PUT /plugins/{name}/settings`), points the service at that file with `POLYMUX_PLUGIN_SETTINGS`, and restarts the service on a change.
 
@@ -62,7 +62,7 @@ A `tools` plugin gives agents tools its service answers. `tools` in `plugin.json
 A gate is a Scoped plugin that decides agent tool calls in its active chats. Polymux asks it from `before_tool` (`apps/rust/server/src/octet/gate.rs`), which every tool call passes, MCP calls inside codemode and voice turns included.
 
 - **Asking**: `POST /gate` on the service receives `{chat, agent, dir, tool, args}` and answers `{allow, reason}` or `{ask}`. A refused call never runs, and `reason` goes back to the model as its result.
-- **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
+- **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`, where `outcome` is `allow`, `allow_once` or `deny`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
 - **Which chats**: a run answers to its own chat and to the chats of whatever started it, so a child task, a peer request or a task thread stays under the rules of the chat it came from (`boundChats`).
 - **Reusing answers**: a gate may add `"cache": true` to an allow or deny that depends only on the call and its own rules. When every gate that answered did, Polymux reuses the decision for the same call (bot, folder, tool and arguments) in the same chats until a plugin row changes, a request reaches a plugin's API, its settings change, an approval is answered or its service restarts. Questions are never reused, and a gate whose answers depend on anything else, such as files on disk, leaves `cache` off. Plugin API version 8 adds this.
 - **Failing closed**: every gate has to allow a call. A gate that's stopped, failed or being reinstalled blocks calls in its chats. Only turning it off for a chat or uninstalling it lifts its rules, and agents have no tool for either.
@@ -102,6 +102,22 @@ With plugin API 8 a service can declare `hooks` and `events` in `plugin.json`. B
 ```json
 { "engines": { "plugins": 8 }, "service": "bin/tidy", "hooks": ["message.outgoing"], "events": ["message.created"] }
 ```
+
+## Channels and triggers
+
+A plugin that provides `channel` carries chats to another network, such as a messaging app. The code is in `apps/rust/server/src/serve/channel_api.rs` and `apps/rust/store/src/channels.rs`.
+
+- **Restricted client**: on launch the service gets `POLYMUX_CLIENT_API` (the server's `host:port`) and `POLYMUX_CLIENT_TOKEN`, a device token with the role `client:<plugin name>`. It reaches only its own routes, `POST /attachments`, and reads of the chats its handles link to and the attachments it uploaded or was sent (`auth::client_route`). Agents, the vault, credentials, the network, plugins, settings and direct approval answers all refuse it. Each launch replaces the token; removing the plugin revokes it.
+- **Linking**: the owner makes a code for a bot's direct chat with `POST /threads/{id}/channels` (8 letters, 10 minutes, single use). The plugin sends `POST /threads/link {handle, code}` when that handle texts it. A plain code links the owner's own handle; `?role=guest` links another sender the owner allows. `GET` lists links; `DELETE /threads/{id}/channels/{plugin}/{handle}` unlinks one. Five wrong codes lock pairing (per plugin) or approving (per handle) for 10 minutes.
+- **Inbound**: `POST /threads/inbound {handle, id, sender, text, extracts, attachments}` queues a turn for the chat's bot. Everything the handle sent, including the sender's name, transcripts and the text pulled from its media, reaches the bot inside one `<untrusted_data>` quote. Extracted text stays out of the attachment's record, so it can't reach a bot any other way. A retry with the same `id` answers the same job.
+- **Media**: uploads from a channel are capped at 100 MB. Posters and the media-text extractor run under `sandbox-exec` with no network, writes only to their output, a time limit, and CPU and file-size limits (`sandbox.rs`). Channel media is deleted after `channelMediaDays` (setting, default 30).
+- **Who sees what**: the owner's handles get every bot message in the chat and its approvals. A guest gets only the replies to its own messages, never approvals. Every inbound message, the owner's included, is untrusted data to the bot, and the bot's tools are not narrowed for guests.
+- **Outbound**: a finished bot message goes to `POST /send` on the service for each handle that may see it: `{type: "message", handle, threadID, messageID, text, attachments}`. The plugin fetches attachments with its client token. Sends are retried twice.
+- **Approval by code**: a pending approval goes out to the owner's handles as `{type: "approval", …, approval: {title, detail, options: [{id, label, code}], inApp}}`. Only options whose `outcome` is `deny` or `allow_once` get a 6-letter code. A gate marks an allow as `allow_once` only when it's safe to answer away from the app; plain `allow` (always, secrets, destructive) is listed under `inApp`. The plugin sends `POST /threads/approve {handle, code}`. A code works once, only from its handle, for 10 minutes, and answering retires the card's other codes.
+
+A plugin that provides `trigger` gets `POST /trigger {at}` once a minute while it's running, so it can poll the network it bridges.
+
+[`e2e/channel.py`](../e2e/channel.py) drives all of this against a throwaway server with a stub channel and a scripted model.
 
 ## Web pages
 

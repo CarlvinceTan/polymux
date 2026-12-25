@@ -195,7 +195,7 @@ pub(crate) fn publish_file(
 }
 
 /// Go's `makeThumbnail`: a JPEG no larger than 512 pixels either way, or a video's first frame.
-fn make_thumbnail(path: &Path, output: &Path, kind: &str) -> Result<()> {
+pub(crate) fn make_thumbnail(path: &Path, output: &Path, kind: &str) -> Result<()> {
     let ffmpeg = |input: &Path| -> Result<()> {
         let mut command = std::process::Command::new("ffmpeg");
         command.args(["-v", "error", "-y"]);
@@ -270,7 +270,7 @@ fn make_thumbnail(path: &Path, output: &Path, kind: &str) -> Result<()> {
 }
 
 /// Go's `image.DecodeConfig`: the pixel size a PNG, JPEG or GIF header declares.
-fn image_size(path: &Path) -> Option<(u32, u32)> {
+pub(crate) fn image_size(path: &Path) -> Option<(u32, u32)> {
     let mut head = Vec::new();
     File::open(path)
         .ok()?

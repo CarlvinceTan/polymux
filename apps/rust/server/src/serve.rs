@@ -46,6 +46,7 @@ pub(crate) mod agents_api;
 pub(crate) mod approval_api;
 pub(crate) mod attachment;
 mod body;
+pub(crate) mod channel_api;
 mod client_api;
 mod delete;
 pub(crate) mod diffcard;
@@ -1012,10 +1013,18 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             .and_then(|socket| socket.local_addr().ok())
             .map(|addr| addr.to_string())
             .unwrap_or_default(),
+        clients: Some(auth.clone()),
     };
     let plugins = plugin_service::PluginHost::new(state.clone(), &data, publish);
     plugins_api::startup(&state, &data, &plugins);
     plugin_events::start(state.clone(), plugins.clone());
+    let settings_file = data.join("settings.json");
+    channel_api::start(
+        state.clone(),
+        plugins.clone(),
+        Arc::new(move || channel_api::retention(&settings_file)),
+        data.clone(),
+    );
     let (shutdown, stop) = watch::channel(false);
     // A move that landed stops this server, as Go's config.Exit does.
     let (exit, mut exiting) = watch::channel(Exit::Stop);
@@ -1767,8 +1776,8 @@ impl Http {
             }
             return self.auth.pair(request).await;
         }
-        let device = match self.auth.authenticate(&request) {
-            Ok(id) => id,
+        let (device, client) = match self.auth.authenticate(&request) {
+            Ok(device) => device,
             Err(err) => return err.reply(),
         };
         let invite = self.pairing
@@ -1786,6 +1795,31 @@ impl Http {
             .flatten();
         if matches!(permit, Some(None)) {
             return updating();
+        }
+        // A channel client reaches only its own routes, uploads, and the chats and attachments its handles link to.
+        if let Some(kind) = client.as_deref() {
+            if let Some(route) = channel_api::client_route(request.method(), request.uri().path()) {
+                return channel_api::request(&self.state, kind, route, request).await;
+            }
+            if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
+                return self
+                    .attachments
+                    .upload(&self.state, request, &self.admission, Some(kind))
+                    .await;
+            }
+            if !channel_api::may_read(&self.state, kind, request.uri().path()) {
+                return not_found();
+            }
+        } else if let Some((thread, unlink)) =
+            channel_api::owner_route(request.method(), request.uri().path())
+        {
+            return channel_api::owner_request(
+                &self.state,
+                request.method(),
+                &thread,
+                unlink,
+                request.uri().query(),
+            );
         }
         if invite {
             let role = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
@@ -1867,7 +1901,7 @@ impl Http {
             if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
                 return self
                     .attachments
-                    .upload(&self.state, request, &self.admission)
+                    .upload(&self.state, request, &self.admission, None)
                     .await;
             }
             if admit::matches(&request) {

@@ -40,6 +40,8 @@ const QUICK_LIMIT: usize = 64 << 10;
 pub(crate) struct Publish {
     pub(crate) api: String,
     pub(crate) device: String,
+    /// Issues channel plugins their restricted client tokens.
+    pub(crate) clients: Option<crate::auth::Auth>,
 }
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
@@ -375,6 +377,12 @@ impl PluginHost {
         if let Some(driver) = bundled_driver() {
             env.push(("POLYMUX_CUA_DRIVER".to_owned(), driver));
         }
+        if provides.iter().any(|cap| cap == super::plugins_api::CAPABILITY_CHANNEL)
+            && let Some(token) = self.publish.clients.as_ref().and_then(|auth| auth.issue_client(name))
+        {
+            env.push(("POLYMUX_CLIENT_API".to_owned(), self.publish.api.clone()));
+            env.push(("POLYMUX_CLIENT_TOKEN".to_owned(), token.to_string()));
+        }
         if provides.iter().any(|cap| cap == "transport") {
             env.push(("POLYMUX_PUBLISH_API".to_owned(), self.publish.api.clone()));
             env.push((
@@ -392,6 +400,13 @@ impl PluginHost {
         tokio::spawn(async move {
             supervise(host, handle, stop_rx, name, binary, root, data, env).await;
         });
+    }
+
+    /// Revokes a removed channel plugin's client token.
+    pub(crate) fn forget_client(&self, name: &str) {
+        if let Some(auth) = &self.publish.clients {
+            auth.remove_client(name);
+        }
     }
 
     pub(crate) async fn stop_service(&self, name: &str) {

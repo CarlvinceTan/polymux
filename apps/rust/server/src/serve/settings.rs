@@ -212,6 +212,7 @@ async fn decode(body: Incoming) -> Result<SettingsPatch, &'static str> {
             "updatemode" => patch.update_mode = field(&value)?,
             "switcherbadges" => patch.switcher_badges = field(&value)?,
             "transport" => patch.transport = field(&value)?,
+            "channelmediadays" => patch.channel_media_days = field(&value)?,
             _ => return Err(INVALID_JSON),
         }
     }

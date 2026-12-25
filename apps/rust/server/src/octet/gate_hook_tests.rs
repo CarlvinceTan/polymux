@@ -211,3 +211,119 @@ async fn one_gate_that_will_not_cache_keeps_the_whole_chain_uncached() {
     decide_bash(&fixture, "ls").await;
     assert_eq!(cached_saw.lock().unwrap().len(), 2);
 }
+
+fn channel(title: &str) -> String {
+    json!({"title": title, "state": "ready", "kind": "global",
+        "manifest": {"kind": "global", "provides": ["channel"], "engines": {"plugins": 8}, "service": "bin/s"}})
+    .to_string()
+}
+
+async fn until<T>(mut found: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(value) = found() {
+            return value;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_handle_answers_a_low_risk_approval_once_by_code() {
+    let (gate_at, _) = stub(|_, body| match body.get("answer").and_then(Value::as_str) {
+        Some(answer) => json!({ "allow": answer != "deny" }),
+        None => json!({ "ask": { "title": "Run make?", "options": [
+            { "id": "once", "label": "Allow once", "outcome": "allow_once" },
+            { "id": "always", "label": "Always allow", "outcome": "allow" },
+            { "id": "deny", "label": "Deny", "outcome": "deny" }] } }),
+    })
+    .await;
+    let (channel_at, sent) = stub(|_, _| json!({})).await;
+    let fixture = fixture("t9", &[("t9-gate", gate("Rules")), ("t9-chan", channel("Mail"))]);
+    serve(&fixture, "t9-gate", gate_at);
+    serve(&fixture, "t9-chan", channel_at);
+    // Two of the owner's own handles and one allowed guest, who never gets approvals.
+    for handle in ["owner", "tablet", "friend"] {
+        let mut store = fixture.state.lock().unwrap();
+        let code = store.channel_pair_code("bot", handle == "friend").unwrap();
+        store.channel_link("t9-chan", handle, &code).unwrap();
+    }
+    let state = fixture.state.clone();
+    let decision = tokio::spawn(async move {
+        decide(&state, &origin(), "/work", "bash", r#"{"command":"make"}"#, "call-9").await
+    });
+    let card = approval_id("run", "call-9");
+    until(|| fixture.state.lock().unwrap().approval_card("bot", &card)).await;
+    crate::serve::channel_api::deliver(&fixture.state, &PluginHost::current().unwrap(), "bot", &card);
+    let sends = until(|| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let seen = sent.lock().unwrap();
+        let sends: Vec<Value> = seen.iter().filter(|(path, _)| path == "/send").map(|(_, body)| body.clone()).collect();
+        (sends.len() == 2).then_some(sends)
+    })
+    .await;
+    let code_for = |handle: &str, option: &str| {
+        let send = sends.iter().find(|send| send["handle"] == handle).unwrap();
+        assert_eq!(send["type"], "approval");
+        assert_eq!(send["approval"]["inApp"], json!(["Always allow"]), "an always answer stays in the app");
+        let options = send["approval"]["options"].as_array().unwrap();
+        assert_eq!(options.len(), 2);
+        options.iter().find(|item| item["id"] == option).unwrap()["code"].as_str().unwrap().to_owned()
+    };
+    assert!(sends.iter().all(|send| send["handle"] != "friend"), "a guest gets no approval");
+    let (owner_once, tablet_deny) = (code_for("owner", "once"), code_for("tablet", "deny"));
+    let approve = |handle: &str, code: &str| fixture.state.lock().unwrap().channel_approve("t9-chan", handle, code);
+    assert_eq!(approve("tablet", &owner_once), Err(polymux_store::ChannelError::Code), "bound to its handle");
+    assert_eq!(approve("friend", &owner_once), Err(polymux_store::ChannelError::Code));
+    let approved = approve("owner", &owner_once).unwrap();
+    crate::serve::approval_api::answer(&fixture.state, &approved.thread, &approved.approval, &approved.option).unwrap();
+    assert!(matches!(decision.await.unwrap(), Verdict::Allow(_)));
+    assert_eq!(approve("owner", &owner_once), Err(polymux_store::ChannelError::Code), "single use");
+    assert_eq!(approve("tablet", &tablet_deny), Err(polymux_store::ChannelError::Code), "the card's other codes retire");
+    // Even a forged pick of the always option is refused outside the app.
+    assert!(crate::serve::approval_api::answer(&fixture.state, "bot", &card, "always").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_reply_goes_out_to_each_linked_handle_with_its_attachments() {
+    let (channel_at, sent) = stub(|_, _| json!({})).await;
+    let fixture = fixture("t10", &[("t10-chan", channel("Mail"))]);
+    serve(&fixture, "t10-chan", channel_at);
+    {
+        let mut store = fixture.state.lock().unwrap();
+        let code = store.channel_pair_code("bot", false).unwrap();
+        store.channel_link("t10-chan", "owner", &code).unwrap();
+        let file = polymux_store::Attachment {
+            id: "f1".into(),
+            kind: "file".into(),
+            name: "notes.txt".into(),
+            mime_type: "text/plain".into(),
+            size: 3,
+            url: "/attachments/f1/content".into(),
+            ..Default::default()
+        };
+        store.insert_attachment(&file, "/nowhere/f1").unwrap();
+        let reply = polymux_store::Message {
+            id: "reply-1".into(),
+            thread_id: "bot".into(),
+            role: "assistant".into(),
+            status: "done".into(),
+            agent_id: Some("bot".into()),
+            created_at: store.timestamp().unwrap(),
+            parts: Some(vec![
+                polymux_store::Part { kind: "text".into(), text: Some("Here you go".into()), ..Default::default() },
+                polymux_store::Part { kind: "attachment".into(), attachment: Some(file), ..Default::default() },
+            ]),
+            ..Default::default()
+        };
+        store.post_message(reply).unwrap();
+        assert!(!store.channel_can_read("t10-chan", "f1"));
+    }
+    crate::serve::channel_api::deliver(&fixture.state, &PluginHost::current().unwrap(), "bot", "reply-1");
+    let send = until(|| sent.lock().unwrap().iter().find(|(path, _)| path == "/send").map(|(_, body)| body.clone())).await;
+    assert_eq!(send["type"], "message");
+    assert_eq!(send["handle"], "owner");
+    assert_eq!(send["text"], "Here you go");
+    assert_eq!(send["attachments"][0]["id"], "f1");
+    assert!(fixture.state.lock().unwrap().channel_can_read("t10-chan", "f1"), "the plugin may now fetch it");
+}

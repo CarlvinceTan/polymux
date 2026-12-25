@@ -391,7 +391,7 @@ async fn ask_approval(
     let mut options = Vec::with_capacity(ask.options.len());
     for option in &ask.options {
         let (id, label) = (option.id.trim(), option.label.trim());
-        if !matches!(option.outcome.as_str(), "allow" | "deny") {
+        if !matches!(option.outcome.as_str(), "allow" | "allow_once" | "deny") {
             return Err(
                 "This chat's rules offered an approval answer without an outcome.".to_owned(),
             );

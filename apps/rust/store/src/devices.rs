@@ -15,6 +15,13 @@ pub struct DeviceStore(Connection);
 pub struct Device {
     pub id: String,
     pub peer: bool,
+    /// The kind of a restricted channel client (`client:<kind>`), which reaches only chats and attachments.
+    pub client: Option<String>,
+}
+
+/// A channel client's device id, one per kind.
+pub fn client_device(kind: &str) -> String {
+    format!("client-{kind}")
 }
 
 /// device.Pairing: one row of the pairing table.
@@ -861,14 +868,15 @@ impl DeviceStore {
         let Ok(caps) = serde_json::from_str::<Option<Vec<Option<String>>>>(&raw) else {
             return Ok(None);
         };
-        let peer = caps
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|cap| cap == "peer");
+        let caps: Vec<String> = caps.into_iter().flatten().flatten().collect();
+        let peer = caps.iter().any(|cap| cap == "peer");
+        let client = caps
+            .iter()
+            .find_map(|cap| cap.strip_prefix("client:"))
+            .map(str::to_owned);
         tx.execute("UPDATE devices SET paired=1 WHERE id=? AND paired=0", [&id])?;
         tx.commit()?;
-        Ok(Some(Device { id, peer }))
+        Ok(Some(Device { id, peer, client }))
     }
 
     pub fn redeem(&mut self, code: &str, token: &str) -> Result<Redemption, DeviceError> {
@@ -947,6 +955,38 @@ impl DeviceStore {
         }
         tx.commit()?;
         Ok(Redemption::Accepted)
+    }
+
+    /// A fresh token for a restricted channel client of `kind`. It replaces the kind's earlier token, so a token from
+    /// before a restart or reinstall stops working.
+    pub fn issue_client(&mut self, kind: &str) -> Result<zeroize::Zeroizing<String>, DeviceError> {
+        if kind.is_empty()
+            || kind.len() > 40
+            || !kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("invalid client kind".into());
+        }
+        let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+        SystemRandom::new()
+            .fill(bytes.as_mut())
+            .map_err(|_| std::io::Error::other("client token randomness unavailable"))?;
+        let token = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
+        let caps = serde_json::json!([format!("client:{kind}")]).to_string();
+        self.0.execute(
+            "INSERT INTO devices(id,name,agent,capabilities,token_hash,paired) VALUES(?1,?2,'local',?3,?4,1)
+             ON CONFLICT(id) DO UPDATE SET capabilities=excluded.capabilities,token_hash=excluded.token_hash,revoked=0",
+            (client_device(kind), format!("{kind} channel"), caps, hash(token.as_bytes())),
+        )?;
+        Ok(token)
+    }
+
+    /// Removes a channel client, so its token stops working.
+    pub fn remove_client(&mut self, kind: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM devices WHERE id=?", [client_device(kind)])?;
+        Ok(())
     }
 
     pub fn is_active(&self, id: &str) -> Result<bool> {
@@ -1119,5 +1159,26 @@ mod tests {
             scope.spawn(connect);
         });
         assert_eq!(issued.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_client_token_is_restricted_replaced_on_reissue_and_revoked_on_removal() {
+        let mut suffix = [0u8; 9];
+        SystemRandom::new().fill(&mut suffix).unwrap();
+        let root = std::env::temp_dir().join(format!("polymux-client-{}", URL_SAFE_NO_PAD.encode(suffix)));
+        fs::create_dir(&root).unwrap();
+        let dir = root.canonicalize().unwrap().join("devices");
+        let mut db = DeviceStore::provision(&dir, || Ok((vec![1], zeroize::Zeroizing::new(vec![2])))).unwrap();
+        assert!(db.issue_client("Bad Kind").is_err());
+        let first = db.issue_client("mail").unwrap();
+        let device = db.authenticate(first.as_bytes()).unwrap().expect("a client token works");
+        assert_eq!((device.id.as_str(), device.client.as_deref(), device.peer), ("client-mail", Some("mail"), false));
+        let second = db.issue_client("mail").unwrap();
+        assert!(db.authenticate(first.as_bytes()).unwrap().is_none(), "a reissue replaces the old token");
+        assert!(db.authenticate(second.as_bytes()).unwrap().is_some());
+        db.remove_client("mail").unwrap();
+        assert!(db.authenticate(second.as_bytes()).unwrap().is_none(), "removal revokes it");
+        drop(db);
+        let _ = fs::remove_dir_all(root);
     }
 }
