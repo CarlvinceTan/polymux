@@ -1140,8 +1140,10 @@ impl PigWire {
                     tool.remove("cache_control");
                 }
             }
-            if let Some(last) = tools.last_mut() {
-                last["cache_control"] = json!({"type": "ephemeral"});
+            if self.compat("supportsCacheControlOnTools") != Some(false) {
+                if let Some(last) = tools.last_mut() {
+                    last["cache_control"] = json!({"type": "ephemeral"});
+                }
             }
             if self.provider == "anthropic" {
                 tools.push(json!({
