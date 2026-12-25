@@ -302,7 +302,7 @@ pub(in crate::serve) fn activate(data: &Path, key_root: &Path) -> Result<Option<
             }
             crate::octet::prompt::require_clear(&incoming)?;
             exchange(data, &incoming)?;
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             tests::crash("exchanged");
         }
     } else if !settling {
@@ -342,20 +342,20 @@ pub(in crate::serve) fn activate(data: &Path, key_root: &Path) -> Result<Option<
             &note.from,
             &data.to_string_lossy(),
         )?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("rebased");
         DeviceStore::open(&data.join("devices/pairing.db"))?.rehome(
             data,
             &leaving.owner,
             &leaving.id,
         )?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("rehomed");
         write_private(&data.join(".relocated"), b"")?;
         sync_path(&data.join(".relocated"))?;
         sync_path(data)?;
         fs::remove_file(data.join(NOTE))?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("settled");
     } else if !relocated {
         return Err("missing takeover note".into());
@@ -378,7 +378,7 @@ pub(in crate::serve) fn finish_copy(data: &Path) -> Result<()> {
         };
         fs::remove_file(data.join(".ready"))?;
         crate::sys::sync_dir(data)?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("finalizing");
         if incoming.try_exists()? {
             fs::remove_dir_all(incoming)?;

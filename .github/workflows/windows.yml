@@ -32,6 +32,11 @@ jobs:
     steps:
       - name: Keep checked-out line endings
         run: git config --global core.autocrlf false
+      # Ubuntu 24.04 moved links such as US/Eastern to tzdata-legacy; Debian, which the
+      # store's zone test mirrors, still ships them.
+      - name: Install legacy zone names
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends tzdata-legacy
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
