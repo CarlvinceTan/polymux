@@ -23,7 +23,7 @@ keyboard/safe areas, Back, selection, rollback and cached content after settling
 On Mac include hover, context menus, drag/drop and Reduce Motion where available
 without changing the user's preferences. On touch include interactive dismissal,
 split-view transitions and software keyboard changes. Use named local disposable
-Hub, mail and plugin services, never personal bridges. An assigned cell is a plan,
+mail and plugin services, never personal bridges. An assigned cell is a plan,
 not evidence: log unsupported hardware or unavailable test services as blocked.
 
 ## 01 Launch and navigation
