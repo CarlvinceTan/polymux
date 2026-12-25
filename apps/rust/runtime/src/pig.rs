@@ -1175,6 +1175,17 @@ impl PigWire {
             map.insert(field.to_owned(), limit);
         }
         self.chat_thinking(map);
+        // A reasoning model on an endpoint that takes the developer role is given its instructions in it.
+        if self.facts["reasoning"] == true && self.compat("supportsDeveloperRole") == Some(true) {
+            if let Some(lead) = map
+                .get_mut("messages")
+                .and_then(|messages| messages.get_mut(0))
+            {
+                if lead["role"] == "system" {
+                    lead["role"] = json!("developer");
+                }
+            }
+        }
         if self.compat("supportsStrictMode") == Some(false) {
             if let Some(Value::Array(tools)) = map.get_mut("tools") {
                 for tool in tools {

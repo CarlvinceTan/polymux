@@ -36,10 +36,11 @@ const OAUTH: [&str; 9] = [
 
 /// PiG's key-only providers (recorded in tests/key-models.json) whose recorded requests the worker sends unchanged.
 /// The rest of that recording differ in PiG's provider-detected compat (system role, token field, thinking switches).
-const KEYED: [&str; 11] = [
+const KEYED: [&str; 16] = [
     "ant-ling",
     "cerebras",
     "deepseek",
+    "groq",
     "huggingface",
     "minimax",
     "minimax-cn",
@@ -48,6 +49,10 @@ const KEYED: [&str; 11] = [
     "nvidia",
     "together",
     "vercel-ai-gateway",
+    "xiaomi",
+    "xiaomi-token-plan-ams",
+    "xiaomi-token-plan-cn",
+    "xiaomi-token-plan-sgp",
 ];
 
 /// Whether chat can use a PiG built-in provider of this type.
