@@ -3,9 +3,10 @@
 //! the prompt and streams its activity back into the child's chat.
 use super::{ReplyBuffer, Result, Run, Runtime, State, chat, reply_event};
 use crate::acp;
+use crate::sys::DirBuilderExt;
 use polymux_store::{Part, ToolActivity, Usage};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::DirBuilderExt};
+use std::fs;
 
 /// A stand-in registry for tests: only a literal loopback HTTP address, and only in debug builds (Go's counterpart is
 /// built with the polymux_test_gateway tag), so no production build can redirect the registry.

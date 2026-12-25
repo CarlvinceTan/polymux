@@ -179,8 +179,8 @@ fn escape(text: &str) -> String {
 
 /// Writes the card owner-readable, as Go's `os.WriteFile(..., 0600)` does.
 fn write_private(path: &Path, source: &str) -> std::io::Result<()> {
+    use crate::sys::OpenOptionsExt;
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

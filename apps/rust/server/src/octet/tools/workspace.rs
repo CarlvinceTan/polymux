@@ -260,10 +260,20 @@ impl Tools<'_> {
             )
             .into());
         }
+        #[cfg(unix)]
         let mut command = tokio::process::Command::new("/bin/bash");
+        #[cfg(unix)]
+        command.arg("-c").arg(&input.command);
+        // Windows has no /bin/bash: Git for Windows' bash on PATH runs the command,
+        // and merges stderr into stdout itself since there is no dup2 hook.
+        #[cfg(windows)]
+        let mut command = tokio::process::Command::new("bash");
+        #[cfg(windows)]
         command
             .arg("-c")
-            .arg(&input.command)
+            .arg(format!("exec 2>&1\n{}", input.command))
+            .creation_flags(crate::sys::SUSPENDED);
+        command
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -286,6 +296,7 @@ impl Tools<'_> {
             });
         }
         let mut child = command.spawn()?;
+        let group = crate::sys::adopt(child.id())?;
         let pid = child.id().unwrap_or_default();
         let guard = self.turns.began_shell(self.thread, self.agent, pid);
         // The command belongs to a task of its own, so it can outlive this call when a
@@ -308,6 +319,8 @@ impl Tools<'_> {
         };
         let timeout = input.timeout;
         let mut job = tokio::spawn(async move {
+            // The group lives as long as the command; on Windows closing it ends stragglers.
+            let _group = group;
             let deadline = timeout
                 .map(|seconds| tokio::time::Instant::now() + Duration::from_secs_f64(seconds));
             let mut timed_out = false;
@@ -677,8 +690,8 @@ fn spill_output(bytes: &[u8]) -> Option<String> {
     if bytes.len() <= output::MAX_BYTES && lines <= output::MAX_LINES {
         return None;
     }
+    use crate::sys::{DirBuilderExt as _, OpenOptionsExt as _};
     use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     let random = random_hex(22);
     let dir = std::env::temp_dir().join(format!("tmp-{}", &random[..6]));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
@@ -1128,9 +1141,11 @@ pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE");
+    home.map(PathBuf::from).unwrap_or_default()
 }
 
 /// Go's `filepath.Clean`: `.` and `..` resolve without touching the disk.
@@ -1221,10 +1236,7 @@ fn exit_code(status: &std::process::ExitStatus) -> Option<i32> {
 }
 
 fn kill_group(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(pid as libc::c_int), libc::SIGKILL);
-    }
+    crate::sys::kill_group(pid);
 }
 
 /// Renders a float like JavaScript's Number#toString for Go's messages.

@@ -1,3 +1,4 @@
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
@@ -7,7 +8,6 @@ use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Read, Write},
     net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -77,7 +77,7 @@ impl Tunnel {
         let only = matches!(binary, Binary::Fixed(_));
         let binary = match binary {
             Binary::Fixed(path) => {
-                let path = path.canonicalize()?;
+                let path = crate::sys::canonicalize(&path)?;
                 if !path.is_file() {
                     return Err(io::Error::other("tunnel sidecar is not a regular file"));
                 }
@@ -325,21 +325,22 @@ fn secret(dir: &Path) -> io::Result<Zeroizing<String>> {
         Err(err) => return Err(err),
     }
     let info = fs::symlink_metadata(dir)?;
-    if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
+    if !info.is_dir() || crate::sys::mode(&info) & 0o077 != 0 {
         return Err(io::Error::other(
             "tunnel directory must be private and not a symlink",
         ));
     }
     let path = dir.join("secret");
-    let open = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path);
+    let open = crate::sys::open(
+        OpenOptions::new().read(true),
+        &path,
+        crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+    );
     let mut value = Zeroizing::new(String::new());
     match open {
         Ok(file) => {
             let info = file.metadata()?;
-            if !info.is_file() || info.permissions().mode() & 0o077 != 0 {
+            if !info.is_file() || crate::sys::mode(&info) & 0o077 != 0 {
                 return Err(io::Error::other(
                     "tunnel secret must be a private regular file",
                 ));
@@ -372,9 +373,10 @@ fn secret(dir: &Path) -> io::Result<Zeroizing<String>> {
     Ok(value)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     const TICKET: &str = "endpointaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

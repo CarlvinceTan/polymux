@@ -10,7 +10,6 @@ use serde::Deserialize;
 use std::{
     env, fs,
     io::{BufReader, Cursor},
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -72,7 +71,7 @@ pub(crate) fn open(config: Config) -> Result<Sender, String> {
         return Err("incomplete APNs configuration".into());
     }
     let info = fs::metadata(&config.path).map_err(|_| "APNs key file unavailable")?;
-    if !info.is_file() || info.permissions().mode() & 0o077 != 0 || info.len() > 16384 {
+    if !info.is_file() || crate::sys::mode(&info) & 0o077 != 0 || info.len() > 16384 {
         return Err("APNs key requires an owner-only regular file".into());
     }
     let data = fs::read(&config.path).map_err(|_| "APNs key file unavailable")?;
@@ -420,7 +419,7 @@ mod tests {
     fn write_key(dir: &Path, document: &[u8]) -> PathBuf {
         let path = dir.join("fixture.p8");
         fs::write(&path, pem(document)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        crate::sys::set_mode(&path, 0o600).unwrap();
         path
     }
 
@@ -701,12 +700,16 @@ mod tests {
             Some("APNs key file unavailable")
         );
 
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            open(config(path.clone())).err().as_deref(),
-            Some("APNs key requires an owner-only regular file")
-        );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        // Windows has no group or other bits to widen.
+        #[cfg(unix)]
+        {
+            crate::sys::set_mode(&path, 0o644).unwrap();
+            assert_eq!(
+                open(config(path.clone())).err().as_deref(),
+                Some("APNs key requires an owner-only regular file")
+            );
+            crate::sys::set_mode(&path, 0o600).unwrap();
+        }
 
         fs::write(&path, "not a key\n").unwrap();
         assert_eq!(

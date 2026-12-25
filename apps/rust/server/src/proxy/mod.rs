@@ -8,6 +8,7 @@ mod authority;
 mod redact;
 
 use crate::octet::tools::Escape;
+use crate::sys::OpenOptionsExt;
 use authority::Authority;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
@@ -28,7 +29,6 @@ use std::{
     fs,
     io::{self, Write as _},
     net::SocketAddr,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
@@ -708,7 +708,7 @@ fn write(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Creates the proxy directory owner-only.
 fn create_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    crate::sys::set_mode(path, 0o700)
 }
 
 /// Reads the host's public CA bundle so a command trusting only our bundle still

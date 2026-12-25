@@ -80,7 +80,7 @@ pub(super) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
 }
 
 fn self_path() -> Result<PathBuf> {
-    Ok(fs::canonicalize(env::current_exe()?)?)
+    Ok(crate::sys::canonicalize(env::current_exe()?)?)
 }
 
 fn nonempty(name: &str) -> Option<OsString> {

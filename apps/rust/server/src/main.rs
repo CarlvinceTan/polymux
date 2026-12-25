@@ -1,92 +1,65 @@
-#[cfg(unix)]
 mod acp;
-#[cfg(unix)]
 mod admit;
-#[cfg(unix)]
 mod approval;
-#[cfg(unix)]
 mod auth;
 mod cli;
-#[cfg(unix)]
 mod client;
-#[cfg(unix)]
 mod drain;
-#[cfg(unix)]
 mod embed;
-#[cfg(unix)]
 mod generate;
 #[cfg(target_os = "macos")]
 mod host;
-#[cfg(unix)]
 mod indexer;
-#[cfg(unix)]
 mod lan;
-#[cfg(unix)]
 mod maintenance;
-#[cfg(unix)]
 mod media;
-#[cfg(unix)]
 mod model;
-#[cfg(unix)]
 mod octet;
-#[cfg(unix)]
 mod pig;
 mod privacy;
-#[cfg(unix)]
 mod proxy;
-#[cfg(unix)]
 mod push;
-#[cfg(unix)]
 mod read;
-#[cfg(unix)]
 mod serve;
 #[cfg(unix)]
 mod sshagent;
-#[cfg(unix)]
+#[cfg(windows)]
+#[path = "sshagent_windows.rs"]
+mod sshagent;
 mod stop;
-#[cfg(unix)]
 mod sweep;
-#[cfg(unix)]
+mod sys;
 mod tls;
-#[cfg(unix)]
 mod tunnel;
-#[cfg(unix)]
 mod video;
 
-use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
-use hyper::{Response, StatusCode, body::Bytes};
-use std::{convert::Infallible, env, error::Error};
-#[cfg(unix)]
-use {
-    http_body_util::StreamBody,
-    hyper::{
-        Method, Request,
-        body::{Frame, Incoming},
-        server::conn::http1,
-        service::service_fn,
-    },
-    hyper_util::rt::TokioIo,
-    polymux_store::{Attachment, MessageEvent, Store},
-    serde::Deserialize,
-    std::{
-        ffi::OsString,
-        io::{self, BufRead},
-        path::Path,
-        sync::{Arc, Mutex},
-        time::Duration,
-    },
-    tokio::{
-        net::TcpListener,
-        time::{Instant, interval_at},
-    },
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Frame, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use polymux_store::{Attachment, MessageEvent, Store};
+use serde::Deserialize;
+use std::{
+    convert::Infallible,
+    env,
+    error::Error,
+    io::{self, BufRead},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    time::{Instant, interval_at},
 };
 
 type Body = UnsyncBoxBody<Bytes, Infallible>;
-#[cfg(unix)]
 type State = Arc<Mutex<Store>>;
-#[cfg(unix)]
 const PAGE: i64 = 500;
-#[cfg(unix)]
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 #[tokio::main]
@@ -110,19 +83,15 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("permissions") => return cli::permissions::run(&args.collect::<Vec<_>>()),
         Some("pair") => return cli::pair::run(args).await,
         Some("move") => return cli::move_cmd::run(args).await,
-        #[cfg(unix)]
         Some(name @ ("export" | "import")) => return cli::migrate::command(name, args),
         #[cfg(target_os = "macos")]
         Some("host") => return host::run(args).await,
-        #[cfg(unix)]
         Some("serve" | "server") => return serve::run(args).await,
-        #[cfg(unix)]
         Some("drain") => return drain::run(args).await,
         Some("privacy") => {
             privacy::print();
             return Ok(());
         }
-        #[cfg(unix)]
         Some("version") => {
             match args.next().map(|arg| arg.to_string_lossy().into_owned()).as_deref() {
                 None => println!("{}", serve::BUILD),
@@ -140,16 +109,9 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             )
             .into());
         }
-        #[cfg(unix)]
-        Some("--fixture") => return fixture(args).await,
+        Some("--fixture") => {}
         Some(other) => return Err(format!("unknown command {other:?}").into()),
     }
-}
-
-#[cfg(unix)]
-async fn fixture(
-    mut args: impl Iterator<Item = OsString>,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
     let file = args.next().ok_or("expected disposable database")?;
     let thread = args
         .next()
@@ -350,7 +312,6 @@ async fn fixture(
     }
 }
 
-#[cfg(unix)]
 async fn claim(state: State, thread: &str) -> rusqlite::Result<String> {
     loop {
         let wake = {
@@ -365,7 +326,6 @@ async fn claim(state: State, thread: &str) -> rusqlite::Result<String> {
     }
 }
 
-#[cfg(unix)]
 fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Error + Send + Sync>> {
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -395,7 +355,6 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-#[cfg(unix)]
 async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     if matches!(*req.method(), Method::GET | Method::HEAD)
         && let Some(id) = read::profile_id(req.uri().path())
@@ -609,7 +568,6 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     reply
 }
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 struct FrameHead {
     seq: i64,
@@ -617,7 +575,6 @@ struct FrameHead {
     kind: String,
 }
 
-#[cfg(unix)]
 fn cursor(value: Option<&str>) -> Option<i64> {
     let value = value.unwrap_or_default();
     if value.is_empty() {
@@ -627,7 +584,6 @@ fn cursor(value: Option<&str>) -> Option<i64> {
     }
 }
 
-#[cfg(unix)]
 fn page_limit(value: &str) -> i64 {
     let digits = value.strip_prefix('+').unwrap_or(value);
     let mut n = 0u64;

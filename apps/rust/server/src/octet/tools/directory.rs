@@ -88,8 +88,7 @@ pub(crate) fn ls(cwd: &Path, args: &RawValue) -> Result<String> {
 /// A directory entry name as Go reads it: Node decodes the bytes the system gives as UTF-8, one U+FFFD for each
 /// maximal ill-formed subpart (`jsstring.FromUTF8`), which is what `from_utf8_lossy` does.
 fn decoded(name: &std::ffi::OsStr) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    String::from_utf8_lossy(name.as_bytes()).into_owned()
+    String::from_utf8_lossy(name.as_encoded_bytes()).into_owned()
 }
 
 /// The entries `ls` shows, in Go's order, and whether the limit cut the list short. Go sorts the decoded names, then
@@ -252,12 +251,13 @@ fn inside_git_repo(search: &Path) -> bool {
 
 fn lookup(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let name = &format!("{name}.exe");
     std::env::split_paths(&paths)
         .map(|dir| dir.join(name))
         .find(|candidate| {
-            use std::os::unix::fs::PermissionsExt as _;
             std::fs::metadata(candidate)
-                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|info| info.is_file() && crate::sys::executable(&info, 0o111))
         })
 }
 
@@ -305,7 +305,8 @@ mod tests {
         assert_eq!(listing(&long, Vec::new()), "\n\n[50.0KB limit reached]");
     }
 }
-#[cfg(test)]
+// Raw names that are not UTF-8 exist only on Unix.
+#[cfg(all(test, unix))]
 mod name_tests {
     use super::{arrange, decoded};
     use std::ffi::{OsStr, OsString};

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::{
     error::Error,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -230,7 +230,7 @@ fn private_dir(dir: PathBuf) -> Result<PathBuf> {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err.into()),
     }
-    if dir.canonicalize()? != dir || !dir.is_dir() {
+    if crate::sys::canonicalize(&dir)? != dir || !dir.is_dir() {
         return Err("invalid fixture media directory".into());
     }
     Ok(dir)
@@ -261,7 +261,7 @@ fn save(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
             fs::hard_link(&tmp, path)?;
             fs::remove_file(&tmp)?;
         }
-        File::open(dir)?.sync_all()?;
+        crate::sys::sync_dir(dir)?;
         Ok(())
     })();
     if result.is_err() {

@@ -48,6 +48,12 @@ jobs:
       - name: Test vault
         if: ${{ !cancelled() }}
         run: cd apps/rust/vault && cargo test --locked
-      - name: Build server
+      - name: Test server
         if: ${{ !cancelled() }}
-        run: cd apps/rust/server && cargo build --locked
+        run: cd apps/rust/server && cargo test --locked
+      - name: Test plugin kit
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/plugins && cargo test --locked -p polymux-plugin-kit
+      - name: Test permissions
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/permissions && cargo test --locked

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 use permissions::book::Book;
@@ -72,6 +73,8 @@ fn tools() {
 }
 
 // HOME is read by the rules, so the path tests run in one test that owns it.
+// Unix only: it reads $HOME and makes unprivileged symlinks.
+#[cfg(unix)]
 #[test]
 fn paths() {
     let home = tempfile::tempdir().unwrap();

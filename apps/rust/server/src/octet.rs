@@ -451,7 +451,7 @@ impl Runtime {
         model: String,
         request: RequestProfile,
     ) -> Result<Self> {
-        let worker = fs::canonicalize(worker)?;
+        let worker = crate::sys::canonicalize(worker)?;
         if request.fixture_effect_ledger && !request.fixture_effect
             || request.fixture_effect_pause && !request.fixture_effect_ledger
         {
@@ -507,7 +507,7 @@ impl Runtime {
             turn_schemas: HashMap::new(),
             loaded_path: None,
             approval,
-            sessions: fs::canonicalize(db)?
+            sessions: crate::sys::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
                 .join("octet"),
@@ -515,7 +515,7 @@ impl Runtime {
             foreground: false,
             turns: Arc::new(Turns::default()),
             memory: Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                fs::canonicalize(db)?
+                crate::sys::canonicalize(db)?
                     .parent()
                     .ok_or("expected fixture database directory")?
                     .join("memory"),
@@ -527,7 +527,7 @@ impl Runtime {
             device: String::new(),
             removals: Vec::new(),
             reload: false,
-            data: fs::canonicalize(db)?
+            data: crate::sys::canonicalize(db)?
                 .parent()
                 .ok_or("expected fixture database directory")?
                 .to_owned(),
@@ -564,7 +564,7 @@ impl Runtime {
         runtime.retarget(config, allow_keyless)?;
         runtime.foreground = true;
         runtime.definition = Some(definition.clone());
-        if let Some(data) = fs::canonicalize(db)?.parent() {
+        if let Some(data) = crate::sys::canonicalize(db)?.parent() {
             runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
                 data.join("memory"),
             )));
@@ -1869,7 +1869,7 @@ impl Runtime {
             run.id.strip_prefix("run:").ok_or("invalid run ID")?
         );
         let path = self.sessions.join(filename);
-        if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
+        if crate::sys::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
             return Err("fresh Octet fixture needs an unused local transcript path".into());
         }
         Ok(TurnInput {
@@ -2219,7 +2219,7 @@ impl Runtime {
         if isolated {
             let _ = fs::remove_file(&path);
         }
-        if fs::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
+        if crate::sys::canonicalize(&self.sessions)? != self.sessions || path.symlink_metadata().is_ok() {
             return Err("fresh Octet fixture needs an unused local transcript path".into());
         }
         Ok(TurnInput {
@@ -2270,7 +2270,7 @@ impl Runtime {
         if !info.is_file() {
             return Err("Octet transcript is not a regular file".into());
         }
-        let path = fs::canonicalize(file)?;
+        let path = crate::sys::canonicalize(file)?;
         if path.parent() != Some(self.sessions.as_path()) {
             return Err("Octet transcript must be under the fixture's octet directory".into());
         }
@@ -2616,7 +2616,7 @@ impl Runtime {
                 return Err(IMAGE_INPUT_REQUIRED.into());
             }
             if accepted.kind != "accepted" || !fs::symlink_metadata(&turn.path)?.is_file()
-                || fs::canonicalize(&turn.path)? != turn.path {
+                || crate::sys::canonicalize(&turn.path)? != turn.path {
                 return Err("Octet did not create the requested session".into());
             }
             if session_commit {
@@ -3961,8 +3961,7 @@ impl Runtime {
             fs::create_dir_all(&dir)?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                let _ = crate::sys::set_mode(&dir, 0o700);
             }
         }
         Ok(dir)

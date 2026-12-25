@@ -21,6 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub enum Backend {
     Security,
     File,
+    /// No store: every call fails. Windows has no credential store yet.
+    Unavailable,
 }
 
 pub struct Keychain {
@@ -45,6 +47,27 @@ pub fn file_backend() -> bool {
     cfg!(test) || std::env::var_os(BACKEND_ENV).is_some_and(|value| value == "file")
 }
 
+const NO_STORE: &str = "Windows has no credential store yet; set POLYMUX_KEYCHAIN_BACKEND=file to accept the experimental file store";
+
+/// Whether secrets may go in files. On Windows only an explicit
+/// POLYMUX_KEYCHAIN_BACKEND=file allows it, with a warning once per process,
+/// since the files are guarded only by the user profile's permissions.
+pub fn file_allowed() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let allowed = file_backend();
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    if allowed && !cfg!(test) {
+        WARNED.call_once(|| {
+            eprintln!(
+                "level=WARN msg=\"experimental: secrets are stored in plain files guarded only by Windows profile permissions\""
+            );
+        });
+    }
+    allowed
+}
+
 /// The tool that reads and writes Keychain items.
 pub fn security_bin() -> PathBuf {
     match std::env::var_os(SECURITY_ENV) {
@@ -57,8 +80,10 @@ impl Keychain {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         let backend = if cfg!(target_os = "macos") && !file_backend() {
             Backend::Security
-        } else {
+        } else if file_allowed() {
             Backend::File
+        } else {
+            Backend::Unavailable
         };
         Self::with_backend(dir, backend)
     }
@@ -114,7 +139,15 @@ impl Keychain {
             )?;
             return unhex(&value).ok_or_else(|| FAILED.to_owned());
         }
+        self.available()?;
         std::fs::read(self.file(id)).map_err(|_| FAILED.to_owned())
+    }
+
+    fn available(&self) -> Result<(), String> {
+        match self.backend {
+            Backend::Unavailable => Err(NO_STORE.to_owned()),
+            _ => Ok(()),
+        }
     }
 
     fn security(&self, input: &str, args: &[&str]) -> Result<String, String> {
@@ -196,6 +229,7 @@ impl SecretStore for Keychain {
             );
             return self.security(&script, &["-i"]).map(|_| ());
         }
+        self.available()?;
         make_owner_dir(&self.dir)?;
         write_owner_only(&self.file(id), value)
     }
@@ -212,6 +246,7 @@ impl SecretStore for Keychain {
                 Err(_) => self.migrate(id),
             };
         }
+        self.available()?;
         std::fs::read(self.file(id)).map_err(|_| FAILED.to_owned())
     }
 
@@ -230,6 +265,7 @@ impl SecretStore for Keychain {
             let _ = self.security("", &["delete-generic-password", "-s", SERVICE, "-a", id]);
             return error;
         }
+        self.available()?;
         std::fs::remove_file(self.file(id)).map_err(|_| FAILED.to_owned())
     }
 }
@@ -322,6 +358,17 @@ mod tests {
         // `new` picks the file backend under test, so no test calls `security`.
         assert!(file_backend());
         assert_eq!(Keychain::new(temp("backend")).backend, Backend::File);
+    }
+
+    #[test]
+    fn an_unavailable_store_refuses_every_call() {
+        let dir = temp("unavailable");
+        let mut store = Keychain::with_backend(&dir, Backend::Unavailable);
+        assert!(store.set("p1", b"secret").is_err());
+        assert!(store.get("p1").is_err());
+        assert!(store.get_scoped("p1").is_err());
+        assert!(store.delete("p1").is_err());
+        assert!(!dir.exists());
     }
 
     #[test]

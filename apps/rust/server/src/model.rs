@@ -7,7 +7,6 @@ use std::{
     env,
     fs::OpenOptions,
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -134,10 +133,7 @@ impl Model {
         env: impl Fn(&str) -> Option<String>,
         registered: impl FnOnce() -> Result<Self>,
     ) -> Result<Self> {
-        let mut config: Self = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(dir.join("model.json"))
+        let mut config: Self = match crate::sys::open(OpenOptions::new().read(true), dir.join("model.json"), crate::sys::O_NONBLOCK)
         {
             Ok(file) => {
                 if !file.metadata()?.is_file() {
@@ -414,14 +410,11 @@ impl Model {
             );
         }
         const MAX_CA: usize = 16 << 10;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.provider_ca_file)?;
+        let file = crate::sys::open(OpenOptions::new().read(true), &self.provider_ca_file, crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK)?;
         let info = file.metadata()?;
         if !info.is_file()
-            || info.permissions().mode() & 0o022 != 0
-            || info.uid() != 0 && info.uid() != unsafe { libc::geteuid() }
+            || crate::sys::mode(&info) & 0o022 != 0
+            || !crate::sys::owned_or_root(&file)?
         {
             return Err("provider CA must be a regular PEM file owned by the server user or root and not writable by others".into());
         }
@@ -459,12 +452,9 @@ impl Model {
         if self.key_file.is_empty() {
             return Err("serve Octet requires a model credential".into());
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&self.key_file)?;
+        let file = crate::sys::open(OpenOptions::new().read(true), &self.key_file, crate::sys::O_NONBLOCK)?;
         let info = file.metadata()?;
-        if !info.is_file() || info.permissions().mode() & 0o077 != 0 {
+        if !info.is_file() || crate::sys::mode(&info) & 0o077 != 0 {
             return Err("model key file must be a private regular file".into());
         }
         let mut text = Zeroizing::new(String::new());
@@ -568,10 +558,7 @@ impl RegistryKey {
                 );
             }
         }
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(keys.file(&self.id))
+        let file = match crate::sys::open(OpenOptions::new().read(true), keys.file(&self.id), crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK)
         {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -579,8 +566,8 @@ impl RegistryKey {
         };
         let info = file.metadata()?;
         if !info.is_file()
-            || info.permissions().mode() & 0o077 != 0
-            || info.uid() != unsafe { libc::geteuid() }
+            || crate::sys::mode(&info) & 0o077 != 0
+            || !crate::sys::owned(&file)?
         {
             return Err(
                 "serve registry provider API key must be an owner-only regular file".into(),
@@ -808,15 +795,19 @@ mod tests {
         assert!(read(false).is_err());
         let file = keys.file("p");
         std::fs::write(&file, "saved").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        crate::sys::set_mode(&file, 0o600).unwrap();
         assert_eq!(read(true).unwrap().as_str(), "saved");
         for bad in ["", " bad", "key\n"] {
             std::fs::write(&file, bad).unwrap();
             assert!(read(true).is_err());
         }
-        std::fs::write(&file, "saved").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read(true).is_err());
+        // Windows has no group or other bits to widen.
+        #[cfg(unix)]
+        {
+            std::fs::write(&file, "saved").unwrap();
+            crate::sys::set_mode(&file, 0o644).unwrap();
+            assert!(read(true).is_err());
+        }
         std::fs::remove_file(file).unwrap();
         std::fs::write(keys.file("p#auth"), "manifest").unwrap();
         assert!(read(true).is_err());

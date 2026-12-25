@@ -1,10 +1,10 @@
 // Ports apps/server/internal/archive: a gzip'd tar of a data folder, and the safe restore.
 use super::{fail, path_error};
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -16,7 +16,7 @@ pub(super) fn resolved_prefix(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut head = path;
     loop {
-        if let Ok(real) = fs::canonicalize(head) {
+        if let Ok(real) = crate::sys::canonicalize(head) {
             return rest.iter().rev().fold(real, |base, name| base.join(name));
         }
         match (head.parent(), head.file_name()) {
@@ -31,7 +31,7 @@ pub(super) fn resolved_prefix(path: &Path) -> PathBuf {
 
 /// Packs `root` into `out`, in the lexical order Go's WalkDir uses.
 pub(super) fn write(out: &mut dyn Write, root: &Path) -> Result<()> {
-    let root = fs::canonicalize(root).map_err(|err| {
+    let root = crate::sys::canonicalize(root).map_err(|err| {
         fail(format!(
             "data directory is unavailable: {}",
             path_error("lstat", &resolved_prefix(root), &err)
@@ -59,16 +59,7 @@ fn walk(
         let info = fs::symlink_metadata(&path)?;
         let kind = info.file_type();
         let mut header = tar::Header::new_gnu();
-        header.set_mode(info.mode() & 0o7777);
-        header.set_mtime(info.mtime().max(0) as u64);
-        header.set_uid(info.uid() as u64);
-        header.set_gid(info.gid() as u64);
-        header
-            .set_username(&cut(user_name(info.uid())))
-            .expect("a truncated user name fits the header");
-        header
-            .set_groupname(&cut(group_name(info.gid())))
-            .expect("a truncated group name fits the header");
+        describe(&mut header, &info);
         header.set_size(0);
         if kind.is_dir() {
             header.set_entry_type(tar::EntryType::Directory);
@@ -76,6 +67,15 @@ fn walk(
             archive.append_data(&mut header, relative, io::empty())?;
             walk(archive, root, &path)?;
             continue;
+        }
+        // Windows links need privileges a normal user lacks, so a backup made there
+        // could not be restored there; refuse it rather than copy the target.
+        #[cfg(windows)]
+        if kind.is_symlink() {
+            return Err(fail(format!(
+                "{} is a link, which export does not support on Windows",
+                relative.display()
+            )));
         }
         if kind.is_symlink() {
             // A link out of the folder would make the whole backup unrestorable.
@@ -147,7 +147,56 @@ pub(super) fn read(input: impl Read, root: &Path) -> Result<()> {
     restore_links(root, &links)
 }
 
+/// Owner, group, mode and time, as Go's tar.FileInfoHeader fills them.
+#[cfg(unix)]
+fn describe(header: &mut tar::Header, info: &fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    header.set_mode(info.mode() & 0o7777);
+    header.set_mtime(info.mtime().max(0) as u64);
+    header.set_uid(info.uid() as u64);
+    header.set_gid(info.gid() as u64);
+    header
+        .set_username(&cut(user_name(info.uid())))
+        .expect("a truncated user name fits the header");
+    header
+        .set_groupname(&cut(group_name(info.gid())))
+        .expect("a truncated group name fits the header");
+}
+
+/// Windows has no uid or gid; Go reports 0777 folders and 0666 files, 0444 if read-only.
+#[cfg(windows)]
+fn describe(header: &mut tar::Header, info: &fs::Metadata) {
+    let mode = if info.is_dir() {
+        0o777
+    } else if info.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    };
+    header.set_mode(mode);
+    let mtime = info
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_secs());
+    header.set_mtime(mtime);
+    header.set_uid(0);
+    header.set_gid(0);
+}
+
 /// Runs after every other entry, so no entry can write through a link.
+#[cfg(windows)]
+fn restore_links(_root: &Path, links: &[(PathBuf, PathBuf)]) -> Result<()> {
+    match links.first() {
+        Some((name, _)) => Err(fail(format!(
+            "archive link {name:?} is not supported on Windows"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Runs after every other entry, so no entry can write through a link.
+#[cfg(unix)]
 fn restore_links(root: &Path, links: &[(PathBuf, PathBuf)]) -> Result<()> {
     let mut placed = 0;
     for (name, target) in links {
@@ -168,6 +217,7 @@ fn restore_links(root: &Path, links: &[(PathBuf, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn drop_links(root: &Path, links: &[(PathBuf, PathBuf)]) {
     for (name, _) in links {
         let _ = clear_file(&root.join(name));
@@ -221,6 +271,7 @@ fn is_local(path: &Path) -> bool {
 }
 
 /// Trims a name to the 32 bytes a tar header holds.
+#[cfg(unix)]
 fn cut(name: String) -> String {
     if name.len() <= 32 {
         return name;
@@ -233,6 +284,7 @@ fn cut(name: String) -> String {
 }
 
 /// The user name for an ID, as Go's tar header carries it.
+#[cfg(unix)]
 fn user_name(id: u32) -> String {
     let mut buffer = vec![0u8; 1024];
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
@@ -259,6 +311,7 @@ fn user_name(id: u32) -> String {
 }
 
 /// The group name for an ID.
+#[cfg(unix)]
 fn group_name(id: u32) -> String {
     let mut buffer = vec![0u8; 1024];
     let mut entry = std::mem::MaybeUninit::<libc::group>::uninit();

@@ -49,11 +49,14 @@ pub fn spawn_error(program: &str, error: &std::io::Error) -> Failure {
 }
 
 fn exit_error(status: ExitStatus) -> Option<Failure> {
-    use std::os::unix::process::ExitStatusExt;
     if status.success() {
         return None;
     }
-    let text = match (status.signal(), status.code()) {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(windows)]
+    let signal: Option<i32> = None;
+    let text = match (signal, status.code()) {
         (Some(signal), _) => format!("signal: {}", signal_name(signal)),
         (None, Some(code)) => format!("exit status {code}"),
         _ => "exit status 1".into(),
@@ -77,14 +80,27 @@ fn signal_name(signal: i32) -> String {
 
 /// The first executable file called `name` on the PATH, like Go's `exec.LookPath`.
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let dirs = std::env::var_os("PATH")?;
+    // Windows runs any file with an executable extension; Unix needs an execute bit.
+    #[cfg(windows)]
+    let name = &format!("{name}.exe");
     std::env::split_paths(&dirs)
         .map(|dir| dir.join(name))
         .find(|path| {
             path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|meta| meta.is_file() && runnable(&meta))
         })
+}
+
+#[cfg(unix)]
+fn runnable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(windows)]
+fn runnable(_meta: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// Runs a program and returns its stdout and stderr together, like Go's `CombinedOutput`.

@@ -124,6 +124,8 @@ fn http_headers_reject_host_and_content_length() {
     assert!(!valid_header(""));
 }
 
+// Unix modes and unprivileged symlinks.
+#[cfg(unix)]
 #[test]
 fn write_file_is_owner_only_and_refuses_a_symlink() {
     let data = data_dir();

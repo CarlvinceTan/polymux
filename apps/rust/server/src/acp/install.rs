@@ -1,11 +1,11 @@
 //! Go's `install.go`: downloads a registry agent's archive for this machine,
 //! checks its hash and unpacks it once per version.
 use super::registry::{Agent, Binary};
+use crate::sys::OpenOptionsExt;
 use ring::digest::{Context, SHA256};
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -62,8 +62,7 @@ async fn unpack_archive(
             return Err(format!("{}'s archive has no {}", agent.name, binary.cmd));
         }
         // Archives made without Unix modes lose the executable bit.
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-            .map_err(|err| err.to_string())?;
+        crate::sys::set_mode(&staged, 0o755).map_err(|err| err.to_string())?;
         fs::rename(&staging, root).map_err(|err| err.to_string())
     })();
     if staged.is_err() {
@@ -202,7 +201,7 @@ fn within(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

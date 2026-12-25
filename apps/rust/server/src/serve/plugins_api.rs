@@ -573,10 +573,10 @@ fn page(state: &State, dir: &Path, name: &str, path: &str) -> Response<Body> {
     let Some(rel) = local_path(path) else {
         return page_missing();
     };
-    let Ok(canonical) = std::fs::canonicalize(root.join(rel)) else {
+    let Ok(canonical) = crate::sys::canonicalize(root.join(rel)) else {
         return page_missing();
     };
-    let Ok(root) = std::fs::canonicalize(&root) else {
+    let Ok(root) = crate::sys::canonicalize(&root) else {
         return page_missing();
     };
     if !canonical.starts_with(&root) {
@@ -887,8 +887,7 @@ async fn place(dir: &Path, entry: &Entry, release: &Release) -> Result<Manifest,
 
 // runs is Go's stat plus owner-execute check on the packaged service.
 fn runs(binary: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(binary).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
+    std::fs::metadata(binary).is_ok_and(|meta| crate::sys::executable(&meta, 0o100))
 }
 
 fn swap(dir: &Path, name: &str, staged: &Path) -> Result<(), std::io::Error> {
@@ -970,8 +969,8 @@ fn package_client() -> reqwest::Client {
 
 // unpack accepts plain files and folders only, all inside the staged folder.
 fn unpack(data: &[u8], dir: &Path) -> Result<(), ()> {
+    use crate::sys::OpenOptionsExt;
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     let stream = flate2::read::GzDecoder::new(data);
     let mut archive = tar::Archive::new(stream);
     let mut total: u64 = 0;
@@ -1468,7 +1467,7 @@ fn nonce() -> String {
 
 // Go makes every plugin folder 0700 and every file it writes 0600.
 fn make_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
+    use crate::sys::DirBuilderExt;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
@@ -1476,8 +1475,8 @@ fn make_dir(path: &Path) -> std::io::Result<()> {
 }
 
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use crate::sys::OpenOptionsExt;
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1871,7 +1870,6 @@ pub(crate) fn stage(
     plugins: &Path,
     folder: &Path,
 ) -> Result<Staged, String> {
-    use std::os::unix::fs::PermissionsExt;
     let manifest = read_manifest(folder)?;
     if manifest.version.is_empty() {
         return Err("The package needs a version.".into());
@@ -1889,7 +1887,7 @@ pub(crate) fn stage(
     replaceable(store, &manifest.name)?;
     if !manifest.service.is_empty()
         && !std::fs::metadata(folder.join(&manifest.service))
-            .is_ok_and(|info| info.permissions().mode() & 0o100 != 0)
+            .is_ok_and(|info| crate::sys::executable(&info, 0o100))
     {
         return Err("The package's service can't run.".into());
     }
@@ -1922,7 +1920,6 @@ pub(crate) fn stage(
 }
 
 fn copy_tree(source: &Path, target: &Path, total: &mut u64) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let io = |err: std::io::Error| err.to_string();
     make_dir(target).map_err(io)?;
     let mut entries: Vec<_> = std::fs::read_dir(source)
@@ -1946,11 +1943,7 @@ fn copy_tree(source: &Path, target: &Path, total: &mut u64) -> Result<(), String
             return Err("The package is too big.".into());
         }
         std::fs::copy(entry.path(), &into).map_err(io)?;
-        std::fs::set_permissions(
-            &into,
-            std::fs::Permissions::from_mode(info.permissions().mode() & 0o777),
-        )
-        .map_err(io)?;
+        crate::sys::set_mode(&into, crate::sys::mode(&info) & 0o777).map_err(io)?;
     }
     Ok(())
 }

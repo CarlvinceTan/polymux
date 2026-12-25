@@ -398,24 +398,9 @@ fn clamp_thinking(level: &str, offered: &Value) -> Option<String> {
 
 /// PiG's detailed User-Agent: its version, the kernel release and the CPU.
 fn pig_agent() -> String {
-    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
-    let (os, release, arch) = if unsafe { libc::uname(&mut name) } == 0 {
-        let text = |field: &[libc::c_char]| {
-            let bytes: Vec<u8> = field
-                .iter()
-                .take_while(|c| **c != 0)
-                .map(|c| *c as u8)
-                .collect();
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
-        (
-            text(&name.sysname).to_ascii_lowercase(),
-            text(&name.release),
-            text(&name.machine),
-        )
-    } else {
-        (String::new(), String::new(), String::new())
-    };
+    let (os, release, arch) = crate::sys::uname()
+        .map(|(os, release, arch)| (os.to_ascii_lowercase(), release, arch))
+        .unwrap_or_default();
     // Node's vocabulary for the CPU, as PiG reports it.
     let arch = match arch.as_str() {
         "x86_64" => "x64",

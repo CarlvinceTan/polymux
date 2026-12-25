@@ -129,7 +129,7 @@ fn write(dir: &Path, file: &str) -> Option<String> {
         if !parent.exists() && std::fs::create_dir_all(parent).is_err() {
             return None;
         }
-        use std::os::unix::fs::OpenOptionsExt;
+        use crate::sys::OpenOptionsExt;
         let written = std::fs::OpenOptions::new()
             .write(true)
             .create(true)

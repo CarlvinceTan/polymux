@@ -1,3 +1,4 @@
+use crate::sys::DirBuilderExt;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use polymux_store::Store;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -6,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{
     collections::HashSet,
-    fs::{self, DirBuilder, File, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs::{self, DirBuilder, OpenOptions},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -111,11 +111,11 @@ impl Staged {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
-        if sessions.canonicalize()? != sessions {
+        if crate::sys::canonicalize(&sessions)? != sessions {
             return Err("PiG import refuses a linked transcript directory".into());
         }
         // A previous process may have created octet/ without syncing its parent.
-        File::open(data)?.sync_all()?;
+        crate::sys::sync_dir(data)?;
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -155,15 +155,16 @@ impl Staged {
             Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await??;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&staged.path)?;
+        let file = crate::sys::open(
+            OpenOptions::new().read(true),
+            &staged.path,
+            crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+        )?;
         if !file.metadata()?.is_file() {
             return Err("Octet import did not create a regular file".into());
         }
         file.sync_all()?;
-        File::open(sessions)?.sync_all()?;
+        crate::sys::sync_dir(sessions)?;
         Ok(staged)
     }
 

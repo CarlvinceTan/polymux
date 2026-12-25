@@ -1,3 +1,4 @@
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use crate::{Body, State, full, response};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -9,7 +10,6 @@ use std::{
     collections::HashMap,
     fs::{self, DirBuilder, OpenOptions},
     net::TcpListener,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
@@ -529,14 +529,32 @@ async fn run_once(
         .env("POLYMUX_PLUGIN_TOKEN", &token)
         .env("POLYMUX_PLUGIN_DATA", data)
         .env("POLYMUX_PLUGIN_ROOT", root)
-        .process_group(0)
         .stdout(log_file)
         .stderr(err_file);
+    // Windows programs need these to load system libraries and find their profile.
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(crate::sys::SUSPENDED);
     let mut child = cmd.spawn().map_err(|_| ())?;
-    let pid = child.id().map(|id| id as libc::pid_t);
+    let _group = crate::sys::adopt(child.id()).map_err(|_| ())?;
+    let pid = child.id();
     let address = format!("127.0.0.1:{port}");
     enum StartOutcome {
         Exited,
@@ -574,11 +592,9 @@ async fn run_once(
     }
 }
 
-async fn terminate_child(child: &mut tokio::process::Child, pid: Option<libc::pid_t>) {
+async fn terminate_child(child: &mut tokio::process::Child, pid: Option<u32>) {
     if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
-        }
+        crate::sys::terminate_group(pid);
     } else {
         let _ = child.start_kill();
     }
@@ -587,9 +603,7 @@ async fn terminate_child(child: &mut tokio::process::Child, pid: Option<libc::pi
         .is_err()
     {
         if let Some(pid) = pid {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+            crate::sys::kill_group(pid);
         } else {
             let _ = child.start_kill();
         }
@@ -762,7 +776,7 @@ fn bundled_driver() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join("cua-driver");
     let meta = fs::metadata(&path).ok()?;
-    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+    if meta.is_file() && crate::sys::executable(&meta, 0o111) {
         Some(path.to_string_lossy().into_owned())
     } else {
         None

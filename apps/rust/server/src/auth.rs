@@ -131,7 +131,7 @@ impl Auth {
         db: &Path,
         provision: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let db = db.canonicalize()?;
+        let db = crate::sys::canonicalize(&db)?;
         let dir = db.parent().ok_or("missing fixture database directory")?;
         let devices = dir.join("devices");
         let store = match provision {
@@ -143,7 +143,7 @@ impl Auth {
             }
             _ => {
                 let path = devices.join("pairing.db");
-                if path.canonicalize()? != path {
+                if crate::sys::canonicalize(&path)? != path {
                     return Err("pairing database must be inside the fixture directory".into());
                 }
                 DeviceStore::open(&path)?

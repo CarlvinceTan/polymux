@@ -1,8 +1,8 @@
 use super::RECEIPT_FILE;
+use crate::sys::OpenOptionsExt;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -36,12 +36,11 @@ impl Receipt {
 
     pub(super) fn publish(&self, instance: &str) -> io::Result<()> {
         let temp = self.file.with_file_name(format!(".activation-{instance}"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&temp)?;
+        let mut file = crate::sys::open(
+            OpenOptions::new().write(true).create_new(true).mode(0o600),
+            &temp,
+            crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+        )?;
         let published = file
             .write_all(self.id.as_bytes())
             .and_then(|_| file.sync_all())
@@ -54,21 +53,20 @@ impl Receipt {
     }
 
     fn sync_parent(&self) -> io::Result<()> {
-        File::open(
+        crate::sys::sync_dir(
             self.file
                 .parent()
                 .ok_or_else(|| io::Error::other("missing receipt directory"))?,
-        )?
-        .sync_all()
+        )
     }
 }
 
 pub(super) fn matches(path: &Path, id: &str) -> io::Result<bool> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match crate::sys::open(
+        OpenOptions::new().read(true),
+        &path,
+        crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+    ) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err),
@@ -76,9 +74,9 @@ pub(super) fn matches(path: &Path, id: &str) -> io::Result<bool> {
     let info = file.metadata()?;
     if !info.is_file()
         || info.len() != 32
-        || info.nlink() != 1
-        || info.mode() & 0o077 != 0
-        || info.uid() != unsafe { libc::geteuid() }
+        || crate::sys::links(&file)? != 1
+        || crate::sys::mode(&info) & 0o077 != 0
+        || !crate::sys::owned(&file)?
     {
         return Err(io::Error::other("invalid fixture activation receipt file"));
     }

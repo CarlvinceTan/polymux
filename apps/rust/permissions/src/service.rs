@@ -18,7 +18,6 @@ use percent_encoding::percent_decode;
 use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -431,20 +430,47 @@ async fn bind(port: &str) -> Result<TcpListener, String> {
         .map_err(|error| format!("listen tcp 127.0.0.1:{number}: bind: {}", os_error(error)))
 }
 
+/// Resolves on the first request to stop: SIGINT or SIGTERM, or on Windows Ctrl+C
+/// or the console closing.
+#[cfg(unix)]
+fn stop_requests() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
+#[cfg(windows)]
+fn stop_requests() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_c, ctrl_close};
+    let mut interrupt = ctrl_c()?;
+    let mut close = ctrl_close()?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = close.recv() => {}
+        }
+    })
+}
+
 /// Serves until Polymux sends SIGINT or SIGTERM, then lets open requests finish.
 pub async fn run(service: Arc<Service>, port: &str) -> Result<(), String> {
     if port.is_empty() || service.token.is_empty() {
         return Err("not started by Polymux".into());
     }
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(os_error)?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(os_error)?;
+    let stop = stop_requests().map_err(os_error)?;
+    tokio::pin!(stop);
     let listener = bind(port).await?;
     let (shutdown, _) = watch::channel(false);
     let mut requests = JoinSet::new();
     loop {
         tokio::select! {
-            _ = terminate.recv() => break,
-            _ = interrupt.recv() => break,
+            _ = &mut stop => break,
             Some(_) = requests.join_next(), if !requests.is_empty() => {}
             incoming = listener.accept() => {
                 let (stream, _) = incoming.map_err(os_error)?;

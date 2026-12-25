@@ -264,7 +264,7 @@ pub(crate) fn valid_header(name: &str) -> bool {
 /// Go's `writeFile`: an owner-only file at an absolute path, staged before the
 /// rename so the value is never briefly readable, refusing a symlink.
 pub(crate) fn write_file(path: &str, value: &str) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::sys::OpenOptionsExt;
     if !std::path::Path::new(path).is_absolute() || path.len() > 4096 || path.contains('\0') {
         return Err("use an absolute path".into());
     }

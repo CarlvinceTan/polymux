@@ -9,7 +9,22 @@ pub(crate) struct Interface {
     addrs: Vec<IpAddr>,
 }
 
+/// Every adapter with its addresses, as Go reads them on Windows.
+#[cfg(windows)]
+pub(crate) fn interfaces() -> Vec<Interface> {
+    crate::sys::adapters()
+        .into_iter()
+        .map(|adapter| Interface {
+            name: adapter.name,
+            up: adapter.up,
+            loopback: adapter.loopback,
+            addrs: adapter.addrs,
+        })
+        .collect()
+}
+
 /// Every interface with its addresses, as `net.Interfaces` and `Addrs` report them.
+#[cfg(unix)]
 pub(crate) fn interfaces() -> Vec<Interface> {
     let mut list: Vec<Interface> = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();

@@ -98,10 +98,11 @@ impl Job {
         {
             return Err("invalid disposable launchd label".into());
         }
-        let data =
-            fs::canonicalize(env::var_os("POLYMUX_DATA_DIR").ok_or("missing data directory")?)?;
+        let data = crate::sys::canonicalize(
+            env::var_os("POLYMUX_DATA_DIR").ok_or("missing data directory")?,
+        )?;
         let base = data.parent().ok_or("invalid data directory")?;
-        let temporary = fs::canonicalize(env::temp_dir())?;
+        let temporary = crate::sys::canonicalize(env::temp_dir())?;
         if data.file_name().is_none_or(|name| name != "data")
             || base == temporary
             || base == Path::new("/private/tmp")
@@ -302,7 +303,8 @@ impl Job {
 
 fn worker_path() -> Result<PathBuf> {
     let worker = PathBuf::from(env::var_os("POLYMUX_OCTET_HOST").ok_or("missing fixture worker")?);
-    if !worker.is_absolute() || worker.canonicalize()?.as_os_str() != worker.as_os_str() {
+    if !worker.is_absolute() || crate::sys::canonicalize(&worker)?.as_os_str() != worker.as_os_str()
+    {
         return Err("host requires an absolute canonical fixture worker path".into());
     }
     Ok(worker)
@@ -321,7 +323,7 @@ fn pid(output: &str) -> Option<u32> {
 
 fn fixture_dir(base: &Path, name: &str, variable: &str) -> Result<PathBuf> {
     let expected = base.join(name);
-    let dir = fs::canonicalize(env::var_os(variable).ok_or("missing fixture directory")?)?;
+    let dir = crate::sys::canonicalize(env::var_os(variable).ok_or("missing fixture directory")?)?;
     if dir != expected {
         return Err("fixture directories must be siblings under one temporary directory".into());
     }

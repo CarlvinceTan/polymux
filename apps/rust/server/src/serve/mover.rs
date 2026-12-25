@@ -10,6 +10,7 @@ use super::network_api::{
     invalid_request, loose_bool, pairing_404, peer_request, safe_rel_path, seal_cipher, trusted,
 };
 use crate::maintenance::Maintenance;
+use crate::sys::OpenOptionsExt;
 use crate::{Body, fail, full};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use flate2::Compression;
@@ -34,7 +35,6 @@ use std::{
     collections::BTreeMap,
     fmt, fs,
     io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -58,13 +58,12 @@ pub(super) struct Stage {
 
 impl Stage {
     pub(super) fn new(folder: &Path, caller: &str, id: &str, merge: bool) -> io::Result<Self> {
-        let meta = folder.symlink_metadata()?;
         Ok(Self {
             caller: caller.into(),
             id: id.into(),
             merge,
             receipt: new_id(),
-            directory: (meta.dev(), meta.ino()),
+            directory: crate::sys::path_id(folder)?,
         })
     }
 
@@ -72,9 +71,8 @@ impl Stage {
         self.caller == caller
             && self.id == id
             && self.merge == merge
-            && folder
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.is_dir() && self.directory == (meta.dev(), meta.ino()))
+            && folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && crate::sys::path_id(folder).is_ok_and(|id| id == self.directory)
     }
 
     pub(super) fn acknowledge(&self, mut reply: Response<Body>, outcome: &str) -> Response<Body> {
@@ -388,7 +386,7 @@ fn commit_guard(
     file.sync_all()?;
     fs::hard_link(&temp, &guard)?;
     fs::remove_file(temp)?;
-    fs::File::open(data)?.sync_all()?;
+    crate::sys::sync_dir(data)?;
     Ok(guard)
 }
 
@@ -518,7 +516,7 @@ fn walk(tar: &mut Builder<GzEncoder<&mut impl Write>>, root: &Path, rel: &Path) 
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |since| since.as_secs()),
         );
-        header.set_mode(info.permissions().mode() & 0o777);
+        header.set_mode(crate::sys::mode(&info) & 0o777);
         if info.is_dir() {
             header.set_entry_type(EntryType::Directory);
             header.set_size(0);
@@ -670,12 +668,11 @@ fn refused(guard: &Path, attempt: usize, outcome: Outcome) -> io::Result<bool> {
         return Ok(false);
     }
     fs::remove_file(guard)?;
-    fs::File::open(
+    crate::sys::sync_dir(
         guard
             .parent()
             .ok_or_else(|| io::Error::other("missing move directory"))?,
-    )?
-    .sync_all()?;
+    )?;
     Ok(true)
 }
 
@@ -824,7 +821,7 @@ fn discard(folder: &Path, stage: &Stage, caller: &str, id: &str) -> super::Resul
         _ => return Err("cannot discard a published move".into()),
     }
     fs::remove_dir_all(folder)?;
-    fs::File::open(folder.parent().ok_or("missing staging parent")?)?.sync_all()?;
+    crate::sys::sync_dir(folder.parent().ok_or("missing staging parent")?)?;
     Ok(())
 }
 
@@ -1042,11 +1039,13 @@ fn vault_password(dir: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error + Sen
             dir: dir.to_path_buf(),
             keychain: None,
         })
-    } else {
+    } else if polymux_providers::keychain::file_allowed() {
         Box::new(polymux_vault::FileKeys {
             dir: dir.to_path_buf(),
             protection: "owner-only file",
         })
+    } else {
+        Box::new(polymux_vault::NoKeys)
     };
     Ok(keys.load()?)
 }

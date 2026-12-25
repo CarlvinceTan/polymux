@@ -255,7 +255,7 @@ fn remove_folder(dir: &Path) -> Result<(), IoError> {
         Ok(()) => {}
     }
     match fs::remove_dir(dir) {
-        Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(crate::sys::ENOTEMPTY) => Ok(()),
         other => other,
     }
 }

@@ -5,7 +5,6 @@ use polymux_store::{ChatError, Store};
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -21,7 +20,7 @@ pub(super) struct Roster {
 impl Roster {
     pub(super) async fn open(db: &Path, worker: OsString, store: &mut Store) -> Result<Self> {
         let data = db.parent().ok_or("missing profile directory")?;
-        let worker = fs::canonicalize(worker)?;
+        let worker = crate::sys::canonicalize(worker)?;
         Runtime::check_worker(&worker, data).await?;
         let ids = store.defined_agents()?;
         let sessions = data.join("octet");

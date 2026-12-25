@@ -7,7 +7,6 @@ use std::{
     ffi::{CStr, CString},
     fs::File,
     io,
-    os::fd::{AsRawFd, FromRawFd},
 };
 use tokio::{io::AsyncWriteExt, sync::watch};
 
@@ -153,30 +152,22 @@ struct Stage {
 
 impl Stage {
     fn create(data: &File) -> io::Result<(Self, File)> {
-        let root = data.as_raw_fd();
-        // SAFETY: root is pinned and the name is a single NUL-terminated component.
-        if unsafe { libc::mkdirat(root, c"attachments".as_ptr(), 0o700) } != 0 {
-            let err = io::Error::last_os_error();
+        if let Err(err) = crate::sys::mkdir_at(data, c"attachments", 0o700) {
             if err.kind() != io::ErrorKind::AlreadyExists {
                 return Err(err);
             }
         }
-        let directory = open_at(data, c"attachments", libc::O_DIRECTORY)?;
-        data.sync_all()?;
+        let directory = open_at(data, c"attachments", crate::sys::O_DIRECTORY)?;
+        crate::sys::sync_folder(data)?;
         let mut bytes = [0; 16];
         SystemRandom::new()
             .fill(&mut bytes)
             .map_err(|_| io::Error::other("attachment randomness unavailable"))?;
         let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let temp = CString::new(format!(".upload-{id}")).unwrap();
-        let flags =
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-        // SAFETY: the directory and name remain valid; a successful open transfers the fd.
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), temp.as_ptr(), flags, 0o600) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
+        use crate::sys::{O_CLOEXEC, O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY};
+        let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW;
+        let file = crate::sys::open_at(&directory, &temp, flags, 0o600)?;
         Ok((
             Self {
                 directory,
@@ -189,15 +180,14 @@ impl Stage {
 
     fn publish(&self, state: &State, record: &Attachment, path: &str) -> Result<(), UploadError> {
         let name = CString::new(record.id.as_str()).unwrap();
-        let dir = self.directory.as_raw_fd();
-        // SAFETY: both names and the directory fd live through linkat. The final name cannot replace a file.
-        if unsafe { libc::linkat(dir, self.temp.as_ptr(), dir, name.as_ptr(), 0) } != 0 {
+        // The final name cannot replace a file.
+        if crate::sys::link_at(&self.directory, &self.temp, &name).is_err() {
             return Err(UploadError::Server);
         }
         // Commit only once the complete file is durable. A process crash before the insert
         // may leave unreferenced bytes; no committed row can point at a partial upload.
         if self.unlink(&self.temp).is_err()
-            || self.directory.sync_all().is_err()
+            || crate::sys::sync_folder(&self.directory).is_err()
             || state
                 .lock()
                 .unwrap()
@@ -205,19 +195,14 @@ impl Stage {
                 .is_err()
         {
             let _ = self.unlink(&name);
-            let _ = self.directory.sync_all();
+            let _ = crate::sys::sync_folder(&self.directory);
             return Err(UploadError::Server);
         }
         Ok(())
     }
 
     fn unlink(&self, name: &CStr) -> io::Result<()> {
-        // SAFETY: the pinned fd and NUL-terminated name remain valid through unlinkat.
-        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        crate::sys::unlink_at(&self.directory, name)
     }
 }
 

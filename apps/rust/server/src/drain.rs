@@ -9,13 +9,11 @@ use std::{
     fs::OpenOptions,
     io::Read,
     net::{IpAddr, SocketAddr},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::{
     net::TcpStream,
-    signal::unix::{SignalKind, signal},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -152,19 +150,23 @@ impl Client {
         let file = if file.as_os_str().is_empty() {
             fallback = match env::var_os("POLYMUX_TOKEN_FILE").filter(|value| !value.is_empty()) {
                 Some(file) => PathBuf::from(file),
+                #[cfg(unix)]
                 None => env::home_dir()
                     .ok_or("cannot locate owner token; pass --token-file")?
                     .join(".polymux/data/devices/local-token"),
+                #[cfg(windows)]
+                None => crate::sys::polymux_dir()
+                    .map_err(|_| "cannot locate owner token; pass --token-file")?
+                    .join("data")
+                    .join("devices")
+                    .join("local-token"),
             };
             fallback.as_path()
         } else {
             file
         };
         let mut token = Zeroizing::new(String::new());
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(file)?;
+        let file = crate::sys::open(OpenOptions::new().read(true), file, crate::sys::O_NONBLOCK)?;
         if !file.metadata()?.is_file() {
             return Err("owner token must be a regular file".into());
         }
@@ -285,8 +287,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
 }
 
 async fn drain(client: &Client, id: &str) -> Result<Status> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    let stop = crate::sys::stop_requests()?;
     let mut conn = client.connect().await?;
     let initial = conn.request("begin", id).await?;
     eprintln!("Update staged; waiting for active work. New messages will be queued.");
@@ -309,8 +310,7 @@ async fn drain(client: &Client, id: &str) -> Result<Status> {
     };
     let result = tokio::select! {
         biased;
-        _ = terminate.recv() => Err("drain interrupted".into()),
-        _ = interrupt.recv() => Err("drain interrupted".into()),
+        _ = stop => Err("drain interrupted".into()),
         result = seal => result,
     };
     if result.is_err() {

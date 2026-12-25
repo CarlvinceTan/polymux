@@ -19,11 +19,11 @@ pub(crate) async fn run(args: &[OsString]) -> Result<()> {
 #[cfg(target_os = "macos")]
 mod download {
     use super::super::{Result, fail};
+    use crate::sys::OpenOptionsExt;
     use serde::Deserialize;
     use std::{
         fs::{self, OpenOptions},
         io::Write,
-        os::unix::fs::OpenOptionsExt,
         path::{Path, PathBuf},
         process::Command,
         time::Duration,

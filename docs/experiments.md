@@ -14,10 +14,15 @@ Add a row when you start a new experimental branch, and remove it when the branc
 
 Windows support is experimental. Targets are Windows 10 22H2 and Windows 11, x64 first, then ARM64; builds are unsigned.
 
-- Tested only in CI ([`windows.yml`](../.github/workflows/windows.yml)): the `settings`, `providers`, `store` and `vault` tests, and a build of the `polymux-server` binary, on `windows-latest` (Windows Server 2025, x64), `windows-2022` (Windows Server 2022, x64) and `windows-11-arm` (Windows 11, ARM64).
+- Tested only in CI ([`windows.yml`](../.github/workflows/windows.yml)): the `settings`, `providers`, `store`, `vault`, `polymux-server`, plugin kit and `permissions` tests, on `windows-latest` (Windows Server 2025, x64), `windows-2022` (Windows Server 2022, x64) and `windows-11-arm` (Windows 11, ARM64). Tests that need Unix modes, symlinks or signals are Unix-only.
 - Nothing has been run on a real Windows 10 or 11 PC. GitHub has no Windows 10 image, so Windows 10 is unverified; Server 2022 is the closest older build.
-- `serve` and the other `#[cfg(unix)]` modules in [`main.rs`](../apps/rust/server/src/main.rs) are not built on Windows yet. Running the server is the next milestone, with Task Scheduler at logon instead of a Windows Service.
-- On Windows, private files and folders rely on the user profile's default permissions; Unix modes are not applied.
+- `serve` builds on Windows. The platform calls are in [`sys`](../apps/rust/server/src/sys/mod.rs): handle-relative opens use `NtCreateFile` against the pinned folder and refuse any reparse point (symlink, junction or mount point) where Unix uses `O_NOFOLLOW`, and child process trees run in job objects that end them when closed.
+- Data lives in `%LOCALAPPDATA%\Polymux`; home is `%USERPROFILE%`. Private files and folders rely on the user profile's default permissions; Unix modes are not applied. Folders are not flushed after renames, since Windows cannot flush a folder.
+- Ctrl+C and closing the console stop the server. Stopping a child process always ends it at once; Windows has no polite stop like SIGTERM.
+- The bash tool needs `bash` on `PATH` (Git for Windows provides one).
+- Credentials fail closed: there is no Windows credential store yet, so provider keys and the vault password are refused unless `POLYMUX_KEYCHAIN_BACKEND=file` is set. That opt-in keeps them in plain files guarded only by profile permissions and logs an experimental warning.
+- `export` and `import` refuse symlinks on Windows rather than copying their targets, and write no owner or group. Archives received from another server during a move refuse symlinks too.
+- Not available yet, and failing closed: moving a profile onto a Windows server (there is no atomic folder swap), the SSH key agent (named pipe), `host` install with Task Scheduler at logon instead of a Windows Service, and plugin packaging.
 
 ## Rust
 
