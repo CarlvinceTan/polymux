@@ -17,7 +17,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0")
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1")
     ],
     targets: [
         .systemLibrary(name: "CSQLite", path: "packages/CSQLite"),
