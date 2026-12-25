@@ -860,7 +860,9 @@ impl PigWire {
         } else {
             4096
         };
-        let value = json!(own.min(room));
+        // PiG clamps again when it builds the request options, leaving a 4096-token margin.
+        let margin = (self.window as i64 - used as i64 - 4096).max(1) as u64;
+        let value = json!(own.min(room).min(margin));
         let slot = match self.api.as_str() {
             "pi-messages" => body.get_mut("options").and_then(Value::as_object_mut),
             _ => body.as_object_mut(),

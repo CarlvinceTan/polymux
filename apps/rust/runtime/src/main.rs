@@ -2204,14 +2204,24 @@ mod tests {
     // A Settings provider on a LAN or tailnet host is plain HTTP, as Go served it; only a foreground turn reaches it.
     #[test]
     fn a_foreground_turn_reaches_a_private_http_provider() -> Result<()> {
-        for url in ["http://100.64.0.7:8080/v1", "http://192.168.1.9/v1", "http://llama.local/v1", "http://[fd00::2]:1/v1"] {
+        for url in [
+            "http://100.64.0.7:8080/v1",
+            "http://192.168.1.9/v1",
+            "http://llama.local/v1",
+            "http://[fd00::2]:1/v1",
+        ] {
             let mut request = turn();
             request["base_url"] = json!(url);
             request["stop_on_host_eof"] = json!(true);
             serde_json::from_value::<Turn>(request.clone())?.validate()?;
             serde_json::from_value::<Turn>(request.clone())?.http_client()?;
             request["stop_on_host_eof"] = json!(false);
-            assert!(serde_json::from_value::<Turn>(request.clone())?.validate().is_err(), "{url} in the background");
+            assert!(
+                serde_json::from_value::<Turn>(request.clone())?
+                    .validate()
+                    .is_err(),
+                "{url} in the background"
+            );
             request["stop_on_host_eof"] = json!(true);
             request["base_url"] = json!(format!("{url}?key=x"));
             assert!(serde_json::from_value::<Turn>(request)?.validate().is_err());
@@ -2221,12 +2231,23 @@ mod tests {
 
     #[test]
     fn a_foreground_turn_refuses_plain_http_to_a_public_address() -> Result<()> {
-        for url in ["http://8.8.8.8/v1", "http://100.128.0.1/v1", "http://172.32.0.1:80/v1", "http://[2606:4700::1111]/v1"] {
+        for url in [
+            "http://8.8.8.8/v1",
+            "http://100.128.0.1/v1",
+            "http://172.32.0.1:80/v1",
+            "http://[2606:4700::1111]/v1",
+        ] {
             let mut request = turn();
             request["base_url"] = json!(url);
             request["stop_on_host_eof"] = json!(true);
-            let error = serde_json::from_value::<Turn>(request)?.validate().unwrap_err().to_string();
-            assert!(error.contains("loopback and private-network"), "{url}: {error}");
+            let error = serde_json::from_value::<Turn>(request)?
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("loopback and private-network"),
+                "{url}: {error}"
+            );
         }
         Ok(())
     }
