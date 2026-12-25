@@ -262,10 +262,9 @@ fn ask_needs_a_person() {
 
 fn served() -> (tempfile::TempDir, Service, String) {
     let root = tempfile::tempdir().unwrap();
-    let home = format!(
-        "{}/permissions",
-        fs::canonicalize(root.path()).unwrap().display()
-    );
+    // Windows' canonical form starts with \\?\, which takes no forward slashes.
+    let real = fs::canonicalize(root.path()).unwrap().display().to_string();
+    let home = format!("{}/permissions", real.trim_start_matches(r"\\?\"));
     let data = format!("{home}/data");
     fs::create_dir_all(&data).unwrap();
     let book = Book::open(format!("{data}/rules.json").into()).unwrap();

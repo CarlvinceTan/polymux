@@ -95,7 +95,48 @@ pub struct Enrollment {
 pub type Identity = (Vec<u8>, zeroize::Zeroizing<Vec<u8>>);
 type DeviceError = Box<dyn std::error::Error + Send + Sync>;
 
+// Windows has no Unix modes: the user profile's permissions keep these private.
 #[cfg(unix)]
+fn private_file(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600)
+}
+
+#[cfg(windows)]
+fn private_file(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    options
+}
+
+#[cfg(unix)]
+fn private_dir(builder: &mut std::fs::DirBuilder) -> &mut std::fs::DirBuilder {
+    std::os::unix::fs::DirBuilderExt::mode(builder, 0o700)
+}
+
+#[cfg(windows)]
+fn private_dir(builder: &mut std::fs::DirBuilder) -> &mut std::fs::DirBuilder {
+    builder
+}
+
+#[cfg(unix)]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&meta.permissions())
+}
+
+#[cfg(windows)]
+fn mode(_meta: &std::fs::Metadata) -> u32 {
+    0
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(windows)]
+fn set_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
 const DEVICE_SCHEMA: &str = "
 CREATE TABLE identity(id INTEGER PRIMARY KEY CHECK(id=1), certificate BLOB NOT NULL, key BLOB NOT NULL);
 CREATE TABLE tickets(hash TEXT PRIMARY KEY, agent TEXT NOT NULL, capabilities TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -260,12 +301,10 @@ impl DeviceStore {
 
     /// Reuse a valid Go owner credential or replace a missing or revoked one.
     /// The caller holds the server data lock.
-    #[cfg(unix)]
     pub fn local_token(&mut self, dir: &Path) -> Result<zeroize::Zeroizing<String>, DeviceError> {
         use std::{
             fs,
             io::{ErrorKind, Write},
-            os::unix::fs::{OpenOptionsExt, PermissionsExt},
         };
         let file = dir.join("local-token");
         match fs::symlink_metadata(&file) {
@@ -275,7 +314,7 @@ impl DeviceStore {
                 }
                 let data = zeroize::Zeroizing::new(fs::read(&file)?);
                 if self.authenticate(&data)?.is_some_and(|device| !device.peer) {
-                    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+                    set_mode(&file, 0o600)?;
                     return Ok(zeroize::Zeroizing::new(String::from_utf8(data.to_vec())?));
                 }
                 let active = self.0.query_row(
@@ -299,11 +338,8 @@ impl DeviceStore {
         let token = zeroize::Zeroizing::new(random()?);
         let id = random()?;
         let tmp = dir.join(format!(".local-token-{id}"));
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut output =
+            private_file(fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
         let publish = (|| {
             output.write_all(token.as_bytes())?;
             output.sync_all()?;
@@ -773,7 +809,6 @@ impl DeviceStore {
 
     /// Initialize the schema and its first issuer in one transaction. A nonempty
     /// database is never given a replacement issuer.
-    #[cfg(unix)]
     pub fn provision(
         dir: &Path,
         issue: impl FnOnce() -> Result<Identity, DeviceError>,
@@ -781,30 +816,24 @@ impl DeviceStore {
         use std::{
             fs::{self, DirBuilder, OpenOptions},
             io::ErrorKind,
-            os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         };
-        match DirBuilder::new().mode(0o700).create(dir) {
+        match private_dir(&mut DirBuilder::new()).create(dir) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
         let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        if !meta.is_dir() || mode(&meta) & 0o077 != 0 {
             return Err("pairing directory must be private and not a symlink".into());
         }
         let file = dir.join("pairing.db");
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file)
-        {
+        match private_file(OpenOptions::new().write(true).create_new(true)).open(&file) {
             Ok(_) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
         let meta = fs::symlink_metadata(&file)?;
-        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        if !meta.is_file() || mode(&meta) & 0o077 != 0 {
             return Err("pairing database must be private and not a symlink".into());
         }
         let mut store = Self::connect(&file)?;

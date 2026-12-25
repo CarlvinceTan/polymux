@@ -66,7 +66,6 @@ mod memory_ctx;
 mod mints;
 pub(crate) mod output;
 pub(crate) mod private;
-#[cfg(unix)]
 pub(crate) mod prompt;
 mod skills;
 mod tool_search;
@@ -76,7 +75,6 @@ mod words;
 pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
-    #[cfg(unix)]
     migration: Option<crate::pig::Staged>,
     worker: PathBuf,
     provider: hyper::Uri,
@@ -154,7 +152,6 @@ pub(crate) struct Runtime {
     transient: Option<Arc<codemode::Connections>>,
     /// A checkout that opens its session once the session's connections answer.
     pending_open: Option<(String, String, String, PathBuf)>,
-    #[cfg(unix)]
     pub(crate) prompt_receipt: Option<PathBuf>,
 }
 
@@ -368,7 +365,6 @@ impl Drop for Ended {
 }
 
 impl Runtime {
-    #[cfg(unix)]
     pub(crate) async fn check_worker(worker: &Path, data: &Path) -> Result<()> {
         let mut child = Command::new(worker)
             .current_dir(data)
@@ -481,7 +477,6 @@ impl Runtime {
             return Err("image fixture must declare only generate_image".into());
         }
         Ok(Self {
-            #[cfg(unix)]
             migration: None,
             worker,
             provider,
@@ -541,12 +536,10 @@ impl Runtime {
             connections: codemode::Connections::none(),
             transient: None,
             pending_open: None,
-            #[cfg(unix)]
             prompt_receipt: None,
         })
     }
 
-    #[cfg(unix)]
     pub(crate) fn for_serve(
         db: &Path,
         worker: OsString,
@@ -864,7 +857,6 @@ impl Runtime {
         definition.tools.iter().any(|tool| tool == "read")
     }
 
-    #[cfg(unix)]
     pub(crate) async fn check_session(
         &mut self,
         store: &polymux_store::Store,
@@ -893,7 +885,6 @@ impl Runtime {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) async fn stage_direct_import(
         &mut self,
         store: &Store,
@@ -906,7 +897,6 @@ impl Runtime {
         self.stage_pig(source, thread).await
     }
 
-    #[cfg(unix)]
     async fn stage_pig(&mut self, source: String, thread: &str) -> Result<()> {
         self.migration = Some(
             crate::pig::Staged::open(
@@ -921,7 +911,6 @@ impl Runtime {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn publish_migration(
         &mut self,
         store: &polymux_store::Store,
@@ -1224,7 +1213,6 @@ impl Runtime {
             self.ids += 1;
         }
         let mut coord = coord::State::default();
-        #[cfg(unix)]
         let mut receipt = None;
         let prepared = match self
             .prepare_worktree(
@@ -1297,7 +1285,6 @@ impl Runtime {
                 &mut buffer,
                 &mut chat_state,
                 &mut coord,
-                #[cfg(unix)]
                 &mut receipt,
             )
             .await
@@ -1460,7 +1447,6 @@ impl Runtime {
             // Go erases a deleted bot once its turn's reply has finished.
             self.erase_removals(&mut store);
         }
-        #[cfg(unix)]
         if !isolated && let Some(data) = &self.prompt_receipt {
             let mut stopped = false;
             if let Some(receipt) = receipt {
@@ -1481,14 +1467,12 @@ impl Runtime {
         }
         // Go's `afterTurn`: a finished turn with a workspace republishes its diff
         // card, on its own task so the reply is already durably settled.
-        #[cfg(unix)]
         let workspace = (!isolated && trigger != "created")
             .then_some(self.definition.as_ref())
             .flatten()
             .map(|definition| definition.workspace.clone())
             .filter(|workspace| !workspace.is_empty());
         drop(store);
-        #[cfg(unix)]
         if workspace.is_some() {
             let state = state.clone();
             let data = self.data.clone();
@@ -1633,7 +1617,6 @@ impl Runtime {
         if input.create {
             self.ids += 1;
         }
-        #[cfg(unix)]
         let mut receipt = None;
         let prepared = match self
             .prepare_worktree(&state, agent, thread, thread, &run.id, false, false)
@@ -1672,7 +1655,6 @@ impl Runtime {
                 &mut buffer,
                 &mut chat_state,
                 &mut coord,
-                #[cfg(unix)]
                 &mut receipt,
             )
             .await
@@ -1763,7 +1745,6 @@ impl Runtime {
             self.erase_removals(&mut store);
         }
         // Go's `afterTurn` republishes a member's diff card on the group's thread.
-        #[cfg(unix)]
         if self
             .definition
             .as_ref()
@@ -2321,7 +2302,7 @@ impl Runtime {
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
         coord: &mut coord::State,
-        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+        receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let dir = turn
             .path
@@ -2379,14 +2360,11 @@ impl Runtime {
         }
         let create = turn.create;
         let session_commit = self.foreground && create && !turn.isolated;
-        #[cfg(unix)]
         let prompt_data = self
             .prompt_receipt
             .as_ref()
             .filter(|_| !turn.isolated && run.source_message_id.is_some() && turn.parts.is_some())
             .cloned();
-        #[cfg(not(unix))]
-        let prompt_data: Option<PathBuf> = None;
         if self.foreground && hello.data["features"]["stop_on_host_eof"] != true {
             return Err(HOST_EOF_UNSUPPORTED.into());
         }
@@ -2600,7 +2578,6 @@ impl Runtime {
             }
         }
         deadline = Instant::now() + silence;
-        #[cfg(unix)]
         let prompt_parts = prompt_data.as_ref().map(|_| request["input_parts"].clone());
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
@@ -2636,7 +2613,6 @@ impl Runtime {
             }
             seq += 1;
         }
-        #[cfg(unix)]
         if let (Some(data), Some(parts)) = (prompt_data.as_deref(), prompt_parts) {
             let raw: Value = serde_json::from_str(&wire(timeout_at(deadline, output.next_line()).await??)?)?;
             check_session_frame(&raw, session)?;
@@ -2837,7 +2813,7 @@ impl Runtime {
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
         coord: &mut coord::State,
-        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+        receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let result = self
             .run_attempts(
@@ -2847,7 +2823,6 @@ impl Runtime {
                 buffer,
                 chat_state,
                 coord,
-                #[cfg(unix)]
                 receipt,
             )
             .await;
@@ -2865,7 +2840,7 @@ impl Runtime {
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
         coord: &mut coord::State,
-        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+        receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         let Some(mut chain) = self.chain.clone() else {
             // A model the host does not chain ends the turn on its first failure.
@@ -2877,7 +2852,6 @@ impl Runtime {
                     buffer,
                     chat_state,
                     coord,
-                    #[cfg(unix)]
                     receipt,
                 )
                 .await
@@ -2910,7 +2884,6 @@ impl Runtime {
                 buffer,
                 chat_state,
                 coord,
-                #[cfg(unix)]
                 receipt,
             )
             .await;
@@ -2941,7 +2914,7 @@ impl Runtime {
         buffer: &mut ReplyBuffer,
         chat_state: &mut chat::State,
         coord: &mut coord::State,
-        #[cfg(unix)] receipt: &mut Option<prompt::Receipt>,
+        receipt: &mut Option<prompt::Receipt>,
     ) -> Result<(String, Usage)> {
         use fallback::{Failure, Retry};
         use std::time::SystemTime;
@@ -3016,7 +2989,6 @@ impl Runtime {
                         buffer,
                         chat_state,
                         coord,
-                        #[cfg(unix)]
                         receipt,
                     );
                     let outcome = tokio::select! {

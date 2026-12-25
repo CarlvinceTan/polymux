@@ -30,7 +30,6 @@ pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-#[cfg(unix)]
 pub(crate) fn issue(host: &str) -> Result<polymux_store::Identity> {
     // Go refuses an identity that names no host, because no device could trust it.
     if host.is_empty() {

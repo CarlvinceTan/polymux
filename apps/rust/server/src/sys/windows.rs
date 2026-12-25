@@ -488,8 +488,9 @@ pub(crate) fn executable(info: &Metadata, _bits: u32) -> bool {
 pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let full = path.as_ref().canonicalize()?;
     let mut parts = full.components();
-    let rest = || parts.clone().skip(1).collect::<PathBuf>();
-    Ok(match parts.next() {
+    let first = parts.next();
+    let rest = || parts.clone().collect::<PathBuf>();
+    Ok(match first {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
             Prefix::VerbatimDisk(drive) => {
                 PathBuf::from(format!("{}:\\", char::from(drive))).join(rest())

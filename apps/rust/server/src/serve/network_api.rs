@@ -1071,8 +1071,9 @@ fn extract_archive(
         // Windows links need privileges a normal user lacks; refuse rather than copy.
         #[cfg(windows)]
         return Err(format!(
-            "archive symlink {} is not supported on Windows",
-            rel.display()
+            "archive symlink {} -> {} is not supported on Windows",
+            rel.display(),
+            target.display()
         )
         .into());
     }

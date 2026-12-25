@@ -354,9 +354,8 @@ pub(crate) async fn post(
 
 // A killed worker releases its writer lock within milliseconds; the stop waits so the journal
 // is back at the durable transcript before a new turn can publish a receipt.
-async fn settle_journal(_settle: Option<&Path>) {
-    #[cfg(unix)]
-    if let Some(data) = _settle {
+async fn settle_journal(settle: Option<&Path>) {
+    if let Some(data) = settle {
         let mut waited = false;
         for _ in 0..400 {
             match octet::prompt::recover_stopped(data) {

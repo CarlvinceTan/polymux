@@ -193,10 +193,10 @@ fn publish_with(
         .open(&temp)?;
     serde_json::to_writer(&mut file, leaving)?;
     file.sync_all()?;
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     tests::crash("before-publication");
     fs::rename(temp, folder.join(".ready"))?;
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     tests::crash("published");
     sync(folder).and_then(|_| sync(parent)).map_err(Published)?;
     Ok(())

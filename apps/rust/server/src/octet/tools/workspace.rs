@@ -93,7 +93,6 @@ impl ShellEnv {
     }
 }
 
-#[cfg(unix)]
 impl ShellEnv {
     pub(crate) fn new(
         proxy: Option<Arc<crate::proxy::Proxy>>,

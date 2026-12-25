@@ -2,7 +2,6 @@ use crate::{Body, full, response};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::{Request, Response, StatusCode, body::Incoming, header};
 use polymux_store::{DeviceStore, Redemption};
-#[cfg(unix)]
 use serde::Deserialize;
 use std::{
     path::Path,
@@ -80,7 +79,6 @@ impl Refused {
 }
 
 impl Auth {
-    #[cfg(unix)]
     pub(crate) fn invite(&self, origin: &str, role: &str, ticket: Option<&str>) -> Response<Body> {
         let token = self.store.lock().unwrap().issue_invite(role);
         let (status, body) = match token {
@@ -104,7 +102,6 @@ impl Auth {
         reply
     }
 
-    #[cfg(unix)]
     pub(crate) fn issue_grant(
         &self,
         role: &str,
@@ -135,7 +132,6 @@ impl Auth {
         let dir = db.parent().ok_or("missing fixture database directory")?;
         let devices = dir.join("devices");
         let store = match provision {
-            #[cfg(unix)]
             true => {
                 // A fixture runs no device listener, so it keeps loopback identity.
                 let host = super::serve::device_host(None);
@@ -258,7 +254,6 @@ impl Auth {
         reply
     }
 
-    #[cfg(unix)]
     pub(crate) async fn redeem_app(&self, req: Request<Incoming>) -> Response<Body> {
         let reject = || {
             let mut reply = response(
