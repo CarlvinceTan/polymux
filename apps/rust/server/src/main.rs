@@ -21,10 +21,6 @@ mod proxy;
 mod push;
 mod read;
 mod serve;
-#[cfg(unix)]
-mod sshagent;
-#[cfg(windows)]
-#[path = "sshagent_windows.rs"]
 mod sshagent;
 mod stop;
 mod sweep;
