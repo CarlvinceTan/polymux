@@ -104,6 +104,22 @@ impl Keys for WinKeys {
     }
 }
 
+/// Credential Manager exists only on Windows; elsewhere the store refuses every call.
+#[cfg(not(windows))]
+impl Keys for WinKeys {
+    fn load(&self) -> Result<Vec<u8>, Error> {
+        Err(Error::Unavailable)
+    }
+
+    fn save(&self, _key: &[u8]) -> Result<(), Error> {
+        Err(Error::Unavailable)
+    }
+
+    fn protection(&self) -> &'static str {
+        "credential manager"
+    }
+}
+
 /// Go's login Keychain item, one per vault folder.
 pub struct MacKeys {
     pub dir: PathBuf,
