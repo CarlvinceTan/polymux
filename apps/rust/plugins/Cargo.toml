@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kit", "computer-use", "context", "opentunnel", "tailscale"]
+members = ["kit", "computer-use", "context", "imessage", "opentunnel", "tailscale"]
 
 [workspace.package]
 version = "0.1.0"

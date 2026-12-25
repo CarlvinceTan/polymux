@@ -8,7 +8,7 @@ OUT=${2:?usage: plugins/scripts/rust-build.sh <plugin> <output file> [os-arch]}
 case $NAME in
   canvas) MANIFEST=$ROOT/apps/rust/canvas/Cargo.toml ;;
   permissions) MANIFEST=$ROOT/apps/rust/permissions/Cargo.toml ;;
-  computer-use | context | opentunnel | tailscale) MANIFEST=$ROOT/apps/rust/plugins/Cargo.toml ;;
+  computer-use | context | imessage | opentunnel | tailscale) MANIFEST=$ROOT/apps/rust/plugins/Cargo.toml ;;
   *) echo "No Rust build for $NAME." >&2; exit 2 ;;
 esac
 case ${3:-} in

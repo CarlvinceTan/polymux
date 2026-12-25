@@ -121,7 +121,7 @@ A plugin that provides `channel` carries chats to another network, such as a mes
 
 A plugin that provides `trigger` gets `POST /trigger {at}` once a minute while it's running, so it can poll the network it bridges.
 
-[`e2e/channel.py`](../e2e/channel.py) drives all of this against a throwaway server with a stub channel and a scripted model.
+[`e2e/channel.py`](../e2e/channel.py) drives all of this against a throwaway server with a stub channel and a scripted model. The first real channel is [`imessage`](../plugins/imessage/README.md); [`e2e/imessage.py`](../e2e/imessage.py) runs it against a fake Messages.
 
 ### Attachments in turns
 
@@ -184,4 +184,4 @@ Both are Scoped tools plugins for the computer the server runs on, so they're tu
 
 [`plugins/`](../plugins/) holds each official plugin's manifest, page and skills, and the scripts that package them. Its [README](../plugins/README.md) covers packaging and releasing.
 
-`computer-use`, `context`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.
+`computer-use`, `context`, `imessage`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.

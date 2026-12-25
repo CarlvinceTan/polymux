@@ -9,6 +9,7 @@ Plugins maintained by the Polymux team. The app and server don't include them: e
 | [`permissions`](permissions) | Rules a chat's bots can't break: what they may read, write, run and use, with an approval card when a rule asks first. |
 | [`computer-use`](computer-use) | Lets a chat's bots see and use apps and the browser on the server's computer, through cua-driver. |
 | [`context`](context) | Tells a chat's bots what's open on the server's computer: front app and window, apps, windows, tabs, prompts, devices and network. |
+| [`imessage`](imessage) | Talk to your bots over iMessage, through Messages on the server's Mac. |
 
 ## Layout
 
