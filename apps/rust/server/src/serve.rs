@@ -59,6 +59,7 @@ mod multi_bot;
 mod mux;
 mod network_api;
 mod notices;
+mod plugin_events;
 pub(crate) mod plugin_service;
 pub(crate) mod plugins_api;
 pub(crate) mod provider;
@@ -1014,6 +1015,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let plugins = plugin_service::PluginHost::new(state.clone(), &data, publish);
     plugins_api::startup(&state, &data, &plugins);
+    plugin_events::start(state.clone(), plugins.clone());
     let (shutdown, stop) = watch::channel(false);
     // A move that landed stops this server, as Go's config.Exit does.
     let (exit, mut exiting) = watch::channel(Exit::Stop);

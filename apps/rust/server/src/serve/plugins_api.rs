@@ -29,7 +29,13 @@ const CAPABILITY_TRANSPORT: &str = "transport";
 const CAPABILITY_GATE: &str = "gate";
 const CAPABILITY_TOOLS: &str = "tools";
 const CHATS: &str = "chats";
-const API_VERSION: i64 = 7;
+pub(crate) const HOOK_TOOL_BEFORE: &str = "tool.before";
+pub(crate) const HOOK_MESSAGE_OUTGOING: &str = "message.outgoing";
+pub(crate) const EVENT_TURN_FINISHED: &str = "turn.finished";
+pub(crate) const EVENT_MESSAGE_CREATED: &str = "message.created";
+/// The plugin API version that adds hooks and events.
+const HOOKS_VERSION: i64 = 8;
+const API_VERSION: i64 = 8;
 const MANIFEST_FILE: &str = "plugin.json";
 const SETTINGS_FILE: &str = "settings.json";
 const PACKAGE_LIMIT: u64 = 1 << 30;
@@ -1148,6 +1154,22 @@ impl Manifest {
             }
             names.push(&tool.name);
         }
+        let known_hook = |hook: &String| hook == HOOK_TOOL_BEFORE || hook == HOOK_MESSAGE_OUTGOING;
+        let known_event = |event: &String| event == EVENT_TURN_FINISHED || event == EVENT_MESSAGE_CREATED;
+        if !self.hooks.iter().all(known_hook) || !self.events.iter().all(known_event) {
+            return Err("The package names an unknown hook or event.".into());
+        }
+        if !(self.hooks.is_empty() && self.events.is_empty()) {
+            if self.service.is_empty() {
+                return Err("A package with hooks or events needs a service.".into());
+            }
+            if self.engines.plugins < HOOKS_VERSION {
+                return Err("Hooks and events need plugin API 8.".into());
+            }
+        }
+        if self.hooks.iter().any(|hook| hook == HOOK_TOOL_BEFORE) && self.kind != KIND_SCOPED {
+            return Err("A tool.before hook has to be a Scoped plugin.".into());
+        }
         let mut keys: Vec<&str> = Vec::new();
         for setting in &self.settings {
             if !valid_name(&setting.key)
@@ -1581,6 +1603,64 @@ pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
     out
 }
 
+/// A plugin that hooks into something, and its title for messages about it.
+pub(crate) struct HookPlugin {
+    pub(crate) plugin: String,
+    pub(crate) title: String,
+}
+
+/// The Scoped plugins active in any of `chats` that declare `hook`, in plugin order, whatever their health: like a
+/// gate, one that stopped still binds its chats.
+pub(crate) fn bound_hooks(state: &State, hook: &str, chats: &[String]) -> Result<Vec<HookPlugin>, ()> {
+    let rows = plugin_rows(&state.lock().unwrap()).map_err(|_| ())?;
+    let mut out = Vec::new();
+    for saved in rows.iter() {
+        if !saved.chats.iter().any(|chat| chats.contains(chat)) {
+            continue;
+        }
+        let record = saved.info.as_ref().ok_or(())?;
+        if record.manifest.hooks.iter().any(|known| known == hook) {
+            out.push(HookPlugin {
+                plugin: saved.name.clone(),
+                title: record.title.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The ready plugins that apply to `chat` and declare `hook` (or, with `event`, subscribe to it), in plugin order.
+pub(crate) fn ready_hooks(state: &State, hook: &str, chat: &str, event: bool) -> Vec<HookPlugin> {
+    let Ok(rows) = plugin_rows(&state.lock().unwrap()) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|saved| {
+            let record = saved.info.as_ref()?;
+            let declared = if event {
+                &record.manifest.events
+            } else {
+                &record.manifest.hooks
+            };
+            let applies = record.kind != KIND_SCOPED || saved.chats.iter().any(|known| known == chat);
+            (record.state == STATE_READY && applies && declared.iter().any(|known| known == hook)).then(|| {
+                HookPlugin {
+                    plugin: saved.name.clone(),
+                    title: record.title.clone(),
+                }
+            })
+        })
+        .collect()
+}
+
+/// Whether any plugin subscribes to an event, so the server can skip reading them.
+pub(crate) fn has_subscribers(store: &polymux_store::Store) -> bool {
+    plugin_rows(store).is_ok_and(|rows| {
+        rows.iter()
+            .any(|row| row.info.as_ref().is_some_and(|record| !record.manifest.events.is_empty()))
+    })
+}
+
 /// A gate plugin active in a chat, whatever its health: a stopped gate still binds the chat (Go's `gates`).
 pub(crate) struct ChatGate {
     pub(crate) plugin: String,
@@ -1590,8 +1670,21 @@ pub(crate) struct ChatGate {
 
 /// Go's Manager.gates: each gate plugin active in the chats, in plugin order, then chat order.
 pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate>, ()> {
-    let rows = plugin_rows(&state.lock().unwrap()).map_err(|_| ())?;
-    gates_in(&rows, chats)
+    Ok(chat_gates_at(state, chats)?.1)
+}
+
+/// The gates with the row revision they were read at, `None` when the store keeps none.
+pub(crate) fn chat_gates_at(
+    state: &State,
+    chats: &[String],
+) -> Result<(Option<u64>, Vec<ChatGate>), ()> {
+    let (rev, rows) = rows_at(&state.lock().unwrap()).map_err(|_| ())?;
+    Ok((rev, gates_in(&rows, chats)?))
+}
+
+/// The plugin rows' revision now, `None` when the store keeps none.
+pub(crate) fn plugin_rev(state: &State) -> Option<u64> {
+    state.lock().unwrap().plugin_rev().ok()
 }
 
 /// The installed plugins' rows, parsed once per change to them.
@@ -1685,6 +1778,10 @@ struct Manifest {
     settings: Vec<Setting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Tool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hooks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    events: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

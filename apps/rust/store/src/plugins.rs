@@ -79,9 +79,9 @@ pub(crate) fn watch_revision(db: &rusqlite::Connection) {
     let base = (EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) << 32;
     let mut sql = format!(
         "SAVEPOINT plugin_rev;
-         CREATE TEMP TABLE IF NOT EXISTS plugin_rev(n INTEGER NOT NULL);
+         CREATE TEMP TABLE IF NOT EXISTS plugin_rev(n INTEGER NOT NULL, seen INTEGER NOT NULL);
          DELETE FROM temp.plugin_rev;
-         INSERT INTO temp.plugin_rev(n) VALUES({base});"
+         INSERT INTO temp.plugin_rev(n,seen) VALUES({base},-1);"
     );
     for table in ["plugins", "plugin_chats"] {
         for event in ["INSERT", "UPDATE", "DELETE"] {
@@ -97,13 +97,100 @@ pub(crate) fn watch_revision(db: &rusqlite::Connection) {
     }
 }
 
+/// Queues what plugins may subscribe to as it commits: a message reaching `done` and a run ending. Rows name the
+/// thing, never its content. A connection that can't install this queues nothing.
+pub(crate) fn watch_events(db: &rusqlite::Connection) {
+    const ENDED: &str = "('completed','failed','cancelled','interrupted')";
+    let sql = format!(
+        "SAVEPOINT plugin_events;
+         CREATE TEMP TABLE IF NOT EXISTS plugin_events(kind TEXT NOT NULL, thread TEXT NOT NULL, item TEXT NOT NULL,
+             agent TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '');
+         CREATE TEMP TRIGGER IF NOT EXISTS plugin_events_message_new AFTER INSERT ON main.messages
+             WHEN new.status='done'
+             BEGIN INSERT INTO temp.plugin_events(kind,thread,item,role) VALUES('message.created',new.thread_id,new.id,new.role); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS plugin_events_message_done AFTER UPDATE OF status ON main.messages
+             WHEN new.status='done' AND old.status<>'done'
+             BEGIN INSERT INTO temp.plugin_events(kind,thread,item,role) VALUES('message.created',new.thread_id,new.id,new.role); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS plugin_events_run_new AFTER INSERT ON main.runs
+             WHEN new.status IN {ENDED}
+             BEGIN INSERT INTO temp.plugin_events(kind,thread,item,agent,status) VALUES('turn.finished',new.thread_id,new.id,new.agent_id,new.status); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS plugin_events_run_end AFTER UPDATE OF status ON main.runs
+             WHEN new.status IN {ENDED} AND old.status NOT IN {ENDED}
+             BEGIN INSERT INTO temp.plugin_events(kind,thread,item,agent,status) VALUES('turn.finished',new.thread_id,new.id,new.agent_id,new.status); END;
+         RELEASE plugin_events;"
+    );
+    if db.execute_batch(&sql).is_err() {
+        let _ = db.execute_batch("ROLLBACK TO plugin_events; RELEASE plugin_events;");
+    }
+}
+
+/// A queued plugin event: what happened, in which thread, to which message or run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginEvent {
+    pub kind: String,
+    pub thread: String,
+    pub item: String,
+    pub agent: String,
+    pub role: String,
+    pub status: String,
+}
+
 impl Store {
-    /// The plugin rows' revision: equal revisions mean equal `plugins()`.
-    pub fn plugin_rev(&self) -> rusqlite::Result<u64> {
+    /// Takes the queued plugin events, oldest first. `keep` false discards them.
+    pub fn take_plugin_events(&self, keep: bool) -> rusqlite::Result<Vec<PluginEvent>> {
+        let Ok(last) = self
+            .0
+            .prepare_cached("SELECT max(rowid) FROM temp.plugin_events")
+            .and_then(|mut query| query.query_row([], |row| row.get::<_, Option<i64>>(0)))
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(last) = last else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        if keep {
+            let mut query = self.0.prepare_cached(
+                "SELECT kind,thread,item,agent,role,status FROM temp.plugin_events WHERE rowid<=? ORDER BY rowid",
+            )?;
+            let rows = query.query_map([last], |row| {
+                Ok(PluginEvent {
+                    kind: row.get(0)?,
+                    thread: row.get(1)?,
+                    item: row.get(2)?,
+                    agent: row.get(3)?,
+                    role: row.get(4)?,
+                    status: row.get(5)?,
+                })
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
         self.0
-            .prepare_cached("SELECT n FROM temp.plugin_rev")?
-            .query_row([], |row| row.get::<_, i64>(0))
-            .map(|n| n as u64)
+            .prepare_cached("DELETE FROM temp.plugin_events WHERE rowid<=?")?
+            .execute([last])?;
+        Ok(out)
+    }
+
+    /// The plugin rows' revision: equal revisions mean equal `plugins()`. A commit from another connection, which
+    /// this one's triggers don't see, moves it too.
+    pub fn plugin_rev(&self) -> rusqlite::Result<u64> {
+        let (n, seen, version) = self
+            .0
+            .prepare_cached(
+                "SELECT n,seen,(SELECT data_version FROM pragma_data_version()) FROM temp.plugin_rev",
+            )?
+            .query_row([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            })?;
+        if version == seen {
+            return Ok(n as u64);
+        }
+        self.0
+            .prepare_cached("UPDATE temp.plugin_rev SET n=n+1, seen=?")?
+            .execute([version])?;
+        Ok(n as u64 + 1)
     }
 
     pub fn plugins(&self) -> rusqlite::Result<Vec<PluginRecord>> {
@@ -259,4 +346,88 @@ fn activity_rows<T: Fn(String) -> Result<String, rusqlite::Error>>(
         items.push(present(row?)?);
     }
     Ok(format!("[{}]", items.join(",")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(name: &str) -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("polymux-plugin-events-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("polymux.db")).expect("open");
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('bot','{\"id\":\"bot\"}');
+                 INSERT INTO threads(id,agent_id) VALUES('bot','bot');",
+            )
+            .unwrap();
+        (store, dir)
+    }
+
+    #[test]
+    fn messages_reaching_done_and_runs_ending_are_queued_once_without_content() {
+        let (store, dir) = store("queue");
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES('m1','bot',1,'user','done','{\"text\":\"secret\"}');
+                 INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES('m2','bot',2,'assistant','streaming','{}');
+                 UPDATE messages SET data='{\"text\":\"more\"}' WHERE id='m2';
+                 UPDATE messages SET status='done' WHERE id='m2';
+                 UPDATE messages SET status='done', data='{}' WHERE id='m2';
+                 INSERT INTO runs(id,job_id,thread_id,agent_id,status,data) VALUES('r1','j','bot','bot','running','{}');
+                 UPDATE runs SET status='completed' WHERE id='r1';
+                 UPDATE runs SET status='failed' WHERE id='r1';",
+            )
+            .unwrap();
+        let events = store.take_plugin_events(true).unwrap();
+        let kinds: Vec<(&str, &str, &str)> = events
+            .iter()
+            .map(|event| (event.kind.as_str(), event.item.as_str(), event.status.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("message.created", "m1", ""),
+                ("message.created", "m2", ""),
+                ("turn.finished", "r1", "completed"),
+            ]
+        );
+        assert_eq!(events[0].role, "user");
+        assert_eq!(events[2].agent, "bot");
+        // Taken events are gone; discarding takes the rest without reading them.
+        assert!(store.take_plugin_events(true).unwrap().is_empty());
+        store
+            .0
+            .execute("INSERT INTO messages(id,thread_id,seq,role,status,data) VALUES('m3','bot',3,'user','done','{}')", [])
+            .unwrap();
+        assert!(store.take_plugin_events(false).unwrap().is_empty());
+        assert!(store.take_plugin_events(true).unwrap().is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_revision_moves_with_cascades_and_other_connections() {
+        let (store, dir) = store("revision");
+        let start = store.plugin_rev().unwrap();
+        assert_eq!(store.plugin_rev().unwrap(), start, "a read alone leaves it");
+        store.save_plugin("p", "{}").unwrap();
+        store.0.execute("INSERT INTO plugin_chats(name,thread_id) VALUES('p','bot')", []).unwrap();
+        let bound = store.plugin_rev().unwrap();
+        assert!(bound > start);
+        // Deleting the chat drops its plugin row by cascade.
+        store.0.execute_batch("DELETE FROM threads WHERE id='bot'").unwrap();
+        let cascaded = store.plugin_rev().unwrap();
+        assert!(cascaded > bound);
+        // Another connection's write isn't seen by this one's triggers, but still moves the revision.
+        let other = Store::open_existing(&dir.join("polymux.db")).unwrap();
+        other.save_plugin("q", "{}").unwrap();
+        assert!(store.plugin_rev().unwrap() > cascaded);
+        drop((store, other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

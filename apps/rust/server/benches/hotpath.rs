@@ -133,6 +133,44 @@ fn gate_round_trip(bencher: divan::Bencher) {
     bencher.bench_local(|| runtime.block_on(round_trip(address)));
 }
 
+const ARGS: &str = r#"{"command":"git status --short"}"#;
+
+fn decisions() -> &'static hotpath::Decisions {
+    static DECISIONS: OnceLock<hotpath::Decisions> = OnceLock::new();
+    DECISIONS.get_or_init(|| {
+        let decisions = hotpath::Decisions::new();
+        let ticket = hotpath::Decisions::ticket(7, &[("permissions", "bot7")], &["bot7", "/tmp/work", "bash", ARGS]);
+        decisions.settle(ticket, hotpath::Settled::Allow, 7);
+        decisions
+    })
+}
+
+/// A cached decision: cutting the call's ticket and finding it.
+#[divan::bench]
+fn decision_cache_hit() -> bool {
+    let ticket = hotpath::Decisions::ticket(7, &[("permissions", "bot7")], &["bot7", "/tmp/work", "bash", ARGS]);
+    decisions().get(&ticket).is_some()
+}
+
+/// Queuing one event for delivery, and the delivery side taking it.
+#[divan::bench]
+fn event_enqueue(bencher: divan::Bencher) {
+    let (events, mut queue) = hotpath::Events::new();
+    bencher.bench_local(|| {
+        let queued = events.enqueue(hotpath::Event {
+            event: "message.created",
+            chat: "bot7".to_owned(),
+            agent: String::new(),
+            run: String::new(),
+            message: "msg:0123456789abcdef".to_owned(),
+            role: "assistant".to_owned(),
+            status: String::new(),
+        });
+        let _ = queue.try_recv();
+        queued
+    });
+}
+
 /// What each gate call did before the shared client: build a client, then post.
 async fn round_trip_new_client(address: &str) -> usize {
     let client = reqwest::Client::builder()
@@ -190,4 +228,8 @@ fn main() {
         std::hint::black_box(gate_dispatch_cached());
     });
     println!("gate dispatch (cached rows): p50 {p50:?}, p99 {p99:?}");
+    let (p50, p99) = percentiles(20000, || {
+        std::hint::black_box(decision_cache_hit());
+    });
+    println!("decision cache hit: p50 {p50:?}, p99 {p99:?}");
 }

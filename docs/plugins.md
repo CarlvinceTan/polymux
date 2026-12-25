@@ -32,7 +32,7 @@ The server has no permission policy, no approval prompts, no usage limits and no
 
 ## Capabilities and settings
 
-Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate` and `tools`; each needs a `service`.
+Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate` and `tools`; each needs a `service`, as do [`hooks` and `events`](#hooks-and-events).
 
 `settings` lists options as `key`, `title`, `type` (`bool` or `text`) and `default`. The server keeps the values in the plugin's data folder (`GET`/`PUT /plugins/{name}/settings`), points the service at that file with `POLYMUX_PLUGIN_SETTINGS`, and restarts the service on a change.
 
@@ -64,6 +64,7 @@ A gate is a Scoped plugin that decides agent tool calls in its active chats. Pol
 - **Asking**: `POST /gate` on the service receives `{chat, agent, dir, tool, args}` and answers `{allow, reason}` or `{ask}`. A refused call never runs, and `reason` goes back to the model as its result.
 - **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
 - **Which chats**: a run answers to its own chat and to the chats of whatever started it, so a child task, a peer request or a task thread stays under the rules of the chat it came from (`boundChats`).
+- **Reusing answers**: a gate may add `"cache": true` to an allow or deny that depends only on the call and its own rules. When every gate that answered did, Polymux reuses the decision for the same call (bot, folder, tool and arguments) in the same chats until a plugin row changes, a request reaches a plugin's API, its settings change, an approval is answered or its service restarts. Questions are never reused, and a gate whose answers depend on anything else, such as files on disk, leaves `cache` off. Plugin API version 8 adds this.
 - **Failing closed**: every gate has to allow a call. A gate that's stopped, failed or being reinstalled blocks calls in its chats. Only turning it off for a chat or uninstalling it lifts its rules, and agents have no tool for either.
 - **This machine**: `http_request` can't reach this machine from a bound chat, since an agent could read the local token and change its rules through the API.
 - **New bots**: a bound agent can't hire a bot with a first task, which would start with no parent run. It can hire one and message it, which keeps the rules.
@@ -85,6 +86,22 @@ A gate is a Scoped plugin that decides agent tool calls in its active chats. Pol
 - **Commands** are parsed, and each command in a line has to pass on its own, nested ones included. With allow rules, anything that can't be judged without running it is blocked: a command name built from variables, a redirect to a file, or an assignment.
 
 Bash runs unsandboxed as the server's user, so path rules only bind the file tools. While commands are unrestricted, a bot can still reach those files and even edit the rules, and the panel says so. Deny rules on commands are best effort, since `sh -c` can hide a name. An allow list is the firm option, but it's only as tight as its commands: allowing `python *` allows anything.
+
+## Hooks and events
+
+With plugin API 8 a service can declare `hooks` and `events` in `plugin.json`. Both need a `service`.
+
+| Hook | Who | Asked | Answers | When it fails |
+| --- | --- | --- | --- | --- |
+| `tool.before` | Scoped plugins, in the chats they're active in (`boundChats`, as gates) | `POST /hooks/tool.before` with `{chat, agent, dir, tool, args}` before the gates | `{args}` to run the call on other arguments, or `{}` | The call is blocked |
+| `message.outgoing` | Ready plugins that apply to the chat | `POST /hooks/message.outgoing` with `{chat, agent, text}` before a `send_to_user` or `ask_user` message is posted | `{text}` to reword it | The message goes out unchanged |
+
+- **Rewrites**: each `tool.before` hook sees what the one before it left, in plugin order. Every gate and approval then decides the rewritten call, which is checked against the tool's schema and runs in place of the model's. A rewrite can't add secret references (`{{…}}`) or exceed 1 MiB.
+- **Events**: `events` lists `turn.finished` and `message.created`. The server posts `{event, chat, run|message, agent, role, status}` to `POST /events` on the service: ids only, never text, arguments, tool output or secrets. A plugin that needs a message reads it through the API. Delivery is at most once, in no promised order, and never waits: a stopped or slow service misses events. A Scoped plugin only hears about the chats it's active in.
+
+```json
+{ "engines": { "plugins": 8 }, "service": "bin/tidy", "hooks": ["message.outgoing"], "events": ["message.created"] }
+```
 
 ## Web pages
 

@@ -64,6 +64,7 @@ mod load;
 pub(crate) mod manage;
 mod memory_ctx;
 mod mints;
+mod outgoing;
 pub(crate) mod output;
 pub(crate) mod private;
 #[cfg(unix)]
@@ -3248,15 +3249,29 @@ impl Runtime {
             _ => call,
         };
         // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
-        let effect = if run.status == "running" && call.name != codemode::TOOL {
+        let (effect, rewritten) = if run.status == "running" && call.name != codemode::TOOL {
             let gated = self.before_tool(state, run, coord, &call).await;
             gate::keep_waiting_status(state, run);
             match gated {
-                Ok(effect) => effect,
+                Ok(gated) => gated,
                 Err(blocked) => return Ok(blocked),
             }
         } else {
-            None
+            (None, None)
+        };
+        // A `tool.before` hook's arguments run in place of the model's.
+        let replaced;
+        let call = match rewritten {
+            Some(args) => {
+                replaced = RawValue::from_string(args)?;
+                ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    args: &replaced,
+                    arguments_text: None,
+                }
+            }
+            None => call,
         };
         let result = self
             .dispatch_checked(state, run, buffer, chat_state, coord, call)
@@ -3570,9 +3585,12 @@ impl Runtime {
                     store.append_message(event, std::mem::take(&mut buffer.message))?;
             }
         }
+        // Plugins may reword the message before it is posted.
+        let reworded = outgoing::reword(state, run, &tool.name, call.args).await;
+        let args = reworded.as_deref().unwrap_or(call.args);
         let result = {
             let mut store = state.lock().unwrap();
-            chat::execute(&mut store, run, chat_state, &tool.id, &tool.name, call.args)
+            chat::execute(&mut store, run, chat_state, &tool.id, &tool.name, args)
         };
         if status {
             return Ok(tool_result(&tool.id, result));

@@ -1,5 +1,6 @@
 use super::*;
 use polymux_store::{NewAgent, Store, default_avatar};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tear_pbt::prelude::*;
@@ -229,4 +230,20 @@ mod tempfile_dir {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[test]
+fn hooks_and_events_need_a_service_api_8_and_known_names() {
+    let check = |extra: Value| {
+        let mut manifest = json!({"name": "x", "kind": "scoped", "engines": {"plugins": 8}, "service": "bin/x"});
+        manifest.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<Manifest>(manifest).unwrap().validate_capabilities()
+    };
+    assert!(check(json!({"hooks": ["tool.before", "message.outgoing"], "events": ["turn.finished", "message.created"]})).is_ok());
+    assert!(check(json!({"hooks": ["tool.after"]})).is_err());
+    assert!(check(json!({"events": ["everything"]})).is_err());
+    assert!(check(json!({"events": ["turn.finished"], "service": ""})).is_err());
+    assert!(check(json!({"events": ["turn.finished"], "engines": {"plugins": 7}})).is_err());
+    assert!(check(json!({"hooks": ["tool.before"], "kind": "global"})).is_err());
+    assert!(check(json!({"hooks": ["message.outgoing"], "kind": "global"})).is_ok());
 }

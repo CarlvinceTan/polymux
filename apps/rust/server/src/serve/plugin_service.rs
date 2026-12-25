@@ -85,7 +85,9 @@ impl ServiceHandle {
     }
 
     fn publish(&self, endpoint: Option<(String, String)>) {
+        super::hotpath::policy_changed();
         *self.endpoint.write().unwrap() = endpoint;
+        super::hotpath::policy_changed();
     }
 
     fn current(&self) -> Option<(String, String)> {
@@ -125,6 +127,8 @@ pub(crate) struct GateAnswer {
     pub(crate) allow: bool,
     pub(crate) reason: String,
     pub(crate) ask: Option<GateAsk>,
+    /// The plugin says this answer depends only on the call and its own rules, so it may be reused until either moves.
+    pub(crate) cache: bool,
 }
 
 #[derive(Default)]
@@ -208,6 +212,11 @@ impl GateAnswer {
             Some(_) => return None,
         };
         let reason = text(&top, "reason")?;
+        let cache = match member(&top, "cache") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(cache)) => *cache,
+            Some(_) => return None,
+        };
         let ask = match member(&top, "ask") {
             None | Some(serde_json::Value::Null) => None,
             Some(ask) => {
@@ -234,7 +243,12 @@ impl GateAnswer {
                 })
             }
         };
-        Some(Self { allow, reason, ask })
+        Some(Self {
+            allow,
+            reason,
+            ask,
+            cache,
+        })
     }
 }
 
@@ -321,6 +335,20 @@ impl PluginHost {
         GateAnswer::decode(&bytes)
     }
 
+    /// POSTs to a hook or event route on a plugin's service: the answer's bytes, or nothing when it isn't running or
+    /// doesn't answer 200 within `wait`.
+    pub(crate) async fn post_hook(
+        &self,
+        plugin: &str,
+        path: &str,
+        body: String,
+        wait: Duration,
+    ) -> Option<Bytes> {
+        let unit = self.services.lock().unwrap().get(plugin).cloned()?;
+        let (address, token) = unit.current()?;
+        super::hotpath::post(&address, &token, path, body, wait, QUICK_LIMIT).await
+    }
+
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
         let host = Arc::new(Self {
             state,
@@ -394,7 +422,16 @@ impl PluginHost {
     ) -> Option<Response<Body>> {
         let unit = self.services.lock().unwrap().get(name).cloned()?;
         let (address, token) = unit.current()?;
-        Some(proxy_request(&address, &token, clean_path, request).await)
+        // A request that may change the plugin's rules retires the gate decisions cached under them.
+        let reads = matches!(*request.method(), hyper::Method::GET | hyper::Method::HEAD);
+        if !reads {
+            super::hotpath::policy_changed();
+        }
+        let reply = proxy_request(&address, &token, clean_path, request).await;
+        if !reads {
+            super::hotpath::policy_changed();
+        }
+        Some(reply)
     }
 
     pub(crate) async fn transports(&self, ready: Vec<(String, String)>) -> Vec<Transport> {
@@ -799,5 +836,22 @@ mod lossy_tests {
             .expect("decodes");
         assert!(!answer.allow);
         assert_eq!(answer.reason, "Off \u{FFFD} end");
+    }
+}
+
+#[cfg(test)]
+impl PluginHost {
+    /// The process's host for tests, made on first use.
+    pub(crate) fn for_tests(state: State) -> Arc<Self> {
+        Self::current().unwrap_or_else(|| {
+            Self::new(state, &std::env::temp_dir().join("polymux-plugin-tests"), Publish::default())
+        })
+    }
+
+    /// Points a plugin's service at a running stub, as a started service would be.
+    pub(crate) fn serve_stub(&self, name: &str, address: String) {
+        let (handle, _stop) = ServiceHandle::new();
+        handle.publish(Some((address, "token".to_owned())));
+        self.services.lock().unwrap().insert(name.to_owned(), handle);
     }
 }

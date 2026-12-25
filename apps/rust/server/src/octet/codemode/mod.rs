@@ -202,6 +202,8 @@ pub(crate) fn schema(connections: &Connections) -> Value {
 pub(crate) struct Decision {
     pub(crate) block: Option<String>,
     pub(crate) terminate: bool,
+    /// The arguments a hook rewrote the call to, which run in place of the script's.
+    pub(crate) args: Option<String>,
 }
 
 pub(crate) trait Hooks: Send + Sync {
@@ -381,6 +383,24 @@ impl Calls for Arc<Nested> {
                     failed: true,
                 };
             }
+            // A hook's rewrite is checked against the tool's schema like the script's own arguments.
+            let args = match decision.args {
+                Some(rewritten) => match validate::arguments(&name, &entry.schema, &rewritten) {
+                    Ok(args) => args,
+                    Err(message) => {
+                        nested.set(row, "error");
+                        nested.hooks.after(&id, &name, true);
+                        let reason = format!("A plugin rewrote this call badly. {message}");
+                        return Ended {
+                            value: Err(reason.clone()),
+                            wrapped: reason.clone(),
+                            text: reason,
+                            failed: true,
+                        };
+                    }
+                },
+                None => args,
+            };
             // Secret references reach the server as values; the result never shows them.
             let (sent, secrets) = match &entry.fill {
                 Some(fill) if args.contains("{{") => fill(&args),

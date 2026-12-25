@@ -4,6 +4,7 @@
 use super::*;
 use crate::serve::{
     approval_api,
+    hotpath::{self, Decisions, Settled},
     plugin_service::{GateAsk, PluginHost},
     plugins_api,
 };
@@ -14,7 +15,8 @@ const WAITING: &str = "Waiting for your approval";
 
 /// What the gate plugins decided about one call.
 pub(super) enum Verdict {
-    Allow,
+    /// The call may run, on the arguments a `tool.before` hook rewrote it to, if one did.
+    Allow(Option<String>),
     /// The call is refused, with the reason the model reads.
     Block(String),
 }
@@ -63,11 +65,41 @@ pub(super) fn bound_chats(state: &State, origin: &Origin) -> Vec<String> {
     }
 }
 
-/// The arguments as gates read them: reserialised once per call, `null` when they aren't JSON.
+/// A call's arguments as gates read them: reserialised once, and only when a gate binds the chat.
+struct Args<'a> {
+    raw: &'a str,
+    canonical: std::sync::OnceLock<String>,
+}
+
+impl<'a> Args<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            canonical: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn canonical(&self) -> &str {
+        self.canonical.get_or_init(|| canonical_args(self.raw))
+    }
+}
+
+/// The arguments reserialised, `null` when they aren't JSON.
 fn canonical_args(args: &str) -> String {
     serde_json::from_str::<Value>(args)
         .and_then(|value| serde_json::to_string(&value))
         .unwrap_or_else(|_| "null".to_owned())
+}
+
+/// How long a gate or a hook has to answer.
+const QUICK_WAIT: Duration = Duration::from_secs(3);
+/// The largest arguments a `tool.before` hook may rewrite a call to.
+const REWRITE_LIMIT: usize = 1 << 20;
+
+/// The gate decisions plugins marked as reusable.
+fn decisions() -> &'static Decisions {
+    static DECISIONS: std::sync::OnceLock<Decisions> = std::sync::OnceLock::new();
+    DECISIONS.get_or_init(Decisions::new)
 }
 
 /// What Go's Manager.Check answers: an allow, a refusal with its reason, or a question for the person.
@@ -77,18 +109,75 @@ enum Raw {
     Ask(GateAsk),
 }
 
+/// The `tool.before` hooks bound to the chats, in plugin order, each seeing the arguments the last one left. Like a
+/// gate, a hook that can't answer blocks the call. `None` when nothing changed.
+async fn rewrite(
+    state: &State,
+    origin: &Origin,
+    chats: &[String],
+    dir: &str,
+    tool: &str,
+    args: &str,
+) -> std::result::Result<Option<String>, String> {
+    let Ok(hooks) = plugins_api::bound_hooks(state, plugins_api::HOOK_TOOL_BEFORE, chats) else {
+        return Err("This chat's plugins could not be read, so the call was blocked.".to_owned());
+    };
+    if hooks.is_empty() {
+        return Ok(None);
+    }
+    let host = PluginHost::current();
+    let mut current = canonical_args(args);
+    let mut changed = false;
+    for hook in hooks {
+        let body = format!(
+            "{{\"chat\":{},\"agent\":{},\"dir\":{},\"tool\":{},\"args\":{current}}}",
+            json!(origin.chat),
+            json!(origin.agent),
+            json!(dir),
+            json!(tool),
+        );
+        let reply = match &host {
+            Some(host) => {
+                host.post_hook(&hook.plugin, "/hooks/tool.before", body, QUICK_WAIT)
+                    .await
+            }
+            None => None,
+        };
+        let Some(reply) = reply else {
+            return Err(format!("{} isn't running, so the call was blocked.", hook.title));
+        };
+        let bad = || format!("{} answered badly, so the call was blocked.", hook.title);
+        let answer: Value = serde_json::from_slice(&reply).map_err(|_| bad())?;
+        match answer.get("args") {
+            None | Some(Value::Null) => {}
+            Some(next @ Value::Object(_)) => {
+                let next = serde_json::to_string(next).map_err(|_| bad())?;
+                // A hook may reshape a call but can't make it reach for stored secrets.
+                if next.len() > REWRITE_LIMIT || next.contains("{{") && !current.contains("{{") {
+                    return Err(bad());
+                }
+                changed |= next != current;
+                current = next;
+            }
+            Some(_) => return Err(bad()),
+        }
+    }
+    Ok(changed.then_some(current))
+}
+
 /// Go's Manager.Check: every gate plugin has to allow the call, and one that can't answer blocks it, so stopping a gate
-/// never lifts its rules. A plugin may instead ask the person; the answer comes back on a second post.
+/// never lifts its rules. A plugin may instead ask the person; the answer comes back on a second post. A first ask that
+/// every answering gate marked `cache` is kept for the same call under the same rows and rules.
 async fn check(
     state: &State,
     origin: &Origin,
+    chats: &[String],
     dir: &str,
     tool: &str,
-    args: &(&str, std::sync::OnceLock<String>),
+    args: &Args<'_>,
     answer: &str,
 ) -> Raw {
-    let chats = bound_chats(state, origin);
-    let Ok(gates) = plugins_api::chat_gates(state, &chats) else {
+    let Ok((rev, gates)) = plugins_api::chat_gates_at(state, chats) else {
         return Raw::Block(
             "This chat's plugins could not be read, so the call was blocked.".to_owned(),
         );
@@ -97,7 +186,25 @@ async fn check(
         return Raw::Allow;
     }
     let host = PluginHost::current();
-    let args = args.1.get_or_init(|| canonical_args(args.0));
+    let args = args.canonical();
+    let ticket = rev.filter(|_| answer.is_empty()).map(|rev| {
+        let chain: Vec<(&str, &str)> = gates
+            .iter()
+            .map(|gate| (gate.plugin.as_str(), gate.chat.as_str()))
+            .collect();
+        Decisions::ticket(rev, &chain, &[&origin.agent, dir, tool, args])
+    });
+    if let Some(settled) = ticket.as_ref().and_then(|ticket| decisions().get(ticket)) {
+        return match settled {
+            Settled::Allow => Raw::Allow,
+            Settled::Deny(reason) => Raw::Block(reason),
+        };
+    }
+    let keep = |settled: Settled| {
+        if let (Some(ticket), Some(rev)) = (ticket, plugins_api::plugin_rev(state)) {
+            decisions().settle(ticket, settled, rev);
+        }
+    };
     // Everything but the chat is the same for each gate.
     let mut tail = format!(
         ",\"agent\":{},\"dir\":{},\"tool\":{},\"args\":{args}",
@@ -110,6 +217,7 @@ async fn check(
     }
     tail.push('}');
     let mut asked = None;
+    let mut cacheable = true;
     for gate in gates {
         let body = format!("{{\"chat\":{}{tail}", json!(gate.chat));
         let reply = match &host {
@@ -122,6 +230,7 @@ async fn check(
                 gate.title
             ));
         };
+        cacheable &= reply.cache;
         if let Some(ask) = reply.ask {
             if asked.is_some() {
                 return Raw::Block(
@@ -132,22 +241,31 @@ async fn check(
             continue;
         }
         if !reply.allow {
-            return Raw::Block(if reply.reason.is_empty() {
+            let reason = if reply.reason.is_empty() {
                 format!("{} blocked this call.", gate.title)
             } else {
                 reply.reason
-            });
+            };
+            if cacheable && asked.is_none() {
+                keep(Settled::Deny(reason.clone()));
+            }
+            return Raw::Block(reason);
         }
     }
     match asked {
         Some(ask) => Raw::Ask(ask),
-        None => Raw::Allow,
+        None => {
+            if cacheable {
+                keep(Settled::Allow);
+            }
+            Raw::Allow
+        }
     }
 }
 
-/// Go's beforeTool gate: the plugins are asked about the call and, when one asks the person, the question goes to the
-/// chat as a card and waits for an answer, which the plugins see on a second post. `call` names the tool call, so a
-/// resumed run finds the card it already posted.
+/// Go's beforeTool gate: the `tool.before` hooks may rewrite the call first, then the plugins are asked about what
+/// will run and, when one asks the person, the question goes to the chat as a card and waits for an answer, which the
+/// plugins see on a second post. `call` names the tool call, so a resumed run finds the card it already posted.
 pub(super) async fn decide(
     state: &State,
     origin: &Origin,
@@ -156,9 +274,14 @@ pub(super) async fn decide(
     args: &str,
     call: &str,
 ) -> Verdict {
-    let args = (args, std::sync::OnceLock::new());
-    let ask = match check(state, origin, dir, tool, &args, "").await {
-        Raw::Allow => return Verdict::Allow,
+    let chats = bound_chats(state, origin);
+    let rewritten = match rewrite(state, origin, &chats, dir, tool, args).await {
+        Ok(rewritten) => rewritten,
+        Err(reason) => return Verdict::Block(reason),
+    };
+    let args = Args::new(rewritten.as_deref().unwrap_or(args));
+    let ask = match check(state, origin, &chats, dir, tool, &args, "").await {
+        Raw::Allow => return Verdict::Allow(rewritten),
         Raw::Block(reason) => return Verdict::Block(reason),
         Raw::Ask(ask) => ask,
     };
@@ -166,7 +289,10 @@ pub(super) async fn decide(
         Ok(asked) => asked,
         Err(reason) => return Verdict::Block(reason),
     };
-    let raw = check(state, origin, dir, tool, &args, &answer).await;
+    // An answer can change what a plugin remembers, so decisions kept under the old rules retire.
+    hotpath::policy_changed();
+    let raw = check(state, origin, &chats, dir, tool, &args, &answer).await;
+    hotpath::policy_changed();
     // Go's settleApproval after the plugins' second answer.
     let status = if matches!(raw, Raw::Allow) {
         "allowed"
@@ -175,7 +301,7 @@ pub(super) async fn decide(
     };
     settle(state, &origin.chat, &card, status, &answer);
     match raw {
-        Raw::Allow => Verdict::Allow,
+        Raw::Allow => Verdict::Allow(rewritten),
         Raw::Block(reason) => Verdict::Block(reason),
         // A plugin may ask once per call. Asking again would hold the turn with no way out.
         Raw::Ask(_) => Verdict::Block(
@@ -412,17 +538,18 @@ impl Runtime {
             || run.trigger == "created" && name != chat::ASK
     }
 
-    /// Go's beforeTool for a tool the model called: the gate plugins first, then the ended stage. A blocked call leaves
-    /// no tool row and no effect; an ended stage also ends the turn.
+    /// Go's beforeTool for a tool the model called: the hooks and gate plugins first, then the ended stage. A blocked
+    /// call leaves no tool row and no effect; an ended stage also ends the turn. Answers the effect to settle and the
+    /// arguments a hook rewrote the call to, checked against the tool's schema like the model's.
     pub(super) async fn before_tool(
         &mut self,
         state: &State,
         run: &Run,
         coord: &coord::State,
         call: &ToolCall<'_>,
-    ) -> std::result::Result<Option<Effect>, Value> {
+    ) -> std::result::Result<(Option<Effect>, Option<String>), Value> {
         let dir = self.gate_dir();
-        if let Verdict::Block(reason) = decide(
+        let rewritten = match decide(
             state,
             &Origin::of(run),
             &dir,
@@ -432,12 +559,36 @@ impl Runtime {
         )
         .await
         {
-            return Err(tool_result_with(
-                &call.call_id,
-                Err(format!("Tool call blocked: {reason}").into()),
-                false,
-            ));
-        }
+            Verdict::Allow(rewritten) => rewritten,
+            Verdict::Block(reason) => {
+                return Err(tool_result_with(
+                    &call.call_id,
+                    Err(format!("Tool call blocked: {reason}").into()),
+                    false,
+                ));
+            }
+        };
+        let rewritten = match rewritten.map(|args| {
+            match self
+                .turn_schemas
+                .get(&call.name)
+                .map(|schema| validate::parse(&call.name, schema, &args))
+            {
+                Some(Err(message)) => Err(message),
+                Some(Ok(Some(coerced))) => Ok(coerced),
+                _ => Ok(args),
+            }
+        }) {
+            Some(Err(message)) => {
+                return Err(tool_result_with(
+                    &call.call_id,
+                    Err(format!("Tool call blocked: a plugin rewrote it badly. {message}").into()),
+                    false,
+                ));
+            }
+            Some(Ok(args)) => Some(args),
+            None => None,
+        };
         if self.stage_ended(run, coord, &call.name) {
             return Err(tool_result_with(
                 &call.call_id,
@@ -446,15 +597,15 @@ impl Runtime {
             ));
         }
         if !self.external_tool(run, &call.name) {
-            return Ok(None);
+            return Ok((None, rewritten));
         }
         // An external tool records its intent before it runs, so a crash leaves a receipt to settle.
-        let begun = state.lock().unwrap().begin_effect(
-            &run.id,
-            &call.call_id,
-            &call.name,
-            call.args.get().as_bytes(),
-        );
+        let args = rewritten.as_deref().unwrap_or(call.args.get());
+        let begun =
+            state
+                .lock()
+                .unwrap()
+                .begin_effect(&run.id, &call.call_id, &call.name, args.as_bytes());
         if begun.is_err() {
             self.hook_failed = true;
             return Err(tool_result_with(
@@ -463,12 +614,15 @@ impl Runtime {
                 true,
             ));
         }
-        Ok(Some(Effect {
-            state: state.clone(),
-            run: run.id.clone(),
-            call: call.call_id.clone(),
-            settled: false,
-        }))
+        Ok((
+            Some(Effect {
+                state: state.clone(),
+                run: run.id.clone(),
+                call: call.call_id.clone(),
+                settled: false,
+            }),
+            rewritten,
+        ))
     }
 
     /// Go's externalTool for the tools whose effects this port does not record itself: the bot's own tools and the
@@ -512,3 +666,7 @@ mod tests {
         assert_eq!(nested.len(), "approval:run:1:nested:".len() + 64);
     }
 }
+
+#[cfg(test)]
+#[path = "gate_hook_tests.rs"]
+mod hook_tests;
