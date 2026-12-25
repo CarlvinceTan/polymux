@@ -595,7 +595,7 @@ async fn preview_move(http: &Http, request: Request<Incoming>) -> Response<Body>
         "blockers".into(),
         json!(blockers(&check, &peer.name, size, merge)),
     );
-    preview.insert("stays".into(), json!(stays_behind(http)));
+    preview.insert("stays".into(), json!(STAYS_BEHIND));
     if merge {
         preview_merge(http, &mut preview, &check);
     }
@@ -823,30 +823,16 @@ pub(super) fn blockers(check: &Check, name: &str, size: i64, merge: bool) -> Vec
     found
 }
 
-fn stays_behind(http: &Http) -> Vec<&'static str> {
-    let mut stays = vec![
-        "Tool logins on this Mac",
-        "Files outside Polymux's data folder",
-    ];
-    // Serves Hub plugins already installed from the hub-plugin branch.
-    if http
-        .state
-        .lock()
-        .unwrap()
-        .plugins()
-        .is_ok_and(|list| list.iter().any(|p| p.name == "hub"))
-    {
-        stays.push("Hub's iMessage and WeChat bridges");
-    }
-    stays
-}
+const STAYS_BEHIND: [&str; 2] = [
+    "Tool logins on this Mac",
+    "Files outside Polymux's data folder",
+];
 
 fn preview_merge(http: &Http, preview: &mut serde_json::Map<String, Value>, check: &Check) {
     preview.insert(
         "stays".into(),
         json!([
-            // The Hub line serves Hub plugins already installed from the hub-plugin branch.
-            "Plugins, including Hub's linked accounts",
+            "Plugins",
             "Bots' working context; their chats and memory come along",
             "Alert history"
         ]),
