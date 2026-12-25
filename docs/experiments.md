@@ -6,8 +6,18 @@ Experimental work lives on `experimental/*` branches so `dev` and `main` stay fr
 | --- | --- |
 | `experimental/dreaming` | Ambient ingestion through an attention filter, short-lived impressions, and dreaming that turns goals and references into ideas, replayed over past repository days. See [Proactivity](proactivity.md). |
 | `experimental/rust` | Earlier Rust port experiment; the Rust server is now the default on `dev` and `main`. |
+| `experimental/windows` | Experimental Windows port of the Rust server. See [Windows](#windows). |
 
 Add a row when you start a new experimental branch, and remove it when the branch is merged or deleted.
+
+## Windows
+
+Windows support is experimental. Targets are Windows 10 22H2 and Windows 11, x64 first, then ARM64; builds are unsigned.
+
+- Tested only in CI ([`windows.yml`](../.github/workflows/windows.yml)): the `settings`, `providers`, `store` and `vault` tests, and a build of the `polymux-server` binary, on `windows-latest` (Windows Server 2025) and `windows-2022` (Windows Server 2022).
+- Nothing has been run on a real Windows 10 or 11 PC. GitHub has no Windows 10 image, so Windows 10 is unverified; Server 2022 is the closest older build.
+- `serve` and the other `#[cfg(unix)]` modules in [`main.rs`](../apps/rust/server/src/main.rs) are not built on Windows yet. Running the server is the next milestone, with Task Scheduler at logon instead of a Windows Service.
+- On Windows, private files and folders rely on the user profile's default permissions; Unix modes are not applied.
 
 ## Rust
 

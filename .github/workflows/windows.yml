@@ -1,0 +1,53 @@
+name: Windows
+
+# Experimental Windows port. CI-only: nothing here has run on a real Windows PC.
+# GitHub has no Windows 10 image; windows-2022 (Server 2022) is the closest older build.
+on:
+  push:
+    branches: [experimental/windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep checked-out line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/rust/server -> ../../../target
+      - name: Test settings
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/settings && cargo test --locked
+      - name: Test providers
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/providers && cargo test --locked
+      - name: Test store
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/store && cargo test --locked
+      - name: Test vault
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/vault && cargo test --locked
+      - name: Build server
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/server && cargo build --locked

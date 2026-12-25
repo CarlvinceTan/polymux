@@ -18,7 +18,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -75,10 +74,14 @@ fn stamp_of(file: &Path) -> Option<Stamp> {
 fn write_atomic(file: &Path, data: &[u8]) -> Result<(), Error> {
     let name = file.file_name().and_then(|n| n.to_str()).ok_or(Error::Io)?;
     let temporary = file.with_file_name(format!(".{name}-{}", Uuid::new_v4()));
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
         .open(&temporary)
         .and_then(|mut out| out.write_all(data).and_then(|()| out.sync_all()))
         .and_then(|()| fs::rename(&temporary, file));
@@ -578,10 +581,14 @@ impl Store {
         if let Some(config) = &self.config {
             return Ok(config.clone());
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&self.dir)?;
         let config = match fs::read(self.dir.join("config.json")) {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Config::default(),

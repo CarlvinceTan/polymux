@@ -1,10 +1,13 @@
 // Ports the `cmd/polymux` command table and the subcommands that do not need a
 // running server.
 pub(super) mod app;
+#[cfg(unix)]
 mod archive;
+#[cfg(unix)]
 pub(super) mod migrate;
 pub(super) mod move_cmd;
 pub(super) mod pair;
+#[cfg(unix)]
 pub(super) mod permissions;
 
 use std::{
