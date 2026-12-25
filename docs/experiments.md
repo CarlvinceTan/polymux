@@ -272,16 +272,22 @@ beta marker are not replayed; request bodies come from Octet's codecs and are
 not compared with PiG's (only the Polymux chat profile has an exact-body eval);
 a turn that outlives the five-minute margin keeps its token, as Go's does for one
 request; API-key credentials on built-in providers are still refused.
-PiG's key-only providers (`tests/key-models.json`, recorded by
-`TestRecordKeyRoutes`) route the same way where the worker sends PiG's recorded
-requests unchanged: ant-ling, deepseek, huggingface, minimax and minimax-cn
-(`KEYED` in `model/route.rs`). The rest of that recording differ in PiG's
-provider-detected compat and stay refused, as do PiG providers on wires the
-worker lacks (Google, Mistral, Bedrock, Vertex, Azure, Cloudflare). Local types
-(custom, Ollama, LM Studio) use the OpenAI-compatible path at the Settings URL:
-HTTPS, or plain HTTP in a foreground turn to loopback and private-network hosts only (RFC 1918,
-link-local, ULA, Tailscale's 100.64.0.0/10); the worker checks every address a name resolves
-to and follows no redirect, so a public host is refused. A
+PiG's key-only providers (`tests/key-models.json`, `tests/key-requests.json`,
+recorded by `TestRecordKeyRoutes` with the instructions and conversation id in
+the system message, as the harness sends them) route the same way: ant-ling,
+baseten, cerebras, deepseek, fireworks, groq, huggingface, minimax, minimax-cn,
+moonshotai, moonshotai-cn, nvidia, opencode, opencode-go, qwen-token-plan (and
+`-cn`, `-individual`), together, vercel-ai-gateway, xiaomi (and its three
+token-plan providers), zai and zai-coding-cn (`KEYED` in `model/route.rs`).
+Each matches its recorded request exactly. The server lays a model's compat over
+PiG's detected compat (`detected` in `model/route.rs`), and the worker writes
+PiG's thinking formats, developer role, tool streaming and second output clamp
+(`pig.rs`). PiG providers on wires the worker lacks (Google, Mistral, Bedrock,
+Vertex, Azure, Cloudflare) stay refused. Local types (custom, Ollama, LM Studio)
+use the OpenAI-compatible path at the Settings URL: HTTPS, or plain HTTP in a
+foreground turn to loopback and private-network hosts only (RFC 1918,
+link-local, ULA, Tailscale's 100.64.0.0/10). The worker checks every address a
+name resolves to and follows no redirect, so a public host is refused. A
 `model.json` endpoint still needs HTTPS or literal loopback HTTP.
 
 The Linux runs also fixed two environment-dependent checks: IANA zone
