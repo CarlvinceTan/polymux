@@ -11,3 +11,4 @@ serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Security_Cryptography"] }
+polymux-wincred = { path = "../wincred" }

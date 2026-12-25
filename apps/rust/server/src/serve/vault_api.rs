@@ -36,8 +36,13 @@ pub(super) fn open(data: &Path, key_root: &Path) -> Mutex<Store> {
             dir,
             keychain: None,
         }),
-        None if !polymux_providers::keychain::file_allowed() => Box::new(polymux_vault::NoKeys),
-        None => Box::new(FileKeys { dir, protection }),
+        None if cfg!(windows) && !polymux_vault::file_backend() => {
+            Box::new(polymux_vault::WinKeys { dir })
+        }
+        None => {
+            polymux_providers::keychain::warn_file_store();
+            Box::new(FileKeys { dir, protection })
+        }
     };
     Mutex::new(Store::new(data.join("vault"), keys))
 }

@@ -2016,6 +2016,7 @@ name = "polymux-providers"
 version = "0.1.0"
 dependencies = [
  "polymux-settings",
+ "polymux-wincred",
  "serde",
  "serde_json",
  "windows-sys 0.101.0",
@@ -2127,6 +2128,7 @@ dependencies = [
  "keepass",
  "percent-encoding",
  "polymux-settings",
+ "polymux-wincred",
  "psl",
  "reqwest",
  "ring",
@@ -2135,6 +2137,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "polymux-wincred"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
