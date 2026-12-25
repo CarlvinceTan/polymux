@@ -1188,6 +1188,14 @@ impl PigWire {
                 }
             }
         }
+        if self.compat("zaiToolStream") == Some(true)
+            && map
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|t| !t.is_empty())
+        {
+            map.insert("tool_stream".into(), Value::Bool(true));
+        }
         if self.compat("supportsStrictMode") == Some(false) {
             if let Some(Value::Array(tools)) = map.get_mut("tools") {
                 for tool in tools {
