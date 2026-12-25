@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use url::{Host, Url};
 
 const FRAME_LIMIT: usize = 1 << 20;
-const PROMPT_WRITER_LOCK: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+const PROMPT_WRITER_LOCK: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 // The pinned RunControl has eight slots while the run is parked at ToolFinished.
 const STEER_BATCH_LIMIT: usize = 8;
 
@@ -1308,9 +1308,121 @@ fn writer_lock(path: &Path) -> Result<(fs::File, (u64, u64))> {
     Ok((lock, (info.dev(), info.ino())))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// The same checks on Windows: no reparse point, one link, owned by this user. The
+/// identity is the volume serial and file index the server compares.
+#[cfg(windows)]
+fn writer_lock(path: &Path) -> Result<(fs::File, (u64, u64))> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path.with_extension("jsonl.writer.lock"))
+        .context("open prompt writer lock")?;
+    // SAFETY: the handle is open and info is writable.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    ensure!(
+        unsafe { GetFileInformationByHandle(lock.as_raw_handle() as _, &mut info) } != 0,
+        "inspect prompt writer lock"
+    );
+    ensure!(
+        lock.metadata()?.is_file()
+            && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && info.nNumberOfLinks == 1
+            && owned(&lock)?,
+        "prompt writer lock must be an owner-private regular file"
+    );
+    lock.try_lock().context("acquire prompt writer lock")?;
+    let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    Ok((lock, (u64::from(info.dwVolumeSerialNumber), index)))
+}
+
+/// Whether this process's user (or its default owner, such as Administrators) owns `file`.
+#[cfg(windows)]
+fn owned(file: &fs::File) -> Result<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{LocalFree, HANDLE},
+        Security::{
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            EqualSid, GetTokenInformation, TokenOwner, TokenUser, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, PSID, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the handle is open; both out pointers are writable.
+    let code = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    ensure!(code == 0, io::Error::from_raw_os_error(code as i32));
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: the pseudo handle needs no closing; raw is writable.
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } != 0;
+    // SAFETY: OpenProcessToken returned an owned handle when it succeeded.
+    let token = opened.then(|| unsafe { OwnedHandle::from_raw_handle(raw as _) });
+    let mut mine = false;
+    for class in [TokenUser, TokenOwner] {
+        let Some(token) = &token else { break };
+        let mut buffer = [0u64; 64];
+        let mut size = 0;
+        // SAFETY: the buffer holds the stated number of bytes.
+        let read = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle() as HANDLE,
+                class,
+                buffer.as_mut_ptr().cast(),
+                std::mem::size_of_val(&buffer) as u32,
+                &mut size,
+            )
+        } != 0;
+        if !read {
+            continue;
+        }
+        // SAFETY: the buffer holds the structure the class names; its SID points into it.
+        let sid = unsafe {
+            if class == TokenUser {
+                (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid
+            } else {
+                (*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner
+            }
+        };
+        // SAFETY: both SIDs are valid while their buffers live.
+        mine |= unsafe { EqualSid(sid, owner) } != 0;
+    }
+    // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
+    unsafe { LocalFree(descriptor) };
+    Ok(mine)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn writer_lock(_: &Path) -> Result<(fs::File, (u64, u64))> {
     anyhow::bail!("prompt writer lock is unavailable on this platform")
+}
+
+/// Makes a folder's entries durable. Windows offers no folder flush; NTFS journals
+/// its metadata, so there is nothing to do.
+fn sync_dir(path: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    fs::File::open(path)?.sync_all()
 }
 
 fn prompt_checkpoint(
@@ -1330,7 +1442,7 @@ fn prompt_checkpoint(
     );
     check_journal(&raw)?;
     file.sync_all()?;
-    fs::File::open(path.parent().context("missing prompt directory")?)?.sync_all()?;
+    sync_dir(path.parent().context("missing prompt directory")?)?;
     file.seek(SeekFrom::Start(0))?;
     let session = Session::open_read_only_with_file(path.to_owned(), file)?;
     let entry = session.entries().last().context("missing prompt entry")?;
@@ -1690,8 +1802,8 @@ async fn run_turn(
             serde_json::to_value(origin)?,
         )?;
         octet_agent::secure_fs::open_regular_file_for_append(&path)?.sync_all()?;
-        fs::File::open(&dir)?.sync_all()?;
-        fs::File::open(dir.parent().context("missing Octet parent directory")?)?.sync_all()?;
+        sync_dir(&dir)?;
+        sync_dir(dir.parent().context("missing Octet parent directory")?)?;
     }
     if !turn.create
         && !turn.image_input

@@ -66,3 +66,10 @@ jobs:
       - name: Test permissions
         if: ${{ !cancelled() }}
         run: cd apps/rust/permissions && cargo test --locked
+      # build.sh fetches Octet at its pin and applies octet.patch before building.
+      - name: Test runtime worker
+        if: ${{ !cancelled() }}
+        run: |
+          sh apps/rust/runtime/build.sh "$RUNNER_TEMP/runtime"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/runtime/target" CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo test --locked --manifest-path "$RUNNER_TEMP/runtime/octet/Cargo.toml" -p polymux-runtime
