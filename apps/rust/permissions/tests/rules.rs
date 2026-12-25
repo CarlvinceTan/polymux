@@ -413,3 +413,90 @@ fn exposed_follows_commands() {
         assert_eq!(present(rules).exposed, want, "{name}");
     }
 }
+
+/// The outcome each ask option carries for a call every rule kind asks about.
+fn outcomes(call: &Call) -> Vec<(String, String)> {
+    let rules = [
+        rule(EFFECT_ASK, KIND_TOOL, ""),
+        rule(EFFECT_ASK, KIND_READ, ""),
+        rule(EFFECT_ASK, KIND_WRITE, ""),
+        rule(EFFECT_ASK, KIND_COMMAND, ""),
+    ];
+    let decision = evaluate(&rules, call);
+    let ask = decision.ask.expect("the rules ask");
+    ask.options.into_iter().map(|option| (option.id, option.outcome)).collect()
+}
+
+fn remote(call: &Call) -> bool {
+    let options = outcomes(call);
+    assert_eq!(options[1], ("allow_always".to_string(), "allow".to_string()), "always is never answered by code");
+    assert_eq!(options[2], ("deny".to_string(), "deny".to_string()));
+    match options[0].1.as_str() {
+        "allow_once" => true,
+        "allow" => false,
+        other => panic!("unexpected outcome {other}"),
+    }
+}
+
+#[test]
+fn only_low_risk_asks_can_be_allowed_once_away_from_the_app() {
+    let dir = std::env::temp_dir().join(format!("permissions-risk-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let work = dir.to_str().unwrap();
+    // Reads inside the workspace.
+    for (tool, path) in [("read", "src/main.rs"), ("ls", ""), ("find", "src"), ("grep", "src")] {
+        assert!(remote(&path_call(tool, path, work)), "{tool} {path}");
+    }
+    // Reads outside the workspace, of secrets, or through a link out of it.
+    symlink("/etc", dir.join("etc-link")).unwrap();
+    for (tool, path) in [
+        ("read", "/etc/hosts"),
+        ("read", "../outside"),
+        ("read", "~/notes"),
+        ("read", ".env"),
+        ("read", "config/.ENV.local"),
+        ("ls", ".ssh"),
+        ("read", "keys/server.pem"),
+        ("read", "my-vault.kdbx"),
+        ("grep", "secrets"),
+        ("read", "etc-link/hosts"),
+        ("attach_file", "src/main.rs"),
+    ] {
+        assert!(!remote(&path_call(tool, path, work)), "{tool} {path}");
+    }
+    // A workspace that isn't an absolute folder can't vouch for anything.
+    assert!(!remote(&path_call("read", "a", "")));
+    // Writes, commands and other tools.
+    assert!(!remote(&path_call("write", "src/a", work)));
+    assert!(!remote(&path_call("edit", "src/a", work)));
+    assert!(!remote(&call("bash", &[("command", text("ls"))], work)));
+    assert!(!remote(&call("vault_list", &[], work)));
+    assert!(!remote(&call("delete_file", &[("path", text("src/a"))], work)));
+    // Network fetches: a plain GET or HEAD only.
+    let fetch = |extra: &[(&str, J)]| {
+        let mut args = vec![("url", text("https://new.example.com/page"))];
+        args.extend(extra.iter().cloned());
+        call("http_request", &args, work)
+    };
+    assert!(remote(&fetch(&[])));
+    assert!(remote(&fetch(&[("method", text("GET"))])));
+    assert!(remote(&fetch(&[("method", text("HEAD")), ("headers", J::Obj(Vec::new()))])));
+    for extra in [
+        vec![("method", text("POST"))],
+        vec![("method", text("DELETE"))],
+        vec![("body", text("x"))],
+        vec![("credential", text("github"))],
+        vec![("basic", text("me:{{secret:pw}}"))],
+        vec![("headers", J::Obj(vec![("Authorization".to_string(), text("Bearer x"))]))],
+        vec![("url", text("https://x.example/?k={{secret:key}}"))],
+        vec![("method", J::Num)],
+        vec![("future", text("field"))],
+    ] {
+        assert!(!remote(&fetch(&extra)), "{:?}", extra.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+    }
+    assert!(!remote(&call("http_request", &[("url", text("file:///etc/hosts"))], work)));
+    assert!(!remote(&call("http_request", &[], work)));
+    let _ = fs::remove_dir_all(&dir);
+}

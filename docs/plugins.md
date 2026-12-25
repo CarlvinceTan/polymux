@@ -84,6 +84,7 @@ A gate is a Scoped plugin that decides agent tool calls in its active chats. Pol
 
 - **Paths** resolve as the file tools do, then again with links followed, so `..` and symlinks don't get around a rule. No rule can open the plugin's own folder.
 - **Commands** are parsed, and each command in a line has to pass on its own, nested ones included. With allow rules, anything that can't be judged without running it is blocked: a command name built from variables, a redirect to a file, or an assignment.
+- **Answering away from the app**: "Allow once" carries the `allow_once` outcome only for low-risk calls: `read`, `find`, `ls` or `grep` inside the workspace with no secret-looking path, or an `http_request` GET or HEAD with no body, credential, headers or secret reference. Everything else, and "Always allow", stays a plain `allow` that only the app can answer. The package needs plugin API 8, so older servers keep the earlier version.
 
 Bash runs unsandboxed as the server's user, so path rules only bind the file tools. While commands are unrestricted, a bot can still reach those files and even edit the rules, and the panel says so. Deny rules on commands are best effort, since `sh -c` can hide a name. An allow list is the firm option, but it's only as tight as its commands: allowing `python *` allows anything.
 
