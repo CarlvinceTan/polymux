@@ -30,6 +30,7 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+mod attachments;
 mod chat;
 mod chat_prompt;
 pub(crate) mod codemode;
@@ -205,6 +206,7 @@ const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
+const GUEST_TOOLS: &str = "No tools are available when answering a guest.";
 const REACTION_TOOL: &str = "react_to_message";
 /// The tool names a `tool_search` result lists.
 fn loaded_names(text: &str) -> Vec<String> {
@@ -345,6 +347,8 @@ struct TurnInput {
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
+    /// Images from the message's attachments, sent when the model can see them.
+    images: Vec<Value>,
     /// Go's `WithFresh`: the model-only text the worker asks for before every request,
     /// rebuilt then and never stored.
     fresh: Option<Fresh>,
@@ -684,7 +688,10 @@ impl Runtime {
         let group = scope.is_some();
         let direct = !group;
         let has_models = self.has_models();
-        let names: Vec<&str> = if intro {
+        // A guest turn runs with no tools, so it can't act or ask for approval.
+        let names: Vec<&str> = if trigger == "guest" {
+            Vec::new()
+        } else if intro {
             vec![chat::ASK]
         } else if review {
             vec!["finish_review"]
@@ -982,7 +989,7 @@ impl Runtime {
             // isolated or automatic turn in exactly one agent's chat.
             let isolated_work = matches!(
                 work.trigger.as_str(),
-                "child" | "task" | "routine" | "review" | "event" | "assigned"
+                "child" | "task" | "routine" | "review" | "event" | "assigned" | "guest"
             );
             let peer_work = matches!(work.trigger.as_str(), "peer" | "follow_up");
             let supported = work.trigger == "message" || intro || isolated_work || peer_work;
@@ -1013,7 +1020,7 @@ impl Runtime {
             let review = work.trigger == "review";
             let isolated = matches!(
                 work.trigger.as_str(),
-                "routine" | "review" | "event" | "child" | "task" | "assigned"
+                "routine" | "review" | "event" | "child" | "task" | "assigned" | "guest"
             );
             if work.trigger == "task" {
                 // A due continuation takes ownership of its durable task.
@@ -1156,7 +1163,7 @@ impl Runtime {
                 format!("child-{}", core::sha256_hex(&run.id))
             } else if matches!(
                 work.trigger.as_str(),
-                "routine" | "review" | "event" | "task"
+                "routine" | "review" | "event" | "task" | "guest"
             ) {
                 run.conversation_id.clone()
             } else {
@@ -1185,7 +1192,8 @@ impl Runtime {
                 }
             }
         }
-        let _temp = TempSession(isolated.then(|| input.path.clone()));
+        // A guest's session lasts as long as its handle stays linked.
+        let _temp = TempSession((isolated && run.trigger != "guest").then(|| input.path.clone()));
 
         let prev_timeout = self.request.timeout_ms;
         self.review_notice = None;
@@ -1197,7 +1205,7 @@ impl Runtime {
         // runs in the chat's own session and keeps the direct-chat prompt.
         let automatic = matches!(
             run.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up" | "task"
+            "routine" | "review" | "event" | "follow_up" | "task" | "guest"
         );
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
@@ -1806,6 +1814,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                images: Vec::new(),
                 fresh: Some(Fresh {
                     query: polymux_store::Store::message_text(&work.message),
                     voiced: false,
@@ -1816,12 +1825,17 @@ impl Runtime {
         let picked = work.routing == "routed";
         let mut parts = Vec::new();
         parts.push(store.group_context(thread, agent, &work.message, picked)?);
+        let mut images = attachments::Images::new(self.image_input && self.prompt_receipt.is_none());
         if !invited {
             for part in work.message.parts.iter().flatten() {
                 if let Some(text) = part.text.as_ref().filter(|text| !text.is_empty())
                     && part.kind == "text"
                 {
                     parts.push(text.clone());
+                } else if part.kind == "attachment"
+                    && let Some(file) = &part.attachment
+                {
+                    parts.push(attachments::describe(store, file, &mut images));
                 }
             }
         }
@@ -1860,6 +1874,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    images: std::mem::take(&mut images.list),
                     fresh,
                 });
             }
@@ -1884,6 +1899,7 @@ impl Runtime {
             create: true,
             isolated: false,
             parts: Some(parts),
+            images: std::mem::take(&mut images.list),
             fresh,
         })
     }
@@ -2090,6 +2106,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                images: Vec::new(),
                 fresh: (work.trigger != "child").then(|| Fresh {
                     query: polymux_store::Store::message_text(&work.message),
                     voiced: !isolated && work.trigger != "created",
@@ -2137,7 +2154,14 @@ impl Runtime {
             parts.insert(position, context);
         }
         let prefix = parts.len();
+        let mut images = attachments::Images::new(self.image_input && self.prompt_receipt.is_none());
         for part in work.message.parts.iter().flatten().filter(|_| !child) {
+            if part.kind == "attachment"
+                && let Some(file) = &part.attachment
+            {
+                parts.push(attachments::describe(store, file, &mut images));
+                continue;
+            }
             let text = part.text.as_ref().filter(|text| !text.is_empty());
             if part.kind != "text" || text.is_none() {
                 return Err("fresh Octet fixture accepts only nonempty text parts".into());
@@ -2174,7 +2198,8 @@ impl Runtime {
         // Memory joins every model request in Go, read when the worker asks. A store
         // that can't be read fails the turn here, before the model could answer as if
         // nothing were remembered.
-        let fresh = if child {
+        // A guest's turn sees none of the user's memory.
+        let fresh = if child || work.trigger == "guest" {
             None
         } else {
             let query = polymux_store::Store::message_text(&work.message);
@@ -2198,6 +2223,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    images: std::mem::take(&mut images.list),
                     fresh,
                 });
             }
@@ -2208,6 +2234,9 @@ impl Runtime {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
+        }
+        if work.trigger == "guest" {
+            return self.guest_input(&work.channel, parts, std::mem::take(&mut images.list));
         }
         let filename = if isolated {
             format!(
@@ -2234,7 +2263,33 @@ impl Runtime {
             create: true,
             isolated,
             parts: Some(parts),
+            images: std::mem::take(&mut images.list),
             fresh,
+        })
+    }
+
+    /// A guest's turn, in the session its linked handle keeps between messages.
+    fn guest_input(&self, key: &str, parts: Vec<String>, images: Vec<Value>) -> Result<TurnInput> {
+        if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("invalid guest session".into());
+        }
+        let path = self.sessions.join(format!("guest-{key}.jsonl"));
+        if fs::canonicalize(&self.sessions)? != self.sessions {
+            return Err("fresh Octet fixture needs an unused local transcript path".into());
+        }
+        let create = match path.symlink_metadata() {
+            Ok(info) if info.is_file() => false,
+            Ok(_) => return Err("guest transcript is not a regular file".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err.into()),
+        };
+        Ok(TurnInput {
+            path,
+            create,
+            isolated: true,
+            parts: Some(parts),
+            images,
+            fresh: None,
         })
     }
 
@@ -2592,6 +2647,10 @@ impl Runtime {
                 let clock = clock_text(&store)?;
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
+                // Only a worker that takes images with the prompt gets them; others keep the description alone.
+                if !turn.images.is_empty() && self.image_input && hello.data["features"]["input_images"] == true {
+                    request["input_images"] = json!(turn.images);
+                }
             }
             // A resumed request carries the same per-request context the first one did.
             if turn.fresh.is_some() {
@@ -2609,6 +2668,10 @@ impl Runtime {
         deadline = Instant::now() + silence;
         #[cfg(unix)]
         let prompt_parts = prompt_data.as_ref().map(|_| request["input_parts"].clone());
+        // The worker reads one frame of at most 1 MiB; a turn that would overflow it keeps the descriptions alone.
+        if request.get("input_images").is_some() && request.to_string().len() >= (1 << 20) - 1 {
+            request.as_object_mut().map(|object| object.remove("input_images"));
+        }
         timeout_at(deadline, send(&mut input, request)).await??;
         let mut seq = 1;
         let mut usage = Usage::default();
@@ -3050,6 +3113,7 @@ impl Runtime {
                     next = TurnInput {
                         create: false,
                         parts: None,
+                        images: Vec::new(),
                         ..turn.clone()
                     };
                     let failure = Failure::read(&report, SystemTime::now());
@@ -3217,6 +3281,10 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // A guest turn offers no tools; a call it makes anyway runs nothing, before any gate or approval.
+        if run.trigger == "guest" {
+            return self.refused_tool(state, run, buffer, chat_state, call, GUEST_TOOLS.to_owned());
+        }
         // Go refuses a call whose arguments are not a JSON object, naming what the model sent.
         if let Some(text) = call.arguments_text.as_deref() {
             let reason = jsonerr::arguments_error(text).unwrap_or_else(|| {
@@ -4742,8 +4810,13 @@ fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
         let own = parts.len();
         parts.push(STEER_NOTE.to_owned());
         for part in work.message.parts.into_iter().flatten() {
-            match part.text {
-                Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
+            match (part.text, part.attachment) {
+                (Some(text), _) if part.kind == "text" && !text.is_empty() => parts.push(text),
+                // A steer carries each attachment's description; its image waits for the next turn's own message.
+                (_, Some(file)) if part.kind == "attachment" => {
+                    let store = state.lock().unwrap();
+                    parts.push(attachments::describe(&store, &file, &mut attachments::Images::new(false)));
+                }
                 _ => return Err("fixture supports text-only steering".into()),
             }
         }
@@ -5404,3 +5477,6 @@ mod tests {
         assert_eq!(data.unwrap(), b"existing");
     }
 }
+
+#[cfg(test)]
+mod guest_tests;

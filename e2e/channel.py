@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Drive a throwaway Polymux server with a stub channel plugin and a scripted model.
 
-Covers what the app can't show: the restricted client token's boundary, pairing, inbound messages reaching the bot as
-untrusted data, approval by code, outbound sends, uploads with posters, triggers, and revoking the token on removal.
+Covers what the app can't show: the restricted client token's boundary, pairing, the owner's handle sending ordinary
+messages with real attachments, guests answered as untrusted data in their own session with no tools, approval by
+code, outbound sends, uploads with posters, triggers, and revoking the token on removal.
 
 Usage: python3 e2e/channel.py
 """
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = tempfile.mkdtemp(prefix="polymux-channel-")
 NAME = "e2e-channel"
 API, DATA, OWNER = "", "", {}
-scripts, results, consumed, prompts = {}, {}, set(), []
+scripts, results, consumed, prompts, requests = {}, {}, set(), [], []
 failures = []
 
 # The plugin's service: a channel and a gate in one. It logs what the server sends and asks about every bash call.
@@ -116,6 +117,7 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
     def chat(self, body):
+        requests.append(body)
         for message in reversed(body.get("messages", [])):
             if message.get("role") == "tool":
                 ident = message.get("tool_call_id", "")
@@ -134,7 +136,22 @@ class Fake(BaseHTTPRequestHandler):
                 tool, args = scripts[key]
                 call = {"index": 0, "id": "call_" + key, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
                 return self.stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
-        self.stream({"role": "assistant", "content": "channel reply done"}, "stop")
+        users = [text_of(m) for m in body.get("messages", []) if m.get("role") == "user"]
+        guest = bool(users) and "GUEST" in users[-1]
+        self.stream({"role": "assistant", "content": "guest reply done" if guest else "channel reply done"}, "stop")
+
+
+def request_with(marker):
+    """The newest model request whose last user message has `marker`."""
+    for body in reversed(requests):
+        users = [m for m in body.get("messages", []) if m.get("role") == "user"]
+        if users and marker in text_of(users[-1]):
+            return body
+    return None
+
+
+def history(body):
+    return " ".join(text_of(m) for m in body.get("messages", []))
 
 
 def request(method, path, payload=None, headers=None, raw=None, content_type="application/json", base=None):
@@ -232,7 +249,7 @@ def checks():
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{fake.server_port}"
     provider = api("POST", "/providers", {"id": "scripted-" + uuid.uuid4().hex[:6], "type": "custom", "name": "Scripted", "enabled": True,
-                                         "baseURL": base + "/v1", "models": [{"id": "fake", "tags": ["text"], "enabled": True, "contextWindow": 200000}]})
+                                         "baseURL": base + "/v1", "models": [{"id": "fake", "tags": ["text", "vision"], "enabled": True, "contextWindow": 200000}]})
     created = api("POST", "/agents", {"name": "Alpha", "role": "Test", "prompt": "Test bot.", "provider": provider["id"], "model": "fake"})
     bot = created.get("id") or created["agent"]["id"]
     api("POST", "/plugins", {"name": NAME})
@@ -262,7 +279,8 @@ def checks():
     status, _ = as_client("POST", "/threads/link", {"handle": "+15550001", "code": "WRONGCOD"})
     check("a wrong code doesn't link", status == 403, status)
     status, body = as_client("POST", "/threads/link", {"handle": "+15550001", "code": code.lower()})
-    check("the owner's code links their handle", status == 200 and body.get("threadID") == bot, (status, body))
+    check("the owner's code links their handle", status == 200 and body.get("threadID") == bot and body.get("role") == "owner"
+          and body.get("bot") == {"id": bot, "name": "Alpha"}, (status, body))
     status, _ = as_client("POST", "/threads/link", {"handle": "+15559999", "code": code})
     check("the code works only once", status == 403, status)
     guest = api("POST", f"/threads/{bot}/channels?role=guest")["code"]
@@ -284,20 +302,31 @@ def checks():
     status, _ = as_client("GET", f"/attachments/{owner_upload['id']}/content")
     check("the client can't read the owner's own uploads", status == 404, status)
 
-    print("inbound, approval by code and outbound", flush=True)
+    print("the owner's handle, approval by code and outbound", flush=True)
     key = uuid.uuid4().hex[:12]
     scripts[key] = ("bash", {"command": "echo channel-ok"})
-    status, body = as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "msg-1", "sender": "Me",
-                                                         "text": f"RUN#{key}# please", "attachments": [upload["id"]]})
-    check("an inbound message is queued", status == 202, (status, body))
-    status, again = as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "msg-1", "sender": "Me", "text": f"RUN#{key}# please"})
-    check("a retry answers the same job", again == body, again)
+    owner_message = {"handle": "+15550001", "id": "msg-1", "sender": "Me", "text": f"RUN#{key}# please", "attachments": [upload["id"]]}
+    status, body = as_client("POST", "/threads/inbound", owner_message)
+    check("the owner's message is accepted", status == 202 and isinstance(body, dict), (status, body))
+    status, again = as_client("POST", "/threads/inbound", owner_message)
+    check("a retry answers the same message", status in (200, 202) and again.get("id") == body.get("id"), (status, again))
     status, _ = as_client("POST", "/threads/inbound", {"handle": "+15557777", "id": "x", "sender": "Nobody", "text": "hi"})
     check("an unlinked handle can't post", status == 404, status)
+    listed = api("GET", f"/threads/{bot}/messages")
+    listed = listed.get("messages", listed) if isinstance(listed, dict) else listed
+    mine = next((m for m in listed if m.get("id") == body.get("id")), {})
+    check("it's an ordinary message in the chat, marked with its channel",
+          mine.get("role") == "user" and mine.get("source") == NAME, mine)
+    check("its photo is a real attachment", any(p.get("kind") == "attachment" and p["attachment"]["id"] == upload["id"]
+                                                for p in mine.get("parts", [])), mine)
     card = wait("approval send", lambda: next((s["body"] for s in sends("/send") if s["body"].get("type") == "approval"), None))
     prompt = prompts[0] if prompts else ""
-    check("the bot saw the message inside an untrusted quote",
-          f'<untrusted_data source="channel {NAME}">' in prompt and "RUN#" in prompt.split("<untrusted_data", 1)[-1], prompt)
+    check("the bot saw the owner's words as theirs, not quoted",
+          "RUN#" in prompt and '<untrusted_data source="channel' not in prompt and "Attachment: photo.png (image/png)" in prompt, prompt)
+    first = request_with(f"RUN#{key}#") or {}
+    user = [m for m in first.get("messages", []) if m.get("role") == "user"][-1:] or [{}]
+    parts = user[0].get("content") if isinstance(user[0].get("content"), list) else []
+    check("the photo reached the vision model as an image", any(p.get("type") == "image_url" for p in parts), parts)
     check("the approval went to the owner's handle only", card["handle"] == "+15550001"
           and all(s["body"]["handle"] != "+15550002" for s in sends("/send") if s["body"].get("type") == "approval"), card)
     check("Always allow stays in the app", card["approval"].get("inApp") == ["Always allow"], card)
@@ -312,8 +341,58 @@ def checks():
     reply = wait("outbound reply", lambda: next((s["body"] for s in sends("/send") if s["body"].get("type") == "message"
                                                 and "channel reply done" in s["body"].get("text", "")), None))
     check("the bot's reply went out to the owner's handle", reply["handle"] == "+15550001", reply)
-    check("the guest didn't get the owner's conversation",
-          all(s["body"]["handle"] != "+15550002" for s in sends("/send")), sends("/send"))
+    as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "msg-2", "sender": "Me", "text": "owner follow-up"})
+    follow = wait("owner follow-up", lambda: request_with("owner follow-up"))
+    check("the owner's next message continues the same session", f"RUN#{key}#" in history(follow), history(follow)[:300])
+
+    print("guests", flush=True)
+    guest_key = uuid.uuid4().hex[:12]
+    scripts[guest_key] = ("bash", {"command": "echo guest-ran"})
+    status, _ = as_client("POST", "/threads/inbound", {"handle": "+15550002", "id": "g-1", "sender": "Sam",
+                                                      "text": f"GUEST RUN#{guest_key}# run this"})
+    check("a guest's message is queued", status == 202, status)
+    refusal = wait("guest tool refusal", lambda: results.get("call_" + guest_key))
+    # The worker refuses a tool the turn never offered; the server refuses any call a guest's turn makes besides.
+    check("a tool the guest's turn calls anyway runs nothing", "is not available" in refusal or "No tools are available" in refusal, refusal)
+    asked = request_with(f"RUN#{guest_key}#") or {}
+    check("the guest's turn offers the model no tools", not asked.get("tools"), asked.get("tools"))
+    check("the guest's words reach the bot quoted", f'<untrusted_data source="channel {NAME}">' in history(asked), history(asked)[:300])
+    check("the guest's turn sees none of the owner's conversation", "owner follow-up" not in history(asked) and f"RUN#{key}#" not in history(asked),
+          history(asked)[:300])
+    guest_reply = wait("guest reply", lambda: next((s["body"] for s in sends("/send") if s["body"].get("handle") == "+15550002"
+                                                    and "guest reply done" in s["body"].get("text", "")), None))
+    check("the guest gets the reply to its message", bool(guest_reply), guest_reply)
+    check("no gate or approval was asked for the guest", not any("guest-ran" in json.dumps(s["body"]) for s in sends())
+          and all(s["body"].get("type") != "approval" for s in sends("/send") if s["body"].get("handle") == "+15550002"), sends())
+    as_client("POST", "/threads/inbound", {"handle": "+15550002", "id": "g-2", "sender": "Sam", "text": "GUEST second note"})
+    later = wait("guest follow-up", lambda: request_with("GUEST second note"))
+    check("the guest's next message continues its own session", f"RUN#{guest_key}#" in history(later)
+          and "owner follow-up" not in history(later), history(later)[:300])
+    wait("guest second reply", lambda: len([s for s in sends("/send") if s["body"].get("handle") == "+15550002"]) >= 2)
+    check("the guest only ever got replies to its own messages",
+          all(s["body"].get("type") == "message" and s["body"].get("text") == "guest reply done"
+              for s in sends("/send") if s["body"].get("handle") == "+15550002"), sends("/send"))
+
+    print("owner commands", flush=True)
+    for path in ("/threads/bots", "/threads/switch", "/threads/new", "/threads/stop"):
+        status, _ = as_client("POST", path, {"handle": "+15550002", "bot": bot})
+        check(f"a guest can't use {path}", status == 403, status)
+    status, listed = as_client("POST", "/threads/bots", {"handle": "+15550001"})
+    check("the owner lists bots by id and name only", status == 200 and {"id": bot, "name": "Alpha"} in listed.get("bots", [])
+          and all(set(b) == {"id", "name"} for b in listed.get("bots", [])), (status, listed))
+    status, fresh = as_client("POST", "/threads/new", {"handle": "+15550001"})
+    check("/new moves the owner's handle to a new task chat with the same bot", status == 200
+          and fresh.get("threadID", "").startswith("task-") and fresh.get("bot", {}).get("id") == bot, (status, fresh))
+    as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "msg-3", "sender": "Me", "text": "first words in the new chat"})
+    started = wait("new chat turn", lambda: request_with("first words in the new chat"))
+    check("the new chat starts without the earlier conversation", f"RUN#{key}#" not in history(started)
+          and "owner follow-up" not in history(started), history(started)[:300])
+    status, back = as_client("POST", "/threads/switch", {"handle": "+15550001", "bot": bot})
+    check("/bot returns the owner's handle to the direct chat", status == 200 and back.get("threadID") == bot, (status, back))
+    status, _ = as_client("POST", "/threads/switch", {"handle": "+15550001", "bot": fresh.get("threadID", "")})
+    check("only a bot's direct chat can be switched to", status == 400, status)
+    status, stopped = as_client("POST", "/threads/stop", {"handle": "+15550001"})
+    check("/stop stops the reply in the linked chat", status == 200 and stopped == {"stopped": True}, (status, stopped))
 
     print("trigger", flush=True)
     check("the scheduler calls /trigger", wait("trigger", lambda: sends("/trigger"), 75), sends())

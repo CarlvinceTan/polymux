@@ -23,6 +23,8 @@ pub enum DirectAdmission {
     QueueFull,
     /// The quoted message or part is not in this conversation.
     ReplyTarget,
+    /// An attachment the message names doesn't exist.
+    Attachment,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -78,6 +80,9 @@ pub struct Work {
     pub device_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalAgent>,
+    /// A guest turn's session key, one per linked handle.
+    #[serde(skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub channel: String,
 }
 
 fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(

@@ -1009,6 +1009,10 @@
           "items": {
             "$ref": "#/$defs/Reaction"
           }
+        },
+        "source": {
+          "type": "string",
+          "description": "The channel plugin a user message came in through, such as imessage."
         }
       },
       "required": [

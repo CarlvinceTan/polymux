@@ -6,15 +6,15 @@ use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct Send {
-    id: String,
-    text: String,
+pub(crate) struct Send {
+    pub(crate) id: String,
+    pub(crate) text: String,
     #[serde(rename = "attachmentIDs")]
-    attachments: Option<Vec<String>>,
+    pub(crate) attachments: Option<Vec<String>>,
     #[serde(rename = "replyToID")]
-    reply_to: Option<String>,
-    reply_part: Option<i64>,
-    mentions: Option<Vec<String>>,
+    pub(crate) reply_to: Option<String>,
+    pub(crate) reply_part: Option<i64>,
+    pub(crate) mentions: Option<Vec<String>>,
 }
 
 pub(crate) fn matches(req: &Request<Incoming>) -> bool {
@@ -71,13 +71,34 @@ pub(crate) async fn post(
         return invalid("Expected one JSON object.");
     }
     let request = request.unwrap_or_default();
+    accept(state, target, request, device, clients, shutdown, draining, None)
+}
+
+/// Admits a message to a direct or group chat, as the app sends it; `source` names the channel it came in through.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn accept(
+    state: State,
+    target: &str,
+    request: Send,
+    device: Option<&str>,
+    clients: &crate::client::Clients,
+    shutdown: Option<&tokio::sync::watch::Receiver<bool>>,
+    draining: bool,
+    source: Option<&str>,
+) -> Response<Body> {
+    let thread_info = match state.lock().unwrap().thread(target) {
+        Ok(Some(info)) => info,
+        Ok(None) => return missing(),
+        Err(_) => return server_error(),
+    };
+    let is_group = thread_info.is_group();
     if request.id.is_empty()
         || request.id.len() > 128
         || request.id.contains(':')
         || request.text.len() > 256_000
         || request.attachments.as_ref().is_some_and(|a| a.len() > 20)
         || request.mentions.as_ref().is_some_and(|m| m.len() > 16)
-        || request.text.trim().is_empty()
+        || request.text.trim().is_empty() && request.attachments.as_ref().is_none_or(Vec::is_empty)
     {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -85,11 +106,7 @@ pub(crate) async fn post(
             "Enter a message or add an attachment.",
         );
     }
-    if request
-        .attachments
-        .as_ref()
-        .is_some_and(|items| !items.is_empty())
-        || (!is_group
+    if (!is_group
             && request
                 .mentions
                 .as_ref()
@@ -184,6 +201,7 @@ pub(crate) async fn post(
         draining || std::env::var("POLYMUX_TEST_PROMPT_RECEIPT").as_deref() == Ok("1"),
         reply,
         (&targets, routing, request.mentions.as_deref()),
+        source,
     );
     if matches!(&result, Ok(DirectAdmission::Accepted(_)))
         && let Some(device) = device
@@ -226,6 +244,9 @@ pub(crate) async fn post(
                 "queue_full",
                 "This conversation has too many queued messages.",
             );
+        }
+        Ok(DirectAdmission::Attachment) => {
+            return fail(StatusCode::BAD_REQUEST, "attachment", "Attachment not found.");
         }
         Ok(DirectAdmission::ReplyTarget) => {
             return fail(

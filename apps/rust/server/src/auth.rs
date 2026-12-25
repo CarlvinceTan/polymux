@@ -75,7 +75,7 @@ pub(crate) fn client_route(method: &hyper::Method, path: &str) -> bool {
         ["", "threads", id, "activity", seq] => reads && !id.is_empty() && !seq.is_empty(),
         ["", "attachments", id, "content" | "thumbnail"] => reads && !id.is_empty(),
         ["", "attachments"] => *method == Method::POST,
-        ["", "threads", "inbound" | "link" | "approve"] => *method == Method::POST,
+        ["", "threads", "inbound" | "link" | "approve" | "bots" | "switch" | "new" | "stop"] => *method == Method::POST,
         _ => false,
     }
 }

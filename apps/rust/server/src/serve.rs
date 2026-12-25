@@ -1799,7 +1799,17 @@ impl Http {
         // A channel client reaches only its own routes, uploads, and the chats and attachments its handles link to.
         if let Some(kind) = client.as_deref() {
             if let Some(route) = channel_api::client_route(request.method(), request.uri().path()) {
-                return channel_api::request(&self.state, kind, route, request).await;
+                let admission = channel_api::Admission {
+                    clients: &self.clients,
+                    shutdown: Some(&self.admission),
+                    draining: self
+                        .maintenance
+                        .as_ref()
+                        .is_some_and(|maintenance| !maintenance.running()),
+                    turns: &self.turns,
+                    settle: self.settle.as_deref(),
+                };
+                return channel_api::request(&self.state, kind, route, request, admission).await;
             }
             if request.method() == Method::POST && attachment::upload_path(request.uri().path()) {
                 return self

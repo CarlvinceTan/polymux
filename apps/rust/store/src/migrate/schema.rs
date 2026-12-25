@@ -82,7 +82,7 @@ CREATE INDEX IF NOT EXISTS channel_links_thread ON channel_links(thread_id);
 CREATE TABLE IF NOT EXISTS channel_codes(hash TEXT PRIMARY KEY,kind TEXT NOT NULL,plugin TEXT NOT NULL DEFAULT '',handle TEXT NOT NULL DEFAULT '',thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,approval TEXT NOT NULL DEFAULT '',option_id TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channel_misses(key TEXT PRIMARY KEY,fails INTEGER NOT NULL,until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channel_media(attachment_id TEXT PRIMARY KEY,plugin TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS channel_jobs(job_id TEXT PRIMARY KEY,plugin TEXT NOT NULL,handle TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS channel_jobs(job_id TEXT PRIMARY KEY,plugin TEXT NOT NULL,handle TEXT NOT NULL,inbound TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS channel_reads(plugin TEXT NOT NULL,attachment_id TEXT NOT NULL,PRIMARY KEY(plugin,attachment_id));
 CREATE INDEX IF NOT EXISTS messages_pending ON messages(status) WHERE indexing_state='pending';
 CREATE INDEX IF NOT EXISTS messages_failed ON messages(id) WHERE indexing_state='error';
@@ -114,6 +114,9 @@ pub(crate) fn open_schema_with(file: &Path, extra: OpenFlags) -> rusqlite::Resul
     super::notices::migrate_notices(&mut db)?;
     layout(&mut db)?;
     db.execute_batch(FEATURES)?;
+    if !has_column(&db, "channel_jobs", "inbound")? {
+        db.execute_batch("ALTER TABLE channel_jobs ADD COLUMN inbound TEXT NOT NULL DEFAULT ''")?;
+    }
     Ok(db)
 }
 

@@ -70,6 +70,9 @@ struct Turn {
     context_window_tokens: u64,
     #[serde(default)]
     input_parts: Vec<String>,
+    /// Images that go with the prompt, after its text, as base64 of the file's bytes.
+    #[serde(default)]
+    input_images: Vec<ResultImage>,
     /// Model-only text placed before the latest prompt in every request; never stored.
     #[serde(default)]
     fresh_parts: Vec<String>,
@@ -412,6 +415,19 @@ impl Tool for HostTool {
     }
 }
 
+/// One prompt image, held to the types every vision provider takes.
+fn prompt_image(image: &ResultImage) -> Result<octet_ai::Media> {
+    ensure!(
+        ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&image.mime_type.as_str()),
+        "unsupported prompt image type"
+    );
+    let octet_ai::ImageSource::Inline(bytes) = serde_json::from_value(json!({"Inline": image.data}))? else {
+        anyhow::bail!("expected inline image bytes");
+    };
+    ensure!(!bytes.is_empty(), "empty prompt image");
+    Ok(octet_ai::Media::image_bytes(bytes, image.mime_type.parse()?))
+}
+
 fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
     let mut line = Vec::new();
     input
@@ -503,6 +519,14 @@ impl Turn {
         ensure!(
             self.input_parts.iter().all(|part| !part.is_empty()),
             "empty text part"
+        );
+        ensure!(
+            self.input_images.is_empty()
+                || (self.image_input
+                    && self.input_images.len() <= 4
+                    && !self.input_parts.is_empty()
+                    && !self.wait_for_prompt_commit),
+            "prompt images need a vision model, prompt text and no prompt commit"
         );
         ensure!(
             self.fresh_parts.iter().all(|part| !part.is_empty()),
@@ -1801,13 +1825,11 @@ async fn run_turn(
         }));
     }
     agent.set_abort_pending_tools(turn.abort_pending_tools);
-    let input = UserInput::from(
-        turn.input_parts
-            .iter()
-            .cloned()
-            .map(InputPart::Text)
-            .collect::<Vec<_>>(),
-    );
+    let mut parts: Vec<InputPart> = turn.input_parts.iter().cloned().map(InputPart::Text).collect();
+    for image in &turn.input_images {
+        parts.push(InputPart::Media(prompt_image(image)?));
+    }
+    let input = UserInput::from(parts);
 
     events.emit("accepted", json!({"registered_tools": []}))?;
     if turn.wait_for_session_commit {
@@ -2060,7 +2082,7 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.10", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
-                "historical_images": true, "provider_https": true,
+                "historical_images": true, "input_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "provider_shapes": true, "credential_refresh": true, "provider_slots": true, "provider_failures": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,

@@ -313,6 +313,18 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
+    thread(state, turns, settle, &target, withdraw).await
+}
+
+/// Stops the reply running in a chat, and with `withdraw` what waits behind it.
+pub(crate) async fn thread(
+    state: State,
+    turns: &Turns,
+    settle: Option<&Path>,
+    target: &str,
+    withdraw: bool,
+) -> Response<Body> {
+    let target = target.to_owned();
     let (stopping, direct) = {
         let mut store = state.lock().unwrap();
         // Taken under the store lock, so no run can start between what is stopped in the

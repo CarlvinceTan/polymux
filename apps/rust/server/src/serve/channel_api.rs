@@ -1,6 +1,7 @@
 //! Channels: plugins that carry a chat to another network. The owner links a handle to a chat with a one-time code;
-//! the plugin's restricted client posts what that handle sends (as untrusted data) and answers approvals with codes
-//! that work once, and the bot's replies and approval questions go back out through the plugin's `/send`.
+//! the plugin's restricted client posts what that handle sends and answers approvals with codes that work once, and
+//! the bot's replies and approval questions go back out through the plugin's `/send`. The owner's own handle sends
+//! ordinary messages into the chat; a guest's are untrusted quotes, answered in its own session with no tools.
 
 use super::body;
 use super::plugin_service::PluginHost;
@@ -31,6 +32,11 @@ pub(crate) enum Route {
     Inbound,
     Link,
     Approve,
+    /// The owner's handle only: list bots, move to one's direct chat, start a new conversation, stop a reply.
+    Bots,
+    Switch,
+    New,
+    Stop,
 }
 
 pub(crate) fn client_route(method: &Method, path: &str) -> Option<Route> {
@@ -41,6 +47,10 @@ pub(crate) fn client_route(method: &Method, path: &str) -> Option<Route> {
         "/threads/inbound" => Some(Route::Inbound),
         "/threads/link" => Some(Route::Link),
         "/threads/approve" => Some(Route::Approve),
+        "/threads/bots" => Some(Route::Bots),
+        "/threads/switch" => Some(Route::Switch),
+        "/threads/new" => Some(Route::New),
+        "/threads/stop" => Some(Route::Stop),
         _ => None,
     }
 }
@@ -81,6 +91,7 @@ fn refused(error: ChannelError) -> Response<Body> {
         ChannelError::Locked => fail(StatusCode::TOO_MANY_REQUESTS, "channel_locked", "Too many tries. Wait and try again."),
         ChannelError::Unlinked => fail(StatusCode::NOT_FOUND, "channel_unlinked", "This handle isn't linked to a chat."),
         ChannelError::Invalid => fail(StatusCode::BAD_REQUEST, "invalid_request", "The request is invalid."),
+        ChannelError::NotOwner => fail(StatusCode::FORBIDDEN, "channel_owner", "Only the owner's own handle can do this."),
         ChannelError::Failed => fail(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Internal server error."),
     }
 }
@@ -108,18 +119,61 @@ struct CodeBody {
     code: String,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct OwnerBody {
+    handle: String,
+    bot: String,
+    title: String,
+}
+
+/// Where a link points: its chat, role, and the bot by id and name.
+fn link_reply(state: &State, link: &polymux_store::ChannelLink) -> Response<Body> {
+    let bot = state.lock().unwrap().channel_bot_of(&link.thread);
+    match bot {
+        Ok((id, name)) => json(
+            StatusCode::OK,
+            &serde_json::json!({ "threadID": link.thread, "role": link.role, "bot": { "id": id, "name": name } }),
+        ),
+        Err(error) => refused(error),
+    }
+}
+
+/// What admitting an owner's message needs from the server, as the app's own send does.
+pub(crate) struct Admission<'a> {
+    pub(crate) clients: &'a crate::client::Clients,
+    pub(crate) shutdown: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    pub(crate) draining: bool,
+    pub(crate) turns: &'a crate::stop::Turns,
+    pub(crate) settle: Option<&'a std::path::Path>,
+}
+
 /// A restricted client's own routes: what a handle sent, linking a handle, and answering an approval by code.
-pub(crate) async fn request(state: &State, kind: &str, route: Route, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn request(
+    state: &State,
+    kind: &str,
+    route: Route,
+    request: Request<Incoming>,
+    admission: Admission<'_>,
+) -> Response<Body> {
     match route {
         Route::Inbound => {
             let input = match body::object_limited::<InboundBody>(request, 256 << 10).await {
                 Ok(input) => input,
                 Err(reply) => return reply,
             };
+            let link = match state.lock().unwrap().channel_link_of(kind, &input.handle) {
+                Ok(Some(link)) => link,
+                Ok(None) => return refused(ChannelError::Unlinked),
+                Err(error) => return refused(error),
+            };
+            if input.attachments.len() > 16 {
+                return refused(ChannelError::Invalid);
+            }
             let mut records = Vec::with_capacity(input.attachments.len());
             {
                 let store = state.lock().unwrap();
-                for id in input.attachments.iter().take(16) {
+                for id in &input.attachments {
                     if !store.channel_owns(kind, id) {
                         return refused(ChannelError::Invalid);
                     }
@@ -128,6 +182,9 @@ pub(crate) async fn request(state: &State, kind: &str, route: Route, request: Re
                     };
                     records.push(found);
                 }
+            }
+            if link.is_owner() {
+                return owner_message(state, kind, &link, input, admission);
             }
             let mut extracts = input.extracts.clone();
             // The text stays out of the attachment's record, so it never reaches a bot outside this quote.
@@ -162,10 +219,18 @@ pub(crate) async fn request(state: &State, kind: &str, route: Route, request: Re
                 Err(reply) => return reply,
             };
             let linked = state.lock().unwrap().channel_link(kind, &input.handle, &input.code);
-            match linked {
-                Ok(thread) => json(StatusCode::OK, &serde_json::json!({ "threadID": thread })),
+            let link = linked.and_then(|_| state.lock().unwrap().channel_link_of(kind, &input.handle)?.ok_or(ChannelError::Unlinked));
+            match link {
+                Ok(link) => link_reply(state, &link),
                 Err(error) => refused(error),
             }
+        }
+        Route::Bots | Route::Switch | Route::New | Route::Stop => {
+            let input = match body::object::<OwnerBody>(request).await {
+                Ok(input) => input,
+                Err(reply) => return reply,
+            };
+            owner_command(state, kind, route, input, admission).await
         }
         Route::Approve => {
             let input = match body::object::<CodeBody>(request).await {
@@ -188,8 +253,91 @@ pub(crate) async fn request(state: &State, kind: &str, route: Route, request: Re
     }
 }
 
+/// What only the owner's own handle may ask: never anything that creates, edits or deletes a bot, or reaches the
+/// vault, the network or plugin settings.
+async fn owner_command(state: &State, kind: &str, route: Route, input: OwnerBody, admission: Admission<'_>) -> Response<Body> {
+    let owner = state.lock().unwrap().channel_owner(kind, &input.handle);
+    let link = match owner {
+        Ok(link) => link,
+        Err(error) => return refused(error),
+    };
+    match route {
+        Route::Bots => match state.lock().unwrap().channel_bots() {
+            Ok(bots) => json(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "bots": bots.into_iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect::<Vec<_>>()
+                }),
+            ),
+            Err(error) => refused(error),
+        },
+        Route::Switch => {
+            let moved = state.lock().unwrap().channel_switch(kind, &input.handle, &input.bot);
+            match moved {
+                Ok(link) => link_reply(state, &link),
+                Err(error) => refused(error),
+            }
+        }
+        Route::New => {
+            let title = if input.title.trim().is_empty() { format!("{kind} conversation") } else { input.title };
+            let created = state.lock().unwrap().channel_new(kind, &input.handle, &title);
+            match created {
+                Ok(link) => link_reply(state, &link),
+                Err(error) => refused(error),
+            }
+        }
+        Route::Stop => crate::stop::thread(state.clone(), admission.turns, admission.settle, &link.thread, false).await,
+        _ => refused(ChannelError::Invalid),
+    }
+}
+
 /// The most text an inbound message's media may add.
 const EXTRACTS: usize = 60_000;
+
+/// The owner's own handle: an ordinary message in the bot's direct chat, as if typed in the app, marked with the
+/// channel it came through. Its media are real attachments; text the channel made from them, such as a voice note's
+/// transcript, follows the message's own.
+fn owner_message(
+    state: &State,
+    kind: &str,
+    link: &polymux_store::ChannelLink,
+    input: InboundBody,
+    admission: Admission<'_>,
+) -> Response<Body> {
+    if input.id.trim().is_empty() || input.id.len() > 256 || input.text.len() > 16384 {
+        return refused(ChannelError::Invalid);
+    }
+    let mut text = input.text;
+    for extract in clip(input.extracts, EXTRACTS) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&extract);
+    }
+    let send = crate::admit::Send {
+        id: polymux_store::Store::channel_message_id(kind, &link.handle, &input.id),
+        text,
+        attachments: (!input.attachments.is_empty()).then_some(input.attachments),
+        ..Default::default()
+    };
+    eprintln!("level=INFO msg=\"channel message\" source={kind} thread={}", link.thread);
+    let job = send.id.clone();
+    let inbound = input.id.clone();
+    let reply = crate::admit::accept(
+        state.clone(),
+        &link.thread,
+        send,
+        Some(&format!("client-{kind}")),
+        admission.clients,
+        admission.shutdown,
+        admission.draining,
+        Some(kind),
+    );
+    if reply.status().is_success() {
+        let _ = state.lock().unwrap().channel_job(&job, kind, &link.handle, &inbound);
+    }
+    reply
+}
 
 /// The text in a channel attachment: plain text read directly, anything else through the media-text tool in the
 /// sandbox. It reaches the bot only inside the message's untrusted quote.
@@ -324,6 +472,9 @@ struct Outgoing<'a> {
     attachments: Vec<OutgoingFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<OutgoingApproval>,
+    /// The channel's own id for the message this replies to, when it came from this handle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -352,6 +503,7 @@ struct OutgoingApproval {
 struct OutgoingOption {
     id: String,
     label: String,
+    outcome: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     code: String,
 }
@@ -398,6 +550,7 @@ fn sends(state: &State, thread: &str, message: &str) -> Vec<(String, String)> {
                     Some(code) => options.push(OutgoingOption {
                         id: option.id.clone(),
                         label: option.label.clone(),
+                        outcome: option.outcome.clone(),
                         code,
                     }),
                     None => in_app.push(option.label.clone()),
@@ -416,6 +569,7 @@ fn sends(state: &State, thread: &str, message: &str) -> Vec<(String, String)> {
                     options,
                     in_app,
                 }),
+                reply_to: None,
             };
             out.push((link.plugin.clone(), serde_json::to_string(&send).unwrap_or_default()));
         }
@@ -428,7 +582,7 @@ fn sends(state: &State, thread: &str, message: &str) -> Vec<(String, String)> {
     // The owner's handles see the whole chat; a guest only the replies to its own messages.
     let origin = found.run_id.as_deref().and_then(|run| store.channel_origin(run));
     let reaches = |link: &&polymux_store::ChannelLink| {
-        link.is_owner() || origin.as_ref().is_some_and(|(plugin, handle)| *plugin == link.plugin && *handle == link.handle)
+        link.is_owner() || origin.as_ref().is_some_and(|(plugin, handle, _)| *plugin == link.plugin && *handle == link.handle)
     };
     for link in links.iter().filter(reaches) {
         for file in &files {
@@ -442,6 +596,10 @@ fn sends(state: &State, thread: &str, message: &str) -> Vec<(String, String)> {
             text: text.clone(),
             attachments: files.clone(),
             approval: None,
+            reply_to: origin
+                .as_ref()
+                .filter(|(plugin, handle, inbound)| *plugin == link.plugin && *handle == link.handle && !inbound.is_empty())
+                .map(|(_, _, inbound)| inbound.clone()),
         };
         out.push((link.plugin.clone(), serde_json::to_string(&send).unwrap_or_default()));
     }
@@ -625,12 +783,28 @@ mod tests {
             (Method::GET, "/threads/x1/channels"),
             (Method::POST, "/threads/x1/channels"),
             (Method::GET, "/threads/inbound"),
+            (Method::POST, "/threads/x1/stop"),
+            (Method::PATCH, "/agents/x1"),
+            (Method::DELETE, "/agents/x1"),
+            (Method::GET, "/threads/bots"),
+            (Method::DELETE, "/threads/switch"),
+            (Method::PUT, "/threads/new"),
         ] {
             assert!(!crate::auth::client_route(&method, path), "{method} {path}");
         }
         for path in ["/threads/inbound", "/threads/link", "/threads/approve"] {
             assert!(crate::auth::client_route(&Method::POST, path));
             assert!(client_route(&Method::POST, path).is_some());
+        }
+        // The owner's commands; `channel_owner` refuses a guest's handle before any of them runs.
+        for (path, route) in [
+            ("/threads/bots", Route::Bots),
+            ("/threads/switch", Route::Switch),
+            ("/threads/new", Route::New),
+            ("/threads/stop", Route::Stop),
+        ] {
+            assert!(crate::auth::client_route(&Method::POST, path));
+            assert_eq!(client_route(&Method::POST, path), Some(route));
         }
     }
 

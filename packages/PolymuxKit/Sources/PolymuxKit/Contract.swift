@@ -745,6 +745,7 @@ public struct Message: Codable, Hashable, Sendable {
     public var agentID: String?
     public var mentions: [String]?
     public var reactions: [Reaction]?
+    public var source: String?
 
     public init(
         runID: String? = nil,
@@ -760,7 +761,8 @@ public struct Message: Codable, Hashable, Sendable {
         reply: ReplyContext? = nil,
         agentID: String? = nil,
         mentions: [String]? = nil,
-        reactions: [Reaction]? = nil
+        reactions: [Reaction]? = nil,
+        source: String? = nil
     ) {
         self.runID = runID
         self.error = error
@@ -776,6 +778,7 @@ public struct Message: Codable, Hashable, Sendable {
         self.agentID = agentID
         self.mentions = mentions
         self.reactions = reactions
+        self.source = source
     }
 }
 

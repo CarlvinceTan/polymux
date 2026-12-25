@@ -690,6 +690,7 @@ impl Store {
             queue_only,
             reply,
             route,
+            None,
         )
     }
 
@@ -705,6 +706,7 @@ impl Store {
         queue_only: bool,
         (reply_to, reply_part): (Option<&str>, Option<i64>),
         (targets, routing, mentions): (&[String], &str, Option<&[String]>),
+        source: Option<&str>,
     ) -> Result<crate::DirectAdmission, JournalError> {
         use crate::DirectAdmission::*;
         let request = journal::encoded(&crate::inbox::DirectRequest {
@@ -753,6 +755,28 @@ impl Store {
             }
             _ => return Ok(ReplyTarget),
         };
+        // Go's server.send: the text when there is any, then each attachment's stored record.
+        let mut parts = Vec::new();
+        if !text.is_empty() {
+            parts.push(Part {
+                kind: "text".to_owned(),
+                text: Some(text.to_owned()),
+                ..Default::default()
+            });
+        }
+        for attachment in attachments.unwrap_or_default() {
+            let data: Option<String> = tx
+                .query_row("SELECT data FROM attachments WHERE id=?", [attachment], |row| row.get(0))
+                .optional()?;
+            let Some(record) = data.and_then(|data| serde_json::from_str(&data).ok()) else {
+                return Ok(crate::DirectAdmission::Attachment);
+            };
+            parts.push(Part {
+                kind: "attachment".to_owned(),
+                attachment: Some(record),
+                ..Default::default()
+            });
+        }
         let mut message = Message {
             id: id.to_owned(),
             reply_to_id: reply_to.map(str::to_owned),
@@ -762,11 +786,8 @@ impl Store {
             role: "user".to_owned(),
             status: "done".to_owned(),
             created_at: clock::utc(&tx)?,
-            parts: Some(vec![Part {
-                kind: "text".to_owned(),
-                text: Some(text.to_owned()),
-                ..Default::default()
-            }]),
+            parts: Some(parts),
+            source: source.map(str::to_owned),
             ..Default::default()
         };
         for kind in ["message.start", "message.done"] {
@@ -784,7 +805,7 @@ impl Store {
         let parent = match targets {
             [target] if !queue_only => tx.query_row(
                 "SELECT id FROM runs WHERE thread_id=?1 AND agent_id=?2 AND status='running'
-                 AND json_extract(data,'$.trigger') NOT IN('created','child') ORDER BY rowid DESC LIMIT 1",
+                 AND json_extract(data,'$.trigger') NOT IN('created','child','guest') ORDER BY rowid DESC LIMIT 1",
                 [thread, target], |row| row.get::<_, String>(0),
             ).optional()?,
             _ => None,
@@ -2466,6 +2487,44 @@ mod tests {
                 .execute("DELETE FROM messages WHERE id=?", [id])
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_message_carries_its_attachments_and_never_steers_a_guest_turn() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO agents(id,data) VALUES('a','{}');
+             INSERT INTO threads(id,agent_id) VALUES('a','a');
+             INSERT INTO attachments(id,path,data) VALUES('f1','/tmp/f1',
+               '{\"id\":\"f1\",\"kind\":\"image\",\"name\":\"cat.png\",\"mimeType\":\"image/png\",\"size\":3,\"url\":\"/attachments/f1/content\",\"indexingState\":\"pending\"}');",
+        )
+        .unwrap();
+        let mut store = Store::new(db);
+        let route = (&["a".to_owned()][..], "mentions", None);
+        let missing = store
+            .admit("a", "m0", "", Some(&["nope".to_owned()]), None, false, (None, None), route, None)
+            .unwrap();
+        assert!(matches!(missing, crate::DirectAdmission::Attachment));
+        let accepted = store
+            .admit("a", "m1", "", Some(&["f1".to_owned()]), Some("client-imessage"), false, (None, None), route, Some("imessage"))
+            .unwrap();
+        let crate::DirectAdmission::Accepted(body) = accepted else {
+            panic!("not accepted");
+        };
+        let message: Message = serde_json::from_str(&body).unwrap();
+        let parts = message.parts.unwrap();
+        assert_eq!(parts.len(), 1, "no empty text part");
+        assert_eq!(parts[0].kind, "attachment");
+        assert_eq!(parts[0].attachment.as_ref().unwrap().name, "cat.png");
+        assert_eq!(message.source.as_deref(), Some("imessage"));
+        // A message that arrives while a guest's turn runs waits for its own turn.
+        let run = store.new_run("g", "a", "a", "guest").unwrap();
+        store.0.execute("UPDATE runs SET status='running', data=json_set(data,'$.status','running') WHERE id=?", [&run.id]).unwrap();
+        store
+            .admit("a", "m2", "hi", None, None, false, (None, None), route, None)
+            .unwrap();
+        let state: String = store.0.query_row("SELECT state FROM jobs WHERE id='m2'", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "queued");
     }
 
     #[test]
