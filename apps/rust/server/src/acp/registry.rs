@@ -500,12 +500,14 @@ mod tests {
 
         let (installed_both, _dir) = registry(&url, &["kilo", "npx"]).await;
         let launch = installed_both.launch("kilo").await.expect("binary launch");
-        assert_eq!(launch.command, "/usr/local/bin/kilo");
+        let kilo = PathBuf::from("/usr/local/bin").join("kilo");
+        assert_eq!(launch.command, kilo.to_string_lossy());
         assert_eq!(launch.args, ["acp"]);
 
         let (installed_npx, _dir) = registry(&url, &["npx"]).await;
         let launch = installed_npx.launch("kilo").await.expect("npx launch");
-        assert_eq!(launch.command, "/usr/local/bin/npx");
+        let npx = PathBuf::from("/usr/local/bin").join("npx");
+        assert_eq!(launch.command, npx.to_string_lossy());
         assert_eq!(launch.args, ["--yes", "@kilocode/cli@7", "acp"]);
     }
 

@@ -682,6 +682,10 @@ mod tests {
                 result = &mut sending => break result,
             }
         };
+        // The reply can win the race against deltas the agent sent before it.
+        while let Ok(delta) = received.try_recv() {
+            deltas.push(delta);
+        }
         (answer, deltas)
     }
 

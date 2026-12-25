@@ -263,11 +263,14 @@ pub(crate) fn mkdir_at(dir: &File, name: &CStr, _mode: u32) -> io::Result<()> {
     .map(drop)
 }
 
-/// FILE_RENAME_INFORMATION and FILE_LINK_INFORMATION share this layout.
-fn named_info(flag: u8, root: &File, name: &CStr) -> io::Result<Vec<u64>> {
+/// FILE_RENAME_INFORMATION and FILE_LINK_INFORMATION share this layout. Returns
+/// the buffer and its length, which is never under the struct's own size.
+fn named_info(flag: u8, root: &File, name: &CStr) -> io::Result<(Vec<u64>, usize)> {
     let name = wide(name)?;
     let offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
-    let size = offset + name.len() * 2;
+    let size = (offset + name.len() * 2)
+        .max(size_of::<FILE_RENAME_INFORMATION>())
+        .max(size_of::<FILE_LINK_INFORMATION>());
     let mut buffer = vec![0u64; size.div_ceil(8)];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
     // SAFETY: the buffer is 8-byte aligned and large enough for the header and name.
@@ -281,7 +284,7 @@ fn named_info(flag: u8, root: &File, name: &CStr) -> io::Result<Vec<u64>> {
             name.len(),
         );
     }
-    Ok(buffer)
+    Ok((buffer, size))
 }
 
 fn set_info(file: &File, buffer: *const u64, size: usize, class: i32) -> io::Result<()> {
@@ -300,8 +303,7 @@ fn set_info(file: &File, buffer: *const u64, size: usize, class: i32) -> io::Res
 
 pub(crate) fn rename_at(dir: &File, from: &CStr, to: &CStr) -> io::Result<()> {
     let file = create(dir, from, DELETE, FILE_OPEN, 0)?;
-    let buffer = named_info(1, dir, to)?;
-    let size = offset_of!(FILE_RENAME_INFORMATION, FileName) + wide(to)?.len() * 2;
+    let (buffer, size) = named_info(1, dir, to)?;
     set_info(&file, buffer.as_ptr(), size, FileRenameInformation)
 }
 
@@ -313,8 +315,7 @@ pub(crate) fn link_at(dir: &File, from: &CStr, to: &CStr) -> io::Result<()> {
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE,
     )?;
-    let buffer = named_info(0, dir, to)?;
-    let size = offset_of!(FILE_LINK_INFORMATION, FileName) + wide(to)?.len() * 2;
+    let (buffer, size) = named_info(0, dir, to)?;
     set_info(&file, buffer.as_ptr(), size, FileLinkInformation)
 }
 
