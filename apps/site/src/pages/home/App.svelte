@@ -141,7 +141,7 @@
           <a class="primary" href={client.url}><DownloadIcon />{downloadLabel}</a>
           <p>Version {version} · DMG · {formatFileSize(client.size)}</p>
         </div>
-        <p class="install-note">Apple silicon · macOS 27 or later</p>
+        <p class="install-note">Apple silicon · macOS 26 or later</p>
       {:else}
         <button class="primary" type="button" disabled><DownloadIcon />{downloadLabel}</button>
         <p class="install-note">The Mac installer isn’t available yet. <a href="/docs/installation/">Installation guide</a></p>

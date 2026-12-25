@@ -159,6 +159,7 @@ server() {
   build_id
   (
     cd "$ROOT/apps/rust/server"
+    export MACOSX_DEPLOYMENT_TARGET=11.0
     if [ "$profile" = release ]; then
       POLYMUX_BUILD_SHA="$SHA" POLYMUX_BUILD_TIME="$BUILT" cargo build --locked --release
     else

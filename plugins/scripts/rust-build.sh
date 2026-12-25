@@ -21,6 +21,7 @@ case ${3:-} in
 esac
 # A target that is this machine's own builds into the plain release folder.
 if [ "$TRIPLE" = "$(rustc -vV | sed -n 's/^host: //p')" ]; then TRIPLE=; fi
+export MACOSX_DEPLOYMENT_TARGET=11.0
 cargo build --locked --release --manifest-path "$MANIFEST" -p "polymux-$NAME" ${TRIPLE:+--target "$TRIPLE"}
 BUILT=${CARGO_TARGET_DIR:-$(dirname "$MANIFEST")/target}/${TRIPLE:+$TRIPLE/}release/polymux-$NAME
 mkdir -p "$(dirname "$OUT")"
