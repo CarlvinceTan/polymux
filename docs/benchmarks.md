@@ -76,6 +76,21 @@ Results land in `.build/bench/<time>/`: `summary.md` with the index and failed t
 - External suites, such as Terminal-Bench 2, BrowseComp-Plus, τ²-bench, GAIA2 and MacAgentBench, are mapped to categories in [the catalogue](../apps/rust/bench/catalog.md#external-suites). A suite joins an index only once it runs offline inside the sandbox.
 - App-control scenarios drive a Mac through device tools, so they run only in a macOS virtual machine sandbox, never on a real desktop. Browser scenarios drive Chromium against simulated websites the world serves locally.
 
+## Server performance harness (`scripted-only`)
+
+Separately from the live-model quality benchmark above, `scripts/perf.sh` measures the Rust server's footprint, CPU usage, store load and loopback tail latency in `scripted-only` mode: no live provider calls, no network and no real user data.
+
+```sh
+sh scripts/perf.sh                      # 5 repetitions, prints mode=scripted-only and name=value metrics
+sh scripts/perf.sh --smoke              # 1 repetition for quick local checks
+sh scripts/perf.sh --write-baseline     # updates scripts/perf-baseline.json for this platform
+```
+
+- **Harness (`scripts/perf.sh`, `scripts/perf.py`)**: builds the release server and worker, stages a private copy of both, runs `scripts/stress.py` for store-lock stress, then starts a throwaway server the way `scripts/run.sh` does (production `serve`, worker beside the binary, loopback listeners, no mDNS or tunnel) on a loopback scripted provider. The database holds 50 seeded direct bots and a 200-message chat. Held-open scripted turns run at 1, 10 and 50 concurrent streams while it samples whole-process-tree RSS. It also reports CPU per turn, read p50/p95, sidebar p95, cold start, first token, send latency, vault open time and database size, as the median across repetitions. It ports the measurements of the old Go-versus-Rust `perf_compare_test.go`.
+- **CI gate (`scripts/perf-gate.py`, `scripts/perf-baseline.json`)**: the `perf` job in `.github/workflows/tests.yml` compares `scripts/perf.sh` output with the committed baseline for the same platform. The footprint metrics (`binary_bytes`, `db_bytes`, `rss_idle_mib`, `rss_peak_1_mib`, `rss_peak_10_mib`, `rss_peak_50_mib`) fail past a fixed relative threshold on the median of the repetitions, and so do the in-process microbenches below. Wall-clock, CPU and loopback tail metrics are printed as advisory and never fail CI.
+- **Dependency pin check (`scripts/pin-check.py`)**: runs in CI and fails if `keepass` moves off `0.15.0` as a path dependency on `apps/rust/keepass`, or if `ring`, `reqwest`, `sqlite-vec` or TypeScript (`apps/site/package-lock.json`) leave `0.17.14`, `0.12.x`, `0.1.6` and `6.0.3`.
+- **Microbenches (`apps/rust/server/benches/hotpath.rs`, `lookups.rs`)**: `divan` benches run with `cargo bench --bench hotpath --bench lookups` in `apps/rust/server`. `hotpath.rs` covers gate dispatch, the decision cache, the gate round trip to a stub plugin and event enqueue. `lookups.rs` covers the proxy bound check and the warm-path secret lookup. `scripts/perf.sh` runs both five times and records the median of each bench as `bench_<name>_ns`. The gate fails any in-process bench (gate dispatch cached, decision cache hit, proxy bound checks, secret lookups) that passes twice its baseline plus 200 ns. The gate round trip, the disk-backed event enqueue and the loopback p50/p99 are advisory.
+
 ## Safety
 
 - Every effectful tool, such as bookings, email, purchases and files, is simulated, so nothing real can be reached, including from prompt-injection scenarios. Polymux runs with no host tools, only the world's, and the coding scenarios' tests run in their own sandbox.

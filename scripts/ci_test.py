@@ -11,29 +11,41 @@ from ci import affected, changed, plan, reused, selection
 
 class SelectionTests(unittest.TestCase):
     def test_site_only_does_not_build_native_targets(self):
-        self.assertEqual(affected(["apps/site/src/content/docs/example.md"]),
-                         {"server": False, "swift": False, "plugins": False, "site": True})
+        self.assertEqual(
+            affected(["apps/site/src/content/docs/example.md"]),
+            {"server": False, "swift": False, "plugins": False, "site": True, "perf": False, "pins": True},
+        )
 
     def test_shared_contracts_and_scripts_check_both(self):
         for path in ("contracts/polymux.schema.json", "scripts/run.sh", ".github/workflows/tests.yml"):
-            self.assertTrue(all(affected([path])[name] for name in ("server", "swift", "plugins")))
+            self.assertTrue(all(affected([path])[name] for name in ("server", "swift", "plugins", "perf", "pins")))
 
     def test_component_inputs_include_tests_locks_and_deletions(self):
         for path in ("apps/rust/server/src/main.rs", "apps/rust/server/Cargo.toml", "apps/rust/store/Cargo.lock"):
-            self.assertEqual(affected([path]), {"server": True, "swift": False, "plugins": False, "site": False})
+            self.assertEqual(
+                affected([path]),
+                {"server": True, "swift": False, "plugins": False, "site": False, "perf": True, "pins": True},
+            )
         for path in ("Package.resolved", "apps/Polymux/Info.plist", "packages/AvatarKit/removed.swift"):
-            self.assertEqual(affected([path]), {"server": False, "swift": True, "plugins": False, "site": False})
+            self.assertEqual(
+                affected([path]),
+                {"server": False, "swift": True, "plugins": False, "site": False, "perf": False, "pins": False},
+            )
         for path in ("plugins/permissions/plugin.json", "plugins/canvas/ui/canvas.js", "plugins/scripts/package.sh"):
-            self.assertEqual(affected([path]), {"server": False, "swift": False, "plugins": True, "site": False})
+            self.assertEqual(
+                affected([path]),
+                {"server": False, "swift": False, "plugins": True, "site": False, "perf": False, "pins": False},
+            )
         for path in ("apps/rust/permissions/src/main.rs", "apps/rust/plugins/Cargo.lock", "apps/rust/canvas/Cargo.toml"):
             self.assertTrue(affected([path])["plugins"])
+            self.assertTrue(affected([path])["pins"])
 
     def test_dev_combines_promotion_and_latest_push_changes(self):
         event = {"ref": "refs/heads/dev", "before": "prev"}
         cases = [
-            (["apps/rust/server/src/main.rs"], [], {"server"}),  # A revert still needs dev deployment checks.
-            ([], ["apps/rust/server/src/main.rs"], {"server"}),  # An earlier push is still part of the promotion.
-            (["apps/site/src/main.ts"], ["apps/Polymux/Info.plist"], {"swift", "site"}),
+            (["apps/rust/server/src/main.rs"], [], {"server", "perf", "pins"}),  # A revert still needs dev deployment checks.
+            ([], ["apps/rust/server/src/main.rs"], {"server", "perf", "pins"}),  # An earlier push is still part of the promotion.
+            (["apps/site/src/main.ts"], ["apps/Polymux/Info.plist"], {"swift", "site", "pins"}),
             (["plugins/index.json"], [], {"plugins", "site"}),
             ([], ["docs/development.md"], set()),
         ]
