@@ -1555,10 +1555,10 @@ pub(crate) struct AgentTool {
 
 /// Go's Manager.Tools: the tools of ready plugins that apply to the chat.
 pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
-    let records = state.lock().unwrap().plugins().unwrap_or_default();
+    let rows = plugin_rows(&state.lock().unwrap()).unwrap_or_default();
     let mut out = Vec::new();
-    for saved in records {
-        let Ok(record) = serde_json::from_str::<Record>(&saved.data) else {
+    for saved in rows.iter() {
+        let Some(record) = &saved.info else {
             continue;
         };
         if record.state != STATE_READY {
@@ -1590,12 +1590,31 @@ pub(crate) struct ChatGate {
 
 /// Go's Manager.gates: each gate plugin active in the chats, in plugin order, then chat order.
 pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate>, ()> {
+    let rows = plugin_rows(&state.lock().unwrap()).map_err(|_| ())?;
+    gates_in(&rows, chats)
+}
+
+/// The installed plugins' rows, parsed once per change to them.
+pub(crate) fn plugin_rows(
+    store: &polymux_store::Store,
+) -> rusqlite::Result<Arc<Vec<super::hotpath::Row<Record>>>> {
+    Ok(rows_at(store)?.1)
+}
+
+/// The rows with the revision they were read at, `None` when the store has none.
+pub(crate) fn rows_at(
+    store: &polymux_store::Store,
+) -> rusqlite::Result<(Option<u64>, Arc<Vec<super::hotpath::Row<Record>>>)> {
+    static ROWS: super::hotpath::Rows<Record> = super::hotpath::Rows::new();
+    ROWS.read(store, |data| serde_json::from_str(data).ok())
+}
+
+fn gates_in(rows: &[super::hotpath::Row<Record>], chats: &[String]) -> Result<Vec<ChatGate>, ()> {
     let mut chats = chats.to_vec();
     chats.sort();
     chats.dedup();
-    let records = state.lock().unwrap().plugins().map_err(|_| ())?;
     let mut out = Vec::new();
-    for saved in records {
+    for saved in rows {
         let active: Vec<&String> = chats
             .iter()
             .filter(|chat| saved.chats.contains(chat))
@@ -1603,7 +1622,7 @@ pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate
         if active.is_empty() {
             continue;
         }
-        let record: Record = serde_json::from_str(&saved.data).map_err(|_| ())?;
+        let record = saved.info.as_ref().ok_or(())?;
         if !record
             .manifest
             .provides
@@ -1625,7 +1644,7 @@ pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Record {
+pub(crate) struct Record {
     manifest: Manifest,
     state: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1826,14 +1845,14 @@ pub(crate) struct Staged {
 
 /// Go's `Gated`: whether a gate plugin binds any of the chats, assumed when it can't tell.
 pub(crate) fn gated(store: &polymux_store::Store, chats: &[String]) -> bool {
-    let Ok(rows) = store.plugins() else {
+    let Ok(rows) = plugin_rows(store) else {
         return true;
     };
-    for row in rows {
+    for row in rows.iter() {
         if !row.chats.iter().any(|chat| chats.contains(chat)) {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Record>(&row.data) else {
+        let Some(value) = &row.info else {
             return true;
         };
         if value
@@ -2022,3 +2041,7 @@ pub(crate) async fn adopt(
         .set_plugin_chats(name, &chats)
         .map_err(|err| err.to_string())
 }
+
+#[cfg(test)]
+#[path = "plugins_gate_tests.rs"]
+mod gate_tests;

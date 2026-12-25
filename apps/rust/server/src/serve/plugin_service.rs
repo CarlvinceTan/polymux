@@ -1,3 +1,4 @@
+use super::hotpath::client;
 use crate::{Body, State, full, response};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -278,19 +279,15 @@ impl PluginHost {
         } else {
             (QUICK_WAIT, QUICK_LIMIT)
         };
-        let client = reqwest::Client::builder()
-            .timeout(wait)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?;
         let body = format!(
             "{{\"chat\":{},\"agent\":{},\"args\":{}}}",
             serde_json::to_string(chat).unwrap_or_default(),
             serde_json::to_string(agent).unwrap_or_default(),
             if args.trim().is_empty() { "null" } else { args }
         );
-        let response = client
+        let response = client()
             .post(format!("http://{address}/tools/{tool}"))
+            .timeout(wait)
             .header("Authorization", format!("Bearer {token}"))
             .body(body)
             .send()
@@ -320,23 +317,8 @@ impl PluginHost {
     pub(crate) async fn post_gate(&self, plugin: &str, body: String) -> Option<GateAnswer> {
         let unit = self.services.lock().unwrap().get(plugin).cloned()?;
         let (address, token) = unit.current()?;
-        let client = reqwest::Client::builder()
-            .timeout(QUICK_WAIT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .ok()?;
-        let response = client
-            .post(format!("http://{address}/gate"))
-            .header("Authorization", format!("Bearer {token}"))
-            .body(body)
-            .send()
-            .await
-            .ok()?;
-        if response.status() != reqwest::StatusCode::OK {
-            return None;
-        }
-        let bytes = response.bytes().await.ok()?;
-        GateAnswer::decode(&bytes[..bytes.len().min(QUICK_LIMIT)])
+        let bytes = super::hotpath::post(&address, &token, "/gate", body, QUICK_WAIT, QUICK_LIMIT).await?;
+        GateAnswer::decode(&bytes)
     }
 
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
@@ -599,15 +581,11 @@ async fn terminate_child(child: &mut tokio::process::Child, pid: Option<libc::pi
 
 async fn wait_healthy(address: &str, token: &str) -> bool {
     let url = format!("http://{address}/health");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("plugin health client");
     let deadline = Instant::now() + READY_TIMEOUT;
     while Instant::now() < deadline {
-        if let Ok(resp) = client
+        if let Ok(resp) = client()
             .get(&url)
+            .timeout(Duration::from_secs(2))
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -622,13 +600,9 @@ async fn wait_healthy(address: &str, token: &str) -> bool {
 
 async fn query_transport(unit: &ServiceHandle) -> Result<Transport, ()> {
     let (address, token) = unit.current().ok_or(())?;
-    let client = reqwest::Client::builder()
-        .timeout(QUICK_WAIT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| ())?;
-    let resp = client
+    let resp = client()
         .get(format!("http://{address}/transport"))
+        .timeout(QUICK_WAIT)
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -641,16 +615,6 @@ async fn query_transport(unit: &ServiceHandle) -> Result<Transport, ()> {
         return Err(());
     }
     serde_json::from_slice::<Transport>(&body).map_err(|_| ())
-}
-
-fn proxy_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("plugin proxy client")
-    })
 }
 
 async fn proxy_request(
@@ -669,7 +633,7 @@ async fn proxy_request(
     let Ok(body) = request.into_body().collect().await else {
         return bad_gateway();
     };
-    let mut builder = proxy_client().request(method, &url);
+    let mut builder = client().request(method, &url);
     for (name, value) in &req_headers {
         if is_hop_by_hop(name.as_str())
             || name == header::HOST

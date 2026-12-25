@@ -69,7 +69,43 @@ struct RawText {
     intent: String,
 }
 
+/// Each connection's revisions start in their own range, so a revision names one store's plugin rows across the process.
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts every change to `plugins` and `plugin_chats` on this connection, cascades included. The count moves inside
+/// the writing statement, so a reader holding the store sees rows and revision agree. A connection that can't install
+/// it has no revision, and readers fall back to the rows.
+pub(crate) fn watch_revision(db: &rusqlite::Connection) {
+    let base = (EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) << 32;
+    let mut sql = format!(
+        "SAVEPOINT plugin_rev;
+         CREATE TEMP TABLE IF NOT EXISTS plugin_rev(n INTEGER NOT NULL);
+         DELETE FROM temp.plugin_rev;
+         INSERT INTO temp.plugin_rev(n) VALUES({base});"
+    );
+    for table in ["plugins", "plugin_chats"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            sql.push_str(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS plugin_rev_{table}_{event} AFTER {event} ON main.{table}
+                 BEGIN UPDATE temp.plugin_rev SET n=n+1; END;"
+            ));
+        }
+    }
+    sql.push_str("RELEASE plugin_rev;");
+    if db.execute_batch(&sql).is_err() {
+        let _ = db.execute_batch("ROLLBACK TO plugin_rev; RELEASE plugin_rev;");
+    }
+}
+
 impl Store {
+    /// The plugin rows' revision: equal revisions mean equal `plugins()`.
+    pub fn plugin_rev(&self) -> rusqlite::Result<u64> {
+        self.0
+            .prepare_cached("SELECT n FROM temp.plugin_rev")?
+            .query_row([], |row| row.get::<_, i64>(0))
+            .map(|n| n as u64)
+    }
+
     pub fn plugins(&self) -> rusqlite::Result<Vec<PluginRecord>> {
         let mut records = {
             let mut query = self

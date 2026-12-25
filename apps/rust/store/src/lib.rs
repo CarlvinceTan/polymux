@@ -133,6 +133,7 @@ fn checkpoint(db: &Connection) -> rusqlite::Result<()> {
 
 impl Store {
     fn new(connection: Connection) -> Self {
+        plugins::watch_revision(&connection);
         Self(connection, Arc::new(()), wake::Wakes::default(), None)
     }
 

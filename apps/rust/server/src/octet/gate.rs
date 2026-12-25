@@ -63,6 +63,13 @@ pub(super) fn bound_chats(state: &State, origin: &Origin) -> Vec<String> {
     }
 }
 
+/// The arguments as gates read them: reserialised once per call, `null` when they aren't JSON.
+fn canonical_args(args: &str) -> String {
+    serde_json::from_str::<Value>(args)
+        .and_then(|value| serde_json::to_string(&value))
+        .unwrap_or_else(|_| "null".to_owned())
+}
+
 /// What Go's Manager.Check answers: an allow, a refusal with its reason, or a question for the person.
 enum Raw {
     Allow,
@@ -77,7 +84,7 @@ async fn check(
     origin: &Origin,
     dir: &str,
     tool: &str,
-    args: &str,
+    args: &(&str, std::sync::OnceLock<String>),
     answer: &str,
 ) -> Raw {
     let chats = bound_chats(state, origin);
@@ -86,23 +93,25 @@ async fn check(
             "This chat's plugins could not be read, so the call was blocked.".to_owned(),
         );
     };
+    if gates.is_empty() {
+        return Raw::Allow;
+    }
     let host = PluginHost::current();
-    let args = serde_json::from_str::<Value>(args)
-        .and_then(|value| serde_json::to_string(&value))
-        .unwrap_or_else(|_| "null".to_owned());
+    let args = args.1.get_or_init(|| canonical_args(args.0));
+    // Everything but the chat is the same for each gate.
+    let mut tail = format!(
+        ",\"agent\":{},\"dir\":{},\"tool\":{},\"args\":{args}",
+        json!(origin.agent),
+        json!(dir),
+        json!(tool),
+    );
+    if !answer.is_empty() {
+        tail.push_str(&format!(",\"answer\":{}", json!(answer)));
+    }
+    tail.push('}');
     let mut asked = None;
     for gate in gates {
-        let mut body = format!(
-            "{{\"chat\":{},\"agent\":{},\"dir\":{},\"tool\":{},\"args\":{args}",
-            json!(gate.chat),
-            json!(origin.agent),
-            json!(dir),
-            json!(tool),
-        );
-        if !answer.is_empty() {
-            body.push_str(&format!(",\"answer\":{}", json!(answer)));
-        }
-        body.push('}');
+        let body = format!("{{\"chat\":{}{tail}", json!(gate.chat));
         let reply = match &host {
             Some(host) => host.post_gate(&gate.plugin, body).await,
             None => None,
@@ -147,7 +156,8 @@ pub(super) async fn decide(
     args: &str,
     call: &str,
 ) -> Verdict {
-    let ask = match check(state, origin, dir, tool, args, "").await {
+    let args = (args, std::sync::OnceLock::new());
+    let ask = match check(state, origin, dir, tool, &args, "").await {
         Raw::Allow => return Verdict::Allow,
         Raw::Block(reason) => return Verdict::Block(reason),
         Raw::Ask(ask) => ask,
@@ -156,7 +166,7 @@ pub(super) async fn decide(
         Ok(asked) => asked,
         Err(reason) => return Verdict::Block(reason),
     };
-    let raw = check(state, origin, dir, tool, args, &answer).await;
+    let raw = check(state, origin, dir, tool, &args, &answer).await;
     // Go's settleApproval after the plugins' second answer.
     let status = if matches!(raw, Raw::Allow) {
         "allowed"

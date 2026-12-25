@@ -52,6 +52,7 @@ pub(crate) mod diffcard;
 mod draft;
 mod first_bot;
 pub(crate) mod group;
+pub(crate) mod hotpath;
 mod misc_api;
 mod mover;
 mod multi_bot;
