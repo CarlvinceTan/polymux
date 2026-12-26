@@ -42,10 +42,18 @@ fn log_value(value: &str) -> String {
 
 /// A random 26-letter base32 token, like Go's `rand.Text`.
 pub fn random_text() -> String {
-    use std::io::Read;
     let mut bytes = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
+    #[cfg(unix)]
+    let read = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    // Windows has no /dev/urandom; Go's crypto/rand reads ProcessPrng there.
+    #[cfg(windows)]
+    // SAFETY: the buffer is writable for its length.
+    let read = unsafe {
+        windows_sys::Win32::Security::Cryptography::ProcessPrng(bytes.as_mut_ptr(), bytes.len())
+    } != 0;
+    if !read {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());

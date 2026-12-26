@@ -132,6 +132,8 @@ fn cached_gates_match_the_rows_after_any_change() {
             }
         },
     )
+    // Each case opens a store and writes it per change, which is slow on Windows runners.
+    .total_generation_timeout_ms(Some(120_000))
     .check();
 }
 

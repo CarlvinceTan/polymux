@@ -25,8 +25,12 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
 }
 
-/// `program args…` in the sandbox, able to write only `writable` (a file or a folder).
+/// `program args…` in the sandbox, able to write only `writable` (a file or a folder). None off macOS, which has no
+/// such sandbox, so untrusted media is never decoded there.
 pub(crate) fn command(program: &OsStr, args: &[&OsStr], writable: &Path) -> Option<Command> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let writable = resolved(writable)?;
     let mut command = Command::new("/bin/sh");
     command
@@ -98,7 +102,7 @@ pub(crate) async fn thumbnail(input: &Path, output: &Path, kind: &str) -> bool {
     made && output.is_file()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
