@@ -10,6 +10,7 @@ gate round trip and the disk-backed event enqueue are advisory only.
 
 import argparse
 import json
+import os
 import platform
 from pathlib import Path
 import sys
@@ -51,7 +52,8 @@ DEFAULT_THRESHOLDS = {
 
 
 def current_platform():
-    return f"{platform.system().lower()}-{platform.machine().lower()}"
+    ci = "-ci" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+    return f"{platform.system().lower()}-{platform.machine().lower()}{ci}"
 
 
 def parse_output(text):
@@ -184,6 +186,11 @@ def main(argv=None):
         action="store_true",
         help="Fail if any gated metric has a null baseline value.",
     )
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Print the comparison and what would fail, but always exit 0.",
+    )
     args = parser.parse_args(argv)
 
     raw_text = Path(args.input).read_text() if args.input else sys.stdin.read()
@@ -209,9 +216,10 @@ def main(argv=None):
     for line in lines:
         print(line)
     if not ok:
+        label = "WOULD FAIL (report-only)" if args.report_only else "FAIL"
         for failure in failures:
-            print(f"perf-gate: FAIL: {failure}", file=sys.stderr)
-        return 1
+            print(f"perf-gate: {label}: {failure}", file=sys.stderr)
+        return 0 if args.report_only else 1
     return 0
 
 

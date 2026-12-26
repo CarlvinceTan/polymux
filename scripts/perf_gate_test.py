@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 def load_module(name, filename):
@@ -141,6 +142,24 @@ class PerfGateTests(unittest.TestCase):
                 ["--input", str(out), "--baseline", str(base), "--platform", "linux-x86_64"]
             )
             self.assertEqual(code, 0)
+
+    def test_report_only_never_fails_but_enforcing_does(self):
+        regressed = SAMPLE_OUTPUT.replace("rss_peak_50_mib=200.0", "rss_peak_50_mib=900.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "perf.out"
+            base = root / "baseline.json"
+            out.write_text(regressed)
+            base.write_text(json.dumps(sample_baseline("linux-x86_64")))
+            args = ["--input", str(out), "--baseline", str(base), "--platform", "linux-x86_64"]
+            self.assertEqual(perf_gate.main(args), 1)
+            self.assertEqual(perf_gate.main([*args, "--report-only"]), 0)
+
+    def test_ci_runner_has_its_own_platform_tag(self):
+        with mock.patch.dict(perf_gate.os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertTrue(perf_gate.current_platform().endswith("-ci"))
+        with mock.patch.dict(perf_gate.os.environ, {}, clear=True):
+            self.assertFalse(perf_gate.current_platform().endswith("-ci"))
 
 
 if __name__ == "__main__":

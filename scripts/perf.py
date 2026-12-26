@@ -117,7 +117,8 @@ def agent_id(index):
 def platform_tag():
     system = platform.system().lower()
     machine = platform.machine().lower()
-    return f"{system}-{machine}"
+    ci = "-ci" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+    return f"{system}-{machine}{ci}"
 
 
 def percentile(samples, quantile):
@@ -147,7 +148,7 @@ def _sample_proc(root_pid):
     try:
         names = os.listdir("/proc")
     except OSError:
-        return 0.0, {}
+        return {}, {}
     for name in names:
         if not name.isdigit():
             continue
@@ -173,7 +174,7 @@ def _sample_ps(root_pid):
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        return 0.0, {}
+        return {}, {}
     procs = {}
     for line in out.splitlines():
         fields = line.split()
@@ -203,21 +204,33 @@ def _collect_tree(root_pid, procs):
             if ppid in members and pid not in members:
                 members.add(pid)
                 changed = True
-    rss_total = 0.0
+    rss_by_pid = {}
     cpu_by_pid = {}
     for pid in members:
         entry = procs.get(pid)
         if entry is None:
             continue
-        rss_total += entry[2]
+        rss_by_pid[pid] = entry[2]
         cpu_by_pid[pid] = entry[3]
-    return rss_total, cpu_by_pid
+    return rss_by_pid, cpu_by_pid
 
 
-def sample_tree(root_pid):
+def _sample(root_pid):
     if os.path.isdir("/proc"):
         return _sample_proc(root_pid)
     return _sample_ps(root_pid)
+
+
+def split_rss(root_pid, rss_by_pid):
+    """(tree, server, workers, worker count) in MiB for one sample; workers are every other process in the tree."""
+    total = sum(rss_by_pid.values())
+    server = rss_by_pid.get(root_pid, 0.0)
+    return {"tree": total, "server": server, "workers": total - server, "count": len(rss_by_pid) - (root_pid in rss_by_pid)}
+
+
+def sample_tree(root_pid):
+    rss_by_pid, cpu = _sample(root_pid)
+    return sum(rss_by_pid.values()), cpu
 
 
 class TreeSampler:
@@ -225,18 +238,19 @@ class TreeSampler:
         self.root_pid = root_pid
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
-        initial_rss, initial_cpu = sample_tree(root_pid)
+        initial_rss, initial_cpu = _sample(root_pid)
         self.baseline_cpu = dict(initial_cpu)
         self.last_cpu = dict(initial_cpu)
-        self.peak_rss = initial_rss
+        self.peak = split_rss(root_pid, initial_rss)
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
     def _observe(self):
-        rss, cpu = sample_tree(self.root_pid)
+        rss, cpu = _sample(self.root_pid)
+        now = split_rss(self.root_pid, rss)
         with self.lock:
-            if rss > self.peak_rss:
-                self.peak_rss = rss
+            if now["tree"] > self.peak["tree"]:
+                self.peak = now
             for pid, seconds in cpu.items():
                 if seconds > self.last_cpu.get(pid, 0.0):
                     self.last_cpu[pid] = seconds
@@ -269,12 +283,13 @@ def idle_cpu(root_pid, window=2.0):
 
 
 def idle_rss(root_pid):
+    """The median-by-tree of five idle samples, split into server and workers."""
     samples = []
     for _ in range(5):
-        rss, _ = sample_tree(root_pid)
-        samples.append(rss)
+        rss, _ = _sample(root_pid)
+        samples.append(split_rss(root_pid, rss))
         time.sleep(0.12)
-    return statistics.median(samples)
+    return sorted(samples, key=lambda sample: sample["tree"])[len(samples) // 2]
 
 
 class _QuietServer(ThreadingHTTPServer):
@@ -732,7 +747,7 @@ def measure_phase(server_pid, port, token, db_path, provider, n, rep, hold_secon
         wait_turn(db_path, tid)
 
     return {
-        "peak_rss_mib": sampler.peak_rss,
+        "peak": sampler.peak,
         "cpu_per_turn_s": sampler.cpu_delta() / float(n),
         "send_ms": statistics.median(send_latencies),
     }
@@ -816,7 +831,7 @@ def run_rep(server_bin, seed, provider, rep, hold_seconds):
             cold_start_ms = (time.monotonic() - t0) * 1000.0
 
             time.sleep(1.5)
-            rss_idle_mib = idle_rss(proc.pid)
+            rss_idle = idle_rss(proc.pid)
             idle_cpu_s = idle_cpu(proc.pid)
 
             db_path = rep_data / "polymux.db"
@@ -844,12 +859,14 @@ def run_rep(server_bin, seed, provider, rep, hold_seconds):
         db_bytes = db_footprint_bytes(rep_data)
         return {
             "cold_start_ms": cold_start_ms,
-            "rss_idle_mib": rss_idle_mib,
+            "rss": {
+                "rss_idle": rss_idle,
+                "rss_peak_1": phases[1]["peak"],
+                "rss_peak_10": phases[10]["peak"],
+                "rss_peak_50": phases[50]["peak"],
+            },
             "idle_cpu_s": idle_cpu_s,
             "first_token_ms": first_token_ms,
-            "rss_peak_1_mib": phases[1]["peak_rss_mib"],
-            "rss_peak_10_mib": phases[10]["peak_rss_mib"],
-            "rss_peak_50_mib": phases[50]["peak_rss_mib"],
             "cpu_per_turn_s": phases[50]["cpu_per_turn_s"],
             "send_ms": statistics.median([probe_send_ms, phases[1]["send_ms"]]),
             "read_p50s": reads["p50s"],
@@ -860,16 +877,27 @@ def run_rep(server_bin, seed, provider, rep, hold_seconds):
         }
 
 
+def summarize_rss(runs):
+    """Tree total, server only, workers total, worker count and per-worker average, by phase."""
+    out = {}
+    for base in ("rss_idle", "rss_peak_1", "rss_peak_10", "rss_peak_50"):
+        pick = lambda field: statistics.median(r["rss"][base][field] for r in runs)
+        out[f"{base}_mib"] = round(pick("tree"), 2)
+        out[f"{base}_server_mib"] = round(pick("server"), 2)
+        out[f"{base}_workers_mib"] = round(pick("workers"), 2)
+        count = pick("count")
+        out[f"{base}_workers_n"] = int(round(count))
+        out[f"{base}_worker_avg_mib"] = round(pick("workers") / count, 2) if count else 0.0
+    return out
+
+
 def summarize(binary_bytes, runs):
     read_p50s = [v for run in runs for v in run["read_p50s"]]
     read_p95s = [v for run in runs for v in run["read_p95s"]]
     return {
         "binary_bytes": int(binary_bytes),
+        **summarize_rss(runs),
         "vault_open_ms": round(statistics.median(r["vault_open_ms"] for r in runs), 3),
-        "rss_idle_mib": round(statistics.median(r["rss_idle_mib"] for r in runs), 2),
-        "rss_peak_1_mib": round(statistics.median(r["rss_peak_1_mib"] for r in runs), 2),
-        "rss_peak_10_mib": round(statistics.median(r["rss_peak_10_mib"] for r in runs), 2),
-        "rss_peak_50_mib": round(statistics.median(r["rss_peak_50_mib"] for r in runs), 2),
         "idle_cpu_s": round(statistics.median(r["idle_cpu_s"] for r in runs), 4),
         "cpu_per_turn_s": round(statistics.median(r["cpu_per_turn_s"] for r in runs), 4),
         "read_p50_ms": round(statistics.median(read_p50s), 3),

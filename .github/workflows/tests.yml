@@ -80,11 +80,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Scripted-only perf gate
+      - name: Scripted-only perf report
         run: |
           set -o pipefail
-          sh scripts/perf.sh | tee perf.out
-          python3 scripts/perf-gate.py --input perf.out
+          sh scripts/perf.sh --write-baseline | tee perf.out
+          # Report-only until a baseline recorded on this runner (platform darwin-arm64-ci) is committed; see docs/benchmarks.md.
+          python3 scripts/perf-gate.py --input perf.out --report-only
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-baseline-ci
+          path: |
+            perf.out
+            scripts/perf-baseline.json
 
   contracts:
     runs-on: ubuntu-latest
