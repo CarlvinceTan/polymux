@@ -42,8 +42,9 @@ impl Files {
         state: &State,
         request: Request<Incoming>,
         shutdown: &watch::Receiver<bool>,
+        channel: Option<&str>,
     ) -> Response<Body> {
-        match self.receive(state, request, shutdown).await {
+        match self.receive(state, request, shutdown, channel).await {
             Ok(body) => response(StatusCode::CREATED, "application/json", full(body)),
             Err(UploadError::Invalid) => bad_upload("Cannot read upload (maximum 128 MB)."),
             Err(UploadError::Missing) => bad_upload("Expected multipart field 'file'."),
@@ -65,6 +66,7 @@ impl Files {
         state: &State,
         request: Request<Incoming>,
         shutdown: &watch::Receiver<bool>,
+        channel: Option<&str>,
     ) -> Result<String, UploadError> {
         let mut form = Form::new(request).await?;
         let mut selected = None;
@@ -78,18 +80,9 @@ impl Files {
                 continue;
             }
 
-            // Unlike a Go-generated poster, silently dropping dimensions or the thumbnail
-            // would leave publicly visible Rust-only metadata after a handback.
             let mime_type = mime::content_type(&part.filename, &part.content_type);
             let kind = match mime_type.split_once('/').map(|(kind, _)| kind) {
-                Some("audio") => "audio",
-                Some("image" | "video") => {
-                    selected = Some(Err(UploadError::Unsupported(
-                        "Rust uploads do not support image or video thumbnails.",
-                    )));
-                    form.discard(false, true).await?;
-                    continue;
-                }
+                Some(kind @ ("audio" | "image" | "video")) => kind,
                 _ => "file",
             };
             if part.quoted_printable {
@@ -104,10 +97,13 @@ impl Files {
             let mut file = tokio::fs::File::from_std(file);
             let mut size = 0;
             while let Some(bytes) = form.chunk().await? {
+                size += bytes.len() as i64;
+                if channel.is_some() && size as usize > crate::serve::channel_api::MEDIA_LIMIT {
+                    return Err(UploadError::Unsupported("Channel media is limited to 100 MB."));
+                }
                 file.write_all(&bytes)
                     .await
                     .map_err(|_| UploadError::Incomplete)?;
-                size += bytes.len() as i64;
             }
             form.charge_file(size as usize)?;
             file.flush().await.map_err(|_| UploadError::Incomplete)?;
@@ -123,8 +119,21 @@ impl Files {
             };
             selected = Some(Ok((stage, file, record)));
         }
-        let (stage, file, record) = selected.ok_or(UploadError::Missing)??;
+        let (stage, file, mut record) = selected.ok_or(UploadError::Missing)??;
         file.sync_all().await.map_err(|_| UploadError::Incomplete)?;
+        let staged = self.directory.join(stage.temp.to_str().map_err(|_| UploadError::Server)?);
+        let poster = self.directory.join(format!("{}.jpg", record.id));
+        if record.kind == "image"
+            && let Some((width, height)) = crate::octet::output::image_size(&staged)
+        {
+            record.width = Some(f64::from(width));
+            record.height = Some(f64::from(height));
+        }
+        if (record.kind == "image" || record.kind == "video")
+            && crate::sandbox::thumbnail(&staged, &poster, &record.kind).await
+        {
+            record.thumbnail_url = Some(format!("/attachments/{}/thumbnail", record.id));
+        }
         let path = self.directory.join(&record.id);
         let path = path.to_str().ok_or(UploadError::Server)?;
         let body = polymux_settings::to_json(&record).ok_or(UploadError::Server)?;
@@ -134,7 +143,13 @@ impl Files {
             if *shutdown.borrow() {
                 return Err(UploadError::Closing);
             }
-            stage.publish(state, &record, path)?;
+            if let Err(error) = stage.publish(state, &record, path) {
+                let _ = std::fs::remove_file(&poster);
+                return Err(error);
+            }
+            if let Some(plugin) = channel {
+                let _ = state.lock().unwrap().channel_media(&record.id, plugin);
+            }
             Ok(format!("{body}\n"))
         })
     }

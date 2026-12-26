@@ -1,7 +1,9 @@
 mod errtext;
+mod lan;
 mod pig;
 mod slot;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -48,6 +50,9 @@ struct Turn {
     protocol_version: u32,
     command: String,
     request_id: String,
+    /// Set by a multiplexing host, which routes every frame of this turn by it.
+    #[serde(default)]
+    turn_id: Option<String>,
     run_id: String,
     #[serde(default)]
     host_run_id: Option<String>,
@@ -69,6 +74,9 @@ struct Turn {
     context_window_tokens: u64,
     #[serde(default)]
     input_parts: Vec<String>,
+    /// Images that go with the prompt, after its text, as base64 of the file's bytes.
+    #[serde(default)]
+    input_images: Vec<ResultImage>,
     /// Model-only text placed before the latest prompt in every request; never stored.
     #[serde(default)]
     fresh_parts: Vec<String>,
@@ -303,6 +311,7 @@ struct HostTool {
     results: Results,
     /// The registry the agent runs on, set once every tool is registered.
     host: Arc<std::sync::OnceLock<ExtensionHost>>,
+    wire: Wire,
 }
 
 /// A host tool parks on the parent's result for this exact call. It is never
@@ -356,7 +365,9 @@ impl Tool for HostTool {
         {
             frame["arguments_text"] = Value::String(text);
         }
-        write(&frame).map_err(|error| ToolError::new(error.to_string()))?;
+        self.wire
+            .write(&frame)
+            .map_err(|error| ToolError::new(error.to_string()))?;
         let result = {
             let mut results = self.results.lock().await;
             loop {
@@ -411,6 +422,24 @@ impl Tool for HostTool {
     }
 }
 
+/// One prompt image, held to the types every vision provider takes.
+fn prompt_image(image: &ResultImage) -> Result<octet_ai::Media> {
+    ensure!(
+        ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&image.mime_type.as_str()),
+        "unsupported prompt image type"
+    );
+    let octet_ai::ImageSource::Inline(bytes) =
+        serde_json::from_value(json!({"Inline": image.data}))?
+    else {
+        anyhow::bail!("expected inline image bytes");
+    };
+    ensure!(!bytes.is_empty(), "empty prompt image");
+    Ok(octet_ai::Media::image_bytes(
+        bytes,
+        image.mime_type.parse()?,
+    ))
+}
+
 fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
     let mut line = Vec::new();
     input
@@ -421,13 +450,32 @@ fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
 }
 
 fn write(frame: &Value) -> Result<()> {
-    let encoded = serde_json::to_vec(frame)?;
-    ensure!(encoded.len() < FRAME_LIMIT, "outbound frame too large");
-    let mut out = io::stdout().lock();
-    out.write_all(&encoded)?;
-    out.write_all(b"\n")?;
-    out.flush()?;
-    Ok(())
+    Wire::default().write(frame)
+}
+
+/// Where one turn's frames go: a multiplexed worker names the turn in each.
+#[derive(Clone, Default)]
+struct Wire(Option<Arc<str>>);
+
+impl Wire {
+    fn write(&self, frame: &Value) -> Result<()> {
+        let mut encoded = serde_json::to_vec(frame)?;
+        if let Some(turn) = &self.0 {
+            // The routing id leads the frame, so the host reads it without parsing the rest.
+            ensure!(encoded.len() > 2, "empty outbound frame");
+            let mut routed = serde_json::to_vec(&json!({ "turn_id": &**turn }))?;
+            routed.pop();
+            routed.push(b',');
+            routed.extend_from_slice(&encoded[1..]);
+            encoded = routed;
+        }
+        ensure!(encoded.len() < FRAME_LIMIT, "outbound frame too large");
+        let mut out = io::stdout().lock();
+        out.write_all(&encoded)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+        Ok(())
+    }
 }
 
 /// A lone surrogate in the arguments reaches the tool as U+FFFD, as Go's decoder gives it; the private character
@@ -454,6 +502,10 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Turn {
+    fn wire(&self) -> Wire {
+        Wire(self.turn_id.as_deref().map(Arc::from))
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             self.protocol_version == 1 && self.command == "run",
@@ -504,6 +556,14 @@ impl Turn {
             "empty text part"
         );
         ensure!(
+            self.input_images.is_empty()
+                || (self.image_input
+                    && self.input_images.len() <= 4
+                    && !self.input_parts.is_empty()
+                    && !self.wait_for_prompt_commit),
+            "prompt images need a vision model, prompt text and no prompt commit"
+        );
+        ensure!(
             self.fresh_parts.iter().all(|part| !part.is_empty()),
             "empty fresh text part"
         );
@@ -543,14 +603,21 @@ impl Turn {
                 "unsupported provider shape"
             );
         }
-        // A foreground turn may reach a Settings provider at any HTTP host, as Go's did; the host vets the URL.
+        let loopback = match self.base_url.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        // A foreground turn may reach a Settings provider over plain HTTP on a private network, as Go's did.
+        let remote_http = self.base_url.scheme() == "http" && self.stop_on_host_eof;
+        if remote_http {
+            if let Some(host) = self.base_url.host() {
+                lan::check(&host)?;
+            }
+        }
         let local_http = self.base_url.scheme() == "http"
-            && (self.stop_on_host_eof && self.base_url.host().is_some()
-                || match self.base_url.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    _ => false,
-                } && self.base_url.port().is_some())
+            && (remote_http && self.base_url.host().is_some()
+                || loopback && self.base_url.port().is_some())
             && !self.provider_https
             && self.provider_ca.is_none();
         let https = self.provider_https
@@ -574,6 +641,13 @@ impl Turn {
     }
 
     fn http_client(&self) -> Result<octet_ai::AiClient> {
+        let literal_loopback = matches!(
+            self.base_url.host(),
+            Some(Host::Ipv4(ip)) if ip.is_loopback()
+        ) || matches!(self.base_url.host(), Some(Host::Ipv6(ip)) if ip.is_loopback());
+        if self.base_url.scheme() == "http" && !literal_loopback {
+            return Ok(octet_ai::AiClient::with_http_client(lan::client()?));
+        }
         let Some(pem) = &self.provider_ca else {
             return Ok(octet_ai::AiClient::try_with_proxy_environment(
                 Default::default(),
@@ -595,6 +669,17 @@ impl Turn {
             client = client.add_root_certificate(root);
         }
         Ok(octet_ai::AiClient::with_http_client(client.build()?))
+    }
+
+    /// The route's cache conventions: a catalogue route that names no `session_id` header sends none.
+    fn cache(&self) -> octet_ai::CacheCompatibility {
+        let mut cache = octet_ai::CacheCompatibility::default();
+        if let Some(shape) = &self.shape {
+            if shape.facts["compat"]["sessionAffinityFormat"] == "openai-nosession" {
+                cache.send_session_id_header = false;
+            }
+        }
+        cache
     }
 
     /// What the catalogue says shapes this model's requests, in Octet's own terms.
@@ -768,7 +853,7 @@ impl Turn {
             },
             context_window_options: None,
             pricing: None,
-            cache: Default::default(),
+            cache: self.cache(),
             preset: self.preset(),
         })?;
         Ok(catalog.resolve(&model)?)
@@ -904,7 +989,7 @@ struct Events<'a> {
 impl Events<'_> {
     fn emit(&mut self, kind: &str, data: Value) -> Result<()> {
         self.seq += 1;
-        write(&json!({
+        self.turn.wire().write(&json!({
             "protocol_version": 1,
             "request_id": self.turn.request_id,
             "run_id": self.turn.run_id,
@@ -1630,64 +1715,88 @@ fn export_handback(path: &Path) -> Result<()> {
     }))
 }
 
-async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
+/// The channels one turn reads the host's frames from.
+struct Sinks {
+    results: mpsc::UnboundedSender<ToolResult>,
+    steer: mpsc::UnboundedSender<HostFrame>,
+    fresh: mpsc::UnboundedSender<(String, Vec<String>)>,
+    credentials: mpsc::UnboundedSender<String>,
+    grants: mpsc::UnboundedSender<()>,
+}
+
+struct Inbox {
+    results: mpsc::UnboundedReceiver<ToolResult>,
+    steers: mpsc::UnboundedReceiver<HostFrame>,
+    fresh: mpsc::UnboundedReceiver<(String, Vec<String>)>,
+    credentials: mpsc::UnboundedReceiver<String>,
+    grants: mpsc::UnboundedReceiver<()>,
+}
+
+fn inbox() -> (Sinks, Inbox) {
+    let (results, results_rx) = mpsc::unbounded_channel();
+    let (steer, steers) = mpsc::unbounded_channel();
+    let (fresh, fresh_rx) = mpsc::unbounded_channel();
+    let (credentials, credentials_rx) = mpsc::unbounded_channel();
+    let (grants, grants_rx) = mpsc::unbounded_channel();
+    (
+        Sinks {
+            results,
+            steer,
+            fresh,
+            credentials,
+            grants,
+        },
+        Inbox {
+            results: results_rx,
+            steers,
+            fresh: fresh_rx,
+            credentials: credentials_rx,
+            grants: grants_rx,
+        },
+    )
+}
+
+impl Sinks {
+    /// Hands one frame to its turn; false once the turn is gone.
+    fn route(&self, frame: HostFrame) -> bool {
+        match frame {
+            HostFrame::ToolResult(result) => self.results.send(result).is_ok(),
+            HostFrame::FreshResult { call_id, parts } => self.fresh.send((call_id, parts)).is_ok(),
+            HostFrame::Credential { api_key } => self.credentials.send(api_key).is_ok(),
+            HostFrame::Slot => self.grants.send(()).is_ok(),
+            frame => self.steer.send(frame).is_ok(),
+        }
+    }
+}
+
+/// The turn's directory, which must be the worker's own.
+fn checked_dir(turn: &Turn) -> Result<PathBuf> {
     turn.validate()?;
     let dir = fs::canonicalize(&turn.dir)?;
     ensure!(
         dir == fs::canonicalize(std::env::current_dir()?)? && dir.join(&turn.session_id) != dir,
         "invalid fixture directory"
     );
-    let (send, receive) = mpsc::unbounded_channel();
-    let (steer, steers) = mpsc::unbounded_channel();
-    let (fresh_send, fresh_receive) = mpsc::unbounded_channel();
-    let (credentials, credential_replies) = mpsc::unbounded_channel();
-    let (grants, slot_grants) = mpsc::unbounded_channel();
+    Ok(dir)
+}
+
+async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
+    let dir = checked_dir(turn)?;
+    let (sinks, inbox) = inbox();
     let (host, host_eof) = oneshot::channel::<()>();
     std::thread::spawn(move || {
         // Dropping the sender wakes the foreground turn even if it is blocked on I/O.
         let _host = host;
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { return };
-            match serde_json::from_str::<HostFrame>(&line) {
-                Ok(HostFrame::ToolResult(result)) => {
-                    if send.send(result).is_err() {
-                        return;
-                    }
+            if let Ok(frame) = serde_json::from_str::<HostFrame>(&line) {
+                if !sinks.route(frame) {
+                    return;
                 }
-                Ok(HostFrame::FreshResult { call_id, parts }) => {
-                    if fresh_send.send((call_id, parts)).is_err() {
-                        return;
-                    }
-                }
-                Ok(HostFrame::Credential { api_key }) => {
-                    if credentials.send(api_key).is_err() {
-                        return;
-                    }
-                }
-                Ok(HostFrame::Slot) => {
-                    if grants.send(()).is_err() {
-                        return;
-                    }
-                }
-                Ok(frame) => {
-                    if steer.send(frame).is_err() {
-                        return;
-                    }
-                }
-                _ => {}
             }
         }
     });
-    let running = run_turn(
-        turn,
-        events,
-        dir,
-        receive,
-        steers,
-        fresh_receive,
-        credential_replies,
-        slot_grants,
-    );
+    let running = octet_ai::with_malformed_arguments(run_turn(turn, events, dir, inbox));
     if !turn.stop_on_host_eof {
         return running.await;
     }
@@ -1698,16 +1807,15 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     }
 }
 
-async fn run_turn(
-    turn: &Turn,
-    events: &mut Events<'_>,
-    dir: PathBuf,
-    receive: mpsc::UnboundedReceiver<ToolResult>,
-    mut steers: mpsc::UnboundedReceiver<HostFrame>,
-    fresh_receive: mpsc::UnboundedReceiver<(String, Vec<String>)>,
-    credential_replies: mpsc::UnboundedReceiver<String>,
-    slot_grants: mpsc::UnboundedReceiver<()>,
-) -> Result<()> {
+async fn run_turn(turn: &Turn, events: &mut Events<'_>, dir: PathBuf, inbox: Inbox) -> Result<()> {
+    let Inbox {
+        results: receive,
+        mut steers,
+        fresh: fresh_receive,
+        credentials: credential_replies,
+        grants: slot_grants,
+    } = inbox;
+    let wire = turn.wire();
     let path = dir.join(format!("{}.jsonl", turn.session_id));
     // Keep the descriptor until the turn (including its last journal append) drops.
     let writer = turn
@@ -1721,7 +1829,9 @@ async fn run_turn(
     let history = pig::History::default();
     let requested = Arc::new(std::sync::Mutex::new(None));
     extensions.provider_request_hook(ObserveFactory(observed.clone()));
-    let slot = turn.provider_slots.then(|| slot::Slot::new(slot_grants));
+    let slot = turn
+        .provider_slots
+        .then(|| slot::Slot::new(slot_grants, wire.clone()));
     if let Some(slot) = &slot {
         extensions.provider_request_hook(SlotFactory(slot.clone()));
     }
@@ -1742,6 +1852,7 @@ async fn run_turn(
                 replies: Arc::new(AsyncMutex::new(credential_replies)),
                 anthropic_oauth: shape.auth == "anthropic-oauth",
                 started: Arc::default(),
+                wire: wire.clone(),
             }),
             api: shape.api.clone(),
             provider: shape.provider.clone(),
@@ -1763,6 +1874,7 @@ async fn run_turn(
             next: next.clone(),
             results: results.clone(),
             host: host.clone(),
+            wire: wire.clone(),
         });
     }
     let _ = host.set(extensions.clone());
@@ -1860,8 +1972,10 @@ async fn run_turn(
         let callback = turn.fresh_callback;
         let fixed = turn.fresh_parts.clone();
         let slot = slot.clone();
+        let wire = wire.clone();
         agent.set_fresh_source(Arc::new(move || {
             let fresh = fresh.clone();
+            let wire = wire.clone();
             let call = format!("fresh-{}", counter.fetch_add(1, Ordering::Relaxed));
             let slot = slot.clone();
             let fixed = fixed.clone();
@@ -1869,7 +1983,10 @@ async fn run_turn(
                 let mut parts = fixed;
                 if callback {
                     parts = Vec::new();
-                    if write(&json!({"type": "fresh_request", "call_id": call})).is_ok() {
+                    if wire
+                        .write(&json!({"type": "fresh_request", "call_id": call}))
+                        .is_ok()
+                    {
                         let mut fresh = fresh.lock().await;
                         while let Some((id, answer)) = fresh.recv().await {
                             if id == call {
@@ -1887,13 +2004,16 @@ async fn run_turn(
         }));
     }
     agent.set_abort_pending_tools(turn.abort_pending_tools);
-    let input = UserInput::from(
-        turn.input_parts
-            .iter()
-            .cloned()
-            .map(InputPart::Text)
-            .collect::<Vec<_>>(),
-    );
+    let mut parts: Vec<InputPart> = turn
+        .input_parts
+        .iter()
+        .cloned()
+        .map(InputPart::Text)
+        .collect();
+    for image in &turn.input_images {
+        parts.push(InputPart::Media(prompt_image(image)?));
+    }
+    let input = UserInput::from(parts);
 
     events.emit("accepted", json!({"registered_tools": []}))?;
     if turn.wait_for_session_commit {
@@ -1989,7 +2109,7 @@ async fn run_turn(
                 if turn.steer_before_request
                     && !result.as_ref().is_ok_and(|result| result.terminates_run()) =>
             {
-                write(&json!({"type": "steer_ready", "call_id": id.0}))?;
+                wire.write(&json!({"type": "steer_ready", "call_id": id.0}))?;
                 let Some(HostFrame::SteerBatch { call_id, messages }) = steers.recv().await else {
                     anyhow::bail!("missing fixture steer batch");
                 };
@@ -2011,7 +2131,7 @@ async fn run_turn(
             AgentEvent::SteeringDelivered { messages } => {
                 let (call, count) = pending.take().context("unexpected fixture steer")?;
                 ensure!(messages.len() == count, "incomplete fixture steer batch");
-                write(&json!({"type": "steer_saved", "call_id": call, "count": count}))?;
+                wire.write(&json!({"type": "steer_saved", "call_id": call, "count": count}))?;
                 let Some(HostFrame::SteerCommit { call_id }) = steers.recv().await else {
                     anyhow::bail!("host closed before steer commit");
                 };
@@ -2146,16 +2266,23 @@ async fn main() -> Result<()> {
             "data": {"sdk_version": "0.10.10", "features": {
                 "streaming": true, "inline_models": true, "persistent_sessions": true,
                 "prompt_display_text": true, "polymux_wire": true, "fixture_steer_batch": true, "deferred_tools": true,
-                "historical_images": true, "provider_https": true,
+                "historical_images": true, "input_images": true, "provider_https": true,
                 "provider_headers": true, "provider_http_400": true,
                 "provider_shapes": true, "credential_refresh": true, "provider_slots": true, "provider_failures": true,
                 "session_commit": true, "stop_on_host_eof": true, "fresh_handback": true, "fresh_context": true, "fresh_callback": true, "abort_pending_tools": true,
-                "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK
+                "prompt_commit": PROMPT_WRITER_LOCK, "prompt_writer_lock_v1": PROMPT_WRITER_LOCK,
+                "multiplex": true
             }}
         }))?;
-        let turn = read::<Turn>(&mut input).context("run request")?;
+        let turn = read::<Value>(&mut input).context("run request")?;
         (hello, turn)
     };
+    // A host that names its turns keeps this process for all of them; without a
+    // routing id the worker runs one turn and exits.
+    if turn.get("turn_id").is_some_and(Value::is_string) {
+        return multiplex(turn).await;
+    }
+    let turn: Turn = serde_json::from_value(turn).context("run request")?;
     ensure!(hello.request_id != turn.request_id, "duplicate request ID");
     let mut events = Events {
         turn: &turn,
@@ -2170,9 +2297,181 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// One worker for many turns: each runs as its own task, and every frame names its turn.
+async fn multiplex(first: Value) -> Result<()> {
+    let (lines, mut input) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut turns = HashMap::new();
+    let mut sessions = HashMap::new();
+    start_turn(first, &mut turns, &mut sessions);
+    while let Some(line) = input.recv().await {
+        let Ok(mut frame) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if frame["command"] == "run" {
+            start_turn(frame, &mut turns, &mut sessions);
+            continue;
+        }
+        let Some(Value::String(id)) = frame
+            .as_object_mut()
+            .and_then(|frame| frame.remove("turn_id"))
+        else {
+            continue;
+        };
+        if frame["type"] == "abort" {
+            // Dropping the turn's future closes its provider stream and its journal, as killing its process did.
+            if let Some(turn) = turns.remove(&id) {
+                let _ = turn.abort.send(());
+            }
+        } else if let Some(turn) = turns.get(&id) {
+            if let Ok(frame) = serde_json::from_value::<HostFrame>(frame) {
+                if !turn.sinks.route(frame) {
+                    turns.remove(&id);
+                }
+            }
+        }
+        turns.retain(|_, turn| !turn.abort.is_closed());
+        sessions.retain(|_, ended: &mut tokio::task::JoinHandle<()>| !ended.is_finished());
+    }
+    // The host is gone: no turn may keep writing or dialling.
+    for (_, turn) in turns {
+        let _ = turn.abort.send(());
+    }
+    Ok(())
+}
+
+struct Running {
+    sinks: Sinks,
+    abort: oneshot::Sender<()>,
+}
+
+fn start_turn(
+    request: Value,
+    turns: &mut HashMap<String, Running>,
+    sessions: &mut HashMap<PathBuf, tokio::task::JoinHandle<()>>,
+) {
+    let Some(id) = request["turn_id"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let wire = Wire(Some(Arc::from(id.as_str())));
+    let turn = match serde_json::from_value::<Turn>(request) {
+        Ok(turn) => turn,
+        Err(_) => {
+            let _ = wire.write(&json!({"type": "turn_end", "ok": false}));
+            return;
+        }
+    };
+    let (sinks, inbox) = inbox();
+    let (abort, aborted) = oneshot::channel::<()>();
+    // Turns of one session run one after another, so a stopped turn has let go of
+    // its journal before the next one opens it.
+    let session = turn.dir.join(&turn.session_id);
+    let previous = sessions.remove(&session);
+    let ended = tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        let task = tokio::spawn(async move {
+            let mut events = Events {
+                turn: &turn,
+                seq: 0,
+            };
+            let work = async {
+                let result = match checked_dir(&turn) {
+                    Ok(dir) => {
+                        octet_ai::with_malformed_arguments(run_turn(&turn, &mut events, dir, inbox))
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(()) => Ok(()),
+                    Err(error) => events.emit(
+                        "final_result",
+                        json!({"status": "error", "error": error.to_string()}),
+                    ),
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = aborted => false,
+                result = work => result.is_ok(),
+            }
+        });
+        // A panic ends only this turn; the host reads the end as an unsuccessful exit.
+        let ok = task.await.unwrap_or(false);
+        let _ = wire.write(&json!({"type": "turn_end", "ok": ok}));
+    });
+    sessions.insert(session, ended);
+    turns.insert(id, Running { sinks, abort });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A malformed call's arguments text, as the stream assembler records it for one turn.
+    fn malformed_turn(call: &str, arguments: &str) {
+        use octet_ai::{
+            CanonicalStreamAssembler, ModelId, Protocol, StopReason, StreamEvent, ToolCallId,
+        };
+        let mut stream =
+            CanonicalStreamAssembler::new(ModelId("m".into()), Protocol::OpenAiChat, None, &[])
+                .unwrap();
+        stream
+            .push(StreamEvent::Started { response_id: None })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallStart {
+                async_execution: false,
+                index: 0,
+                id: ToolCallId(call.into()),
+                name: "read".into(),
+            })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallArgsDelta {
+                index: 0,
+                delta: arguments.into(),
+            })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallEnd {
+                index: 0,
+                argument_error: None,
+            })
+            .unwrap();
+        stream.finish(StopReason::ToolUse).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_arguments_stay_with_their_turn() {
+        let both = Arc::new(tokio::sync::Barrier::new(2));
+        let (first, second) = (both.clone(), both.clone());
+        let broken = tokio::spawn(octet_ai::with_malformed_arguments(async move {
+            malformed_turn("call_1", "{\"path\": oops");
+            first.wait().await;
+            first.wait().await;
+            octet_ai::take_malformed_arguments("call_1")
+        }));
+        let clean = tokio::spawn(octet_ai::with_malformed_arguments(async move {
+            second.wait().await;
+            malformed_turn("call_1", "{\"path\": \"a\"}");
+            let seen = octet_ai::take_malformed_arguments("call_1");
+            second.wait().await;
+            seen
+        }));
+        assert_eq!(broken.await.unwrap().as_deref(), Some("{\"path\": oops"));
+        assert_eq!(clean.await.unwrap(), None);
+        assert_eq!(octet_ai::take_malformed_arguments("call_1"), None);
+    }
 
     /// PiG's transcripts as the three wire APIs carry them (recorded from PiG v0.7.0).
     #[test]
@@ -2300,14 +2599,51 @@ mod tests {
 
     // A Settings provider on a LAN or tailnet host is plain HTTP, as Go served it; only a foreground turn reaches it.
     #[test]
-    fn a_foreground_turn_reaches_a_remote_http_provider() -> Result<()> {
-        for url in ["http://100.64.0.7:8080/v1", "http://llama.local/v1"] {
+    fn a_foreground_turn_reaches_a_private_http_provider() -> Result<()> {
+        for url in [
+            "http://100.64.0.7:8080/v1",
+            "http://192.168.1.9/v1",
+            "http://llama.local/v1",
+            "http://[fd00::2]:1/v1",
+        ] {
             let mut request = turn();
             request["base_url"] = json!(url);
             request["stop_on_host_eof"] = json!(true);
             serde_json::from_value::<Turn>(request.clone())?.validate()?;
+            serde_json::from_value::<Turn>(request.clone())?.http_client()?;
+            request["stop_on_host_eof"] = json!(false);
+            assert!(
+                serde_json::from_value::<Turn>(request.clone())?
+                    .validate()
+                    .is_err(),
+                "{url} in the background"
+            );
+            request["stop_on_host_eof"] = json!(true);
             request["base_url"] = json!(format!("{url}?key=x"));
             assert!(serde_json::from_value::<Turn>(request)?.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_foreground_turn_refuses_plain_http_to_a_public_address() -> Result<()> {
+        for url in [
+            "http://8.8.8.8/v1",
+            "http://100.128.0.1/v1",
+            "http://172.32.0.1:80/v1",
+            "http://[2606:4700::1111]/v1",
+        ] {
+            let mut request = turn();
+            request["base_url"] = json!(url);
+            request["stop_on_host_eof"] = json!(true);
+            let error = serde_json::from_value::<Turn>(request)?
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("loopback and private-network"),
+                "{url}: {error}"
+            );
         }
         Ok(())
     }

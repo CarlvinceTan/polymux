@@ -47,12 +47,24 @@ public final class VoiceAudio {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw SpeechFailure.audio
         }
-        if duplex {
-            try engine.connectNode(player, to: engine.mainMixerNode, format: format)
-            try engine.connectNode(engine.mainMixerNode, to: engine.outputNode, format: format)
-        }
-        try input.__installTap(onBus: 0, bufferSize: 1024, format: duplex ? format : inputFormat, error: ()) { @Sendable buffer, time in
-            capture.consume(buffer, time: time)
+        let tapFormat = duplex ? format : inputFormat
+        if #available(macOS 27, iOS 27, *) {
+            if duplex {
+                try engine.connectNode(player, to: engine.mainMixerNode, format: format)
+                try engine.connectNode(engine.mainMixerNode, to: engine.outputNode, format: format)
+            }
+            try input.__installTap(onBus: 0, bufferSize: 1024, format: tapFormat, error: ()) { @Sendable buffer, time in
+                capture.consume(buffer, time: time)
+            }
+        } else {
+            // The throwing variants arrived in 27; these are their deprecated predecessors.
+            if duplex {
+                engine.connect(player, to: engine.mainMixerNode, format: format)
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { @Sendable buffer, time in
+                capture.consume(buffer, time: time)
+            }
         }
         tapped = true
         engine.prepare()
@@ -96,9 +108,54 @@ public final class VoiceAudio {
     }
 }
 
+fileprivate protocol InputConverting: AnyObject {
+    func convert(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) throws -> [AnalyzerInput]
+}
+
+@available(macOS 27, iOS 27, *)
+private final class SystemConverter: InputConverting {
+    private let converter: AnalyzerInputConverter
+
+    init(format: AVAudioFormat) { converter = AnalyzerInputConverter(analyzerFormat: format) }
+
+    func convert(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) throws -> [AnalyzerInput] {
+        try converter.convert(buffer, at: time)
+    }
+}
+
+// Before 27 the analyzer has no converter, so resample by hand.
+private final class FallbackConverter: InputConverting {
+    private let format: AVAudioFormat
+    private var converter: AVAudioConverter?
+
+    init(format: AVAudioFormat) { self.format = format }
+
+    func convert(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) throws -> [AnalyzerInput] {
+        if buffer.format == format { return [AnalyzerInput(buffer: buffer)] }
+        if converter == nil { converter = AVAudioConverter(from: buffer.format, to: format) }
+        guard let converter else { throw SpeechFailure.audio }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw SpeechFailure.audio }
+        var supplied = false
+        var failure: NSError?
+        let status = converter.convert(to: out, error: &failure) { _, inputStatus in
+            if supplied {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        if status == .error { throw failure ?? SpeechFailure.audio }
+        return out.frameLength > 0 ? [AnalyzerInput(buffer: out)] : []
+    }
+}
+
 // The audio tap calls this serially; the converter may retain input audio.
 nonisolated final class VoiceCapture: AudioCapture, @unchecked Sendable {
-    private let converter: AnalyzerInputConverter?
+    private let converter: (any InputConverting)?
     private let inputs: AsyncStream<AnalyzerInput>.Continuation?
     private let buffers: AsyncStream<VoiceBuffer>.Continuation?
     private let events: AsyncThrowingStream<VoiceEvent, Error>.Continuation
@@ -114,7 +171,11 @@ nonisolated final class VoiceCapture: AudioCapture, @unchecked Sendable {
         inputs: AsyncStream<AnalyzerInput>.Continuation,
         events: AsyncThrowingStream<VoiceEvent, Error>.Continuation
     ) {
-        converter = AnalyzerInputConverter(analyzerFormat: format)
+        if #available(macOS 27, iOS 27, *) {
+            converter = SystemConverter(format: format)
+        } else {
+            converter = FallbackConverter(format: format)
+        }
         self.inputs = inputs
         buffers = nil
         self.events = events

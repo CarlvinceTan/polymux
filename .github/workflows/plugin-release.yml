@@ -48,6 +48,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       NAME: ${{ needs.plugin.outputs.name }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - id: support
         run: |

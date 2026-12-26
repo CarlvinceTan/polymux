@@ -19,10 +19,12 @@ mod media;
 mod model;
 mod octet;
 mod pig;
+mod plain;
 mod privacy;
 mod proxy;
 mod push;
 mod read;
+mod sandbox;
 mod serve;
 mod sshagent;
 mod stop;
@@ -87,6 +89,16 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("host") => return host::run(args).await,
         Some("serve" | "server") => return serve::run(args).await,
         Some("drain") => return drain::run(args).await,
+        // The sandboxed poster maker uploads run (`sandbox::thumbnail`).
+        Some("media-thumbnail") => {
+            let args: Vec<_> = args.collect();
+            let [kind, input, output] = args.as_slice() else {
+                return Err("usage: polymux media-thumbnail <image|video> <input> <output>".into());
+            };
+            let kind = kind.to_str().filter(|kind| matches!(*kind, "image" | "video")).ok_or("unknown media kind")?;
+            return octet::output::make_thumbnail(input.as_ref(), output.as_ref(), kind)
+                .map_err(|error| error.to_string().into());
+        }
         Some("privacy") => {
             privacy::print();
             return Ok(());
@@ -256,8 +268,10 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                         );
                     }
                     let device = match &auth {
+                        // The fixture has no channel routes, so a channel client reaches nothing here.
                         Some(auth) => match auth.authenticate(&request) {
-                            Ok(device) => Some(device),
+                            Ok((device, None)) => Some(device),
+                            Ok((_, Some(_))) => return Ok::<_, Infallible>(auth::Refused::Peer.reply()),
                             Err(refused) => return Ok::<_, Infallible>(refused.reply()),
                         },
                         None => None,

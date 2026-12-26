@@ -51,7 +51,14 @@ enum AlarmBridge {
             let label = String((command.label ?? "Alarm").prefix(64))
             let schedule = Alarm.Schedule.relative(.init(time: .init(hour: parts[0], minute: parts[1]),
                                                          repeats: weekdays.isEmpty ? .never : .weekly(weekdays)))
-            let attributes = AlarmAttributes<Metadata>(presentation: AlarmPresentation(alert: .init(title: LocalizedStringResource(stringLiteral: label))),
+            let title = LocalizedStringResource(stringLiteral: label)
+            let alert: AlarmPresentation.Alert
+            if #available(iOS 26.1, *) {
+                alert = .init(title: title)
+            } else {
+                alert = .init(title: title, stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle"))
+            }
+            let attributes = AlarmAttributes<Metadata>(presentation: AlarmPresentation(alert: alert),
                                                        tintColor: Color("AccentColor"))
             let alarm = try await AlarmManager.shared.schedule(id: UUID(), configuration: .alarm(schedule: schedule, attributes: attributes))
             labels[alarm.id.uuidString] = label

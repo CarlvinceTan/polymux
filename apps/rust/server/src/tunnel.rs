@@ -20,30 +20,30 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-const VERSION: &str = "0.40.0";
+const VERSION: &str = "0.40.4";
 const ARCHIVE_LIMIT: u64 = 64 << 20;
 
 /// Pinned release archives; a download that does not match is never run.
 const CHECKSUMS: [(&str, &str); 5] = [
     (
         "darwin-aarch64",
-        "69cbaf8beb0e1278a02e4c79b26507ac9fb87216c830a587e225ec59337ab30e",
+        "5d445cc123d9d615ae12f0e2a8e98d256cbc0692ff43b44d7418df6abccb6a77",
     ),
     (
         "darwin-x86_64",
-        "423d3bde2e480320e20dc630136bbc61b6d20f0a27e2d6c8c845c43a82df74d2",
+        "4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c99",
     ),
     (
         "linux-aarch64",
-        "9b5797cdfeb3d4a91575e1a7696971eec9403e400121744c88891b8ecbf2d26f",
+        "71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7",
     ),
     (
         "linux-x86_64",
-        "bce08ab425dbe2642f8e89ba7e0d8e910a2da36cca662e56f793054a69f68b30",
+        "579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46",
     ),
     (
         "windows-x86_64",
-        "38dcb05aca4e1730bf3793e105a3f8fd2352c970c4f390b24710dda20fc3fe2b",
+        "aee3d236629c7d6858a41880b82e840a374ad69080adc004ef94834114f5a10a",
     ),
 ];
 /// The program inside a release archive.
@@ -486,13 +486,21 @@ mod tests {
         let path = dir.join("dumbpipe");
         let starts = dir.join("starts");
         fs::write(
-            &path,
+            &path.with_extension("src"),
             format!(
                 "#!/bin/sh\necho $$ >> '{}'\necho \"connect with: dumbpipe connect-tcp {TICKET}\" >&2\nexec /bin/sleep 60\n",
                 starts.display()
             ),
         )
         .unwrap();
+        // cp writes the program, so this process never holds it open for writing: a child
+        // another test forks meanwhile would inherit that descriptor, and Linux refuses to
+        // run a file open for writing (ETXTBSY).
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(path.with_extension("src"))
+            .arg(&path)
+            .status();
+        assert!(copied.is_ok_and(|status| status.success()), "cp path");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
     }

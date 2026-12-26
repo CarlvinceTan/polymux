@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>iMessage</title>
+  <link rel="stylesheet" href="page.css">
+  <script src="page.js" defer></script>
+</head>
+<body>
+  <main aria-label="iMessage">
+    <section aria-labelledby="link-title">
+      <h2 id="link-title">Link a phone</h2>
+      <div class="card">
+        <label class="row">Bot <select id="bot" aria-label="Bot"></select></label>
+        <label class="row">Guest <input id="guest" type="checkbox" aria-label="Guest"></label>
+        <div class="row end"><button id="make" type="button">Link</button></div>
+        <div id="code" hidden>
+          <output id="code-text" aria-label="Pairing code"></output>
+          <p id="code-note" class="muted"></p>
+        </div>
+        <p id="link-error" class="error" role="status" hidden></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="linked-title">
+      <h2 id="linked-title">Linked</h2>
+      <div class="card">
+        <ul id="links" aria-label="Linked phones"></ul>
+        <p id="links-empty" class="empty" hidden>No linked phones.</p>
+        <p id="unlink-error" class="error" role="status" hidden></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="allow-title">
+      <h2 id="allow-title">Allowlist</h2>
+      <div class="card">
+        <pre id="allowlist" aria-label="Allowlist contents" hidden></pre>
+        <p id="allow-empty" class="empty" hidden>No allowlist yet.</p>
+        <p id="allow-error" class="error" hidden></p>
+        <p id="allow-path" class="muted"></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="cap-title">
+      <h2 id="cap-title">Daily cap</h2>
+      <div class="card">
+        <p id="cap" class="row"></p>
+        <p class="muted">Change it in the plugin's settings.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

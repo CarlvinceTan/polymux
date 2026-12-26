@@ -12,7 +12,7 @@
 
 use crate::serve::provider::oauth::{self, Hosts, Source};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::LazyLock};
 use zeroize::Zeroizing;
 
@@ -36,12 +36,32 @@ const OAUTH: [&str; 9] = [
 
 /// PiG's key-only providers (recorded in tests/key-models.json) whose recorded requests the worker sends unchanged.
 /// The rest of that recording differ in PiG's provider-detected compat (system role, token field, thinking switches).
-const KEYED: [&str; 5] = [
+const KEYED: [&str; 25] = [
     "ant-ling",
+    "baseten",
+    "cerebras",
     "deepseek",
+    "fireworks",
+    "groq",
     "huggingface",
     "minimax",
     "minimax-cn",
+    "moonshotai",
+    "moonshotai-cn",
+    "nvidia",
+    "opencode",
+    "opencode-go",
+    "qwen-token-plan",
+    "qwen-token-plan-cn",
+    "qwen-token-plan-individual",
+    "together",
+    "vercel-ai-gateway",
+    "xiaomi",
+    "xiaomi-token-plan-ams",
+    "xiaomi-token-plan-cn",
+    "xiaomi-token-plan-sgp",
+    "zai",
+    "zai-coding-cn",
 ];
 
 /// Whether chat can use a PiG built-in provider of this type.
@@ -79,6 +99,84 @@ const PIG_VERSION: &str = "pig/0.7.0+1.5.0";
 const CLAUDE_CODE: &str = "claude-cli/2.1.280";
 /// PiG's cap on a session identifier it sends as a header.
 const SESSION_LIMIT: usize = 64;
+
+/// PiG's `detectOpenAICompletionsCompat`: the compat a provider, its base URL and the model imply.
+fn detected(provider: &str, base: &str, model: &str) -> Value {
+    let has = |parts: &[&str]| parts.iter().any(|part| base.contains(part));
+    let zai = matches!(provider, "zai" | "zai-coding-cn") || has(&["api.z.ai", "open.bigmodel.cn"]);
+    let together = provider == "together" || has(&["api.together.ai", "api.together.xyz"]);
+    let moonshot = matches!(provider, "moonshotai" | "moonshotai-cn") || has(&["api.moonshot."]);
+    let openrouter = provider == "openrouter" || has(&["openrouter.ai"]);
+    let workers = provider == "cloudflare-workers-ai" || has(&["api.cloudflare.com"]);
+    let gateway = provider == "cloudflare-ai-gateway" || has(&["gateway.ai.cloudflare.com"]);
+    let nvidia = provider == "nvidia" || has(&["integrate.api.nvidia.com"]);
+    let ant = provider == "ant-ling" || has(&["api.ant-ling.com"]);
+    let cerebras = provider == "cerebras" || has(&["cerebras.ai"]);
+    let deepseek = provider == "deepseek" || base.to_lowercase().contains("deepseek.com");
+    let grok = provider == "xai" || has(&["api.x.ai"]);
+    let standard_not = nvidia
+        || cerebras
+        || grok
+        || together
+        || has(&["chutes.ai"])
+        || deepseek
+        || zai
+        || moonshot
+        || provider == "opencode"
+        || has(&["opencode.ai"])
+        || workers
+        || gateway
+        || ant;
+    let max_tokens =
+        has(&["chutes.ai"]) || deepseek || moonshot || gateway || together || nvidia || ant || zai;
+    let router_role =
+        openrouter && (model.starts_with("anthropic/") || model.starts_with("openai/"));
+    let format = if deepseek {
+        "deepseek"
+    } else if zai {
+        "zai"
+    } else if together {
+        "together"
+    } else if ant {
+        "ant-ling"
+    } else if openrouter {
+        "openrouter"
+    } else {
+        "openai"
+    };
+    let mut compat = json!({
+        "supportsStore": !standard_not,
+        "supportsDeveloperRole": router_role || (!standard_not && !openrouter),
+        "supportsReasoningEffort": !(grok || zai || moonshot || together || gateway || nvidia || ant),
+        "maxTokensField": if max_tokens { "max_tokens" } else { "max_completion_tokens" },
+        "requiresReasoningContentOnAssistantMessages": deepseek,
+        "thinkingFormat": format,
+        "supportsStrictMode": false,
+        "sendSessionAffinityHeaders": openrouter,
+        "sessionAffinityFormat": if openrouter { "openrouter" } else { "openai" },
+    });
+    if provider == "openrouter" && model.starts_with("anthropic/") {
+        compat["cacheControlFormat"] = json!("anthropic");
+    }
+    compat
+}
+
+/// The model's facts, its compat laid over PiG's detected one on the OpenAI-compatible chat wire (what is unset keeps
+/// the detection).
+fn facts(provider: &str, api: &str, base: &str, model: &str, row: Option<&Value>) -> Value {
+    let mut facts = row.cloned().unwrap_or(Value::Null);
+    if api != "openai-completions" || !facts.is_object() {
+        return facts;
+    }
+    let mut merged = detected(provider, base, model);
+    for (name, value) in facts["compat"].as_object().into_iter().flatten() {
+        if value.as_str() != Some("") && !value.is_null() {
+            merged[name.as_str()] = value.clone();
+        }
+    }
+    facts["compat"] = merged;
+    facts
+}
 
 /// What the worker is told about the wire.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -153,7 +251,7 @@ impl Route {
             api: text(0).to_owned(),
             base: text(1).trim_end_matches('/').to_owned(),
             model_headers,
-            facts: row.get(3).cloned().unwrap_or(Value::Null),
+            facts: facts(kind, text(0), text(1), model, row.get(3)),
             source: Source::keychain(key_dir.to_owned()),
             hosts: Hosts::live(),
             base_override: test_url(),
@@ -287,7 +385,11 @@ impl Route {
             } else {
                 "x-session-affinity"
             };
-            headers.insert(name.to_owned(), session);
+            headers.insert(name.to_owned(), session.clone());
+        }
+        // PiG's OpenCode providers name the conversation in a routing header of their own.
+        if matches!(kind, "opencode" | "opencode-go") && !session.is_empty() {
+            headers.insert("x-opencode-session".to_owned(), session.clone());
         }
         if api == "pi-messages" {
             headers.insert("accept".to_owned(), "text/event-stream".to_owned());

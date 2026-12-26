@@ -14,7 +14,7 @@ Download the macOS disk image from the [Releases page](/releases/). Open it, dra
 
 ## Requirements
 
-- **Mac download:** an Apple silicon Mac running macOS 27.
+- **Mac download:** an Apple silicon Mac running macOS 26 or later. macOS 26 has been compile-checked but not yet run on a real macOS 26 Mac; macOS 27 is the tested release.
 - **Build from source:** Xcode 27 for the client; Rust (Cargo), Git, and a C compiler for the server. Xcode’s command-line tools provide the compiler on macOS.
 
 ## The Mac app

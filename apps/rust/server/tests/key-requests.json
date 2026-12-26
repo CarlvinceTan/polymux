@@ -5789,7 +5789,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 130023,
+  "maxTokens": 130015,
   "method": "POST",
   "url": "https://api.groq.com/openai/v1/chat/completions",
   "headers": {
@@ -5799,7 +5799,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_completion_tokens": 126951,
+   "max_completion_tokens": 126943,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -5836,7 +5836,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 129948,
+  "maxTokens": 129940,
   "method": "POST",
   "url": "https://api.groq.com/openai/v1/chat/completions",
   "headers": {
@@ -5846,7 +5846,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_completion_tokens": 126876,
+   "max_completion_tokens": 126868,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -5996,7 +5996,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 129975,
+  "maxTokens": 129967,
   "method": "POST",
   "url": "https://api.groq.com/openai/v1/chat/completions",
   "headers": {
@@ -6006,7 +6006,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_completion_tokens": 126903,
+   "max_completion_tokens": 126895,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -6083,7 +6083,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 130005,
+  "maxTokens": 129997,
   "method": "POST",
   "url": "https://api.groq.com/openai/v1/chat/completions",
   "headers": {
@@ -6093,7 +6093,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_completion_tokens": 126933,
+   "max_completion_tokens": 126925,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -10557,7 +10557,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 261095,
+  "maxTokens": 261087,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -10567,7 +10567,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258023,
+   "max_tokens": 258015,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -10606,7 +10606,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 261020,
+  "maxTokens": 261012,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -10616,7 +10616,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 257948,
+   "max_tokens": 257940,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -10767,7 +10767,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 261047,
+  "maxTokens": 261039,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -10777,7 +10777,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 257975,
+   "max_tokens": 257967,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -10855,7 +10855,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 259701,
+  "maxTokens": 259693,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -10865,7 +10865,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 256629,
+   "max_tokens": 256621,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -10946,7 +10946,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 261077,
+  "maxTokens": 261069,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -10956,7 +10956,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258005,
+   "max_tokens": 257997,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -10995,7 +10995,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 261095,
+  "maxTokens": 261087,
   "thinking": "medium",
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
@@ -11006,7 +11006,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258023,
+   "max_tokens": 258015,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11045,7 +11045,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 1047527,
+  "maxTokens": 1047519,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -11055,7 +11055,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044455,
+   "max_tokens": 1044447,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11091,7 +11091,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 1047452,
+  "maxTokens": 1047444,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -11101,7 +11101,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044380,
+   "max_tokens": 1044372,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11251,7 +11251,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 1047479,
+  "maxTokens": 1047471,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -11261,7 +11261,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044407,
+   "max_tokens": 1044399,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11336,7 +11336,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 1046133,
+  "maxTokens": 1046125,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -11346,7 +11346,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1043061,
+   "max_tokens": 1043053,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11425,7 +11425,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 1047509,
+  "maxTokens": 1047501,
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
   "headers": {
@@ -11435,7 +11435,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044437,
+   "max_tokens": 1044429,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -11471,7 +11471,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 1047527,
+  "maxTokens": 1047519,
   "thinking": "high",
   "method": "POST",
   "url": "https://api.moonshot.ai/v1/chat/completions",
@@ -11482,7 +11482,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044455,
+   "max_tokens": 1044447,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11519,7 +11519,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 261095,
+  "maxTokens": 261087,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -11529,7 +11529,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258023,
+   "max_tokens": 258015,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11568,7 +11568,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 261020,
+  "maxTokens": 261012,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -11578,7 +11578,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 257948,
+   "max_tokens": 257940,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11729,7 +11729,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 261047,
+  "maxTokens": 261039,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -11739,7 +11739,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 257975,
+   "max_tokens": 257967,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11817,7 +11817,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 259701,
+  "maxTokens": 259693,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -11827,7 +11827,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 256629,
+   "max_tokens": 256621,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -11908,7 +11908,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 261077,
+  "maxTokens": 261069,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -11918,7 +11918,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258005,
+   "max_tokens": 257997,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -11957,7 +11957,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 261095,
+  "maxTokens": 261087,
   "thinking": "medium",
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
@@ -11968,7 +11968,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 258023,
+   "max_tokens": 258015,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -12007,7 +12007,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 1047527,
+  "maxTokens": 1047519,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -12017,7 +12017,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044455,
+   "max_tokens": 1044447,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -12053,7 +12053,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 1047452,
+  "maxTokens": 1047444,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -12063,7 +12063,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044380,
+   "max_tokens": 1044372,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -12213,7 +12213,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 1047479,
+  "maxTokens": 1047471,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -12223,7 +12223,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044407,
+   "max_tokens": 1044399,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -12298,7 +12298,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 1046133,
+  "maxTokens": 1046125,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -12308,7 +12308,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1043061,
+   "max_tokens": 1043053,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -12387,7 +12387,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 1047509,
+  "maxTokens": 1047501,
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
   "headers": {
@@ -12397,7 +12397,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044437,
+   "max_tokens": 1044429,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -12433,7 +12433,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 1047527,
+  "maxTokens": 1047519,
   "thinking": "high",
   "method": "POST",
   "url": "https://api.moonshot.cn/v1/chat/completions",
@@ -12444,7 +12444,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 1044455,
+   "max_tokens": 1044447,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -13454,7 +13454,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 64487,
+  "maxTokens": 64479,
   "method": "POST",
   "url": "https://integrate.api.nvidia.com/v1/chat/completions",
   "headers": {
@@ -13465,7 +13465,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 61415,
+   "max_tokens": 61407,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -13501,7 +13501,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 64412,
+  "maxTokens": 64404,
   "method": "POST",
   "url": "https://integrate.api.nvidia.com/v1/chat/completions",
   "headers": {
@@ -13512,7 +13512,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 61340,
+   "max_tokens": 61332,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -13660,7 +13660,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 64439,
+  "maxTokens": 64431,
   "method": "POST",
   "url": "https://integrate.api.nvidia.com/v1/chat/completions",
   "headers": {
@@ -13671,7 +13671,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 61367,
+   "max_tokens": 61359,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -13746,7 +13746,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 64469,
+  "maxTokens": 64461,
   "method": "POST",
   "url": "https://integrate.api.nvidia.com/v1/chat/completions",
   "headers": {
@@ -13757,7 +13757,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 61397,
+   "max_tokens": 61389,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -16751,7 +16751,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 254951,
+  "maxTokens": 254943,
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
   "headers": {
@@ -16782,7 +16782,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 251879,
+   "max_output_tokens": 251871,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "store": false,
@@ -16798,7 +16798,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 254876,
+  "maxTokens": 254868,
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
   "headers": {
@@ -16866,7 +16866,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 251804,
+   "max_output_tokens": 251796,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "store": false,
@@ -16956,7 +16956,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 254903,
+  "maxTokens": 254895,
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
   "headers": {
@@ -16987,7 +16987,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 251831,
+   "max_output_tokens": 251823,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "store": false,
@@ -17040,7 +17040,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 253557,
+  "maxTokens": 253549,
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
   "headers": {
@@ -17102,7 +17102,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 250485,
+   "max_output_tokens": 250477,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "store": false,
@@ -17137,7 +17137,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 254933,
+  "maxTokens": 254925,
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
   "headers": {
@@ -17168,7 +17168,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 251861,
+   "max_output_tokens": 251853,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "store": false,
@@ -17184,7 +17184,7 @@
   "api": "openai-responses",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 254951,
+  "maxTokens": 254943,
   "thinking": "high",
   "method": "POST",
   "url": "https://opencode.ai/inference/openai/v1/responses",
@@ -17219,7 +17219,7 @@
      "role": "user"
     }
    ],
-   "max_output_tokens": 251879,
+   "max_output_tokens": 251871,
    "model": "grok-build-0.1",
    "prompt_cache_key": "session-1",
    "reasoning": {
@@ -26707,7 +26707,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 130023,
+  "maxTokens": 130015,
   "method": "POST",
   "url": "https://api.together.ai/v1/chat/completions",
   "headers": {
@@ -26717,7 +26717,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 126951,
+   "max_tokens": 126943,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -26753,7 +26753,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 129948,
+  "maxTokens": 129940,
   "method": "POST",
   "url": "https://api.together.ai/v1/chat/completions",
   "headers": {
@@ -26763,7 +26763,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 126876,
+   "max_tokens": 126868,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -26911,7 +26911,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 129975,
+  "maxTokens": 129967,
   "method": "POST",
   "url": "https://api.together.ai/v1/chat/completions",
   "headers": {
@@ -26921,7 +26921,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 126903,
+   "max_tokens": 126895,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -26996,7 +26996,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 130005,
+  "maxTokens": 129997,
   "method": "POST",
   "url": "https://api.together.ai/v1/chat/completions",
   "headers": {
@@ -27006,7 +27006,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 126933,
+   "max_tokens": 126925,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nYou are Polymux.\n\nAnswer in one line; use \"quotes\" \u0026 \u003ctags\u003e freely.\n\u003c/instructions\u003e",
@@ -27042,7 +27042,7 @@
   "api": "openai-completions",
   "cred": "key",
   "turn": "thinking",
-  "maxTokens": 130023,
+  "maxTokens": 130015,
   "thinking": "medium",
   "method": "POST",
   "url": "https://api.together.ai/v1/chat/completions",
@@ -27053,7 +27053,7 @@
    "user-agent": "pig/0.7.0+1.5.0 (os)"
   },
   "body": {
-   "max_tokens": 126951,
+   "max_tokens": 126943,
    "messages": [
     {
      "content": "\u003cinstructions\u003e\nsys\n\u003c/instructions\u003e",
@@ -27934,7 +27934,7 @@
   "api": "anthropic-messages",
   "cred": "key",
   "turn": "first",
-  "maxTokens": 261095,
+  "maxTokens": 261087,
   "method": "POST",
   "url": "https://ai-gateway.vercel.sh/v1/messages?beta=true",
   "headers": {
@@ -27946,7 +27946,7 @@
    "x-api-key": "key-vercel-ai-gateway"
   },
   "body": {
-   "max_tokens": 258023,
+   "max_tokens": 258015,
    "messages": [
     {
      "content": [
@@ -27987,7 +27987,7 @@
   "api": "anthropic-messages",
   "cred": "key",
   "turn": "tool",
-  "maxTokens": 261020,
+  "maxTokens": 261012,
   "method": "POST",
   "url": "https://ai-gateway.vercel.sh/v1/messages?beta=true",
   "headers": {
@@ -27999,7 +27999,7 @@
    "x-api-key": "key-vercel-ai-gateway"
   },
   "body": {
-   "max_tokens": 257948,
+   "max_tokens": 257940,
    "messages": [
     {
      "content": [
@@ -28163,7 +28163,7 @@
   "api": "anthropic-messages",
   "cred": "key",
   "turn": "tools",
-  "maxTokens": 261047,
+  "maxTokens": 261039,
   "method": "POST",
   "url": "https://ai-gateway.vercel.sh/v1/messages?beta=true",
   "headers": {
@@ -28175,7 +28175,7 @@
    "x-api-key": "key-vercel-ai-gateway"
   },
   "body": {
-   "max_tokens": 257975,
+   "max_tokens": 257967,
    "messages": [
     {
      "content": [
@@ -28256,7 +28256,7 @@
   "api": "anthropic-messages",
   "cred": "key",
   "turn": "image",
-  "maxTokens": 259701,
+  "maxTokens": 259693,
   "method": "POST",
   "url": "https://ai-gateway.vercel.sh/v1/messages?beta=true",
   "headers": {
@@ -28268,7 +28268,7 @@
    "x-api-key": "key-vercel-ai-gateway"
   },
   "body": {
-   "max_tokens": 256629,
+   "max_tokens": 256621,
    "messages": [
     {
      "content": [
@@ -28358,7 +28358,7 @@
   "api": "anthropic-messages",
   "cred": "key",
   "turn": "system",
-  "maxTokens": 261077,
+  "maxTokens": 261069,
   "method": "POST",
   "url": "https://ai-gateway.vercel.sh/v1/messages?beta=true",
   "headers": {
@@ -28370,7 +28370,7 @@
    "x-api-key": "key-vercel-ai-gateway"
   },
   "body": {
-   "max_tokens": 258005,
+   "max_tokens": 257997,
    "messages": [
     {
      "content": [

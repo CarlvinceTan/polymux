@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kit", "computer-use", "context", "opentunnel", "tailscale"]
+members = ["kit", "computer-use", "context", "imessage", "opentunnel", "tailscale"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,7 +18,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 subtle = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [profile.release]
 strip = true

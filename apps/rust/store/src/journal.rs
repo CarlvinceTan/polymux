@@ -27,6 +27,9 @@ pub struct Message {
     pub mentions: Option<Vec<String>>,
     #[serde(skip_serializing_if = "empty_list")]
     pub reactions: Option<Vec<Reaction>>,
+    /// The channel plugin a user message came in through, such as `imessage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

@@ -9,6 +9,7 @@ node_modules/
 /.pig/
 .vercel/
 __pycache__/
+.tear-failures/
 
 # Local environment and database state
 .env

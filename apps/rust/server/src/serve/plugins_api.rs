@@ -28,8 +28,16 @@ const SURFACE_WORKSPACE: &str = "web-workspace";
 const CAPABILITY_TRANSPORT: &str = "transport";
 const CAPABILITY_GATE: &str = "gate";
 const CAPABILITY_TOOLS: &str = "tools";
+pub(crate) const CAPABILITY_CHANNEL: &str = "channel";
+pub(crate) const CAPABILITY_TRIGGER: &str = "trigger";
 const CHATS: &str = "chats";
-const API_VERSION: i64 = 7;
+pub(crate) const HOOK_TOOL_BEFORE: &str = "tool.before";
+pub(crate) const HOOK_MESSAGE_OUTGOING: &str = "message.outgoing";
+pub(crate) const EVENT_TURN_FINISHED: &str = "turn.finished";
+pub(crate) const EVENT_MESSAGE_CREATED: &str = "message.created";
+/// The plugin API version that adds hooks and events.
+const HOOKS_VERSION: i64 = 8;
+const API_VERSION: i64 = 8;
 const MANIFEST_FILE: &str = "plugin.json";
 const SETTINGS_FILE: &str = "settings.json";
 const PACKAGE_LIMIT: u64 = 1 << 30;
@@ -241,6 +249,9 @@ pub(crate) async fn reply(
         Route::Forward(name, path) => {
             if path == "_host/activity" {
                 return activity(state, request.method(), &name);
+            }
+            if let Some(rest) = path.strip_prefix("_host/channels") {
+                return channels(state, request, &name, rest).await;
             }
             let clean = clean_path(&format!("/{path}"));
             if clean == "/tools" || clean.starts_with("/tools/") || clean == "/gate" {
@@ -463,6 +474,7 @@ async fn remove(state: &State, dir: &Path, host: &Arc<PluginHost>, name: &str) -
         return fail(StatusCode::NOT_FOUND, "not_found", UNKNOWN);
     }
     host.stop_service(name).await;
+    host.forget_client(name);
     let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     if state.lock().unwrap().remove_plugin(name).is_err()
         || std::fs::remove_dir_all(dir.join(name)).is_err_and(|err| !missing(&err))
@@ -644,6 +656,83 @@ fn content_type(path: &Path, data: &[u8]) -> &'static str {
         return "application/octet-stream";
     }
     guessed
+}
+
+#[derive(Default, Deserialize)]
+struct ChannelAsk {
+    #[serde(default)]
+    bot: String,
+    #[serde(default)]
+    guest: bool,
+    #[serde(default)]
+    handle: String,
+}
+
+// channels lets a channel plugin's page link phones for the owner: `GET _host/channels` lists the bots it can link
+// (direct chats it is on) and its linked handles, `POST _host/channels/code {bot, guest}` makes a pairing code and
+// `POST _host/channels/unlink {handle}` unlinks one of its handles. Its service can't reach these.
+async fn channels(state: &State, request: Request<Incoming>, name: &str, rest: &str) -> Response<Body> {
+    let missing = || fail(StatusCode::NOT_FOUND, "not_found", "This plugin has no channels.");
+    let Some(chats) = records(state).ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|(saved, value, _)| {
+                saved == name
+                    && value.state == STATE_READY
+                    && value.manifest.provides.iter().any(|cap| cap == CAPABILITY_CHANNEL)
+            })
+            .map(|(_, _, chats)| chats)
+    }) else {
+        return missing();
+    };
+    let method = request.method().clone();
+    let bots = |store: &polymux_store::Store| -> Vec<(String, String)> {
+        store.channel_bots().unwrap_or_default().into_iter().filter(|(id, _)| chats.contains(id)).collect()
+    };
+    match (method, rest) {
+        (Method::GET, "") => {
+            let store = state.lock().unwrap();
+            let bots = bots(&store);
+            let links: Vec<Value> = store
+                .channel_links(Some(name))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|link| {
+                    let bot = store.channel_bot_of(&link.thread).unwrap_or_default();
+                    serde_json::json!({ "handle": link.handle, "role": link.role, "threadID": link.thread,
+                        "bot": { "id": bot.0, "name": bot.1 } })
+                })
+                .collect();
+            let bots: Vec<Value> = bots.into_iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
+            no_store(read::json_reply(serde_json::json!({ "bots": bots, "links": links }).to_string()))
+        }
+        (Method::POST, "/code" | "/unlink") => {
+            let ask = match body::object::<ChannelAsk>(request).await {
+                Ok(ask) => ask,
+                Err(reply) => return reply,
+            };
+            let mut store = state.lock().unwrap();
+            if rest == "/code" {
+                if !bots(&store).iter().any(|(id, _)| *id == ask.bot) {
+                    return fail(StatusCode::NOT_FOUND, "not_found", "That bot isn't available here.");
+                }
+                return match store.channel_pair_code(&ask.bot, ask.guest) {
+                    Ok(code) => no_store(read::json_reply(
+                        serde_json::json!({ "code": code, "expiresIn": polymux_store::PAIR_SECONDS }).to_string(),
+                    )),
+                    Err(_) => fail(StatusCode::TOO_MANY_REQUESTS, "channel", "A code can't be made right now."),
+                };
+            }
+            let linked = store.channel_links(Some(name)).is_ok_and(|links| links.iter().any(|link| link.handle == ask.handle));
+            if !linked {
+                return fail(StatusCode::NOT_FOUND, "not_found", "That handle isn't linked.");
+            }
+            match store.channel_unlink(name, &ask.handle) {
+                Ok(_) => response(StatusCode::NO_CONTENT, "application/json", full(Vec::new())),
+                Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "channel", "That handle couldn't be unlinked."),
+            }
+        }
+        _ => missing(),
+    }
 }
 
 // activity answers the workspace plugin's read of recent coordination state.
@@ -1136,6 +1225,8 @@ impl Manifest {
             if capability != CAPABILITY_TRANSPORT
                 && capability != CAPABILITY_GATE
                 && capability != CAPABILITY_TOOLS
+                && capability != CAPABILITY_CHANNEL
+                && capability != CAPABILITY_TRIGGER
             {
                 return Err("The package provides an unknown capability.".into());
             }
@@ -1159,6 +1250,22 @@ impl Manifest {
                 return Err("The package's tools are invalid.".into());
             }
             names.push(&tool.name);
+        }
+        let known_hook = |hook: &String| hook == HOOK_TOOL_BEFORE || hook == HOOK_MESSAGE_OUTGOING;
+        let known_event = |event: &String| event == EVENT_TURN_FINISHED || event == EVENT_MESSAGE_CREATED;
+        if !self.hooks.iter().all(known_hook) || !self.events.iter().all(known_event) {
+            return Err("The package names an unknown hook or event.".into());
+        }
+        if !(self.hooks.is_empty() && self.events.is_empty()) {
+            if self.service.is_empty() {
+                return Err("A package with hooks or events needs a service.".into());
+            }
+            if self.engines.plugins < HOOKS_VERSION {
+                return Err("Hooks and events need plugin API 8.".into());
+            }
+        }
+        if self.hooks.iter().any(|hook| hook == HOOK_TOOL_BEFORE) && self.kind != KIND_SCOPED {
+            return Err("A tool.before hook has to be a Scoped plugin.".into());
         }
         let mut keys: Vec<&str> = Vec::new();
         for setting in &self.settings {
@@ -1567,10 +1674,10 @@ pub(crate) struct AgentTool {
 
 /// Go's Manager.Tools: the tools of ready plugins that apply to the chat.
 pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
-    let records = state.lock().unwrap().plugins().unwrap_or_default();
+    let rows = plugin_rows(&state.lock().unwrap()).unwrap_or_default();
     let mut out = Vec::new();
-    for saved in records {
-        let Ok(record) = serde_json::from_str::<Record>(&saved.data) else {
+    for saved in rows.iter() {
+        let Some(record) = &saved.info else {
             continue;
         };
         if record.state != STATE_READY {
@@ -1593,6 +1700,86 @@ pub(crate) fn agent_tools(state: &State, chat: &str) -> Vec<AgentTool> {
     out
 }
 
+/// A plugin that hooks into something, and its title for messages about it.
+pub(crate) struct HookPlugin {
+    pub(crate) plugin: String,
+    pub(crate) title: String,
+}
+
+/// The Scoped plugins active in any of `chats` that declare `hook`, in plugin order, whatever their health: like a
+/// gate, one that stopped still binds its chats.
+pub(crate) fn bound_hooks(state: &State, hook: &str, chats: &[String]) -> Result<Vec<HookPlugin>, ()> {
+    let rows = plugin_rows(&state.lock().unwrap()).map_err(|_| ())?;
+    let mut out = Vec::new();
+    for saved in rows.iter() {
+        if !saved.chats.iter().any(|chat| chats.contains(chat)) {
+            continue;
+        }
+        let record = saved.info.as_ref().ok_or(())?;
+        if record.manifest.hooks.iter().any(|known| known == hook) {
+            out.push(HookPlugin {
+                plugin: saved.name.clone(),
+                title: record.title.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The ready plugins that apply to `chat` and declare `hook` (or, with `event`, subscribe to it), in plugin order.
+pub(crate) fn ready_hooks(state: &State, hook: &str, chat: &str, event: bool) -> Vec<HookPlugin> {
+    let Ok(rows) = plugin_rows(&state.lock().unwrap()) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|saved| {
+            let record = saved.info.as_ref()?;
+            let declared = if event {
+                &record.manifest.events
+            } else {
+                &record.manifest.hooks
+            };
+            let applies = record.kind != KIND_SCOPED || saved.chats.iter().any(|known| known == chat);
+            (record.state == STATE_READY && applies && declared.iter().any(|known| known == hook)).then(|| {
+                HookPlugin {
+                    plugin: saved.name.clone(),
+                    title: record.title.clone(),
+                }
+            })
+        })
+        .collect()
+}
+
+/// The ready plugins that provide `capability`, in plugin order.
+/// A plugin's title, for text that names it.
+pub(crate) fn title(state: &State, name: &str) -> String {
+    records(state)
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|(saved, ..)| saved == name).map(|(_, value, _)| value.title))
+        .unwrap_or_default()
+}
+
+pub(crate) fn ready_capable(state: &State, capability: &str) -> Vec<String> {
+    let Ok(rows) = plugin_rows(&state.lock().unwrap()) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|saved| {
+            let record = saved.info.as_ref()?;
+            (record.state == STATE_READY && record.manifest.provides.iter().any(|known| known == capability))
+                .then(|| saved.name.clone())
+        })
+        .collect()
+}
+
+/// Whether any plugin subscribes to an event, so the server can skip reading them.
+pub(crate) fn has_subscribers(store: &polymux_store::Store) -> bool {
+    plugin_rows(store).is_ok_and(|rows| {
+        rows.iter()
+            .any(|row| row.info.as_ref().is_some_and(|record| !record.manifest.events.is_empty()))
+    })
+}
+
 /// A gate plugin active in a chat, whatever its health: a stopped gate still binds the chat (Go's `gates`).
 pub(crate) struct ChatGate {
     pub(crate) plugin: String,
@@ -1602,12 +1789,44 @@ pub(crate) struct ChatGate {
 
 /// Go's Manager.gates: each gate plugin active in the chats, in plugin order, then chat order.
 pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate>, ()> {
+    Ok(chat_gates_at(state, chats)?.1)
+}
+
+/// The gates with the row revision they were read at, `None` when the store keeps none.
+pub(crate) fn chat_gates_at(
+    state: &State,
+    chats: &[String],
+) -> Result<(Option<u64>, Vec<ChatGate>), ()> {
+    let (rev, rows) = rows_at(&state.lock().unwrap()).map_err(|_| ())?;
+    Ok((rev, gates_in(&rows, chats)?))
+}
+
+/// The plugin rows' revision now, `None` when the store keeps none.
+pub(crate) fn plugin_rev(state: &State) -> Option<u64> {
+    state.lock().unwrap().plugin_rev().ok()
+}
+
+/// The installed plugins' rows, parsed once per change to them.
+pub(crate) fn plugin_rows(
+    store: &polymux_store::Store,
+) -> rusqlite::Result<Arc<Vec<super::hotpath::Row<Record>>>> {
+    Ok(rows_at(store)?.1)
+}
+
+/// The rows with the revision they were read at, `None` when the store has none.
+pub(crate) fn rows_at(
+    store: &polymux_store::Store,
+) -> rusqlite::Result<(Option<u64>, Arc<Vec<super::hotpath::Row<Record>>>)> {
+    static ROWS: super::hotpath::Rows<Record> = super::hotpath::Rows::new();
+    ROWS.read(store, |data| serde_json::from_str(data).ok())
+}
+
+fn gates_in(rows: &[super::hotpath::Row<Record>], chats: &[String]) -> Result<Vec<ChatGate>, ()> {
     let mut chats = chats.to_vec();
     chats.sort();
     chats.dedup();
-    let records = state.lock().unwrap().plugins().map_err(|_| ())?;
     let mut out = Vec::new();
-    for saved in records {
+    for saved in rows {
         let active: Vec<&String> = chats
             .iter()
             .filter(|chat| saved.chats.contains(chat))
@@ -1615,7 +1834,7 @@ pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate
         if active.is_empty() {
             continue;
         }
-        let record: Record = serde_json::from_str(&saved.data).map_err(|_| ())?;
+        let record = saved.info.as_ref().ok_or(())?;
         if !record
             .manifest
             .provides
@@ -1637,7 +1856,7 @@ pub(crate) fn chat_gates(state: &State, chats: &[String]) -> Result<Vec<ChatGate
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Record {
+pub(crate) struct Record {
     manifest: Manifest,
     state: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1678,6 +1897,10 @@ struct Manifest {
     settings: Vec<Setting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Tool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hooks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    events: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1838,14 +2061,14 @@ pub(crate) struct Staged {
 
 /// Go's `Gated`: whether a gate plugin binds any of the chats, assumed when it can't tell.
 pub(crate) fn gated(store: &polymux_store::Store, chats: &[String]) -> bool {
-    let Ok(rows) = store.plugins() else {
+    let Ok(rows) = plugin_rows(store) else {
         return true;
     };
-    for row in rows {
+    for row in rows.iter() {
         if !row.chats.iter().any(|chat| chats.contains(chat)) {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Record>(&row.data) else {
+        let Some(value) = &row.info else {
             return true;
         };
         if value
@@ -2028,3 +2251,7 @@ pub(crate) async fn adopt(
         .set_plugin_chats(name, &chats)
         .map_err(|err| err.to_string())
 }
+
+#[cfg(test)]
+#[path = "plugins_gate_tests.rs"]
+mod gate_tests;

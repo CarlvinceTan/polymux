@@ -125,7 +125,11 @@ final class NativeSound: LiveSound {
                 if self.buffers == 0 { self.drained?() }
             }
         }
-        try audio.player.playAudio()
+        if #available(macOS 27, iOS 27, *) {
+            try audio.player.playAudio()
+        } else {
+            audio.player.play()
+        }
     }
 
     func interrupt() {

@@ -12,7 +12,9 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Active {
-    pids: Vec<(String, String, Option<String>, u32)>,
+    /// Worker turns by thread, agent and run, each with the token it was registered under.
+    workers: Vec<(String, String, Option<String>, u64, Abort)>,
+    next: u64,
     cancels: Vec<(String, Arc<Cancel>)>,
     /// Shell process groups a turn started, by thread and agent.
     shells: Vec<(String, String, u32, Arc<AtomicBool>)>,
@@ -110,22 +112,30 @@ impl Drop for ShellGuard {
 pub(crate) struct Turns(Mutex<Active>);
 
 impl Turns {
-    pub(crate) fn began_agent(&self, thread: &str, agent: &str, pid: u32) {
-        self.began_run(thread, agent, None, pid);
-    }
-
-    pub(crate) fn began_run(&self, thread: &str, agent: &str, run: Option<&str>, pid: u32) {
-        self.0.lock().unwrap().pids.push((
+    /// Registers a worker turn; `abort` ends just that turn.
+    pub(crate) fn began_run(
+        &self,
+        thread: &str,
+        agent: &str,
+        run: Option<&str>,
+        abort: Abort,
+    ) -> u64 {
+        let mut active = self.0.lock().unwrap();
+        active.next += 1;
+        let token = active.next;
+        active.workers.push((
             thread.to_owned(),
             agent.to_owned(),
             run.map(str::to_owned),
-            pid,
+            token,
+            abort,
         ));
+        token
     }
 
-    pub(crate) fn ended_pid(&self, pid: u32) {
+    pub(crate) fn ended_run(&self, token: u64) {
         let mut active = self.0.lock().unwrap();
-        active.pids.retain(|(_, _, _, item)| *item != pid);
+        active.workers.retain(|(_, _, _, item, _)| *item != token);
     }
 
     pub(crate) fn track_turn(self: &Arc<Self>, thread: &str) -> (Arc<Cancel>, CancelGuard) {
@@ -172,9 +182,9 @@ impl Turns {
                 cancel.trip();
             }
         }
-        for (_, _, run, pid) in &active.pids {
+        for (_, _, run, _, abort) in &active.workers {
             if run.as_deref() == Some(run_id) {
-                crate::sys::kill(*pid);
+                abort();
             }
         }
     }
@@ -240,10 +250,10 @@ impl Turns {
                 .map(|(_, _, quiet, abort)| (quiet.clone(), abort.clone()))
                 .collect(),
             workers: active
-                .pids
+                .workers
                 .iter()
-                .filter(|(id, agent, _, _)| id == thread || agent == thread)
-                .map(|(_, _, _, pid)| *pid)
+                .filter(|(id, agent, _, _, _)| id == thread || agent == thread)
+                .map(|(_, _, _, _, abort)| abort.clone())
                 .collect(),
         }
     }
@@ -254,7 +264,7 @@ pub(crate) struct Stopping {
     cancels: Vec<Arc<Cancel>>,
     shells: Vec<(u32, Arc<AtomicBool>)>,
     jobs: Vec<(Arc<AtomicBool>, Abort)>,
-    workers: Vec<u32>,
+    workers: Vec<Abort>,
 }
 
 impl Stopping {
@@ -272,9 +282,9 @@ impl Stopping {
             quiet.store(true, Ordering::Release);
             abort();
         }
-        for pid in &self.workers {
-            // The owning task reaps this child; the kernel releases its writer lock at death.
-            crate::sys::kill(*pid);
+        for abort in &self.workers {
+            // The worker drops the turn's task, which closes its provider stream and releases its writer lock.
+            abort();
         }
     }
 }
@@ -312,6 +322,18 @@ pub(crate) async fn post(
     }
     let withdraw = form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "queued" && value == "1");
+    thread(state, turns, settle, &target, withdraw).await
+}
+
+/// Stops the reply running in a chat, and with `withdraw` what waits behind it.
+pub(crate) async fn thread(
+    state: State,
+    turns: &Turns,
+    settle: Option<&Path>,
+    target: &str,
+    withdraw: bool,
+) -> Response<Body> {
+    let target = target.to_owned();
     let (stopping, direct) = {
         let mut store = state.lock().unwrap();
         // Taken under the store lock, so no run can start between what is stopped in the

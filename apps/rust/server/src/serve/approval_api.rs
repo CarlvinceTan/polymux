@@ -130,6 +130,40 @@ pub(crate) async fn reply(
     }
 }
 
+/// Answers a pending card with one of its options, as a code sent from a linked channel handle does. Only an option a
+/// handle may pick by code qualifies.
+pub(crate) fn answer(state: &State, thread: &str, card: &str, option: &str) -> Result<(), &'static str> {
+    let Some(found) = state.lock().unwrap().approval_card(thread, card) else {
+        return Err("This approval is unavailable or has already been answered.");
+    };
+    let Some(approval) = found
+        .parts
+        .as_ref()
+        .and_then(|parts| parts.first())
+        .and_then(|part| part.approval.as_ref())
+    else {
+        return Err("This approval is unavailable or has already been answered.");
+    };
+    if approval.status != "pending" {
+        return Err("This approval has already been answered.");
+    }
+    let remote = approval
+        .options
+        .iter()
+        .flatten()
+        .any(|offered| offered.id == option && super::channel_api::remote_option(&offered.outcome));
+    if !remote {
+        return Err("Answer this approval in the app.");
+    }
+    let sender = WAITING.lock().unwrap().get(card).cloned();
+    let Some(sender) = sender else {
+        return Err("This approval is no longer waiting.");
+    };
+    sender
+        .try_send(option.to_owned())
+        .map_err(|_| "This approval has already been answered.")
+}
+
 fn decode(id: &str) -> String {
     percent_encoding::percent_decode_str(id)
         .decode_utf8()

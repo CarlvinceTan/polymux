@@ -32,7 +32,7 @@ The server has no permission policy, no approval prompts, no usage limits and no
 
 ## Capabilities and settings
 
-Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate` and `tools`; each needs a `service`.
+Everything beyond `kind` is opt-in. A plugin may have a `surface`, a `service`, `skills`, `settings`, and `provides`, which names what the service offers Polymux. The capabilities are `transport`, `gate`, `tools`, [`channel` and `trigger`](#channels-and-triggers); each needs a `service`, as do [`hooks` and `events`](#hooks-and-events).
 
 `settings` lists options as `key`, `title`, `type` (`bool` or `text`) and `default`. The server keeps the values in the plugin's data folder (`GET`/`PUT /plugins/{name}/settings`), points the service at that file with `POLYMUX_PLUGIN_SETTINGS`, and restarts the service on a change.
 
@@ -62,8 +62,9 @@ A `tools` plugin gives agents tools its service answers. `tools` in `plugin.json
 A gate is a Scoped plugin that decides agent tool calls in its active chats. Polymux asks it from `before_tool` (`apps/rust/server/src/octet/gate.rs`), which every tool call passes, MCP calls inside codemode and voice turns included.
 
 - **Asking**: `POST /gate` on the service receives `{chat, agent, dir, tool, args}` and answers `{allow, reason}` or `{ask}`. A refused call never runs, and `reason` goes back to the model as its result.
-- **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
+- **Approving**: an `ask` is `{title, detail, options: [{id, label, outcome}]}`, where `outcome` is `allow`, `allow_once` or `deny`. Polymux posts it as a card in the chat and waits; an answer comes back to the same gate as `answer`, so the plugin can allow the call, deny it, or remember it. A gate asks once per call — a second ask declines, so a plugin can't hold a turn forever. Plugin API version 5 adds this to the gate protocol.
 - **Which chats**: a run answers to its own chat and to the chats of whatever started it, so a child task, a peer request or a task thread stays under the rules of the chat it came from (`boundChats`).
+- **Reusing answers**: a gate may add `"cache": true` to an allow or deny that depends only on the call and its own rules. When every gate that answered did, Polymux reuses the decision for the same call (bot, folder, tool and arguments) in the same chats until a plugin row changes, a request reaches a plugin's API, its settings change, an approval is answered or its service restarts. Questions are never reused, and a gate whose answers depend on anything else, such as files on disk, leaves `cache` off. Plugin API version 8 adds this.
 - **Failing closed**: every gate has to allow a call. A gate that's stopped, failed or being reinstalled blocks calls in its chats. Only turning it off for a chat or uninstalling it lifts its rules, and agents have no tool for either.
 - **This machine**: `http_request` can't reach this machine from a bound chat, since an agent could read the local token and change its rules through the API.
 - **New bots**: a bound agent can't hire a bot with a first task, which would start with no parent run. It can hire one and message it, which keeps the rules.
@@ -83,8 +84,49 @@ A gate is a Scoped plugin that decides agent tool calls in its active chats. Pol
 
 - **Paths** resolve as the file tools do, then again with links followed, so `..` and symlinks don't get around a rule. No rule can open the plugin's own folder.
 - **Commands** are parsed, and each command in a line has to pass on its own, nested ones included. With allow rules, anything that can't be judged without running it is blocked: a command name built from variables, a redirect to a file, or an assignment.
+- **Answering away from the app**: "Allow once" carries the `allow_once` outcome only for low-risk calls: `read`, `find`, `ls` or `grep` inside the workspace with no secret-looking path, or an `http_request` GET or HEAD with no body, credential, headers or secret reference. Everything else, and "Always allow", stays a plain `allow` that only the app can answer. The package needs plugin API 8, so older servers keep the earlier version.
 
 Bash runs unsandboxed as the server's user, so path rules only bind the file tools. While commands are unrestricted, a bot can still reach those files and even edit the rules, and the panel says so. Deny rules on commands are best effort, since `sh -c` can hide a name. An allow list is the firm option, but it's only as tight as its commands: allowing `python *` allows anything.
+
+## Hooks and events
+
+With plugin API 8 a service can declare `hooks` and `events` in `plugin.json`. Both need a `service`.
+
+| Hook | Who | Asked | Answers | When it fails |
+| --- | --- | --- | --- | --- |
+| `tool.before` | Scoped plugins, in the chats they're active in (`boundChats`, as gates) | `POST /hooks/tool.before` with `{chat, agent, dir, tool, args}` before the gates | `{args}` to run the call on other arguments, or `{}` | The call is blocked |
+| `message.outgoing` | Ready plugins that apply to the chat | `POST /hooks/message.outgoing` with `{chat, agent, text}` before a `send_to_user` or `ask_user` message is posted | `{text}` to reword it | The message goes out unchanged |
+
+- **Rewrites**: each `tool.before` hook sees what the one before it left, in plugin order. Every gate and approval then decides the rewritten call, which is checked against the tool's schema and runs in place of the model's. A rewrite can't add secret references (`{{…}}`) or exceed 1 MiB.
+- **Events**: `events` lists `turn.finished` and `message.created`. The server posts `{event, chat, run|message, agent, role, status}` to `POST /events` on the service: ids only, never text, arguments, tool output or secrets. A plugin that needs a message reads it through the API. Delivery is at most once, in no promised order, and never waits: a stopped or slow service misses events. A Scoped plugin only hears about the chats it's active in.
+
+```json
+{ "engines": { "plugins": 8 }, "service": "bin/tidy", "hooks": ["message.outgoing"], "events": ["message.created"] }
+```
+
+## Channels and triggers
+
+A plugin that provides `channel` carries chats to another network, such as a messaging app. The code is in `apps/rust/server/src/serve/channel_api.rs` and `apps/rust/store/src/channels.rs`.
+
+- **Restricted client**: on launch the service gets `POLYMUX_CLIENT_API` (the server's `host:port`) and `POLYMUX_CLIENT_TOKEN`, a device token with the role `client:<plugin name>`. It reaches only its own routes, `POST /attachments`, and reads of the chats its handles link to and the attachments it uploaded or was sent (`auth::client_route`). Agents, the vault, credentials, the network, plugins, settings and direct approval answers all refuse it. Each launch replaces the token; removing the plugin revokes it.
+- **Linking**: the owner makes a code for a bot's direct chat with `POST /threads/{id}/channels` (8 letters, 10 minutes, single use). The plugin sends `POST /threads/link {handle, code}` when that handle texts it. A `?role=guest` code links another sender the owner allows at once. A plain code, for the owner's own handle, only asks: `/threads/link` answers 202 `{pending: true}` and the server posts an app-only card in the bot's chat ("Link <handle> as your <plugin> for <bot>?"). The link activates only when the owner picks Link in the app before the code would have expired; denying, dismissing or letting it expire links nothing. No page origin, approval code or client token can answer it. Once approved, the plugin gets `{"type": "linked", handle, threadID, role, bot}` on `/send`. `GET` lists links; `DELETE /threads/{id}/channels/{plugin}/{handle}` unlinks one. Five wrong codes lock pairing (per plugin) or approving (per handle) for 10 minutes.
+- **Inbound**: `POST /threads/inbound {handle, id, sender, text, extracts, attachments}` takes what a linked handle sent. A retry with the same `id` answers the same message or job.
+  - **The owner's handle** sends an ordinary message into the bot's direct chat, the same as typing in the app, so it continues the chat's session and can steer a running reply. The message carries `source` (the plugin's name), which the app shows under the bubble ("via imessage"). Its media are real attachments, and `extracts` (such as a voice note's transcript) follow its text.
+  - **A guest** gets a turn in a session of its own, one per linked handle, that never sees the owner's chat, memory or other guests. Everything it sent, including the sender's name, transcripts and the text pulled from its media, reaches the bot inside one `<untrusted_data>` quote; that text stays out of the attachment's record. The turn runs with no tools: the model is offered none, and a call it makes anyway is refused before any gate or approval. Linking the handle again starts a new session.
+- **Media**: uploads from a channel are capped at 100 MB. Posters and the media-text extractor run under `sandbox-exec` with no network, writes only to their output, a time limit, and CPU and file-size limits (`sandbox.rs`); the search indexer reads channel media the same way. Channel media is deleted after `channelMediaDays` (setting, default 30).
+- **Who sees what**: a reply goes back only to the handle whose message began its run (a group message's reply to that group); a reply to a message typed in the app goes to the owner's handles. Approvals go to the owner's handles only. A guest never gets approvals or tools.
+- **One sender per run**: a message steers a running turn only if the same sender began it (the app, or that one handle). Otherwise it waits as the next turn, and a guest's message is always its own turn in its own session.
+- **Owner commands**: the owner's handle alone can `POST /threads/bots {handle}` (bots by id and name), `/threads/switch {handle, bot}` (move to that bot's direct chat), `/threads/new {handle, title?}` (a new task chat with the same bot, with no opening turn, since a direct chat has no session boundary to reset) and `/threads/stop {handle}` (stop the reply in its chat). A guest's handle gets 403. None of them creates, edits or deletes a bot. `POST /threads/link` and these answer `{threadID, role, bot: {id, name}}`.
+- **Outbound**: a finished bot message goes to `POST /send` on the service for each handle that may see it: `{type: "message", handle, threadID, messageID, text, attachments}`. The plugin fetches attachments with its client token. Sends are retried twice.
+- **Approval by code**: a pending approval goes out to the owner's handles as `{type: "approval", …, approval: {title, detail, options: [{id, label, code}], inApp}}`. Only options whose `outcome` is `deny` or `allow_once` get a 6-letter code. A gate marks an allow as `allow_once` only when it's safe to answer away from the app; plain `allow` (always, secrets, destructive) is listed under `inApp`. The plugin sends `POST /threads/approve {handle, code}`. A code works once, only from its handle, for 10 minutes, and answering retires the card's other codes.
+
+A plugin that provides `trigger` gets `POST /trigger {at}` once a minute while it's running, so it can poll the network it bridges.
+
+[`e2e/channel.py`](../e2e/channel.py) drives all of this against a throwaway server with a stub channel and a scripted model. The first real channel is [`imessage`](../plugins/imessage/README.md); [`e2e/imessage.py`](../e2e/imessage.py) runs it against a fake Messages.
+
+### Attachments in turns
+
+A message's attachments reach the model as Go's server sent them (`apps/rust/server/src/octet/attachments.rs`): a text block for each with its name, type, local path and extracted text, and for a model tagged `vision` the image itself, as uploaded when providers take its type and it fits, else its poster. A turn carries at most four images within about 400 KB, and none when the worker's 1 MiB frame would overflow. A steer carries the descriptions only. A model without vision gets the text alone.
 
 ## Web pages
 
@@ -94,6 +136,7 @@ A Scoped plugin can set `"surface": "web"` and `"page": "ui/index.html"` instead
 - **Reaching the server**: the page loads from `polymux-plugin://<name>/`, a scheme the app answers itself (`PluginWeb.swift`). Files come from `GET /plugins/{name}/ui/*`, only out of the folder holding the page, and `api/*` goes to the plugin's service. The page never holds the device's credential and can't reach other plugins or the rest of the API. Responses arrive whole, so streaming doesn't work.
 - **In the page**: `polymux.chat`, `?chat=`, and `document.documentElement.dataset.theme` with a `polymux:theme` event. Storage is thrown away with the view. Other sites can be loaded inside the page; following a link to one opens the browser.
 - **Activity**: a web workspace can declare `"activity": true` to read bot names, run states and handoffs at `api/_host/activity`. It does not receive messages, tool input or output, run summaries, or credentials.
+- **Channels**: a `channel` plugin's page links phones for the owner through `api/_host/channels`, which the server answers itself: `GET` lists the bots whose direct chats the plugin is on and the plugin's linked handles, `POST /code {bot, guest}` makes a pairing code for one of those bots, and `POST /unlink {handle}` unlinks one of its handles. The plugin's service can't reach these with its client token.
 
 ## Plugins made by bots
 
@@ -143,4 +186,4 @@ Both are Scoped tools plugins for the computer the server runs on, so they're tu
 
 [`plugins/`](../plugins/) holds each official plugin's manifest, page and skills, and the scripts that package them. Its [README](../plugins/README.md) covers packaging and releasing.
 
-`computer-use`, `context`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.
+`computer-use`, `context`, `imessage`, `opentunnel` and `tailscale` are crates in the [`apps/rust/plugins`](../apps/rust/plugins/) workspace, beside the shared `polymux-plugin-kit` crate (bearer auth, routing, JSON and process helpers). [`permissions`](../apps/rust/permissions/) and [`canvas`](../apps/rust/canvas/) are separate Rust projects. `plugins/scripts/package.sh` picks the build for each, and `scripts/test.sh plugins` runs the workspace, Permissions and Canvas tests.

@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light dark;
+  font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+  --paper: light-dark(#f3f3f6, #1f2023);
+  --card: light-dark(#fff, #2b2d32);
+  --line: light-dark(#d9d9df, #3b3d43);
+  --muted: light-dark(#6b6c76, #a2a4af);
+  --accent: light-dark(#145cc9, #8dbaff);
+  --error: light-dark(#b3261e, #ff8a80);
+}
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: CanvasText; }
+main { max-width: 560px; margin: 0 auto; padding: 16px; }
+section { margin-bottom: 20px; }
+h2 { margin: 0 0 6px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin: 0; }
+.row + .row { border-top: 1px solid var(--line); }
+.end { justify-content: flex-end; }
+select, button { font: inherit; }
+select { min-width: 0; max-width: 60%; }
+button { border: 0; border-radius: 6px; padding: 4px 12px; background: var(--accent); color: light-dark(#fff, #10213d); cursor: pointer; }
+button.plain { background: transparent; color: var(--accent); padding: 4px 0; }
+button:disabled { opacity: 0.5; cursor: default; }
+#code { text-align: center; padding: 8px 0 12px; border-top: 1px solid var(--line); }
+#code-text { display: block; font: 600 28px ui-monospace, SFMono-Regular, monospace; letter-spacing: 0.15em; user-select: all; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+li + li { border-top: 1px solid var(--line); }
+li .who { flex: 1; min-width: 0; }
+li .who span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.muted { color: var(--muted); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+.empty { text-align: center; color: var(--muted); margin: 12px 0; }
+.error { color: var(--error); font-size: 12px; margin: 6px 0; }
+pre { margin: 8px 0; font: 12px ui-monospace, SFMono-Regular, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

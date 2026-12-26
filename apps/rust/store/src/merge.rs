@@ -33,6 +33,13 @@ const COPIED: &[&str] = &[
 const KEPT: &[&str] = &["deleted_agents", "mcp_servers", "projects"];
 const HANDLED: &[&str] = &["sections", "messages_fts", "plugin_chats"];
 const SKIPPED: &[&str] = &[
+    "channel_codes",
+    "channel_jobs",
+    "channel_links",
+    "channel_media",
+    "channel_misses",
+    "channel_pending",
+    "channel_reads",
     "cleanups",
     "credentials",
     "group_sessions",

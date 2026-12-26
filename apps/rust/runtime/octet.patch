@@ -1624,10 +1624,10 @@ index e4c8d2d..f427086 100644
 +        }
 +        body.truncate(4096);
 diff --git a/crates/octet-ai/src/json_repair.rs b/crates/octet-ai/src/json_repair.rs
-index f3bc588..779c27a 100644
+index f3bc588..8cd979a 100644
 --- a/crates/octet-ai/src/json_repair.rs
 +++ b/crates/octet-ai/src/json_repair.rs
-@@ -45,0 +46,294 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
+@@ -45,0 +46,296 @@ pub(crate) fn normalize_json_object(input: &str) -> Result<String, DecodeError>
 +/// Polymux's tool-argument parse, the one Go's server applies to a finished call: empty text is an empty object,
 +/// text that parses as a JSON object is taken as sent, and otherwise the string repair (raw control characters
 +/// and backslashes before a non-escape) is tried once. Nothing else is repaired: a trailing comma, a single
@@ -1892,48 +1892,50 @@ index f3bc588..779c27a 100644
 +    String::from_utf8(out).unwrap_or_else(|_| data.to_owned())
 +}
 +
-+static MALFORMED_ARGUMENTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
-+    std::sync::Mutex::new(None);
++tokio::task_local! {
++    static MALFORMED_ARGUMENTS: std::cell::RefCell<std::collections::HashMap<String, String>>;
++}
++
++/// Runs one turn with its own record of malformed call text, dropped when the turn ends.
++pub async fn with_malformed_arguments<F: std::future::Future>(turn: F) -> F::Output {
++    MALFORMED_ARGUMENTS.scope(Default::default(), turn).await
++}
 +
 +/// Keeps the text of a call whose arguments were malformed, so the host can say what it received.
 +pub(crate) fn remember_malformed_arguments(call_id: &str, text: &str) {
-+    MALFORMED_ARGUMENTS
-+        .lock()
-+        .unwrap_or_else(|poisoned| poisoned.into_inner())
-+        .get_or_insert_with(Default::default)
-+        .insert(call_id.to_owned(), text.to_owned());
++    let _ = MALFORMED_ARGUMENTS.try_with(|kept| {
++        kept.borrow_mut()
++            .insert(call_id.to_owned(), text.to_owned())
++    });
 +}
 +
 +/// Whether the text of a malformed call is kept, for the host to be told what the model sent.
 +pub fn has_malformed_arguments(call_id: &str) -> bool {
 +    MALFORMED_ARGUMENTS
-+        .lock()
-+        .unwrap_or_else(|poisoned| poisoned.into_inner())
-+        .as_ref()
-+        .is_some_and(|kept| kept.contains_key(call_id))
++        .try_with(|kept| kept.borrow().contains_key(call_id))
++        .unwrap_or(false)
 +}
 +
 +/// The arguments text a malformed call carried, once.
 +pub fn take_malformed_arguments(call_id: &str) -> Option<String> {
 +    MALFORMED_ARGUMENTS
-+        .lock()
-+        .unwrap_or_else(|poisoned| poisoned.into_inner())
-+        .as_mut()?
-+        .remove(call_id)
++        .try_with(|kept| kept.borrow_mut().remove(call_id))
++        .ok()
++        .flatten()
 +}
 +
-@@ -63 +357 @@ pub(crate) fn normalize_completed_tool_arguments(
+@@ -63 +359 @@ pub(crate) fn normalize_completed_tool_arguments(
 -    match normalize_json_object(raw_arguments) {
 +    match go_tool_arguments(raw_arguments) {
 diff --git a/crates/octet-ai/src/lib.rs b/crates/octet-ai/src/lib.rs
-index eefc154..5c2bfc4 100644
+index eefc154..5fbf1cd 100644
 --- a/crates/octet-ai/src/lib.rs
 +++ b/crates/octet-ai/src/lib.rs
 @@ -52 +52,4 @@ mod json_repair;
 -pub use json_repair::{validate_json_schema_definition, validate_json_schema_value};
 +pub use json_repair::{
 +    has_malformed_arguments, restore_lone_surrogates, take_malformed_arguments,
-+    validate_json_schema_definition, validate_json_schema_value,
++    validate_json_schema_definition, validate_json_schema_value, with_malformed_arguments,
 +};
 diff --git a/crates/octet-ai/src/protocol/openai_chat/request.rs b/crates/octet-ai/src/protocol/openai_chat/request.rs
 index 2c01c49..42ae415 100644

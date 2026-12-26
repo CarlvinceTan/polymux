@@ -68,7 +68,7 @@ Development delivery runs are serialized. `scripts/dev-version.py` sets the iOS 
 
 `scripts/build.sh dmg` lays out the release disk image's Finder window without Finder: `scripts/lib/dmg-layout.py` writes its `.DS_Store` (window size, icon positions, background), and `apps/Polymux/Installer/background.swift` draws the committed `Background.tiff` to the same geometry. Rerun the Swift script after changing either; `scripts/dmg_test.py` checks they match. Finder always draws icon labels black over a background picture, so the art stays light.
 
-Native validation and delivery use GitHub's [`xcode-27` preview runner](https://github.com/actions/runner-images/issues/14404) and select its latest stable Xcode for the required macOS/iOS 27 SDKs. The `macos-26` image only provides Xcode 26. Do not lower deployment targets or execute public PR code on the server to work around SDK availability.
+Native validation and delivery use GitHub's [`xcode-27` preview runner](https://github.com/actions/runner-images/issues/14404) and select its latest stable Xcode for the required macOS/iOS 27 SDKs. The `macos-26` image only provides Xcode 26. The app's deployment floor is macOS 26 and iOS 26 (Xcode project and `Package.swift`); only the SDK is 27. macOS 26 and iOS 26 are compile-checked but have not been run on a real 26 device; a run on a macOS 26 machine or VM would prove it. Rust binaries are built with `MACOSX_DEPLOYMENT_TARGET=11.0`. Do not execute public PR code on the server to work around SDK availability.
 
 ## Crash logs
 

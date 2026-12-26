@@ -30,6 +30,7 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+mod attachments;
 mod chat;
 mod chat_prompt;
 pub(crate) mod codemode;
@@ -64,6 +65,7 @@ mod load;
 pub(crate) mod manage;
 mod memory_ctx;
 mod mints;
+mod outgoing;
 pub(crate) mod output;
 pub(crate) mod private;
 pub(crate) mod prompt;
@@ -72,6 +74,7 @@ mod tool_search;
 pub(crate) mod tools;
 mod validate;
 mod words;
+pub(crate) mod worker;
 pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
@@ -201,6 +204,7 @@ const WRONG_WORKER: &str = "expected the experimental Octet worker";
 const IMAGE_INPUT_REQUIRED: &str =
     "The conversation contains an image, but this model is not configured for image input.";
 const EFFECT_TOOL: &str = "side_effect";
+const GUEST_TOOLS: &str = "No tools are available when answering a guest.";
 const REACTION_TOOL: &str = "react_to_message";
 /// The tool names a `tool_search` result lists.
 fn loaded_names(text: &str) -> Vec<String> {
@@ -341,6 +345,8 @@ struct TurnInput {
     create: bool,
     isolated: bool,
     parts: Option<Vec<String>>,
+    /// Images from the message's attachments, sent when the model can see them.
+    images: Vec<Value>,
     /// Go's `WithFresh`: the model-only text the worker asks for before every request,
     /// rebuilt then and never stored.
     fresh: Option<Fresh>,
@@ -353,14 +359,68 @@ struct Fresh {
     voiced: bool,
 }
 
+/// Go's one `Server.memory` per profile: every turn reads and writes the same
+/// store, so its owner databases open once rather than once per turn.
+pub(crate) fn shared_memory(root: &Path) -> Arc<std::sync::Mutex<polymux_store::MemoryStore>> {
+    type Stores = std::sync::Mutex<HashMap<PathBuf, Arc<std::sync::Mutex<polymux_store::MemoryStore>>>>;
+    static STORES: std::sync::OnceLock<Stores> = std::sync::OnceLock::new();
+    let root = match (root.parent().map(crate::sys::canonicalize), root.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => root.to_owned(),
+    };
+    STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(root.clone())
+        .or_insert_with(|| Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(root))))
+        .clone()
+}
+
+/// A worker turn a Stop can reach from the moment it begins, forgotten when it ends.
 struct Ended {
     turns: Arc<Turns>,
-    pid: u32,
+    token: u64,
+    input: Arc<std::sync::OnceLock<worker::Input>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Ended {
+    fn track(turns: &Arc<Turns>, thread: &str, agent: &str, run: Option<&str>) -> Self {
+        let input = Arc::new(std::sync::OnceLock::<worker::Input>::new());
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bound, flag) = (input.clone(), stopped.clone());
+        let token = turns.began_run(
+            thread,
+            agent,
+            run,
+            Arc::new(move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                if let Some(input) = bound.get() {
+                    input.abort();
+                }
+            }),
+        );
+        Self {
+            turns: turns.clone(),
+            token,
+            input,
+            stopped,
+        }
+    }
+
+    /// The turn is on the worker now; a Stop that came first ends it at once.
+    fn bind(&self, input: &worker::Input) {
+        let _ = self.input.set(input.clone());
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            input.abort();
+        }
+    }
 }
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        self.turns.ended_pid(self.pid);
+        self.turns.ended_run(self.token);
     }
 }
 
@@ -509,12 +569,12 @@ impl Runtime {
             ids: 0,
             foreground: false,
             turns: Arc::new(Turns::default()),
-            memory: Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                crate::sys::canonicalize(db)?
+            memory: shared_memory(
+                &crate::sys::canonicalize(db)?
                     .parent()
                     .ok_or("expected fixture database directory")?
                     .join("memory"),
-            ))),
+            ),
             admission: None,
             zone: String::new(),
             clients: Clients::default(),
@@ -558,9 +618,7 @@ impl Runtime {
         runtime.foreground = true;
         runtime.definition = Some(definition.clone());
         if let Some(data) = crate::sys::canonicalize(db)?.parent() {
-            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                data.join("memory"),
-            )));
+            runtime.memory = shared_memory(&data.join("memory"));
             runtime.installed = skills::install(&data.join("skills"));
         }
         Ok(runtime)
@@ -595,6 +653,12 @@ impl Runtime {
         let https = config.configured_https && provider.scheme_str() == Some("https");
         let http = provider.scheme_str() == Some("http");
         let local = http && provider.host() == Some("127.0.0.1") && worker_url.port().is_some();
+        // A Settings provider may use plain HTTP, but only on loopback or a private network.
+        if http && !local && config.registry() {
+            if let Some(host) = worker_url.host_str() {
+                crate::plain::check(host)?;
+            }
+        }
         if !has_host
             || !(https || local || http && config.registry())
             || provider.query().is_some()
@@ -670,7 +734,10 @@ impl Runtime {
         let group = scope.is_some();
         let direct = !group;
         let has_models = self.has_models();
-        let names: Vec<&str> = if intro {
+        // A guest turn runs with no tools, so it can't act or ask for approval.
+        let names: Vec<&str> = if trigger == "guest" {
+            Vec::new()
+        } else if intro {
             vec![chat::ASK]
         } else if review {
             vec!["finish_review"]
@@ -964,7 +1031,7 @@ impl Runtime {
             // isolated or automatic turn in exactly one agent's chat.
             let isolated_work = matches!(
                 work.trigger.as_str(),
-                "child" | "task" | "routine" | "review" | "event" | "assigned"
+                "child" | "task" | "routine" | "review" | "event" | "assigned" | "guest"
             );
             let peer_work = matches!(work.trigger.as_str(), "peer" | "follow_up");
             let supported = work.trigger == "message" || intro || isolated_work || peer_work;
@@ -995,7 +1062,7 @@ impl Runtime {
             let review = work.trigger == "review";
             let isolated = matches!(
                 work.trigger.as_str(),
-                "routine" | "review" | "event" | "child" | "task" | "assigned"
+                "routine" | "review" | "event" | "child" | "task" | "assigned" | "guest"
             );
             if work.trigger == "task" {
                 // A due continuation takes ownership of its durable task.
@@ -1138,7 +1205,7 @@ impl Runtime {
                 format!("child-{}", core::sha256_hex(&run.id))
             } else if matches!(
                 work.trigger.as_str(),
-                "routine" | "review" | "event" | "task"
+                "routine" | "review" | "event" | "task" | "guest"
             ) {
                 run.conversation_id.clone()
             } else {
@@ -1167,7 +1234,8 @@ impl Runtime {
                 }
             }
         }
-        let _temp = TempSession(isolated.then(|| input.path.clone()));
+        // A guest's session lasts as long as its handle stays linked.
+        let _temp = TempSession((isolated && run.trigger != "guest").then(|| input.path.clone()));
 
         let prev_timeout = self.request.timeout_ms;
         self.review_notice = None;
@@ -1179,7 +1247,7 @@ impl Runtime {
         // runs in the chat's own session and keeps the direct-chat prompt.
         let automatic = matches!(
             run.trigger.as_str(),
-            "routine" | "review" | "event" | "follow_up" | "task"
+            "routine" | "review" | "event" | "follow_up" | "task" | "guest"
         );
         // Go's `voiced`: a direct message turn speaks only through send_to_user.
         let voiced = !isolated && run.trigger != "created";
@@ -1780,6 +1848,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                images: Vec::new(),
                 fresh: Some(Fresh {
                     query: polymux_store::Store::message_text(&work.message),
                     voiced: false,
@@ -1790,12 +1859,17 @@ impl Runtime {
         let picked = work.routing == "routed";
         let mut parts = Vec::new();
         parts.push(store.group_context(thread, agent, &work.message, picked)?);
+        let mut images = attachments::Images::new(self.image_input && self.prompt_receipt.is_none());
         if !invited {
             for part in work.message.parts.iter().flatten() {
                 if let Some(text) = part.text.as_ref().filter(|text| !text.is_empty())
                     && part.kind == "text"
                 {
                     parts.push(text.clone());
+                } else if part.kind == "attachment"
+                    && let Some(file) = &part.attachment
+                {
+                    parts.push(attachments::describe(store, file, &mut images));
                 }
             }
         }
@@ -1834,6 +1908,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    images: std::mem::take(&mut images.list),
                     fresh,
                 });
             }
@@ -1858,6 +1933,7 @@ impl Runtime {
             create: true,
             isolated: false,
             parts: Some(parts),
+            images: std::mem::take(&mut images.list),
             fresh,
         })
     }
@@ -1893,43 +1969,11 @@ impl Runtime {
         }
         let _cleanup = RemoveFile(path);
 
-        let mut command = Command::new(&self.worker);
-        command
-            .current_dir(&self.sessions)
-            .env_clear()
-            .env("HOME", &self.sessions)
-            .env("PATH", "/usr/bin:/bin")
-            .env("OCTET_CACHE_WARMING", "off")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let mut worker = command.spawn()?;
-        let _ended = worker.id().map(|pid| {
-            self.turns.began_agent(thread, thread, pid);
-            Ended {
-                turns: self.turns.clone(),
-                pid,
-            }
-        });
+        let worker = worker::Worker::shared(&self.worker, &self.sessions);
+        let ended = Ended::track(&self.turns, thread, thread, None);
         let result = async {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
-            let mut output =
-                BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
-            timeout_at(
-                deadline,
-                send(
-                    &mut input,
-                    json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
-                ),
-            )
-            .await??;
-            let line = timeout_at(deadline, output.next_line()).await??;
-            let hello = frame(
-                serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?,
-                "hello",
-                1,
-            )?;
+            let hello = frame(timeout_at(deadline, worker.hello()).await??, "hello", 1)?;
             if hello.kind != "hello" || hello.data["features"]["polymux_wire"] != true {
                 return Err(WRONG_WORKER.into());
             }
@@ -1993,7 +2037,13 @@ impl Runtime {
             }
             let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
             let mut hold = load::Hold::default();
-            timeout_at(deadline, send(&mut input, request)).await??;
+            let worker = if signed_in.as_ref().is_some_and(|s| s.shape["auth"] == "anthropic-oauth") {
+                worker::Worker::dedicated(&self.worker, &self.sessions)
+            } else {
+                worker.clone()
+            };
+            let (input, mut output) = timeout_at(deadline, worker.begin(request)).await??;
+            ended.bind(&input);
             let mut seq = 1;
             let answer = loop {
                 let line = wire(timeout_at(deadline, output.next_line()).await??)?;
@@ -2001,7 +2051,7 @@ impl Runtime {
                 match raw["type"].as_str() {
                     Some("slot") => {
                         timeout_at(deadline, hold.take(&provider_url)).await?;
-                        timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                        input.send(json!({"type":"slot"}))?;
                         continue;
                     }
                     Some("slot_status") => {
@@ -2016,7 +2066,7 @@ impl Runtime {
                 }
                 if raw["type"] == "credential" {
                     let fresh = self.signed_in(&session, &hello).await?.ok_or("the provider sign-in is gone")?;
-                    timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                    input.send(json!({"type":"credential","api_key":fresh.api_key.as_str()}))?;
                     continue;
                 }
                 let event = frame(raw, "run", seq)?;
@@ -2031,16 +2081,12 @@ impl Runtime {
                     _ => {}
                 }
             };
-            drop(input);
-            let _ = timeout_at(deadline, worker.wait()).await;
+            let _ = timeout_at(deadline, output.finish()).await;
             // Go's routing call is a conversation of its own, made, asked once and forgotten.
             mints::ephemeral(&self.data);
             Ok(answer)
         }
         .await;
-        if result.is_err() {
-            let _ = worker.kill().await;
-        }
         result
     }
 
@@ -2064,6 +2110,7 @@ impl Runtime {
                 create: false,
                 isolated: false,
                 parts: None,
+                images: Vec::new(),
                 fresh: (work.trigger != "child").then(|| Fresh {
                     query: polymux_store::Store::message_text(&work.message),
                     voiced: !isolated && work.trigger != "created",
@@ -2111,7 +2158,14 @@ impl Runtime {
             parts.insert(position, context);
         }
         let prefix = parts.len();
+        let mut images = attachments::Images::new(self.image_input && self.prompt_receipt.is_none());
         for part in work.message.parts.iter().flatten().filter(|_| !child) {
+            if part.kind == "attachment"
+                && let Some(file) = &part.attachment
+            {
+                parts.push(attachments::describe(store, file, &mut images));
+                continue;
+            }
             let text = part.text.as_ref().filter(|text| !text.is_empty());
             if part.kind != "text" || text.is_none() {
                 return Err("fresh Octet fixture accepts only nonempty text parts".into());
@@ -2148,7 +2202,8 @@ impl Runtime {
         // Memory joins every model request in Go, read when the worker asks. A store
         // that can't be read fails the turn here, before the model could answer as if
         // nothing were remembered.
-        let fresh = if child {
+        // A guest's turn sees none of the user's memory.
+        let fresh = if child || work.trigger == "guest" {
             None
         } else {
             let query = polymux_store::Store::message_text(&work.message);
@@ -2172,6 +2227,7 @@ impl Runtime {
                     create: false,
                     isolated: false,
                     parts: Some(parts),
+                    images: std::mem::take(&mut images.list),
                     fresh,
                 });
             }
@@ -2182,6 +2238,9 @@ impl Runtime {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
+        }
+        if work.trigger == "guest" {
+            return self.guest_input(&work.channel, parts, std::mem::take(&mut images.list));
         }
         let filename = if isolated {
             format!(
@@ -2208,7 +2267,33 @@ impl Runtime {
             create: true,
             isolated,
             parts: Some(parts),
+            images: std::mem::take(&mut images.list),
             fresh,
+        })
+    }
+
+    /// A guest's turn, in the session its linked handle keeps between messages.
+    fn guest_input(&self, key: &str, parts: Vec<String>, images: Vec<Value>) -> Result<TurnInput> {
+        if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("invalid guest session".into());
+        }
+        let path = self.sessions.join(format!("guest-{key}.jsonl"));
+        if fs::canonicalize(&self.sessions)? != self.sessions {
+            return Err("fresh Octet fixture needs an unused local transcript path".into());
+        }
+        let create = match path.symlink_metadata() {
+            Ok(info) if info.is_file() => false,
+            Ok(_) => return Err("guest transcript is not a regular file".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err.into()),
+        };
+        Ok(TurnInput {
+            path,
+            create,
+            isolated: true,
+            parts: Some(parts),
+            images,
+            fresh: None,
         })
     }
 
@@ -2316,44 +2401,16 @@ impl Runtime {
         if turn.path.extension().is_none_or(|ext| ext != "jsonl") {
             return Err("expected .jsonl transcript".into());
         }
-        let mut command = Command::new(&self.worker);
-        command
-            .current_dir(dir)
-            .env_clear()
-            .env("HOME", dir)
-            .env("PATH", "/usr/bin:/bin")
-            .env("OCTET_CACHE_WARMING", "off")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let mut worker = command.spawn()?;
-        let _ended = match worker.id() {
-            Some(pid) => {
-                self.turns
-                    .began_run(&run.conversation_id, &run.agent_id, Some(&run.id), pid);
-                Some(Ended {
-                    turns: self.turns.clone(),
-                    pid,
-                })
-            }
-            None => None,
-        };
-        let result = async {
+        let worker = worker::Worker::shared(&self.worker, dir);
+        let ended = Ended::track(&self.turns, &run.conversation_id, &run.agent_id, Some(&run.id));
         let silence = Duration::from_millis(self.request.timeout_ms.unwrap_or(600_000));
         let mut deadline = Instant::now() + silence;
-        let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
-        let mut output =
-            BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
-        timeout_at(deadline, send(
-            &mut input,
-            json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
-        )).await??;
-        let line = timeout_at(deadline, output.next_line()).await??;
-        let hello = frame(serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?, "hello", 1)?;
+        let hello = frame(timeout_at(deadline, worker.hello()).await??, "hello", 1)?;
         if hello.kind != "hello"
             || hello.data["sdk_version"] != "0.10.10"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
+            || hello.data["features"]["multiplex"] != true
             || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
@@ -2414,14 +2471,19 @@ impl Runtime {
             return Err(WRONG_WORKER.into());
         }
         self.turn_pool = tool_search::Pool::of_schemas(&unloaded);
+        drop(unloaded);
         self.turn_names = unloaded_names;
         self.loaded_path = Some(sidecar);
+        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
+        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
-            "display_text":"","system_prompt":profile.prompt,"tools":tools,
+            "display_text":"","system_prompt":profile.prompt,"tools":null,
         });
+        // Moved, not copied: the request is the turn's one copy of its schemas until it is sent.
+        request["tools"] = Value::Array(tools);
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
                 return Err("Octet worker does not support provider headers".into());
@@ -2503,8 +2565,6 @@ impl Runtime {
         // conversation was made.
         // The delegate tool lists the coding agents found on the machine, so a registry refresh between turns changes
         // its declaration, which Go plans as a configuration change like any other.
-        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
-        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
         let shown = mints::Shown {
             instructions: mints::configuration(&[&profile.prompt]),
             tools: declared
@@ -2532,6 +2592,7 @@ impl Runtime {
             &shown,
             mints::length(&turn.path),
         );
+        drop((declared, shown, profile.prompt));
         request["conversation_digits"] = json!(conversation.to_string().len());
         // PiG's history carries a configuration change as an entry newer than every earlier reply, which the window
         // estimate counts after the last reply's usage.
@@ -2563,6 +2624,10 @@ impl Runtime {
                 let clock = clock_text(&store)?;
                 request["input_parts"] = json!(std::iter::once(&clock).chain(parts).collect::<Vec<_>>());
                 request["display_text"] = json!(parts.join("\n"));
+                // Only a worker that takes images with the prompt gets them; others keep the description alone.
+                if !turn.images.is_empty() && self.image_input && hello.data["features"]["input_images"] == true {
+                    request["input_images"] = json!(turn.images);
+                }
             }
             // A resumed request carries the same per-request context the first one did.
             if turn.fresh.is_some() {
@@ -2579,7 +2644,19 @@ impl Runtime {
         }
         deadline = Instant::now() + silence;
         let prompt_parts = prompt_data.as_ref().map(|_| request["input_parts"].clone());
-        timeout_at(deadline, send(&mut input, request)).await??;
+        // The worker reads one frame of at most 1 MiB; a turn that would overflow it keeps the descriptions alone.
+        if request.get("input_images").is_some() && request.to_string().len() >= (1 << 20) - 1 {
+            request.as_object_mut().map(|object| object.remove("input_images"));
+        }
+        // The worker keeps an Anthropic subscription's bearer process-wide, so that turn gets a process of its own.
+        let worker = if signed_in.as_ref().is_some_and(|s| s.shape["auth"] == "anthropic-oauth") {
+            worker::Worker::dedicated(&self.worker, dir)
+        } else {
+            worker
+        };
+        let (input, mut output) = timeout_at(deadline, worker.begin(request)).await??;
+        ended.bind(&input);
+        let result = async {
         let mut seq = 1;
         let mut usage = Usage::default();
         if session_commit || prompt_data.is_some() {
@@ -2609,7 +2686,7 @@ impl Runtime {
                         store.commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
                     }
                 }
-                timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
+                input.send(json!({"type":"session_commit"}))?;
             }
             seq += 1;
         }
@@ -2623,7 +2700,7 @@ impl Runtime {
             *receipt = Some(prompt::Receipt::record(
                 data, &turn.path, run, serde_json::from_value(checkpoint.data)?, &parts,
             )?);
-            timeout_at(deadline, send(&mut input, json!({"type":"prompt_commit"}))).await??;
+            input.send(json!({"type":"prompt_commit"}))?;
             seq += 1;
         }
         let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
@@ -2648,7 +2725,7 @@ impl Runtime {
                 let fresh = turn.fresh.as_ref().ok_or("unexpected fresh request")?;
                 let parts = self.fresh_parts(state, run, fresh);
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
+                input.send(json!({"type":"fresh_result","call_id":call,"parts":parts}))?;
                 continue;
             }
             match raw["type"].as_str() {
@@ -2672,7 +2749,7 @@ impl Runtime {
                         () = hold.take(&provider_url) => {}
                     }
                     deadline = Instant::now() + silence;
-                    timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                    input.send(json!({"type":"slot"}))?;
                     continue;
                 }
                 Some("slot_status") => {
@@ -2700,13 +2777,11 @@ impl Runtime {
                 };
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
-                    drop(input);
-                    let _ = worker.kill().await;
-                    let _ = worker.wait().await;
+                    input.abort();
                     return Ok((String::new(), usage));
                 }
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, result)).await??;
+                input.send(result)?;
                 if self.chain.is_some() {
                     quiet = Some(Instant::now() + fallback::FIRST_EVENT);
                 }
@@ -2716,14 +2791,14 @@ impl Runtime {
                 // PiG resolves the sign-in at every stream call, refreshing one inside its five-minute margin.
                 let fresh = self.signed_in(session, &hello).await?.ok_or("the provider sign-in is gone")?;
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                input.send(json!({"type":"credential","api_key":fresh.api_key.as_str()}))?;
                 continue;
             }
             if raw["type"] == "steer_ready" && steering {
                 let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
                 let (jobs, parts) = steer_parts(state, &run.id, self.definition.is_some())?;
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
+                input.send(json!({"type":"steer_batch","call_id":call,"messages":parts}))?;
                 if !jobs.is_empty() {
                     let ack = wire(timeout_at(deadline, output.next_line()).await??)?;
                     let ack: Value = serde_json::from_str(&ack)?;
@@ -2731,7 +2806,7 @@ impl Runtime {
                         return Err("missing Octet steer persistence acknowledgement".into());
                     }
                     state.lock().unwrap().finish_steers(&run.id, &jobs)?;
-                    timeout_at(deadline, send(&mut input, json!({"type":"steer_commit","call_id":call}))).await??;
+                    input.send(json!({"type":"steer_commit","call_id":call}))?;
                 }
                 continue;
             }
@@ -2789,15 +2864,11 @@ impl Runtime {
                 _ => {}
             }
         };
-        drop(input);
-        if !timeout_at(deadline, worker.wait()).await??.success() {
+        if !timeout_at(deadline, output.finish()).await? {
             return Err("Octet worker exited unsuccessfully".into());
         }
         Ok((answer, usage))
         }.await;
-        if result.is_err() {
-            let _ = worker.kill().await;
-        }
         result
     }
 
@@ -3015,6 +3086,7 @@ impl Runtime {
                     next = TurnInput {
                         create: false,
                         parts: None,
+                        images: Vec::new(),
                         ..turn.clone()
                     };
                     let failure = Failure::read(&report, SystemTime::now());
@@ -3182,6 +3254,10 @@ impl Runtime {
         coord: &mut coord::State,
         call: ToolCall<'_>,
     ) -> Result<Value> {
+        // A guest turn offers no tools; a call it makes anyway runs nothing, before any gate or approval.
+        if run.trigger == "guest" {
+            return self.refused_tool(state, run, buffer, chat_state, call, GUEST_TOOLS.to_owned());
+        }
         // Go refuses a call whose arguments are not a JSON object, naming what the model sent.
         if let Some(text) = call.arguments_text.as_deref() {
             let reason = jsonerr::arguments_error(text).unwrap_or_else(|| {
@@ -3214,15 +3290,29 @@ impl Runtime {
             _ => call,
         };
         // Go's beforeTool runs for every tool the model calls but the codemode tool, whose nested calls it checks.
-        let effect = if run.status == "running" && call.name != codemode::TOOL {
+        let (effect, rewritten) = if run.status == "running" && call.name != codemode::TOOL {
             let gated = self.before_tool(state, run, coord, &call).await;
             gate::keep_waiting_status(state, run);
             match gated {
-                Ok(effect) => effect,
+                Ok(gated) => gated,
                 Err(blocked) => return Ok(blocked),
             }
         } else {
-            None
+            (None, None)
+        };
+        // A `tool.before` hook's arguments run in place of the model's.
+        let replaced;
+        let call = match rewritten {
+            Some(args) => {
+                replaced = RawValue::from_string(args)?;
+                ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    args: &replaced,
+                    arguments_text: None,
+                }
+            }
+            None => call,
         };
         let result = self
             .dispatch_checked(state, run, buffer, chat_state, coord, call)
@@ -3536,9 +3626,12 @@ impl Runtime {
                     store.append_message(event, std::mem::take(&mut buffer.message))?;
             }
         }
+        // Plugins may reword the message before it is posted.
+        let reworded = outgoing::reword(state, run, &tool.name, call.args).await;
+        let args = reworded.as_deref().unwrap_or(call.args);
         let result = {
             let mut store = state.lock().unwrap();
-            chat::execute(&mut store, run, chat_state, &tool.id, &tool.name, call.args)
+            chat::execute(&mut store, run, chat_state, &tool.id, &tool.name, args)
         };
         if status {
             return Ok(tool_result(&tool.id, result));
@@ -4272,8 +4365,10 @@ impl Runtime {
             let agent = id.clone();
             std::thread::spawn(move || worktree::retire_agent(&data, &workspace, &agent, &emptied));
             // The bot's durable memory goes with it, as Go's memory.Delete does.
-            let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
-            let _ = memory.delete(&id);
+            let _ = shared_memory(&self.data.join("memory"))
+                .lock()
+                .unwrap()
+                .delete(&id);
         }
     }
 
@@ -4689,8 +4784,13 @@ fn steer_parts(state: &State, run: &str, clocked: bool) -> Result<SteerBatch> {
         let own = parts.len();
         parts.push(STEER_NOTE.to_owned());
         for part in work.message.parts.into_iter().flatten() {
-            match part.text {
-                Some(text) if part.kind == "text" && !text.is_empty() => parts.push(text),
+            match (part.text, part.attachment) {
+                (Some(text), _) if part.kind == "text" && !text.is_empty() => parts.push(text),
+                // A steer carries each attachment's description; its image waits for the next turn's own message.
+                (_, Some(file)) if part.kind == "attachment" => {
+                    let store = state.lock().unwrap();
+                    parts.push(attachments::describe(&store, &file, &mut attachments::Images::new(false)));
+                }
                 _ => return Err("fixture supports text-only steering".into()),
             }
         }
@@ -5258,9 +5358,10 @@ mod tests {
                 "headers":{"x-opencode-session":"fixed"},"models":[{"id":"hy4-flash-free","enabled":true}]},
             {"id":"tailnet","type":"custom","baseURL":"http://100.64.0.7:8080/v1","enabled":true,
                 "models":[{"id":"qwen","enabled":true}]},
-            {"id":"studio","type":"lmstudio","baseURL":"http://llama.local:1234/v1","enabled":true,
+            {"id":"studio","type":"lmstudio","baseURL":"http://192.168.1.9:1234/v1","enabled":true,
                 "models":[{"id":"gemma","enabled":true}]},
-            {"id":"deep","type":"deepseek","enabled":true,"models":[{"id":"deepseek-flash","enabled":true}]}
+            {"id":"deep","type":"deepseek","enabled":true,"models":[{"id":"deepseek-flash","enabled":true}]},
+            {"id":"open","type":"custom","baseURL":"http://8.8.8.8/v1","enabled":true,"models":[{"id":"m","enabled":true}]}
         ])).unwrap();
         for (provider, model, https) in [
             ("zen", "hy4-flash-free", true),
@@ -5275,6 +5376,11 @@ mod tests {
             assert_eq!((runtime.model.as_str(), runtime.provider_https), (model, https), "{provider}");
         }
         assert_eq!(runtime.route.as_ref().map(|_| ()), Some(()));
+        // Plain HTTP to a public host is refused, whatever the type.
+        let agent = serde_json::from_value(json!({"provider":"open","model":"m"})).unwrap();
+        let config = crate::model::Model::for_turn(&dir, &agent, &providers, ("", "")).unwrap();
+        let refused = runtime.retarget(config, true).unwrap_err().to_string();
+        assert!(refused.contains("loopback and private-network"), "{refused}");
         // A model.json endpoint off the loopback still has to be HTTPS.
         let mut config: crate::model::Model =
             serde_json::from_value(json!({"url":"http://100.64.0.7:8080/v1","model":"m"})).unwrap();
@@ -5345,3 +5451,6 @@ mod tests {
         assert_eq!(data.unwrap(), b"existing");
     }
 }
+
+#[cfg(test)]
+mod guest_tests;

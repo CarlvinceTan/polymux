@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Polymux",
-    platforms: [.iOS("27.0"), .macOS("27.0")],
+    platforms: [.iOS("26.0"), .macOS("26.0")],
     products: [
         .library(name: "PolymuxKit", targets: ["PolymuxKit"]),
         .library(name: "AvatarKit", targets: ["AvatarKit"]),
@@ -17,7 +17,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0")
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1")
     ],
     targets: [
         .systemLibrary(name: "CSQLite", path: "packages/CSQLite"),

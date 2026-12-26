@@ -24,6 +24,8 @@ jobs:
       server: ${{ steps.paths.outputs.server }}
       swift: ${{ steps.paths.outputs.swift }}
       plugins: ${{ steps.paths.outputs.plugins }}
+      perf: ${{ steps.paths.outputs.perf }}
+      pins: ${{ steps.paths.outputs.pins }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +62,37 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test
         run: scripts/test.sh plugins
+
+  pins:
+    needs: changes
+    if: needs.changes.outputs.pins == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check dependency pins
+        run: python3 scripts/pin-check.py
+
+  perf:
+    needs: changes
+    if: needs.changes.outputs.perf == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Scripted-only perf report
+        run: |
+          set -o pipefail
+          sh scripts/perf.sh --write-baseline | tee perf.out
+          # Report-only until a baseline recorded on this runner (platform darwin-arm64-ci) is committed; see docs/benchmarks.md.
+          python3 scripts/perf-gate.py --input perf.out --report-only
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-baseline-ci
+          path: |
+            perf.out
+            scripts/perf-baseline.json
 
   contracts:
     runs-on: ubuntu-latest

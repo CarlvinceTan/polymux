@@ -99,25 +99,32 @@ impl Hooks for TurnHooks {
                 return Decision {
                     block: Some("Run stopped".to_owned()),
                     terminate: true,
+                    args: None,
                 };
             }
             // Go asks the gate outside its lock, since a plugin takes a moment to answer.
             let verdict = tokio::select! {
                 verdict = gate::decide(&self.state, &self.origin, &self.dir, name, args, id) => verdict,
                 _ = self.cancel.cancelled() => {
-                    return Decision { block: Some("Run stopped".to_owned()), terminate: true };
+                    return Decision { block: Some("Run stopped".to_owned()), terminate: true, args: None };
                 }
             };
-            if let gate::Verdict::Block(reason) = verdict {
-                return Decision {
-                    block: Some(reason),
-                    terminate: false,
-                };
-            }
+            let rewritten = match verdict {
+                gate::Verdict::Allow(rewritten) => rewritten,
+                gate::Verdict::Block(reason) => {
+                    return Decision {
+                        block: Some(reason),
+                        terminate: false,
+                        args: None,
+                    };
+                }
+            };
+            let args = rewritten.as_deref().unwrap_or(args);
             if self.ended || self.failed.load(std::sync::atomic::Ordering::Relaxed) {
                 return Decision {
                     block: Some("This stage cannot execute tools".to_owned()),
                     terminate: true,
+                    args: None,
                 };
             }
             self.called
@@ -131,6 +138,7 @@ impl Hooks for TurnHooks {
                 Ok(()) => Decision {
                     block: None,
                     terminate: false,
+                    args: rewritten.clone(),
                 },
                 Err(_) => {
                     self.failed
@@ -138,6 +146,7 @@ impl Hooks for TurnHooks {
                     Decision {
                         block: Some("Could not record tool intent".to_owned()),
                         terminate: true,
+                        args: None,
                     }
                 }
             }

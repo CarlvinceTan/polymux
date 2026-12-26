@@ -44,10 +44,14 @@ sync() {
 }
 crate="$source/crates/polymux-runtime"
 mkdir -p "$crate/src" "$crate/tests"
+. "$here/mirror.sh"
+mirror "$crate/src" "$here"/src/*.rs
+mirror "$crate/tests" "$here"/tests/*.json
 sync "$crate" "$here/Cargo.toml"
 sync "$crate/src" "$here"/src/*.rs
 sync "$crate/tests" "$here"/tests/*.json
 export CARGO_TARGET_DIR="$build/target"
+export MACOSX_DEPLOYMENT_TARGET=11.0
 if [ "$profile" = release ]; then
     cargo build --locked --release --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
 else

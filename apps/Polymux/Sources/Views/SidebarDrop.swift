@@ -105,13 +105,28 @@ extension View {
         } preview: {
             preview()
         }
-        .dragConfiguration(DragConfiguration(allowMove: true))
-        .onDragSessionUpdated { session in
-            switch session.phase {
-            case .initial, .active: active.wrappedValue = item
-            case .ended, .dataTransferCompleted: active.wrappedValue = nil
-            default: break
-            }
+        .modifier(DragSession(item: item, active: active))
+    }
+}
+
+// Drag phases need iOS 27; earlier iOS keeps the item unset and only drops lose their highlight.
+private struct DragSession: ViewModifier {
+    let item: SidebarItem
+    @Binding var active: SidebarItem?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27, macOS 26, *) {
+            content
+                .dragConfiguration(DragConfiguration(allowMove: true))
+                .onDragSessionUpdated { session in
+                    switch session.phase {
+                    case .initial, .active: active = item
+                    case .ended, .dataTransferCompleted: active = nil
+                    default: break
+                    }
+                }
+        } else {
+            content
         }
     }
 }

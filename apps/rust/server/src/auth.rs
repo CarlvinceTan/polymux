@@ -63,6 +63,22 @@ impl<'de, const APP: bool> serde::Deserialize<'de> for Pairing<APP> {
     }
 }
 
+/// What a channel client (`client:<kind>`) may reach: reading the chats its handles link to and their attachments,
+/// uploading media, and its own channel routes. Agents, the vault, the network, plugins and every other route refuse it.
+pub(crate) fn client_route(method: &hyper::Method, path: &str) -> bool {
+    use hyper::Method;
+    let reads = *method == Method::GET || *method == Method::HEAD;
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "threads", id, "messages" | "events" | "stream"] => reads && !id.is_empty(),
+        ["", "threads", id, "activity", seq] => reads && !id.is_empty() && !seq.is_empty(),
+        ["", "attachments", id, "content" | "thumbnail"] => reads && !id.is_empty(),
+        ["", "attachments"] => *method == Method::POST,
+        ["", "threads", "inbound" | "link" | "approve" | "bots" | "switch" | "new" | "stop"] => *method == Method::POST,
+        _ => false,
+    }
+}
+
 pub(crate) enum Refused {
     Unauthorized,
     Peer,
@@ -162,7 +178,8 @@ impl Auth {
         crate::tls::open(&ca, &key)
     }
 
-    pub(crate) fn authenticate(&self, req: &Request<Incoming>) -> Result<String, Refused> {
+    /// The device a request comes from, and the kind when it is a restricted channel client.
+    pub(crate) fn authenticate(&self, req: &Request<Incoming>) -> Result<(String, Option<String>), Refused> {
         let token = req
             .headers()
             .get(header::AUTHORIZATION)
@@ -180,7 +197,19 @@ impl Auth {
         if device.peer != peer_route {
             return Err(Refused::Peer);
         }
-        Ok(device.id)
+        if device.client.is_some() && !client_route(req.method(), req.uri().path()) {
+            return Err(Refused::Peer);
+        }
+        Ok((device.id, device.client))
+    }
+
+    /// A fresh token for a channel plugin's restricted client, replacing its earlier one.
+    pub(crate) fn issue_client(&self, kind: &str) -> Option<zeroize::Zeroizing<String>> {
+        self.store.lock().unwrap().issue_client(kind).ok()
+    }
+
+    pub(crate) fn remove_client(&self, kind: &str) {
+        let _ = self.store.lock().unwrap().remove_client(kind);
     }
 
     fn allow_pair(&self) -> bool {

@@ -170,8 +170,10 @@ pub(crate) fn erase_agent(
                 crate::octet::worktree::retire_agent(data, &workspace, id, &emptied);
             });
             // The bot's durable memory goes with it, as Go's memory.Delete does.
-            let mut memory = polymux_store::MemoryStore::open(data.join("memory"));
-            let _ = memory.delete(id);
+            let _ = crate::octet::shared_memory(&data.join("memory"))
+                .lock()
+                .unwrap()
+                .delete(id);
             settle(state, data, wake);
             Ok(())
         }

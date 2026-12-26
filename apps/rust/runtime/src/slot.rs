@@ -17,13 +17,15 @@ use tokio::sync::{mpsc, Mutex};
 pub struct Slot {
     grants: Arc<Mutex<mpsc::UnboundedReceiver<()>>>,
     held: Arc<AtomicBool>,
+    wire: crate::Wire,
 }
 
 impl Slot {
-    pub fn new(grants: mpsc::UnboundedReceiver<()>) -> Self {
+    pub fn new(grants: mpsc::UnboundedReceiver<()>, wire: crate::Wire) -> Self {
         Self {
             grants: Arc::new(Mutex::new(grants)),
             held: Arc::default(),
+            wire,
         }
     }
 
@@ -31,9 +33,9 @@ impl Slot {
     /// with the rest of the run.
     pub async fn enter(&self) {
         if self.held.swap(false, Ordering::SeqCst) {
-            let _ = crate::write(&json!({"type": "slot_end"}));
+            let _ = self.wire.write(&json!({"type": "slot_end"}));
         }
-        if crate::write(&json!({"type": "slot"})).is_err() {
+        if self.wire.write(&json!({"type": "slot"})).is_err() {
             return;
         }
         if self.grants.lock().await.recv().await.is_some() {
@@ -44,7 +46,9 @@ impl Slot {
     /// The provider answered with this status.
     pub fn response(&self, status: u16) {
         if self.held.load(Ordering::SeqCst) {
-            let _ = crate::write(&json!({"type": "slot_status", "status": status}));
+            let _ = self
+                .wire
+                .write(&json!({"type": "slot_status", "status": status}));
             if !(200..300).contains(&status) {
                 self.held.store(false, Ordering::SeqCst);
             }
@@ -54,7 +58,7 @@ impl Slot {
     /// The reply's stream, or the run, ended.
     pub fn end(&self) {
         if self.held.swap(false, Ordering::SeqCst) {
-            let _ = crate::write(&json!({"type": "slot_end"}));
+            let _ = self.wire.write(&json!({"type": "slot_end"}));
         }
     }
 }

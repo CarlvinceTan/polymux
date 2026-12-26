@@ -8,7 +8,7 @@ OUT=${2:?usage: plugins/scripts/rust-build.sh <plugin> <output file> [os-arch]}
 case $NAME in
   canvas) MANIFEST=$ROOT/apps/rust/canvas/Cargo.toml ;;
   permissions) MANIFEST=$ROOT/apps/rust/permissions/Cargo.toml ;;
-  computer-use | context | opentunnel | tailscale) MANIFEST=$ROOT/apps/rust/plugins/Cargo.toml ;;
+  computer-use | context | imessage | opentunnel | tailscale) MANIFEST=$ROOT/apps/rust/plugins/Cargo.toml ;;
   *) echo "No Rust build for $NAME." >&2; exit 2 ;;
 esac
 case ${3:-} in
@@ -25,6 +25,7 @@ esac
 case "${3:-}:$(uname -s)" in windows-*:* | :MINGW* | :MSYS* | :CYGWIN*) EXE=.exe ;; *) EXE= ;; esac
 # A target that is this machine's own builds into the plain release folder.
 if [ "$TRIPLE" = "$(rustc -vV | sed -n 's/^host: //p')" ]; then TRIPLE=; fi
+export MACOSX_DEPLOYMENT_TARGET=11.0
 cargo build --locked --release --manifest-path "$MANIFEST" -p "polymux-$NAME" ${TRIPLE:+--target "$TRIPLE"}
 BUILT=${CARGO_TARGET_DIR:-$(dirname "$MANIFEST")/target}/${TRIPLE:+$TRIPLE/}release/polymux-$NAME$EXE
 mkdir -p "$(dirname "$OUT")"

@@ -531,6 +531,9 @@ pub struct Settings {
         skip_serializing_if = "String::is_empty"
     )]
     pub transport: String,
+    /// Days media that arrived on a channel is kept; unset keeps the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_media_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -580,6 +583,8 @@ pub struct SettingsPatch {
     pub switcher_badges: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_media_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -848,6 +853,9 @@ fn valid(v: &Settings) -> bool {
         return false;
     }
     if !v.transport.is_empty() && !transport_name().is_match(&v.transport) {
+        return false;
+    }
+    if v.channel_media_days.is_some_and(|days| !(1..=3650).contains(&days)) {
         return false;
     }
     if !valid_reasoning(&v.default_reasoning)
@@ -1162,6 +1170,9 @@ impl Store {
         }
         if let Some(value) = &patch.transport {
             v.transport = value.trim().to_owned();
+        }
+        if patch.channel_media_days.is_some() {
+            v.channel_media_days = patch.channel_media_days;
         }
         if !valid(v) {
             return Err(Error::Invalid);

@@ -141,6 +141,10 @@ pub struct AskOption {
     pub outcome: String,
 }
 
+/// The outcome Polymux reads as an allow that may be answered away from the app, such as by code from the owner's
+/// linked messaging handle. A plain allow stays in the app, and so does anything a server doesn't recognise.
+pub const OUTCOME_ALLOW_ONCE: &str = "allow_once";
+
 fn ask_options() -> Vec<AskOption> {
     [
         ("allow_once", "Allow once", "allow"),
@@ -196,15 +200,92 @@ pub fn evaluate(rules: &[Rule], call: &Call) -> Decision {
         }
     }
     match ask {
-        Some(ask) => Decision {
-            ask: Some(ask),
-            ..Decision::default()
-        },
+        Some(mut ask) => {
+            // Only "Allow once" on a low-risk call; "Always" never.
+            if low_risk(call)
+                && let Some(once) = ask.options.iter_mut().find(|option| option.id == "allow_once")
+            {
+                once.outcome = OUTCOME_ALLOW_ONCE.to_string();
+            }
+            Decision {
+                ask: Some(ask),
+                ..Decision::default()
+            }
+        }
         None => Decision {
             allow: true,
             ..Decision::default()
         },
     }
+}
+
+/// Words in a path that suggest secrets, keys or vaults. Any match keeps an ask in the app.
+const SECRET_WORDS: &[&str] = &[
+    ".env", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", "keychain",
+    "credential", "secret", "token", "password", "passwd", "vault", "private",
+];
+
+/// Whether a call is low-risk enough for "Allow once" to be answered away from the app: reading inside the workspace
+/// (`read`, `find`, `ls`, `grep`) with no secret-looking path, or a plain `http_request` GET or HEAD that carries no
+/// body, credential or secret reference. Writes, deletes, commands, secrets, the vault, anything outside the
+/// workspace and anything unclear are not.
+pub fn low_risk(call: &Call) -> bool {
+    match call.tool.as_str() {
+        "read" | "find" | "ls" | "grep" => {
+            let (path, _, _) = lenient_args(call);
+            let dir = call.dir.trim_end_matches('/');
+            if !dir.starts_with('/') || dir.len() < 2 {
+                return false;
+            }
+            let texts = paths(&path, &call.dir);
+            !texts.is_empty()
+                && texts.iter().all(|text| {
+                    // Only the part inside the workspace is judged for secret words.
+                    let Some(rest) = text.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with('/')) else {
+                        return false;
+                    };
+                    let lower = rest.to_lowercase();
+                    !rest.split('/').any(|part| part == "..") && !SECRET_WORDS.iter().any(|word| lower.contains(word))
+                })
+        }
+        "http_request" => plain_fetch(call),
+        _ => false,
+    }
+}
+
+fn plain_fetch(call: &Call) -> bool {
+    let Some(J::Obj(entries)) = &call.args else {
+        return false;
+    };
+    let mut url = None;
+    for (key, value) in entries {
+        let text = match value {
+            J::Str(text) => text.as_str(),
+            J::Null => "",
+            J::Obj(headers) if is_key(key, "headers") => {
+                if !headers.is_empty() {
+                    return false;
+                }
+                continue;
+            }
+            _ => return false,
+        };
+        if text.contains("{{") {
+            return false;
+        }
+        if is_key(key, "url") {
+            url = Some(text);
+        } else if is_key(key, "method") {
+            if !matches!(text, "" | "GET" | "HEAD") {
+                return false;
+            }
+        } else if !text.is_empty() {
+            // A body, basic auth, a credential or anything this check doesn't know.
+            return false;
+        }
+    }
+    url.is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
 }
 
 /// Turns the ask rules that matched a call into allow rules when the person says "always".

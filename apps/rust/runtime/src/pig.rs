@@ -683,6 +683,7 @@ pub struct Refresh {
     pub anthropic_oauth: bool,
     /// The host resolved the sign-in just before it started the run, so the first request keeps it.
     pub started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub wire: crate::Wire,
 }
 
 impl Refresh {
@@ -691,7 +692,9 @@ impl Refresh {
             return Ok(());
         }
         let denied = || AiError::Auth(octet_ai::AuthError::Resolve);
-        crate::write(&json!({"type": "credential"})).map_err(|_| denied())?;
+        self.wire
+            .write(&json!({"type": "credential"}))
+            .map_err(|_| denied())?;
         let key = self.replies.lock().await.recv().await.ok_or_else(denied)?;
         if key.is_empty() {
             return Err(denied());
@@ -771,11 +774,28 @@ impl PigWire {
             .unwrap_or("openai");
         if !matches!(
             format,
-            "openai" | "zai" | "deepseek" | "openrouter" | "together" | "string-thinking"
+            "openai"
+                | "zai"
+                | "deepseek"
+                | "openrouter"
+                | "together"
+                | "string-thinking"
+                | "qwen"
+                | "qwen-chat-template"
+                | "chat-template"
+                | "baseten"
+                | "ant-ling"
         ) {
             return;
         }
-        for field in ["reasoning_effort", "reasoning", "thinking"] {
+        for field in [
+            "reasoning_effort",
+            "reasoning",
+            "thinking",
+            "enable_thinking",
+            "chat_template_kwargs",
+            "chat_template_args",
+        ] {
             map.remove(field);
         }
         // Only a reasoning model carries a level at all.
@@ -830,6 +850,43 @@ impl PigWire {
                     set("reasoning_effort", json!(word));
                 }
             }
+            "qwen" => {
+                set("enable_thinking", json!(on));
+                if let (true, true, Some(word)) = (on, supports, effort()) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "qwen-chat-template" => {
+                set(
+                    "chat_template_kwargs",
+                    json!({"enable_thinking": on, "preserve_thinking": true}),
+                );
+            }
+            "chat-template" => {
+                if let Some(args) = self.template_values("chatTemplateKwargs", on) {
+                    set("chat_template_kwargs", args);
+                }
+            }
+            "baseten" => {
+                if let Some(args) = self.template_values("chatTemplateArgs", on) {
+                    set("chat_template_args", args);
+                }
+                if let (true, Some(word)) = (supports, self.template_effort(on)) {
+                    set("reasoning_effort", json!(word));
+                }
+            }
+            "ant-ling" => {
+                let level = self.thinking.as_str();
+                if on {
+                    if let Some(Value::String(word)) = self.facts["map"].get(level) {
+                        set("reasoning", json!({"effort": word}));
+                    }
+                } else if let (true, Some(Value::String(word))) =
+                    (supports, self.facts["map"].get("off"))
+                {
+                    set("reasoning_effort", json!(word));
+                }
+            }
             "string-thinking" => {
                 if let Some(word) = if on { effort() } else { off() } {
                     set("thinking", json!(word));
@@ -853,6 +910,51 @@ impl PigWire {
         }
     }
 
+    /// PiG's `templateEffort`: the model's word for the level asked (or for off), the level itself when it names none
+    /// for a level that is on, and nothing when the map says null.
+    fn template_effort(&self, on: bool) -> Option<String> {
+        let level = if on { self.thinking.as_str() } else { "off" };
+        match self.facts["map"].get(level) {
+            Some(Value::String(word)) => Some(word.clone()),
+            Some(_) => None,
+            None => on.then(|| level.to_owned()),
+        }
+    }
+
+    /// PiG's `resolveChatTemplateValues`: the model's template arguments with each placeholder filled in.
+    fn template_values(&self, name: &str, on: bool) -> Option<Value> {
+        let config = self.facts["compat"][name]
+            .as_object()
+            .filter(|c| !c.is_empty())?;
+        let mut resolved = serde_json::Map::new();
+        for (key, value) in config {
+            let variable = match value {
+                Value::Object(variable) => Some(Some(variable)),
+                Value::Array(_) => Some(None),
+                _ => None,
+            };
+            let Some(variable) = variable else {
+                resolved.insert(key.clone(), value.clone());
+                continue;
+            };
+            if variable.is_some_and(|v| v.get("omitWhenOff") == Some(&Value::Bool(true))) && !on {
+                continue;
+            }
+            match variable.and_then(|v| v.get("$var")).and_then(Value::as_str) {
+                Some("thinking.enabled") => {
+                    resolved.insert(key.clone(), json!(on));
+                }
+                Some("thinking.budget") => {}
+                _ => {
+                    if let Some(word) = self.template_effort(on) {
+                        resolved.insert(key.clone(), json!(word));
+                    }
+                }
+            }
+        }
+        (!resolved.is_empty()).then_some(Value::Object(resolved))
+    }
+
     /// PiG's output cap: the model's own (4096 when it names none), held to what the window has left.
     fn cap(&self, body: &mut Value, room: u64, used: u64) {
         let own = if self.max_output_tokens > 0 {
@@ -860,7 +962,9 @@ impl PigWire {
         } else {
             4096
         };
-        let value = json!(own.min(room));
+        // PiG clamps again when it builds the request options, leaving a 4096-token margin.
+        let margin = (self.window as i64 - used as i64 - 4096).max(1) as u64;
+        let value = json!(own.min(room).min(margin));
         let slot = match self.api.as_str() {
             "pi-messages" => body.get_mut("options").and_then(Value::as_object_mut),
             _ => body.as_object_mut(),
@@ -1138,8 +1242,10 @@ impl PigWire {
                     tool.remove("cache_control");
                 }
             }
-            if let Some(last) = tools.last_mut() {
-                last["cache_control"] = json!({"type": "ephemeral"});
+            if self.compat("supportsCacheControlOnTools") != Some(false) {
+                if let Some(last) = tools.last_mut() {
+                    last["cache_control"] = json!({"type": "ephemeral"});
+                }
             }
             if self.provider == "anthropic" {
                 tools.push(json!({
@@ -1173,6 +1279,25 @@ impl PigWire {
             map.insert(field.to_owned(), limit);
         }
         self.chat_thinking(map);
+        // A reasoning model on an endpoint that takes the developer role is given its instructions in it.
+        if self.facts["reasoning"] == true && self.compat("supportsDeveloperRole") == Some(true) {
+            if let Some(lead) = map
+                .get_mut("messages")
+                .and_then(|messages| messages.get_mut(0))
+            {
+                if lead["role"] == "system" {
+                    lead["role"] = json!("developer");
+                }
+            }
+        }
+        if self.compat("zaiToolStream") == Some(true)
+            && map
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|t| !t.is_empty())
+        {
+            map.insert("tool_stream".into(), Value::Bool(true));
+        }
         if self.compat("supportsStrictMode") == Some(false) {
             if let Some(Value::Array(tools)) = map.get_mut("tools") {
                 for tool in tools {
@@ -1204,6 +1329,11 @@ impl PigWire {
 
     fn responses(&self, body: &mut Value) {
         let codex = self.provider == "openai-codex";
+        // A route that takes mid-conversation system messages and additional tools declares every tool in an
+        // additional_tools item at the head of the input.
+        let spread = codex
+            || (self.compat("supportsMidConvoSystemMessages") == Some(true)
+                && self.compat("supportsAdditionalTools") == Some(true));
         let Some(map) = body.as_object_mut() else {
             return;
         };
@@ -1222,10 +1352,12 @@ impl PigWire {
             map.remove("max_output_tokens");
         }
         let mut tools = Vec::new();
-        if codex {
+        if spread {
             if let Some(Value::Array(listed)) = map.remove("tools") {
                 tools = listed;
             }
+        }
+        if codex {
             map.insert("parallel_tool_calls".into(), Value::Bool(true));
             map.insert("tool_choice".into(), json!("auto"));
         }
@@ -1233,6 +1365,20 @@ impl PigWire {
         if let Some(Value::Array(input)) = map.get_mut("input") {
             let mut items: Vec<Value> = std::mem::take(input);
             let mut shaped = Vec::with_capacity(items.len() + 1);
+            if spread && !tools.is_empty() {
+                let tools = tools
+                    .iter()
+                    .map(|tool| {
+                        let mut tool = tool.clone();
+                        if codex {
+                            tool["strict"] = Value::Null;
+                        }
+                        tool
+                    })
+                    .collect::<Vec<_>>();
+                shaped
+                    .push(json!({"type": "additional_tools", "role": "developer", "tools": tools}));
+            }
             // The system prompt: a developer string (codex: the instructions).
             if items
                 .first()
@@ -1253,18 +1399,6 @@ impl PigWire {
                     };
                     shaped.push(json!({"role": role, "content": text}));
                 }
-            }
-            if codex && !tools.is_empty() {
-                let tools = tools
-                    .iter()
-                    .map(|tool| {
-                        let mut tool = tool.clone();
-                        tool["strict"] = Value::Null;
-                        tool
-                    })
-                    .collect::<Vec<_>>();
-                shaped
-                    .push(json!({"type": "additional_tools", "role": "developer", "tools": tools}));
             }
             let mut index = 0usize;
             let mut open_assistant = false;

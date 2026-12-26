@@ -32,13 +32,21 @@ impl Server {
         fs::create_dir_all(root.join("data")).unwrap();
         let fake = root.join("dumbpipe");
         fs::write(
-            &fake,
+            &fake.with_extension("src"),
             format!(
                 "#!/bin/sh\necho $$ >> '{}'\necho \"connect with: dumbpipe connect-tcp {TICKET}\" >&2\nexec /bin/sleep 60\n",
                 root.join("starts").display()
             ),
         )
         .unwrap();
+        // cp writes the program, so this process never holds it open for writing: a child
+        // another test forks meanwhile would inherit that descriptor, and Linux refuses to
+        // run a file open for writing (ETXTBSY).
+        let copied = Command::new("/bin/cp")
+            .arg(fake.with_extension("src"))
+            .arg(&fake)
+            .status();
+        assert!(copied.is_ok_and(|status| status.success()), "cp fake");
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         if identity {
             let tunnel = root.join("data/tunnel");

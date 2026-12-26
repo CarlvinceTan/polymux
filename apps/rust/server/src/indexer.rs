@@ -197,7 +197,9 @@ impl Worker<'_> {
                 && self.failures.get(&record.id).copied().unwrap_or_default() < MAX_EXTRACTIONS;
             let mut changed = false;
             if record.indexing_state == "pending" || retry {
-                match self.extract(&record.mime_type, &path).await {
+                // Media that came in through a channel is read in the sandbox.
+                let channel = self.state().is_channel_media(&record.id);
+                match self.extract(&record.mime_type, &path, channel).await {
                     Ok(text) => {
                         self.failures.remove(&record.id);
                         record.extracted_text = Some(text);
@@ -232,7 +234,7 @@ impl Worker<'_> {
     }
 
     /// packages/search.Extract: up to 1 MiB of plain text, else the extractor.
-    async fn extract(&self, mime: &str, path: &str) -> Result<String, String> {
+    async fn extract(&self, mime: &str, path: &str, sandboxed: bool) -> Result<String, String> {
         if mime.starts_with("text/") || mime == "application/json" || mime == "application/xml" {
             let file = std::fs::File::open(path).map_err(failure)?;
             let mut bytes = Vec::new();
@@ -241,16 +243,20 @@ impl Worker<'_> {
                 .map_err(failure)?;
             return Ok(String::from_utf8_lossy(&bytes).into_owned());
         }
+        let asset = Asset {
+            path: path.to_owned(),
+            mime_type: mime.to_owned(),
+        };
+        if sandboxed {
+            let extractor = crate::embed::Extractor::configured()
+                .ok_or_else(|| "media extraction tool is not configured".to_owned())?;
+            return extractor.extract_sandboxed(&asset).await;
+        }
         let extractor = self
             .search()
             .extractor()
             .ok_or_else(|| "media extraction tool is not configured".to_owned())?;
-        extractor
-            .extract(&Asset {
-                path: path.to_owned(),
-                mime_type: mime.to_owned(),
-            })
-            .await
+        extractor.extract(&asset).await
     }
 }
 

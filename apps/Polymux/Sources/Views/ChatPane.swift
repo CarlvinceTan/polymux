@@ -1116,6 +1116,10 @@ struct MessageBubble: View, @MainActor Equatable {
                     .font(.caption2).foregroundStyle(.muted)
                 }
             }
+            // A message from the user's linked handle on a channel names the channel.
+            if outgoing, let source = message.source {
+                Text("via \(source)").font(.caption2).foregroundStyle(.muted)
+            }
         }
     }
 

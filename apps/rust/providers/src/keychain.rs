@@ -473,7 +473,7 @@ mod tests {
         std::fs::create_dir_all(root.join("items")).unwrap();
         let script = root.join("security");
         std::fs::write(
-            &script,
+            &script.with_extension("src"),
             format!(
                 r#"#!/bin/bash
 items="{items}"
@@ -504,6 +504,14 @@ esac
             ),
         )
         .unwrap();
+        // cp writes the program, so this process never holds it open for writing: a child
+        // another test forks meanwhile would inherit that descriptor, and Linux refuses to
+        // run a file open for writing (ETXTBSY).
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(script.with_extension("src"))
+            .arg(&script)
+            .status();
+        assert!(copied.is_ok_and(|status| status.success()), "cp script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         script
     }

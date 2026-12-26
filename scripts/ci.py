@@ -10,6 +10,9 @@ import sys
 import promotion
 
 
+CHECKS = ("server", "swift", "plugins", "site", "perf", "pins")
+
+
 def affected(paths):
     shared = any(path.startswith(("scripts/", ".github/workflows/", "contracts/")) for path in paths)
     server = shared or any(path.startswith("apps/rust/") for path in paths)
@@ -20,7 +23,20 @@ def affected(paths):
     plugins = shared or any(path.startswith(plugin_paths) for path in paths)
     site_inputs = {"apps/Polymux/Polymux.xcodeproj/project.pbxproj", "plugins/index.json", "scripts/ci.py"}
     site = any(path.startswith(("apps/site/", ".github/workflows/")) or path in site_inputs for path in paths)
-    return {"server": server, "swift": swift, "plugins": plugins, "site": site}
+    perf = server
+    pins = shared or any(
+        path.startswith(("apps/rust/", "apps/site/"))
+        or path.endswith(("Cargo.toml", "Cargo.lock", "package-lock.json"))
+        for path in paths
+    )
+    return {
+        "server": server,
+        "swift": swift,
+        "plugins": plugins,
+        "site": site,
+        "perf": perf,
+        "pins": pins,
+    }
 
 
 def selection(event, kind):
@@ -49,7 +65,7 @@ def plan(event, kind, main=None, diff=changed):
     bases = (before, main) if dev else (before,)
     paths = [diff(base) if base else None for base in bases]
     if any(path_set is None for path_set in paths):
-        return {"server": True, "swift": True, "plugins": True, "site": True}, "full"
+        return dict.fromkeys(CHECKS, True), "full"
     return affected([path for path_set in paths for path in path_set]), main if dev else "full"
 
 
@@ -71,7 +87,7 @@ if __name__ == "__main__":
     tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
     candidate = reused(event, os.environ["GITHUB_EVENT_NAME"], tree)
     if candidate:
-        result, baseline = dict.fromkeys(("server", "swift", "plugins", "site"), False), f"reused {candidate[:8]}"
+        result, baseline = dict.fromkeys(CHECKS, False), f"reused {candidate[:8]}"
     else:
         result, baseline = plan(event, os.environ["GITHUB_EVENT_NAME"], main)
     print(f"promotion_base={baseline}")

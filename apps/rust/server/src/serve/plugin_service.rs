@@ -1,3 +1,4 @@
+use super::hotpath::client;
 use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use crate::{Body, State, full, response};
 use bytes::Bytes;
@@ -39,6 +40,8 @@ const QUICK_LIMIT: usize = 64 << 10;
 pub(crate) struct Publish {
     pub(crate) api: String,
     pub(crate) device: String,
+    /// Issues channel plugins their restricted client tokens.
+    pub(crate) clients: Option<crate::auth::Auth>,
 }
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
@@ -84,7 +87,9 @@ impl ServiceHandle {
     }
 
     fn publish(&self, endpoint: Option<(String, String)>) {
+        super::hotpath::policy_changed();
         *self.endpoint.write().unwrap() = endpoint;
+        super::hotpath::policy_changed();
     }
 
     fn current(&self) -> Option<(String, String)> {
@@ -124,6 +129,8 @@ pub(crate) struct GateAnswer {
     pub(crate) allow: bool,
     pub(crate) reason: String,
     pub(crate) ask: Option<GateAsk>,
+    /// The plugin says this answer depends only on the call and its own rules, so it may be reused until either moves.
+    pub(crate) cache: bool,
 }
 
 #[derive(Default)]
@@ -207,6 +214,11 @@ impl GateAnswer {
             Some(_) => return None,
         };
         let reason = text(&top, "reason")?;
+        let cache = match member(&top, "cache") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(cache)) => *cache,
+            Some(_) => return None,
+        };
         let ask = match member(&top, "ask") {
             None | Some(serde_json::Value::Null) => None,
             Some(ask) => {
@@ -233,7 +245,12 @@ impl GateAnswer {
                 })
             }
         };
-        Some(Self { allow, reason, ask })
+        Some(Self {
+            allow,
+            reason,
+            ask,
+            cache,
+        })
     }
 }
 
@@ -278,19 +295,15 @@ impl PluginHost {
         } else {
             (QUICK_WAIT, QUICK_LIMIT)
         };
-        let client = reqwest::Client::builder()
-            .timeout(wait)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?;
         let body = format!(
             "{{\"chat\":{},\"agent\":{},\"args\":{}}}",
             serde_json::to_string(chat).unwrap_or_default(),
             serde_json::to_string(agent).unwrap_or_default(),
             if args.trim().is_empty() { "null" } else { args }
         );
-        let response = client
+        let response = client()
             .post(format!("http://{address}/tools/{tool}"))
+            .timeout(wait)
             .header("Authorization", format!("Bearer {token}"))
             .body(body)
             .send()
@@ -320,23 +333,22 @@ impl PluginHost {
     pub(crate) async fn post_gate(&self, plugin: &str, body: String) -> Option<GateAnswer> {
         let unit = self.services.lock().unwrap().get(plugin).cloned()?;
         let (address, token) = unit.current()?;
-        let client = reqwest::Client::builder()
-            .timeout(QUICK_WAIT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .ok()?;
-        let response = client
-            .post(format!("http://{address}/gate"))
-            .header("Authorization", format!("Bearer {token}"))
-            .body(body)
-            .send()
-            .await
-            .ok()?;
-        if response.status() != reqwest::StatusCode::OK {
-            return None;
-        }
-        let bytes = response.bytes().await.ok()?;
-        GateAnswer::decode(&bytes[..bytes.len().min(QUICK_LIMIT)])
+        let bytes = super::hotpath::post(&address, &token, "/gate", body, QUICK_WAIT, QUICK_LIMIT).await?;
+        GateAnswer::decode(&bytes)
+    }
+
+    /// POSTs to a hook or event route on a plugin's service: the answer's bytes, or nothing when it isn't running or
+    /// doesn't answer 200 within `wait`.
+    pub(crate) async fn post_hook(
+        &self,
+        plugin: &str,
+        path: &str,
+        body: String,
+        wait: Duration,
+    ) -> Option<Bytes> {
+        let unit = self.services.lock().unwrap().get(plugin).cloned()?;
+        let (address, token) = unit.current()?;
+        super::hotpath::post(&address, &token, path, body, wait, QUICK_LIMIT).await
     }
 
     pub(crate) fn new(state: State, data: &Path, publish: Publish) -> Arc<Self> {
@@ -365,6 +377,12 @@ impl PluginHost {
         if let Some(driver) = bundled_driver() {
             env.push(("POLYMUX_CUA_DRIVER".to_owned(), driver));
         }
+        if provides.iter().any(|cap| cap == super::plugins_api::CAPABILITY_CHANNEL)
+            && let Some(token) = self.publish.clients.as_ref().and_then(|auth| auth.issue_client(name))
+        {
+            env.push(("POLYMUX_CLIENT_API".to_owned(), self.publish.api.clone()));
+            env.push(("POLYMUX_CLIENT_TOKEN".to_owned(), token.to_string()));
+        }
         if provides.iter().any(|cap| cap == "transport") {
             env.push(("POLYMUX_PUBLISH_API".to_owned(), self.publish.api.clone()));
             env.push((
@@ -382,6 +400,13 @@ impl PluginHost {
         tokio::spawn(async move {
             supervise(host, handle, stop_rx, name, binary, root, data, env).await;
         });
+    }
+
+    /// Revokes a removed channel plugin's client token.
+    pub(crate) fn forget_client(&self, name: &str) {
+        if let Some(auth) = &self.publish.clients {
+            auth.remove_client(name);
+        }
     }
 
     pub(crate) async fn stop_service(&self, name: &str) {
@@ -412,7 +437,16 @@ impl PluginHost {
     ) -> Option<Response<Body>> {
         let unit = self.services.lock().unwrap().get(name).cloned()?;
         let (address, token) = unit.current()?;
-        Some(proxy_request(&address, &token, clean_path, request).await)
+        // A request that may change the plugin's rules retires the gate decisions cached under them.
+        let reads = matches!(*request.method(), hyper::Method::GET | hyper::Method::HEAD);
+        if !reads {
+            super::hotpath::policy_changed();
+        }
+        let reply = proxy_request(&address, &token, clean_path, request).await;
+        if !reads {
+            super::hotpath::policy_changed();
+        }
+        Some(reply)
     }
 
     pub(crate) async fn transports(&self, ready: Vec<(String, String)>) -> Vec<Transport> {
@@ -620,15 +654,11 @@ async fn terminate_child(child: &mut tokio::process::Child, pid: Option<u32>) {
 
 async fn wait_healthy(address: &str, token: &str) -> bool {
     let url = format!("http://{address}/health");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("plugin health client");
     let deadline = Instant::now() + READY_TIMEOUT;
     while Instant::now() < deadline {
-        if let Ok(resp) = client
+        if let Ok(resp) = client()
             .get(&url)
+            .timeout(Duration::from_secs(2))
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -643,13 +673,9 @@ async fn wait_healthy(address: &str, token: &str) -> bool {
 
 async fn query_transport(unit: &ServiceHandle) -> Result<Transport, ()> {
     let (address, token) = unit.current().ok_or(())?;
-    let client = reqwest::Client::builder()
-        .timeout(QUICK_WAIT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| ())?;
-    let resp = client
+    let resp = client()
         .get(format!("http://{address}/transport"))
+        .timeout(QUICK_WAIT)
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -662,16 +688,6 @@ async fn query_transport(unit: &ServiceHandle) -> Result<Transport, ()> {
         return Err(());
     }
     serde_json::from_slice::<Transport>(&body).map_err(|_| ())
-}
-
-fn proxy_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("plugin proxy client")
-    })
 }
 
 async fn proxy_request(
@@ -690,7 +706,7 @@ async fn proxy_request(
     let Ok(body) = request.into_body().collect().await else {
         return bad_gateway();
     };
-    let mut builder = proxy_client().request(method, &url);
+    let mut builder = client().request(method, &url);
     for (name, value) in &req_headers {
         if is_hop_by_hop(name.as_str())
             || name == header::HOST
@@ -856,5 +872,22 @@ mod lossy_tests {
             .expect("decodes");
         assert!(!answer.allow);
         assert_eq!(answer.reason, "Off \u{FFFD} end");
+    }
+}
+
+#[cfg(test)]
+impl PluginHost {
+    /// The process's host for tests, made on first use.
+    pub(crate) fn for_tests(state: State) -> Arc<Self> {
+        Self::current().unwrap_or_else(|| {
+            Self::new(state, &std::env::temp_dir().join("polymux-plugin-tests"), Publish::default())
+        })
+    }
+
+    /// Points a plugin's service at a running stub, as a started service would be.
+    pub(crate) fn serve_stub(&self, name: &str, address: String) {
+        let (handle, _stop) = ServiceHandle::new();
+        handle.publish(Some((address, "token".to_owned())));
+        self.services.lock().unwrap().insert(name.to_owned(), handle);
     }
 }

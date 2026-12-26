@@ -143,7 +143,7 @@ fn remove_draft(data: &Path, id: &str) -> Result<(), IoError> {
 }
 
 // An attachment file sits inside the attachments folder, as its stored absolute path names it.
-fn remove_attachment(data: &Path, path: &str) -> Result<(), IoError> {
+pub(crate) fn remove_attachment(data: &Path, path: &str) -> Result<(), IoError> {
     let base = absolute(&data.join("attachments"));
     let file = absolute(Path::new(path));
     if !file
