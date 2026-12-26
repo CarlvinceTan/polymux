@@ -2145,6 +2145,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "wasmtime",
+ "windows-sys 0.101.0",
  "x509-parser",
  "zeroize",
  "zip",

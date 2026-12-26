@@ -114,6 +114,8 @@ pub(crate) struct Session {
     closed: bool,
     session_id: String,
     brief: Mutex<Option<String>>,
+    /// The agent's process group, which on Windows ends with the session.
+    _group: crate::sys::Group,
 }
 
 impl Session {
@@ -153,8 +155,12 @@ impl Session {
                 Ok(())
             });
         }
+        #[cfg(windows)]
+        command.creation_flags(crate::sys::SUSPENDED);
         let mut child = command
             .spawn()
+            .map_err(|err| Failure::Io(format!("acp: start {}: {err}", cfg.command)))?;
+        let group = crate::sys::adopt(child.id())
             .map_err(|err| Failure::Io(format!("acp: start {}: {err}", cfg.command)))?;
         let stdin = child
             .stdin
@@ -194,6 +200,7 @@ impl Session {
             closed: false,
             session_id: String::new(),
             brief: Mutex::new(None),
+            _group: group,
         };
         let idle = Cancel::default();
         let initialized: InitializeResponse = session
@@ -309,11 +316,11 @@ impl Session {
             let pid = child.id();
             if timeout(Duration::from_secs(5), child.wait()).await.is_err() {
                 if let Some(pid) = pid {
-                    signal(pid, libc::SIGTERM);
+                    crate::sys::terminate_group(pid);
                 }
                 if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
                     if let Some(pid) = pid {
-                        signal(pid, libc::SIGKILL);
+                        crate::sys::kill_group(pid);
                     }
                     let _ = child.wait().await;
                 }
@@ -374,11 +381,6 @@ async fn write(
         .write_all(&frame)
         .await
         .map_err(|err| Failure::Io(format!("acp: write: {err}")))
-}
-
-/// Reaches the agent's whole process group.
-fn signal(pid: u32, signal: libc::c_int) {
-    unsafe { libc::kill(-(pid as libc::c_int), signal) };
 }
 
 struct Reader {

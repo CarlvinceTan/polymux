@@ -36,6 +36,7 @@ pub(super) fn open(data: &Path, key_root: &Path) -> Mutex<Store> {
             dir,
             keychain: None,
         }),
+        None if !polymux_providers::keychain::file_allowed() => Box::new(polymux_vault::NoKeys),
         None => Box::new(FileKeys { dir, protection }),
     };
     Mutex::new(Store::new(data.join("vault"), keys))
@@ -480,12 +481,12 @@ async fn upload(request: Request<Incoming>) -> Result<Files, ImportError> {
 // Only a regular file of bounded size, never blocking on a pipe.
 fn read_regular(file: &str, limit: usize) -> Result<Vec<u8>, ImportError> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(file)
-        .map_err(|_| ImportError::Form)?;
+    let file = crate::sys::open(
+        std::fs::OpenOptions::new().read(true),
+        std::path::Path::new(file),
+        crate::sys::O_NONBLOCK,
+    )
+    .map_err(|_| ImportError::Form)?;
     let mut data = Vec::new();
     let regular = file
         .metadata()

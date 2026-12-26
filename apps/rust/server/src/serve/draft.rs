@@ -13,10 +13,6 @@ use std::{
     ffi::{CStr, CString},
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::OpenOptionsExt,
-    },
     path::Path,
     sync::Mutex,
 };
@@ -86,10 +82,11 @@ pub(super) struct Files {
 
 impl Files {
     pub(super) fn new(data: &Path) -> io::Result<Self> {
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(data)?;
+        let root = crate::sys::open(
+            OpenOptions::new().read(true),
+            data,
+            crate::sys::O_DIRECTORY | crate::sys::O_NOFOLLOW,
+        )?;
         Ok(Self {
             root,
             serial: Mutex::new(()),
@@ -157,7 +154,11 @@ impl Files {
             ));
         }
         let name = CString::new(format!("{}.json", hex(&sha256(id.as_bytes())))).unwrap();
-        let dir = match open_at(&self.root, DIRECTORY, libc::O_RDONLY | libc::O_DIRECTORY) {
+        let dir = match open_at(
+            &self.root,
+            DIRECTORY,
+            crate::sys::O_RDONLY | crate::sys::O_DIRECTORY,
+        ) {
             Ok(dir) => Some(dir),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
@@ -174,9 +175,7 @@ impl Files {
             None => (StatusCode::CONFLICT, current),
             Some(next) if next.write_id == current.write_id => {
                 // A previous rename may be visible even if its directory sync failed.
-                dir.as_ref()
-                    .ok_or("draft directory is missing")?
-                    .sync_all()?;
+                crate::sys::sync_folder(dir.as_ref().ok_or("draft directory is missing")?)?;
                 (StatusCode::OK, current)
             }
             Some(next) if next.revision != current.revision => (StatusCode::CONFLICT, current),
@@ -188,7 +187,7 @@ impl Files {
                     Some(dir) => dir,
                     None => make_dir(&self.root)?,
                 };
-                self.root.sync_all()?;
+                crate::sys::sync_folder(&self.root)?;
                 save(&dir, &name, data.as_bytes())?;
                 return Ok(json_reply(StatusCode::OK, data));
             }
@@ -212,7 +211,7 @@ fn load(dir: Option<&File>, name: &CStr) -> super::Result<Draft> {
     let Some(dir) = dir else {
         return Ok(draft);
     };
-    let mut file = match open_at(dir, name, libc::O_RDONLY | libc::O_NONBLOCK) {
+    let mut file = match open_at(dir, name, crate::sys::O_RDONLY | crate::sys::O_NONBLOCK) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(draft),
         Err(err) => return Err(err.into()),
@@ -229,24 +228,25 @@ fn load(dir: Option<&File>, name: &CStr) -> super::Result<Draft> {
 }
 
 fn make_dir(root: &File) -> io::Result<File> {
-    // SAFETY: root is pinned; DIRECTORY is a single NUL-terminated component.
-    if unsafe { libc::mkdirat(root.as_raw_fd(), DIRECTORY.as_ptr(), 0o700) } != 0 {
-        let err = io::Error::last_os_error();
+    if let Err(err) = crate::sys::mkdir_at(root, DIRECTORY, 0o700) {
         if err.kind() != io::ErrorKind::AlreadyExists {
             return Err(err);
         }
     }
-    open_at(root, DIRECTORY, libc::O_RDONLY | libc::O_DIRECTORY)
+    open_at(
+        root,
+        DIRECTORY,
+        crate::sys::O_RDONLY | crate::sys::O_DIRECTORY,
+    )
 }
 
-fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    // SAFETY: dir and name live through openat, which transfers its successful fd.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    crate::sys::open_at(
+        dir,
+        name,
+        flags | crate::sys::O_CLOEXEC | crate::sys::O_NOFOLLOW,
+        0o600,
+    )
 }
 
 fn save(dir: &File, name: &CStr, data: &[u8]) -> io::Result<()> {
@@ -255,24 +255,17 @@ fn save(dir: &File, name: &CStr, data: &[u8]) -> io::Result<()> {
         .fill(&mut nonce)
         .map_err(|_| io::Error::other("draft randomness unavailable"))?;
     let temp = CString::new(format!(".draft-{}", hex(&nonce))).unwrap();
-    let mut file = open_at(dir, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
-    let fd = dir.as_raw_fd();
+    use crate::sys::{O_CREAT, O_EXCL, O_WRONLY};
+    let mut file = open_at(dir, &temp, O_WRONLY | O_CREAT | O_EXCL)?;
     let publish = file
         .write_all(data)
         .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            // SAFETY: both names and the pinned directory fd remain live through renameat.
-            if unsafe { libc::renameat(fd, temp.as_ptr(), fd, name.as_ptr()) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        .and_then(|()| crate::sys::rename_at(dir, &temp, name));
     if publish.is_err() {
-        // SAFETY: the temporary name and its directory fd remain live through unlinkat.
-        unsafe { libc::unlinkat(fd, temp.as_ptr(), 0) };
+        let _ = crate::sys::unlink_at(dir, &temp);
     }
     publish?;
-    dir.sync_all()
+    crate::sys::sync_folder(dir)
 }
 
 async fn read_put(mut body: Incoming) -> Result<Draft, Response<Body>> {

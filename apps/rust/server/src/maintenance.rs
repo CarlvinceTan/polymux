@@ -1,3 +1,4 @@
+use crate::sys::OpenOptionsExt;
 use crate::{Body, State, fail, full, response, serve::BUILD};
 use http_body_util::{BodyExt, Limited};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
@@ -5,9 +6,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::Mutex,
 };
@@ -85,11 +85,11 @@ impl Drop for Permit<'_> {
 
 impl Maintenance {
     pub(crate) fn open(marker: PathBuf, bound_update: Option<String>) -> io::Result<Self> {
-        let id = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&marker)
-        {
+        let id = match crate::sys::open(
+            OpenOptions::new().read(true),
+            &marker,
+            crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+        ) {
             Ok(file) => {
                 if !file.metadata()?.is_file() {
                     return Err(io::Error::other("maintenance marker is not a regular file"));
@@ -300,7 +300,7 @@ impl Maintenance {
     }
 
     fn sync_parent(&self) -> io::Result<()> {
-        File::open(self.marker.parent().expect("marker has a directory"))?.sync_all()
+        crate::sys::sync_dir(self.marker.parent().expect("marker has a directory"))
     }
 
     fn report(&self, admission: &Admission, blocked: i64) -> Response<Body> {
@@ -482,19 +482,20 @@ impl Maintenance {
                     || admission.phase != Phase::Ready
                     || admission.active + detached() != 0
                     || !matches!(store.lock().unwrap().maintenance_blocked(), Ok(0))
-                    || !OpenOptions::new()
-                        .read(true)
-                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                        .open(&self.marker)
-                        .and_then(|file| {
-                            if !file.metadata()?.is_file() {
-                                return Ok(false);
-                            }
-                            let mut bytes = Vec::new();
-                            file.take(129).read_to_end(&mut bytes)?;
-                            Ok(bytes == id.as_bytes())
-                        })
-                        .unwrap_or(false)
+                    || !crate::sys::open(
+                        OpenOptions::new().read(true),
+                        &self.marker,
+                        crate::sys::O_NOFOLLOW | crate::sys::O_NONBLOCK,
+                    )
+                    .and_then(|file| {
+                        if !file.metadata()?.is_file() {
+                            return Ok(false);
+                        }
+                        let mut bytes = Vec::new();
+                        file.take(129).read_to_end(&mut bytes)?;
+                        Ok(bytes == id.as_bytes())
+                    })
+                    .unwrap_or(false)
                 {
                     return fail(
                         StatusCode::CONFLICT,

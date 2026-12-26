@@ -98,7 +98,10 @@ enum Interrupted {
 /// the turn's cancel is set.
 fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
     use std::io::Read as _;
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt as _;
     use std::sync::atomic::Ordering;
     let cancel = CANCEL.with(|cancel| cancel.borrow().clone());
     let cancelled = || {
@@ -109,8 +112,12 @@ fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
     if cancelled() {
         return Err(Interrupted::Cancelled);
     }
+    #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(crate::sys::SUSPENDED);
     let mut child = command.spawn().map_err(Interrupted::Io)?;
+    let _group = crate::sys::adopt(Some(child.id())).map_err(Interrupted::Io)?;
     let readers: Vec<_> = [
         child
             .stdout
@@ -136,7 +143,7 @@ fn run(mut command: Command) -> Result<std::process::Output, Interrupted> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if cancelled() => {
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                crate::sys::kill_group(child.id());
                 let _ = child.wait();
                 for reader in readers {
                     let _ = reader.join();
@@ -238,7 +245,7 @@ fn common_dir(dir: &Path) -> Result<PathBuf, RepoError> {
     if !common.is_absolute() {
         common = dir.join(common);
     }
-    Ok(std::fs::canonicalize(&common).unwrap_or_else(|_| clean(&common)))
+    Ok(crate::sys::canonicalize(&common).unwrap_or_else(|_| clean(&common)))
 }
 
 fn clean(path: &Path) -> PathBuf {
@@ -305,7 +312,7 @@ pub(crate) fn ensure_blocking(
     }
     let dir = data.join("worktrees");
     {
-        use std::os::unix::fs::DirBuilderExt;
+        use crate::sys::DirBuilderExt;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

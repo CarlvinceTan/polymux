@@ -278,12 +278,7 @@ fn find_boundary(bytes: &[u8], marker: &[u8]) -> Option<usize> {
     let mut offset = 0;
     loop {
         let rest = &bytes[offset..end];
-        // SAFETY: memchr reads only the bytes in rest, returning null or a pointer into rest.
-        let found = unsafe { libc::memchr(rest.as_ptr().cast(), marker[0].into(), rest.len()) };
-        if found.is_null() {
-            return None;
-        }
-        offset += found.addr() - rest.as_ptr().addr();
+        offset += rest.iter().position(|byte| *byte == marker[0])?;
         if let Some(suffix) = bytes[offset..].strip_prefix(marker)
             && matches!(
                 suffix,

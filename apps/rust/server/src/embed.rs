@@ -59,7 +59,7 @@ pub(crate) async fn stop() {
         return;
     };
     if let Some(pid) = llama.child.id() {
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        crate::sys::terminate(pid);
     }
     if tokio::time::timeout(Duration::from_secs(5), llama.child.wait())
         .await
@@ -478,7 +478,7 @@ impl Drop for Llama {
     fn drop(&mut self) {
         if let Some(pid) = self.child.id() {
             // SIGTERM first, as Go's Close asks the child to stop.
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            crate::sys::terminate(pid);
         }
     }
 }

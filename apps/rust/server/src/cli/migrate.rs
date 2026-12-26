@@ -1,9 +1,9 @@
 // Ports apps/server/cmd/polymux/migrate.go: `export FILE` and `import FILE [--force]`.
 use super::{Result, archive, data_dir, fail, path_error};
+use crate::sys::OpenOptionsExt;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -23,7 +23,7 @@ pub(crate) fn command(name: &str, args: impl Iterator<Item = OsString>) -> Resul
 
 fn export(path: &Path) -> Result<()> {
     let root = data_dir()?;
-    fs::canonicalize(&root).map_err(|err| {
+    crate::sys::canonicalize(&root).map_err(|err| {
         fail(format!(
             "data directory is unavailable: {}",
             path_error("lstat", &archive::resolved_prefix(&root), &err)

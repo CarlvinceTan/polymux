@@ -470,12 +470,12 @@ async fn passkey(tools: &mut Tools<'_>, input: PasskeyInput) -> Result<String> {
 /// Go's `readRegular`: only a regular file of bounded size, never a pipe.
 fn read_regular(path: &str, limit: u64) -> Result<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| "import requires a regular file up to 32 MiB".to_owned())?;
+    let file = crate::sys::open(
+        std::fs::OpenOptions::new().read(true),
+        std::path::Path::new(path),
+        crate::sys::O_NONBLOCK,
+    )
+    .map_err(|_| "import requires a regular file up to 32 MiB".to_owned())?;
     let mut data = Vec::new();
     let regular = file
         .metadata()

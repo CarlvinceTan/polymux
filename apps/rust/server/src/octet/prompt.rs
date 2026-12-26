@@ -1,4 +1,5 @@
 use super::{Result, Run, Value, json};
+use crate::sys::{self, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, OpenOptionsExt};
 use polymux_store::{PromptSettlement, Store};
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -6,8 +7,6 @@ use std::{
     ffi::{CStr, CString},
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, ErrorKind, Read, Write},
-    os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path},
 };
 
@@ -54,11 +53,12 @@ pub(crate) fn require_clear(data: &Path) -> Result<()> {
 
 // Caller holds the server and move locks, before any workers or listeners start.
 pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
-    let root = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(data)?;
-    if !owned(&root.metadata()?) {
+    let root = sys::open(
+        OpenOptions::new().read(true),
+        data,
+        O_NOFOLLOW | O_DIRECTORY,
+    )?;
+    if !owned(&root)? {
         return Err("prompt recovery requires an owned profile directory".into());
     }
     if optional_at(&root, c".prompt-checkpoint.next")?.is_some() {
@@ -78,26 +78,26 @@ pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
     {
         return Err("invalid prompt checkpoint journal name".into());
     }
-    let dir = open_at(&root, c"octet", libc::O_RDONLY | libc::O_DIRECTORY)?;
-    if !owned(&dir.metadata()?) {
+    let dir = open_at(&root, c"octet", O_RDONLY | O_DIRECTORY)?;
+    if !owned(&dir)? {
         return Err("prompt recovery requires an owned, unlinked journal directory".into());
     }
     let journal = data.join("octet").join(name);
     let lock_name = CString::new(format!("{}.writer.lock", receipt.journal))?;
-    let lock = open_at(&dir, &lock_name, libc::O_RDONLY)?;
-    let info = lock.metadata()?;
-    if !private(&info) || identity(&info) != (receipt.writer_lock_dev, receipt.writer_lock_ino) {
+    let lock = open_at(&dir, &lock_name, O_RDONLY)?;
+    if !private(&lock)?
+        || sys::file_id(&lock)? != (receipt.writer_lock_dev, receipt.writer_lock_ino)
+    {
         return Err("prompt checkpoint writer lock changed".into());
     }
     lock.try_lock()?;
 
     let db = data.join("polymux.db");
-    let db_file = open_at(&root, c"polymux.db", libc::O_RDONLY)?;
-    let info = db_file.metadata()?;
-    if !owned(&info)
-        || !info.is_file()
-        || info.nlink() != 1
-        || identity(&info) != identity(&db.symlink_metadata()?)
+    let db_file = open_at(&root, c"polymux.db", O_RDONLY)?;
+    if !owned(&db_file)?
+        || !db_file.metadata()?.is_file()
+        || sys::links(&db_file)? != 1
+        || sys::file_id(&db_file)? != sys::path_id(&db)?
     {
         return Err("prompt recovery requires an owned, unlinked database".into());
     }
@@ -112,9 +112,9 @@ pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
         return Err("pending prompt checkpoint is not a committed Stop".into());
     }
     let journal_name = CString::new(receipt.journal.as_str())?;
-    let file = open_at(&dir, &journal_name, libc::O_RDWR)?;
-    let info = file.metadata()?;
-    if !private(&info) {
+    let file = open_at(&dir, &journal_name, O_RDWR)?;
+    let journal_id = sys::file_id(&file)?;
+    if !private(&file)? {
         return Err("prompt recovery requires a private, unlinked journal".into());
     }
     receipt.verify_file(&journal, &file)?;
@@ -125,7 +125,7 @@ pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
         if !path.is_absolute() {
             return Err("relative Octet pointer during prompt repair".into());
         }
-        if identity(&fs::metadata(path)?) == identity(&info) {
+        if sys::target_id(path)? == journal_id {
             owners += 1;
             if other != pointer || owners != 1 {
                 return Err("another Octet pointer owns the prompt journal".into());
@@ -138,32 +138,31 @@ pub(crate) fn recover_stopped(data: &Path) -> Result<()> {
     let partial_name = CString::new(format!("{}.partial-assistant-frames", receipt.journal))?;
     let partial = optional_at(&dir, &partial_name)?;
     if let Some(partial) = &partial {
-        if !private(&partial.metadata()?) {
+        if !private(partial)? {
             return Err("prompt recovery requires private partial assistant frames".into());
         }
     }
     // Make the committed SQLite winner durable before discarding any assistant bytes.
     db_file.sync_all()?;
     if let Some(wal) = optional_at(&root, c"polymux.db-wal")? {
-        let info = wal.metadata()?;
-        if !owned(&info) || !info.is_file() || info.nlink() != 1 {
+        if !owned(&wal)? || !wal.metadata()?.is_file() || sys::links(&wal)? != 1 {
             return Err("prompt recovery refuses an unsafe database WAL".into());
         }
         wal.sync_all()?;
     }
-    root.sync_all()?;
+    sys::sync_folder(&root)?;
     if let Some(partial) = &partial {
         remove_at(&dir, &partial_name, partial)?;
     }
     repair_checkpoint("partial-unlinked")?;
-    dir.sync_all()?;
+    sys::sync_folder(&dir)?;
     // A committed Stop wins even if Octet appended its final result before losing.
     file.set_len(receipt.bytes)?;
     repair_checkpoint("journal-truncated")?;
     file.sync_all()?;
     repair_checkpoint("journal-synced")?;
     remove_at(&root, c".prompt-checkpoint", &marker)?;
-    root.sync_all()?;
+    sys::sync_folder(&root)?;
     Ok(())
 }
 
@@ -175,16 +174,16 @@ fn repair_checkpoint(point: &str) -> Result<()> {
 }
 
 fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
-    let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    sys::open_at(
+        dir,
+        name,
+        flags | O_NOFOLLOW | O_NONBLOCK | sys::O_CLOEXEC,
+        0,
+    )
 }
 
 fn optional_at(dir: &File, name: &CStr) -> Result<Option<File>> {
-    match open_at(dir, name, libc::O_RDONLY) {
+    match open_at(dir, name, O_RDONLY) {
         Ok(file) => Ok(Some(file)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err.into()),
@@ -192,28 +191,25 @@ fn optional_at(dir: &File, name: &CStr) -> Result<Option<File>> {
 }
 
 fn remove_at(dir: &File, name: &CStr, file: &File) -> Result<()> {
-    let current = open_at(dir, name, libc::O_RDONLY)?.metadata()?;
-    if !private(&current) || identity(&current) != identity(&file.metadata()?) {
+    let current = open_at(dir, name, O_RDONLY)?;
+    if !private(&current)? || sys::file_id(&current)? != sys::file_id(file)? {
         return Err("prompt recovery file was replaced".into());
     }
-    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    drop(current);
+    sys::unlink_at(dir, name)?;
     Ok(())
 }
 
-fn identity(info: &fs::Metadata) -> (u64, u64) {
-    (info.dev(), info.ino())
+fn private(file: &File) -> io::Result<bool> {
+    let info = file.metadata()?;
+    Ok(info.is_file() && owned(file)? && sys::mode(&info) & 0o077 == 0 && sys::links(file)? == 1)
 }
 
-fn private(info: &fs::Metadata) -> bool {
-    info.is_file() && owned(info) && info.mode() & 0o077 == 0 && info.nlink() == 1
-}
-
-fn owned(info: &fs::Metadata) -> bool {
+fn owned(file: &File) -> io::Result<bool> {
     // Directories get the process umask; Debian's 0002 makes them
     // group-writable, which must not block recovery of our own profile.
-    info.uid() == unsafe { libc::geteuid() } && (info.is_dir() || info.mode() & 0o022 == 0)
+    let info = file.metadata()?;
+    Ok(sys::owned(file)? && (info.is_dir() || sys::mode(&info) & 0o022 == 0))
 }
 
 fn read_receipt(path: &Path) -> Result<Receipt> {
@@ -221,8 +217,7 @@ fn read_receipt(path: &Path) -> Result<Receipt> {
 }
 
 fn decode_receipt(file: &File) -> Result<Receipt> {
-    let info = file.metadata()?;
-    if !private(&info) || info.len() > 4096 {
+    if !private(file)? || file.metadata()?.len() > 4096 {
         return Err("invalid prompt checkpoint receipt file".into());
     }
     Ok(serde_json::from_reader(file.take(4096))?)
@@ -240,9 +235,9 @@ impl Receipt {
             return Err("worker prompt checkpoint does not bind this run".into());
         }
         let lock = open(&journal.with_extension("jsonl.writer.lock"))?;
-        let lock_info = lock.metadata()?;
-        if !private(&lock_info)
-            || identity(&lock_info) != (checkpoint.writer_lock_dev, checkpoint.writer_lock_ino)
+        let lock_id = sys::file_id(&lock)?;
+        if !private(&lock)?
+            || lock_id != (checkpoint.writer_lock_dev, checkpoint.writer_lock_ino)
             || !matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
         {
             return Err("prompt checkpoint requires the worker-held journal lock".into());
@@ -300,13 +295,13 @@ impl Receipt {
                 .into(),
             entry: checkpoint.entry,
             bytes: checkpoint.bytes,
-            device: info.dev(),
-            inode: info.ino(),
+            device: sys::file_id(&file)?.0,
+            inode: sys::file_id(&file)?.1,
             sha256: sha256(&raw),
-            writer_lock_dev: lock_info.dev(),
-            writer_lock_ino: lock_info.ino(),
+            writer_lock_dev: lock_id.0,
+            writer_lock_ino: lock_id.1,
         };
-        File::open(journal.parent().ok_or("missing journal directory")?)?.sync_all()?;
+        sys::sync_dir(journal.parent().ok_or("missing journal directory")?)?;
         receipt.publish(data)?;
         Ok(receipt)
     }
@@ -314,17 +309,14 @@ impl Receipt {
     fn publish(&self, data: &Path) -> Result<()> {
         require_clear(data)?;
         let stage = data.join(STAGE);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&stage)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = sys::open(&mut options, &stage, O_NOFOLLOW)?;
         file.write_all(&serde_json::to_vec(self)?)?;
         file.sync_all()?;
         fs::hard_link(&stage, data.join(NAME))?;
         fs::remove_file(stage)?;
-        File::open(data)?.sync_all()?;
+        sys::sync_dir(data)?;
         Ok(())
     }
 
@@ -336,15 +328,13 @@ impl Receipt {
         }
         self.verify_file(journal, &open(journal)?)?;
         fs::remove_file(path)?;
-        File::open(data)?.sync_all()?;
+        sys::sync_dir(data)?;
         Ok(())
     }
 
     fn verify_file(&self, journal: &Path, file: &File) -> Result<()> {
-        let info = file.metadata()?;
         if journal.file_name().and_then(|name| name.to_str()) != Some(self.journal.as_str())
-            || info.dev() != self.device
-            || info.ino() != self.inode
+            || sys::file_id(file)? != (self.device, self.inode)
             || !(1..=LIMIT).contains(&self.bytes)
         {
             return Err("prompt checkpoint journal identity changed".into());
@@ -367,20 +357,19 @@ fn sha256(raw: &[u8]) -> String {
 }
 
 fn open(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    let file = sys::open(OpenOptions::new().read(true), path, O_NOFOLLOW | O_NONBLOCK)?;
     if !file.metadata()?.is_file() {
         return Err("prompt checkpoint requires a regular file".into());
     }
     Ok(file)
 }
 
-#[cfg(test)]
+// Symlinks, modes and inodes as Unix has them.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use ring::rand::{SecureRandom, SystemRandom};
+    use std::os::unix::fs::MetadataExt;
     use std::{os::unix::fs::symlink, path::PathBuf};
 
     struct Scratch(PathBuf);

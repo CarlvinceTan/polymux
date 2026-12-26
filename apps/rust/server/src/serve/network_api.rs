@@ -2,6 +2,7 @@ use super::Http;
 use super::body::{self, nul};
 use super::provider::native_denial;
 use crate::auth::Auth;
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use crate::{Body, fail, full};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use flate2::read::GzDecoder;
@@ -19,11 +20,12 @@ use ring::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::{
     fs,
     io::{self, Read},
     net::IpAddr,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -908,14 +910,7 @@ pub(super) fn data_size(dir: &Path) -> i64 {
 }
 
 fn free_space(dir: &Path) -> i64 {
-    let Ok(cpath) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
-        return 0;
-    };
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) } != 0 {
-        return 0;
-    }
-    (stat.f_bavail as i64).saturating_mul(stat.f_frsize as i64)
+    crate::sys::free_space(dir).unwrap_or(0)
 }
 
 fn supervised() -> bool {
@@ -1010,7 +1005,7 @@ fn extract_archive(
         .recursive(true)
         .mode(0o700)
         .create(root)?;
-    let canon_root = root.canonicalize()?;
+    let canon_root = crate::sys::canonicalize(&root)?;
     let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -1071,7 +1066,16 @@ fn extract_archive(
     for (rel, target) in &links {
         let dest = canon_root.join(rel);
         clear_non_dir(&dest)?;
+        #[cfg(unix)]
         symlink(target, &dest)?;
+        // Windows links need privileges a normal user lacks; refuse rather than copy.
+        #[cfg(windows)]
+        return Err(format!(
+            "archive symlink {} -> {} is not supported on Windows",
+            rel.display(),
+            target.display()
+        )
+        .into());
     }
     for (rel, target) in &links {
         if target.is_absolute() {
@@ -1081,7 +1085,7 @@ fn extract_archive(
         let joined = parent.join(target);
         let _ = safe_rel_path(&joined)?;
         let full = canon_root.join(rel);
-        if let Ok(resolved) = full.canonicalize()
+        if let Ok(resolved) = crate::sys::canonicalize(&full)
             && !resolved.starts_with(&canon_root)
         {
             return Err("archive symlink escapes root".into());
@@ -1319,16 +1323,7 @@ fn peer_record_json(peer: &PeerRecord) -> Value {
 
 // Go's os.Hostname: the machine's name, empty when the call fails.
 pub(super) fn hostname() -> String {
-    let mut buf = vec![0 as libc::c_char; 256];
-    if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
-        return String::new();
-    }
-    let name: Vec<u8> = buf
-        .iter()
-        .map(|byte| *byte as u8)
-        .take_while(|byte| *byte != 0)
-        .collect();
-    String::from_utf8_lossy(&name).into_owned()
+    crate::sys::hostname().unwrap_or_default()
 }
 
 // server.hostSystem: what this machine runs, worded the way Go words it.

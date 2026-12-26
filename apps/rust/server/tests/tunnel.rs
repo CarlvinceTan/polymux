@@ -2,6 +2,9 @@
 //! tunnel identity, otherwise on the first invite, never with `--no-tunnel` or POLYMUX_TUNNEL=0,
 //! and never past the server's own exit.
 
+// The fake sidecars are shell scripts with Unix execute bits.
+#![cfg(unix)]
+
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},

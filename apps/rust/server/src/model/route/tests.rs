@@ -124,7 +124,7 @@ async fn through_worker(worker: &Path, resolved: &Resolved, case: &Case<'_>) -> 
         std::env::temp_dir().join(format!("polymux-route-{}-{}", std::process::id(), session));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.canonicalize().unwrap();
+    let dir = crate::sys::canonicalize(&dir).unwrap();
     let history = row["history"].as_array().filter(|h| !h.is_empty());
     if let Some(history) = history {
         let mut import = Command::new(worker)
@@ -481,7 +481,7 @@ data: [DONE]
     let dir = std::env::temp_dir().join(format!("polymux-refresh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.canonicalize().unwrap();
+    let dir = crate::sys::canonicalize(&dir).unwrap();
     let mut child = Command::new(&worker)
         .current_dir(&dir)
         .env_clear()

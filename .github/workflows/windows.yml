@@ -2,6 +2,7 @@ name: Windows
 
 # Experimental Windows port. CI-only: nothing here has run on a real Windows PC.
 # GitHub has no Windows 10 image; windows-2022 (Server 2022) is the closest older build.
+# The macOS and Linux jobs check that the port leaves those platforms unchanged.
 on:
   push:
     branches: [experimental/windows]
@@ -20,10 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2022, windows-11-arm]
+        os: [windows-latest, windows-2022, windows-11-arm, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: never
     defaults:
       run:
@@ -31,6 +32,11 @@ jobs:
     steps:
       - name: Keep checked-out line endings
         run: git config --global core.autocrlf false
+      # Ubuntu 24.04 moved links such as US/Eastern to tzdata-legacy; Debian, which the
+      # store's zone test mirrors, still ships them.
+      - name: Install legacy zone names
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends tzdata-legacy
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -48,6 +54,12 @@ jobs:
       - name: Test vault
         if: ${{ !cancelled() }}
         run: cd apps/rust/vault && cargo test --locked
-      - name: Build server
+      - name: Test server
         if: ${{ !cancelled() }}
-        run: cd apps/rust/server && cargo build --locked
+        run: cd apps/rust/server && cargo test --locked
+      - name: Test plugin kit
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/plugins && cargo test --locked -p polymux-plugin-kit
+      - name: Test permissions
+        if: ${{ !cancelled() }}
+        run: cd apps/rust/permissions && cargo test --locked

@@ -11,10 +11,6 @@ use std::{
     ffi::{CStr, CString, OsStr},
     fs::{File, Metadata, OpenOptions},
     io,
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::OpenOptionsExt,
-    },
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -64,10 +60,11 @@ pub(crate) struct Files {
 
 impl Files {
     pub(crate) fn new(data: &Path) -> io::Result<Self> {
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(data)?;
+        let root = crate::sys::open(
+            OpenOptions::new().read(true),
+            data,
+            crate::sys::O_DIRECTORY | crate::sys::O_NOFOLLOW,
+        )?;
         Ok(Self {
             data: Arc::new(root),
             directory: data.join("attachments"),
@@ -110,7 +107,10 @@ impl Files {
             }
             Ok(Err(err))
                 if err.kind() == io::ErrorKind::NotFound
-                    || matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) =>
+                    || matches!(
+                        err.raw_os_error(),
+                        Some(crate::sys::ELOOP | crate::sys::ENOTDIR)
+                    ) =>
             {
                 return file_error(
                     StatusCode::NOT_FOUND,
@@ -201,21 +201,22 @@ fn open(data: &File, directory: &Path, item: &Item, path: &str) -> io::Result<(F
     let parent = stored.parent().ok_or_else(missing)?;
     if stored.file_name() != Some(OsStr::new(&item.id))
         || stored.components().any(|part| part == Component::ParentDir)
-        || (parent != directory && parent.canonicalize().ok().as_deref() != Some(directory))
+        || (parent != directory
+            && crate::sys::canonicalize(&parent).ok().as_deref() != Some(directory))
     {
         return Err(missing());
     }
 
     // The stored path only identifies the row's expected location. Open relative to the
     // pinned data directory and refuse symlinks even if the filesystem changed after validation.
-    let dir = open_at(data, c"attachments", libc::O_DIRECTORY)?;
+    let dir = open_at(data, c"attachments", crate::sys::O_DIRECTORY)?;
     let name = if item.thumbnail {
         format!("{}.jpg", item.id)
     } else {
         item.id.clone()
     };
     let name = CString::new(name).map_err(|_| missing())?;
-    let file = open_at(&dir, &name, libc::O_NONBLOCK)?;
+    let file = open_at(&dir, &name, crate::sys::O_NONBLOCK)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(missing());
@@ -223,14 +224,9 @@ fn open(data: &File, directory: &Path, item: &Item, path: &str) -> io::Result<(F
     Ok((file, metadata))
 }
 
-fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    let flags = flags | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    // SAFETY: dir and the NUL-terminated name stay live through openat; on success we own the fd.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    use crate::sys::{O_CLOEXEC, O_NOFOLLOW, O_RDONLY};
+    crate::sys::open_at(dir, name, flags | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
 }
 
 fn stream(mut file: tokio::fs::File, mut remaining: u64) -> Body {

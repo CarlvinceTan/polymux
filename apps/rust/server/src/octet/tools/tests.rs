@@ -124,6 +124,8 @@ fn http_headers_reject_host_and_content_length() {
     assert!(!valid_header(""));
 }
 
+// Unix modes and unprivileged symlinks.
+#[cfg(unix)]
 #[test]
 fn write_file_is_owner_only_and_refuses_a_symlink() {
     let data = data_dir();
@@ -222,10 +224,11 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
     let target = data.join("service.key");
     let start = Arc::new(Barrier::new(2));
     let (done, completed) = mpsc::channel();
+    let mut workers = Vec::new();
     for proxy in [false, true] {
         let (state, run, access) = (state.clone(), run.clone(), access.clone());
         let (start, done, target) = (start.clone(), done.clone(), target.clone());
-        std::thread::spawn(move || {
+        workers.push(std::thread::spawn(move || {
             let (_, secrets, vault) = access.parts().unwrap();
             let mut tools = Tools {
                 state: state.clone(),
@@ -267,7 +270,7 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
                 }
             }
             done.send(()).unwrap();
-        });
+        }));
     }
     drop(done);
     // A blocked std::sync::Mutex can't be interrupted by a Tokio timeout.
@@ -277,6 +280,11 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
             .expect("credential or proxy stalled");
     }
     assert_eq!(std::fs::read_to_string(target).unwrap(), "fixture");
+    // Windows can't delete the database while a handle to it is open.
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    drop((state, run, access));
     std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
 }
 

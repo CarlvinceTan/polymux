@@ -71,6 +71,24 @@ impl Keys for FileKeys {
     }
 }
 
+/// No store: Windows has none yet, so the vault stays locked rather than keep its
+/// password in a file nobody opted into.
+pub struct NoKeys;
+
+impl Keys for NoKeys {
+    fn load(&self) -> Result<Vec<u8>, Error> {
+        Err(Error::Unavailable)
+    }
+
+    fn save(&self, _key: &[u8]) -> Result<(), Error> {
+        Err(Error::Unavailable)
+    }
+
+    fn protection(&self) -> &'static str {
+        "unavailable"
+    }
+}
+
 /// Go's login Keychain item, one per vault folder.
 pub struct MacKeys {
     pub dir: PathBuf,

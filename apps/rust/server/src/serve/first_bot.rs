@@ -32,11 +32,8 @@ struct Slot {
 }
 
 pub(super) fn check_data(data: &Path) -> Result<()> {
-    let base = data
-        .parent()
-        .ok_or("missing disposable profile root")?
-        .canonicalize()?;
-    let temporary = std::env::temp_dir().canonicalize()?;
+    let base = crate::sys::canonicalize(data.parent().ok_or("missing disposable profile root")?)?;
+    let temporary = crate::sys::canonicalize(std::env::temp_dir())?;
     if data.file_name().is_none_or(|name| name != "data")
         || base == temporary
         || base == Path::new("/private/tmp")
@@ -55,7 +52,7 @@ impl FirstBot {
         store: &mut Store,
         settings: &super::settings::Settings,
     ) -> Result<Self> {
-        let worker = std::fs::canonicalize(worker)?;
+        let worker = crate::sys::canonicalize(worker)?;
         Runtime::check_worker(&worker, db.parent().ok_or("missing profile directory")?).await?;
         let mut first = Self {
             db: db.into(),

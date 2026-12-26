@@ -1,3 +1,4 @@
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use crate::{
     Body, State, admit,
     auth::Auth,
@@ -29,7 +30,6 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
     net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -37,7 +37,6 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    signal::unix::{SignalKind, signal},
     sync::watch,
     task::JoinSet,
 };
@@ -409,12 +408,12 @@ impl Config {
             .then(|| origin(&public_url))
             .transpose()?;
         let data = if data.is_empty() {
-            crate::cli::home()?.join(".polymux/data")
+            crate::sys::polymux_dir()?.join("data")
         } else {
             PathBuf::from(data)
         };
         let log = if log.is_empty() {
-            crate::cli::home()?.join(".polymux/logs")
+            crate::sys::polymux_dir()?.join("logs")
         } else {
             PathBuf::from(log)
         };
@@ -691,23 +690,12 @@ fn instance_for(hostname: &str) -> String {
 /// This host's name as `os.Hostname` reads it, or nothing when the system won't say.
 #[cfg(target_os = "macos")]
 fn hostname() -> Option<String> {
-    let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is writable for its stated length.
-    let code = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
-    if code != 0 {
-        return None;
-    }
-    let end = buffer
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(buffer.len());
-    Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
+    crate::sys::hostname()
 }
 
 /// Go's `device.Identity` host: what a paired device dials, and therefore what
 /// the certificate must name. Go substitutes the discovered LAN address when the
 /// listener is unspecified, and so does this.
-#[cfg(unix)]
 pub(crate) fn device_host(device: Option<SocketAddr>) -> String {
     let Some(address) = device else {
         return "127.0.0.1".to_owned();
@@ -752,7 +740,7 @@ fn guard_retirement(data: &Path) -> Result<()> {
         .open(&marker)?;
     guard.write_all(&fs::read(data.join(".move-unknown"))?)?;
     guard.sync_all()?;
-    File::open(marker.parent().ok_or("missing retirement parent")?)?.sync_all()?;
+    crate::sys::sync_dir(marker.parent().ok_or("missing retirement parent")?)?;
     Ok(())
 }
 
@@ -784,8 +772,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     if prompt_receipt && config.worker.is_none() {
         return Err("prompt checkpoint fixture requires one direct worker".into());
     }
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    let stop_request = crate::sys::stop_requests()?;
+    tokio::pin!(stop_request);
     if !config.production
         && (config.first_bot.is_some()
             || config.multi.is_some()
@@ -806,7 +794,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(&config.data)?;
-    let data = config.data.canonicalize()?;
+    let data = crate::sys::canonicalize(&config.data)?;
     if !config.production
         && (config.first_bot.is_some()
             || config.multi.is_some()
@@ -1243,8 +1231,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let result: Result<()> = loop {
         tokio::select! {
             biased;
-            _ = terminate.recv() => break Ok(()),
-            _ = interrupt.recv() => break Ok(()),
+            _ = &mut stop_request => break Ok(()),
             _ = exiting.changed() => break Ok(()),
             ended = workers.join_next(), if !workers.is_empty() => {
                 break ended.expect("worker was present").map_err(Box::<dyn Error + Send + Sync>::from).and_then(|result| result);
@@ -1323,7 +1310,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             let mut aside = data.as_os_str().to_owned();
             aside.push(format!(".moved-{}", polymux_store::new_id()));
             fs::rename(&data, PathBuf::from(aside))?;
-            File::open(data.parent().ok_or("missing retirement parent")?)?.sync_all()?;
+            crate::sys::sync_dir(data.parent().ok_or("missing retirement parent")?)?;
         }
     }
     result?;
@@ -1440,14 +1427,14 @@ async fn work(
 }
 
 fn lock(path: &Path, busy: &'static str) -> Result<File> {
-    let file = OpenOptions::new()
+    let mut options = OpenOptions::new();
+    let file = options
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+        .mode(0o600);
+    let file = crate::sys::open(file, path, crate::sys::O_NOFOLLOW)?;
     if !file.metadata()?.is_file() {
         return Err("server lock is not a regular file".into());
     }
@@ -1460,26 +1447,26 @@ fn lock(path: &Path, busy: &'static str) -> Result<File> {
 
 fn open_log(dir: &Path) -> Result<File> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(dir)?
-        .set_permissions(fs::Permissions::from_mode(0o700))?;
+    let folder = crate::sys::open(
+        OpenOptions::new().read(true),
+        dir,
+        crate::sys::O_NOFOLLOW | crate::sys::O_DIRECTORY,
+    )?;
+    crate::sys::set_file_mode(&folder, 0o700)?;
     let path = dir.join("server.log");
     let open = || {
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
+        crate::sys::open(
+            OpenOptions::new().append(true).create(true).mode(0o600),
+            &path,
+            crate::sys::O_NOFOLLOW,
+        )
     };
     let mut file = open()?;
     if file.metadata()?.len() > 10 << 20 {
         fs::rename(&path, dir.join("server.log.1"))?;
         file = open()?;
     }
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    crate::sys::set_file_mode(&file, 0o600)?;
     Ok(file)
 }
 
@@ -1504,7 +1491,7 @@ fn link_id(data: &Path) -> std::result::Result<String, Box<dyn Error + Send + Sy
             let mut key = seed.to_vec();
             key.extend_from_slice(pair.public_key().as_ref());
             fs::write(&path, &key)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            crate::sys::set_mode(&path, 0o600)?;
             key
         }
         Err(err) => return Err(err.into()),

@@ -1,9 +1,7 @@
 // Ports the `cmd/polymux` command table and the subcommands that do not need a
 // running server.
 pub(super) mod app;
-#[cfg(unix)]
 mod archive;
-#[cfg(unix)]
 pub(super) mod migrate;
 pub(super) mod move_cmd;
 pub(super) mod pair;
@@ -50,14 +48,11 @@ pub(super) fn data_dir() -> Result<PathBuf> {
     if let Some(value) = env::var_os("POLYMUX_DATA_DIR").filter(|value| !value.is_empty()) {
         return Ok(value.into());
     }
-    Ok(home()?.join(".polymux").join("data"))
+    Ok(crate::sys::polymux_dir().map_err(fail)?.join("data"))
 }
 
 pub(super) fn home() -> Result<PathBuf> {
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| fail("$HOME is not defined"))
+    crate::sys::home().map_err(fail)
 }
 
 /// Go's readToken: the --token-file flag, POLYMUX_TOKEN_FILE, else this install's.
@@ -66,7 +61,11 @@ pub(super) fn read_token(path: Option<&Path>) -> Result<String> {
         Some(path) => path.to_path_buf(),
         None => match env::var_os("POLYMUX_TOKEN_FILE").filter(|value| !value.is_empty()) {
             Some(value) => PathBuf::from(value),
-            None => home()?.join(".polymux/data/devices/local-token"),
+            None => crate::sys::polymux_dir()
+                .map_err(fail)?
+                .join("data")
+                .join("devices")
+                .join("local-token"),
         },
     };
     let data = fs::read(&path).map_err(|err| {

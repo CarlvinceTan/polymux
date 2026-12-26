@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 use permissions::book::Book;
@@ -72,6 +73,8 @@ fn tools() {
 }
 
 // HOME is read by the rules, so the path tests run in one test that owns it.
+// Unix only: it reads $HOME and makes unprivileged symlinks.
+#[cfg(unix)]
 #[test]
 fn paths() {
     let home = tempfile::tempdir().unwrap();
@@ -259,10 +262,9 @@ fn ask_needs_a_person() {
 
 fn served() -> (tempfile::TempDir, Service, String) {
     let root = tempfile::tempdir().unwrap();
-    let home = format!(
-        "{}/permissions",
-        fs::canonicalize(root.path()).unwrap().display()
-    );
+    // Windows' canonical form starts with \\?\, which takes no forward slashes.
+    let real = fs::canonicalize(root.path()).unwrap().display().to_string();
+    let home = format!("{}/permissions", real.trim_start_matches(r"\\?\"));
     let data = format!("{home}/data");
     fs::create_dir_all(&data).unwrap();
     let book = Book::open(format!("{data}/rules.json").into()).unwrap();

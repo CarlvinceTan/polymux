@@ -4,9 +4,7 @@ use polymux_store::Store;
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs,
     io::ErrorKind,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -49,7 +47,7 @@ pub(super) async fn prepare(
             return Err("multi-bot mode refuses a shared Octet transcript".into());
         }
     }
-    let worker = fs::canonicalize(worker)?;
+    let worker = crate::sys::canonicalize(worker)?;
     Runtime::check_worker(&worker, data).await?;
     let providers = settings.store.providers();
     let mut workers = Vec::with_capacity(ids.len());
@@ -74,7 +72,7 @@ pub(super) async fn prepare(
             .filter(|p| import_pig && p.starts_with("durable:"))
         {
             let info = data.join("durable.db").symlink_metadata()?;
-            if !info.is_file() || info.nlink() != 1 {
+            if !info.is_file() || crate::sys::path_links(&data.join("durable.db"))? != 1 {
                 return Err("multi-bot mode refuses a linked PiG database".into());
             }
             runtime
@@ -114,11 +112,13 @@ pub(super) fn file_identity(sessions: &Path, pointer: &str) -> Result<Option<(u6
     {
         return Err("multi-bot mode requires a local Octet transcript path".into());
     }
-    if fs::canonicalize(sessions)? != sessions {
+    if crate::sys::canonicalize(sessions)? != sessions {
         return Err("multi-bot mode refuses a linked transcript directory".into());
     }
     match file.symlink_metadata() {
-        Ok(info) if info.is_file() && info.nlink() == 1 => Ok(Some((info.dev(), info.ino()))),
+        Ok(info) if info.is_file() && crate::sys::path_links(&file)? == 1 => {
+            Ok(Some(crate::sys::path_id(&file)?))
+        }
         Err(err) if pending && err.kind() == ErrorKind::NotFound => Ok(None),
         _ => Err("multi-bot mode refuses a missing or linked Octet transcript".into()),
     }

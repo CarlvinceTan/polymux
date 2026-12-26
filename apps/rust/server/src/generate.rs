@@ -332,7 +332,7 @@ fn save_bytes(path: &Path, data: &[u8]) -> Result<()> {
         file.sync_all()?;
         drop(file);
         std::fs::rename(&tmp, path)?;
-        std::fs::File::open(dir)?.sync_all()?;
+        crate::sys::sync_dir(dir)?;
         Ok(())
     })();
     if result.is_err() {

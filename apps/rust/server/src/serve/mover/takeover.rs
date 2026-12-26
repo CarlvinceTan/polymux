@@ -109,16 +109,31 @@ fn sync_tree(folder: &Path, sync: &impl Fn(&Path) -> io::Result<()>) -> io::Resu
     sync(folder)
 }
 
+#[cfg(unix)]
 fn sync_path(path: &Path) -> io::Result<()> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?
-        .sync_all()
+    crate::sys::open(
+        fs::OpenOptions::new().read(true),
+        path,
+        crate::sys::O_NOFOLLOW,
+    )?
+    .sync_all()
+}
+
+/// Windows flushes only through a writable handle, which a folder never has.
+#[cfg(windows)]
+fn sync_path(path: &Path) -> io::Result<()> {
+    if path.symlink_metadata()?.is_dir() {
+        return crate::sys::sync_dir(path);
+    }
+    crate::sys::open(
+        fs::OpenOptions::new().write(true),
+        path,
+        crate::sys::O_NOFOLLOW,
+    )?
+    .sync_all()
 }
 
 pub(in crate::serve) fn recover(data: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
     if regular(&data.join(".move-unknown"))?
         || regular(&data.join(".ready"))?
         || regular(&incoming_dir(data).join(".ready"))?
@@ -129,9 +144,7 @@ pub(in crate::serve) fn recover(data: &Path) -> Result<()> {
     let marker = data.join("maintenance");
     if regular(&seal)? {
         if regular(&marker)? {
-            let a = seal.symlink_metadata()?;
-            let b = marker.symlink_metadata()?;
-            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            if crate::sys::path_id(&seal)? != crate::sys::path_id(&marker)? {
                 return Err("unrelated maintenance marker during move recovery".into());
             }
             fs::remove_file(marker)?;
@@ -180,10 +193,10 @@ fn publish_with(
         .open(&temp)?;
     serde_json::to_writer(&mut file, leaving)?;
     file.sync_all()?;
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     tests::crash("before-publication");
     fs::rename(temp, folder.join(".ready"))?;
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     tests::crash("published");
     sync(folder).and_then(|_| sync(parent)).map_err(Published)?;
     Ok(())
@@ -214,6 +227,14 @@ pub(super) fn commit_copy(http: &Http, caller: &str) -> Result<()> {
 
 // Exchange both names in one operation. A crash leaves the ready marker on
 // exactly one side, and both sets of directory locks stay attached to their data.
+#[cfg(windows)]
+fn exchange(_data: &Path, _incoming: &Path) -> Result<()> {
+    // Windows has no atomic swap of two folders, and two renames could leave the
+    // profile half moved, so a move onto this server fails closed.
+    Err("moving a profile onto this server is not supported on Windows yet".into())
+}
+
+#[cfg(unix)]
 fn exchange(data: &Path, incoming: &Path) -> Result<()> {
     let a = CString::new(data.as_os_str().as_encoded_bytes())?;
     let b = CString::new(incoming.as_os_str().as_encoded_bytes())?;
@@ -229,12 +250,10 @@ fn exchange(data: &Path, incoming: &Path) -> Result<()> {
             libc::RENAME_EXCHANGE,
         )
     };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let rc = -1;
     if rc != 0 {
         return Err(io::Error::last_os_error().into());
     }
-    File::open(data.parent().ok_or("missing profile parent")?)?.sync_all()?;
+    crate::sys::sync_dir(data.parent().ok_or("missing profile parent")?)?;
     Ok(())
 }
 
@@ -283,7 +302,7 @@ pub(in crate::serve) fn activate(data: &Path, key_root: &Path) -> Result<Option<
             }
             crate::octet::prompt::require_clear(&incoming)?;
             exchange(data, &incoming)?;
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             tests::crash("exchanged");
         }
     } else if !settling {
@@ -323,20 +342,20 @@ pub(in crate::serve) fn activate(data: &Path, key_root: &Path) -> Result<Option<
             &note.from,
             &data.to_string_lossy(),
         )?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("rebased");
         DeviceStore::open(&data.join("devices/pairing.db"))?.rehome(
             data,
             &leaving.owner,
             &leaving.id,
         )?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("rehomed");
         write_private(&data.join(".relocated"), b"")?;
         sync_path(&data.join(".relocated"))?;
         sync_path(data)?;
         fs::remove_file(data.join(NOTE))?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::crash("settled");
     } else if !relocated {
         return Err("missing takeover note".into());
@@ -358,8 +377,8 @@ pub(in crate::serve) fn finish_copy(data: &Path) -> Result<()> {
             None
         };
         fs::remove_file(data.join(".ready"))?;
-        File::open(data)?.sync_all()?;
-        #[cfg(test)]
+        crate::sys::sync_dir(data)?;
+        #[cfg(all(test, unix))]
         tests::crash("finalizing");
         if incoming.try_exists()? {
             fs::remove_dir_all(incoming)?;
@@ -368,7 +387,7 @@ pub(in crate::serve) fn finish_copy(data: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
@@ -379,7 +398,7 @@ mod tests {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("polymux-takeover-{}", new_id()));
             fs::create_dir(&root).unwrap();
-            Self(root.canonicalize().unwrap())
+            Self(crate::sys::canonicalize(&root).unwrap())
         }
     }
 
@@ -444,10 +463,10 @@ mod tests {
         let Ok(phase) = std::env::var(PHASE) else {
             return;
         };
-        let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let root = crate::sys::canonicalize(std::env::current_dir().unwrap()).unwrap();
         assert_eq!(
             root.parent().unwrap(),
-            std::env::temp_dir().canonicalize().unwrap()
+            crate::sys::canonicalize(std::env::temp_dir()).unwrap()
         );
         assert!(
             root.file_name()

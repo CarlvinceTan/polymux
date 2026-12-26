@@ -321,7 +321,7 @@ impl KeyPath {
         let manifest = format!("{}#auth", self.connection);
         check_key_files(&keys, &self.connection, &manifest).map_err(|_| key_store())?;
         store_file_key(settings, &keys, &self.connection, key, |dir| {
-            std::fs::File::open(dir)?.sync_all()
+            crate::sys::sync_dir(dir)
         })
         .map_err(|_| key_store())?;
         let list = describe(keys, std::slice::from_ref(provider));

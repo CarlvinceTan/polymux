@@ -1,7 +1,6 @@
 use crate::{Body, State, fail, full, octet, response};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header};
 use std::{
-    ffi::c_int,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -175,7 +174,7 @@ impl Turns {
         }
         for (_, _, run, pid) in &active.pids {
             if run.as_deref() == Some(run_id) {
-                unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
+                crate::sys::kill(*pid);
             }
         }
     }
@@ -267,7 +266,7 @@ impl Stopping {
         // command, including anything it started.
         for (pid, quiet) in &self.shells {
             quiet.store(true, Ordering::Release);
-            unsafe { libc::kill(-(*pid as c_int), libc::SIGKILL) };
+            crate::sys::kill_group(*pid);
         }
         for (quiet, abort) in &self.jobs {
             quiet.store(true, Ordering::Release);
@@ -275,7 +274,7 @@ impl Stopping {
         }
         for pid in &self.workers {
             // The owning task reaps this child; the kernel releases its writer lock at death.
-            unsafe { libc::kill(*pid as c_int, libc::SIGKILL) };
+            crate::sys::kill(*pid);
         }
     }
 }
@@ -367,9 +366,8 @@ pub(crate) async fn thread(
 
 // A killed worker releases its writer lock within milliseconds; the stop waits so the journal
 // is back at the durable transcript before a new turn can publish a receipt.
-async fn settle_journal(_settle: Option<&Path>) {
-    #[cfg(unix)]
-    if let Some(data) = _settle {
+async fn settle_journal(settle: Option<&Path>) {
+    if let Some(data) = settle {
         let mut waited = false;
         for _ in 0..400 {
             match octet::prompt::recover_stopped(data) {

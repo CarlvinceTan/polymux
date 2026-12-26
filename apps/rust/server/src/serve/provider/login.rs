@@ -1922,8 +1922,7 @@ fn login_device(dir: &Path) -> Option<String> {
     std::fs::write(&path, &id).ok()?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = crate::sys::set_mode(&path, 0o600);
     }
     Some(id)
 }
