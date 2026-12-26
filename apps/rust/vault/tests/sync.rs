@@ -139,6 +139,7 @@ fn two_devices_share_a_folder() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unwritable_folder_keeps_changes_pending() {
     use std::os::unix::fs::PermissionsExt as _;

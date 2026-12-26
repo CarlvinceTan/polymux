@@ -807,8 +807,9 @@ mod tests {
                 assert!(!valid_zone(name), "{name}");
             }
             // Debian ships a localtime entry and a bare Singapore link, and Go
-            // follows them, as Rust does here.
-            assert!(valid_zone("localtime"), "localtime");
+            // follows them, as Rust does here. Go's zoneinfo.zip on Windows,
+            // like jiff's bundled database, has the link but no localtime.
+            assert_eq!(valid_zone("localtime"), cfg!(unix), "localtime");
             assert!(valid_zone("Singapore"), "Singapore");
         }
     }

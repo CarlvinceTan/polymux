@@ -5,6 +5,7 @@ use polymux_providers::catalogue::{
 };
 use polymux_providers::codec::text;
 use polymux_providers::credentials::{Credential, Credentials, Error, MemoryStore, SecretStore};
+#[cfg(unix)]
 use polymux_providers::keychain::Keychain;
 use polymux_providers::meta::{AuthKind, Meta};
 use polymux_providers::{
@@ -188,6 +189,8 @@ fn hashes_match_the_recording() {
     }
 }
 
+// The recording holds Unix paths, which Windows resolves differently.
+#[cfg(unix)]
 #[test]
 fn keychain_names_match_the_recording() {
     for row in golden()["keychains"].as_array().unwrap() {

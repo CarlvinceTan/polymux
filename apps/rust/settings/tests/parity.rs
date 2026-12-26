@@ -237,7 +237,12 @@ fn matches_go_store() {
                 err: want["err"].as_str().unwrap().to_owned(),
                 snapshot: String::from_utf8(field("snapshot").unwrap_or_default()).unwrap(),
                 bytes: field("bytes"),
-                mode: want["mode"].as_u64().unwrap() as u32,
+                // Windows has no Unix modes; `record` reports 0 there.
+                mode: if cfg!(unix) {
+                    want["mode"].as_u64().unwrap() as u32
+                } else {
+                    0
+                },
                 result: field("result").unwrap_or_default(),
             };
             if &expected != got {

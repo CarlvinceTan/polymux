@@ -3,7 +3,6 @@ use ring::digest;
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -25,8 +24,15 @@ impl Keys for FileKeys {
     fn load(&self) -> Result<Vec<u8>, Error> {
         let file = self.dir.join("password");
         let info = fs::symlink_metadata(&file).map_err(|_| Error::Unavailable)?;
-        if !info.is_file() || info.permissions().mode() & 0o077 != 0 {
+        if !info.is_file() {
             return Err(Error::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if info.permissions().mode() & 0o077 != 0 {
+                return Err(Error::Unavailable);
+            }
         }
         fs::read(file).map_err(|_| Error::Unavailable)
     }
@@ -35,16 +41,24 @@ impl Keys for FileKeys {
         if key.is_empty() || key.len() > 1024 {
             return Err(Error::Unavailable);
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)?;
-        fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            builder.mode(0o700);
+            options.mode(0o600);
+        }
+        builder.create(&self.dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+        }
         let temporary = self.dir.join(format!(".password-{}", uuid::Uuid::new_v4()));
-        let written = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let written = options
             .open(&temporary)
             .and_then(|mut file| file.write_all(key).and_then(|()| file.sync_all()))
             .and_then(|()| fs::rename(&temporary, self.dir.join("password")));
