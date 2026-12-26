@@ -175,6 +175,19 @@ def checks():
     code = made["code"]
     add(CONTACT, code)
     add(OWNER, code)
+    asked = next_sent(0, lambda s: "in the Polymux app" in s["value"])
+    check("the owner's code waits for approval in the app", asked["recipient"] == OWNER
+          and asked["value"] == "Polymux: Approve linking this handle to Alpha in the Polymux app.", asked)
+    check("nothing is linked yet", api("GET", host)["links"] == [], "")
+
+    def card():
+        listed = api("GET", f"/threads/{alpha}/messages")
+        listed = listed.get("messages", listed) if isinstance(listed, dict) else listed
+        return next((m for m in listed if m["id"].startswith("channel_link:") and not m["parts"][0].get("answerID")), None)
+    pending = wait("link card", card)
+    check("the card names the handle, iMessage and the bot",
+          pending["parts"][0]["question"] == f"Link {OWNER} as your iMessage for Alpha?", pending)
+    api("POST", f"/threads/{alpha}/messages/{pending['id']}/answer", {"optionID": "_link"})
     linked = next_sent(0, lambda s: s["value"] == "Polymux: Linked to Alpha.")
     check("the owner's code links their handle", linked["recipient"] == OWNER, linked)
     guest_code = api("POST", f"/threads/{alpha}/channels?role=guest")["code"]

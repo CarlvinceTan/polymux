@@ -6,7 +6,7 @@ Talk to your bots over iMessage. The plugin runs on the server's Mac, reads new 
 
 1. Sign Messages on the server's Mac in to the Apple ID the bots will use.
 2. Give the Polymux server Full Disk Access (to read `chat.db`) and allow it to control Messages (Automation). The plugin checks both at start without raising a prompt. Without Full Disk Access it only sends; without Automation it only reads.
-3. List the handles that may talk to bots in `allowlist.json` in the plugin's data folder, turn the plugin on in each bot's chat, then open the plugin's page from the chat and use **Link a phone**: pick the bot (and Guest for someone else) and text the code it shows to the bot's iMessage address from that phone.
+3. List the handles that may talk to bots in `allowlist.json` in the plugin's data folder, turn the plugin on in each bot's chat, then open the plugin's page from the chat and use **Link a phone**: pick the bot (and Guest for someone else) and text the code it shows to the bot's iMessage address from that phone. Linking your own handle then asks for approval in the Polymux app; a guest links at once.
 
 ## Page
 

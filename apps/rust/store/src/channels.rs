@@ -152,6 +152,42 @@ fn missed(tx: &rusqlite::Transaction<'_>, key: &str, at: i64) -> rusqlite::Resul
     Ok(())
 }
 
+/// What redeeming a pairing code did.
+#[derive(Debug, PartialEq)]
+pub enum Linked {
+    /// A guest's handle, linked at once.
+    Active(String),
+    /// The owner's handle, waiting for the owner to approve it in the app before the code expires.
+    Pending { id: String, thread: String },
+}
+
+/// The card that asks the owner to approve linking a handle, by its pending link's id.
+pub const LINK_CARD: &str = "channel_link:";
+pub const LINK_YES: &str = "_link";
+pub const LINK_NO: &str = "_deny";
+
+/// Marks a link card answered without starting a turn.
+fn close_card(tx: &rusqlite::Transaction<'_>, thread: &str, card: &str, answer: &str) -> Result<(), ChannelError> {
+    let data: Option<String> = tx
+        .query_row("SELECT data FROM messages WHERE id=? AND thread_id=?", params![card, thread], |row| row.get(0))
+        .optional()?;
+    let Some(data) = data else { return Ok(()) };
+    let mut message: Message = serde_json::from_str(&data).map_err(|_| ChannelError::Failed)?;
+    let Some(part) = message.parts.as_mut().and_then(|parts| parts.first_mut()) else { return Ok(()) };
+    if part.answer_id.is_some() {
+        return Ok(());
+    }
+    part.answer_id = Some(answer.to_owned());
+    let agent = message.agent_id.clone();
+    journal::append(
+        tx,
+        MessageEvent { conversation_id: thread.to_owned(), kind: "message.done".to_owned(), agent_id: agent, ..Default::default() },
+        Some(message),
+    )
+    .map_err(|_| ChannelError::Failed)?;
+    Ok(())
+}
+
 impl Store {
     /// A pairing code for a bot's direct chat: sent from a handle within `PAIR_SECONDS`, it links that handle to the
     /// chat as the owner's own, or with `guest` as another sender the owner allows.
@@ -183,8 +219,9 @@ impl Store {
         Ok(code)
     }
 
-    /// Links `handle` on `plugin` to the chat a pairing code was made for. The code works once.
-    pub fn channel_link(&mut self, plugin: &str, handle: &str, code: &str) -> Result<String, ChannelError> {
+    /// Redeems a pairing code for `handle` on `plugin`. The code works once. A guest code links at once; an owner
+    /// code only asks: the link waits for the owner's answer in the app until the code would have expired.
+    pub fn channel_link(&mut self, plugin: &str, handle: &str, code: &str) -> Result<Linked, ChannelError> {
         if !valid(plugin, 64) || !valid(handle, 256) {
             return Err(ChannelError::Invalid);
         }
@@ -194,27 +231,128 @@ impl Store {
         if locked(&tx, &key, at)? {
             return Err(ChannelError::Locked);
         }
-        let found: Option<(String, String)> = tx
+        let found: Option<(String, String, i64)> = tx
             .query_row(
-                "DELETE FROM channel_codes WHERE hash=? AND kind IN('owner','guest') AND expires>? RETURNING thread_id,kind",
+                "DELETE FROM channel_codes WHERE hash=? AND kind IN('owner','guest') AND expires>? RETURNING thread_id,kind,expires",
                 params![digest(&normalise(code)), at],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((thread, role)) = found else {
+        let Some((thread, role, expires)) = found else {
             missed(&tx, &key, at)?;
             tx.commit()?;
             return Err(ChannelError::Code);
         };
+        tx.execute("DELETE FROM channel_misses WHERE key=?", [&key])?;
+        if role == OWNER {
+            let id = self::code(20)?.to_lowercase();
+            let replaced: Option<(String, String)> = tx
+                .query_row(
+                    "DELETE FROM channel_pending WHERE plugin=? AND handle=? RETURNING id,thread_id",
+                    params![plugin, handle],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((old, old_thread)) = replaced {
+                close_card(&tx, &old_thread, &format!("{LINK_CARD}{old}"), LINK_NO)?;
+            }
+            tx.execute(
+                "INSERT INTO channel_pending(id,plugin,handle,thread_id,expires) VALUES(?,?,?,?,?)",
+                params![id, plugin, handle, thread, expires],
+            )?;
+            tx.commit()?;
+            return Ok(Linked::Pending { id, thread });
+        }
         tx.execute(
             "INSERT INTO channel_links(plugin,handle,thread_id,role,created_at) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(plugin,handle) DO UPDATE SET thread_id=excluded.thread_id,role=excluded.role,
                created_at=excluded.created_at",
             params![plugin, handle, thread, role, at],
         )?;
-        tx.execute("DELETE FROM channel_misses WHERE key=?", [&key])?;
         tx.commit()?;
-        Ok(thread)
+        Ok(Linked::Active(thread))
+    }
+
+    /// Posts the app-only card asking the owner to approve a pending link. It has no approval codes, so nothing
+    /// outside the app can answer it.
+    pub fn channel_link_card(&mut self, id: &str, title: &str) -> Result<Message, ChannelError> {
+        let (plugin, handle, thread): (String, String, String) = self.0.query_row(
+            "SELECT plugin,handle,thread_id FROM channel_pending WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (bot, name) = self.channel_bot_of(&thread)?;
+        let channel = if title.is_empty() { plugin } else { title.to_owned() };
+        let question = format!("Link {handle} as your {channel} for {}?", if name.is_empty() { "this bot" } else { &name });
+        let created_at = self.timestamp().map_err(|_| ChannelError::Failed)?;
+        let option = |id: &str, label: &str| crate::ChoiceOption { id: id.to_owned(), label: label.to_owned() };
+        self.post_message(Message {
+            id: format!("{LINK_CARD}{id}"),
+            thread_id: thread,
+            role: "assistant".to_owned(),
+            status: "done".to_owned(),
+            created_at,
+            agent_id: Some(bot),
+            parts: Some(vec![Part {
+                kind: "choice".to_owned(),
+                question: Some(question),
+                allow_text: Some(false),
+                options: Some(vec![option(LINK_YES, "Link"), option(LINK_NO, "Deny")]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        })
+        .map_err(|_| ChannelError::Failed)
+    }
+
+    /// The owner's answer to a link card. Approving links the handle as the owner's only while the code's time
+    /// hasn't run out; a denial, an expired request or a card already answered links nothing.
+    pub fn channel_decide(&mut self, thread: &str, card: &str, approve: bool) -> Result<Option<ChannelLink>, ChannelError> {
+        let id = card.strip_prefix(LINK_CARD).ok_or(ChannelError::Invalid)?;
+        let at = now();
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pending: Option<(String, String, i64)> = tx
+            .query_row(
+                "DELETE FROM channel_pending WHERE id=? AND thread_id=? RETURNING plugin,handle,expires",
+                params![id, thread],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let live = pending.as_ref().is_some_and(|(_, _, expires)| *expires > at);
+        close_card(&tx, thread, card, if approve && live { LINK_YES } else { LINK_NO })?;
+        let linked = match pending {
+            Some((plugin, handle, _)) if approve && live => {
+                tx.execute(
+                    "INSERT INTO channel_links(plugin,handle,thread_id,role,created_at) VALUES(?1,?2,?3,?4,?5)
+                     ON CONFLICT(plugin,handle) DO UPDATE SET thread_id=excluded.thread_id,role=excluded.role,
+                       created_at=excluded.created_at",
+                    params![plugin, handle, thread, OWNER, at],
+                )?;
+                Some(ChannelLink { plugin, handle, thread: thread.to_owned(), role: OWNER.to_owned() })
+            }
+            _ => None,
+        };
+        tx.commit()?;
+        if approve && linked.is_none() {
+            return Err(ChannelError::Code);
+        }
+        Ok(linked)
+    }
+
+    /// Closes the link cards whose time ran out, as denied.
+    pub fn channel_expire_links(&mut self) -> Result<usize, ChannelError> {
+        let at = now();
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expired: Vec<(String, String)> = {
+            let mut query = tx.prepare("DELETE FROM channel_pending WHERE expires<=? RETURNING id,thread_id")?;
+            let rows = query.query_map([at], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, thread) in &expired {
+            close_card(&tx, thread, &format!("{LINK_CARD}{id}"), LINK_NO)?;
+        }
+        tx.commit()?;
+        Ok(expired.len())
     }
 
     pub fn channel_unlink(&self, plugin: &str, handle: &str) -> Result<bool, ChannelError> {
@@ -696,14 +834,22 @@ mod tests {
         Fixture(store, dir)
     }
 
+    /// Redeems an owner code and approves the card, as the owner does in the app.
+    fn approve(store: &mut Store, linked: Linked, thread: &str) {
+        let Linked::Pending { id, thread: pending } = linked else { panic!("an owner code links only once approved") };
+        assert_eq!(pending, thread);
+        store.channel_decide(thread, &format!("{LINK_CARD}{id}"), true).unwrap().unwrap();
+    }
+
     fn link(store: &mut Store, plugin: &str, handle: &str, thread: &str) {
         let code = store.channel_pair_code(thread, false).unwrap();
-        assert_eq!(store.channel_link(plugin, handle, &code).unwrap(), thread);
+        let linked = store.channel_link(plugin, handle, &code).unwrap();
+        approve(store, linked, thread);
     }
 
     fn guest(store: &mut Store, plugin: &str, handle: &str, thread: &str) {
         let code = store.channel_pair_code(thread, true).unwrap();
-        assert_eq!(store.channel_link(plugin, handle, &code).unwrap(), thread);
+        assert_eq!(store.channel_link(plugin, handle, &code).unwrap(), Linked::Active(thread.to_owned()));
     }
 
     #[test]
@@ -714,8 +860,9 @@ mod tests {
         assert_eq!(code.len(), 8);
         // Typed back loosely: lower case and spaces still match.
         let typed = format!("{} {}", code[..4].to_lowercase(), &code[4..]);
-        assert_eq!(store.channel_link("mail", "owner", &typed).unwrap(), "bot");
+        let linked = store.channel_link("mail", "owner", &typed).unwrap();
         assert_eq!(store.channel_link("mail", "thief", &code), Err(ChannelError::Code));
+        approve(store, linked, "bot");
         assert!(store.channel_reaches("mail", "bot"));
         assert!(!store.channel_reaches("mail", "other"));
         assert!(!store.channel_reaches("chat", "bot"));
@@ -740,7 +887,56 @@ mod tests {
         // Even the right code is refused while locked out.
         assert_eq!(store.channel_link("mail", "guess", &good), Err(ChannelError::Locked));
         store.0.execute("UPDATE channel_misses SET until=0", []).unwrap();
-        assert_eq!(store.channel_link("mail", "guess", &good).unwrap(), "bot");
+        assert!(matches!(store.channel_link("mail", "guess", &good).unwrap(), Linked::Pending { .. }));
+    }
+
+    #[test]
+    fn an_owner_link_waits_for_the_app_and_nothing_else_can_approve_it() {
+        let mut fixture = fixture("pending");
+        let store = &mut fixture.0;
+        let code = store.channel_pair_code("bot", false).unwrap();
+        let Linked::Pending { id, .. } = store.channel_link("mail", "me", &code).unwrap() else { panic!("pending") };
+        let card = store.channel_link_card(&id, "iMessage").unwrap();
+        assert_eq!(card.id, format!("{LINK_CARD}{id}"));
+        let part = &card.parts.as_ref().unwrap()[0];
+        assert_eq!(part.question.as_deref(), Some("Link me as your iMessage for this bot?"));
+        // Pending: no link, nothing reachable, no approval codes for the handle, and none of them approve it.
+        assert!(store.channel_links(Some("mail")).unwrap().is_empty());
+        assert!(!store.channel_reaches("mail", "bot"));
+        assert!(store.channel_approval_codes("bot", &card.id, &[LINK_YES.to_owned()]).unwrap().is_empty());
+        for guess in [code.as_str(), id.as_str(), LINK_YES] {
+            assert_eq!(store.channel_approve("mail", "me", guess), Err(ChannelError::Code));
+        }
+        assert!(store.channel_links(Some("mail")).unwrap().is_empty());
+        // Approved in the app before it expires, it links as the owner's.
+        let linked = store.channel_decide("bot", &card.id, true).unwrap().unwrap();
+        assert_eq!((linked.handle.as_str(), linked.role.as_str()), ("me", OWNER));
+        assert_eq!(store.channel_decide("bot", &card.id, true), Err(ChannelError::Code), "a card answers once");
+
+        // Denied: nothing links, and the card is closed.
+        let code = store.channel_pair_code("other", false).unwrap();
+        let Linked::Pending { id, .. } = store.channel_link("mail", "you", &code).unwrap() else { panic!("pending") };
+        let card = store.channel_link_card(&id, "").unwrap();
+        assert_eq!(store.channel_decide("other", &card.id, false), Ok(None));
+        assert_eq!(store.channel_decide("other", &card.id, true), Err(ChannelError::Code));
+        assert!(store.channel_link_of("mail", "you").unwrap().is_none());
+
+        // Expired: approving refuses, and the sweep closes the card as denied.
+        let code = store.channel_pair_code("other", false).unwrap();
+        let Linked::Pending { id, .. } = store.channel_link("mail", "late", &code).unwrap() else { panic!("pending") };
+        let card = store.channel_link_card(&id, "").unwrap();
+        store.0.execute("UPDATE channel_pending SET expires=0", []).unwrap();
+        assert_eq!(store.channel_decide("other", &card.id, true), Err(ChannelError::Code));
+        assert!(store.channel_link_of("mail", "late").unwrap().is_none());
+        let code = store.channel_pair_code("other", false).unwrap();
+        let Linked::Pending { id, .. } = store.channel_link("mail", "later", &code).unwrap() else { panic!("pending") };
+        let card = store.channel_link_card(&id, "").unwrap();
+        store.0.execute("UPDATE channel_pending SET expires=0", []).unwrap();
+        assert_eq!(store.channel_expire_links(), Ok(1));
+        let closed = store.saved_message("other", &card.id).unwrap().unwrap();
+        assert_eq!(closed.parts.unwrap()[0].answer_id.as_deref(), Some(LINK_NO));
+        assert_eq!(store.channel_decide("other", &card.id, true), Err(ChannelError::Code));
+        assert!(store.channel_link_of("mail", "later").unwrap().is_none());
     }
 
     #[test]

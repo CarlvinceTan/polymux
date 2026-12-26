@@ -252,6 +252,10 @@ impl Plugin {
         let Some(link) = answer.ok().then(|| Link::from_reply(&answer.json())).flatten() else {
             return self.note(target, "That code is wrong, used or expired.");
         };
+        // An owner's link waits for the owner to approve it in the app; `linked` on /send finishes it.
+        if answer.json()["pending"] == true {
+            return self.note(target, &format!("Approve linking this handle to {} in the Polymux app.", link.bot_name));
+        }
         if !self.allowlist().allows_bot(handle, &link.bot_id, &link.bot_name) {
             return self.note(target, &format!("This handle isn't allowed to talk to {}.", link.bot_name));
         }
@@ -391,6 +395,9 @@ impl Plugin {
     /// Polymux's `/send`: a reply or an approval for a linked handle.
     async fn outgoing(&self, body: serde_json::Value) -> u16 {
         let handle = normalise(body["handle"].as_str().unwrap_or_default());
+        if body["type"] == "linked" {
+            return self.linked(&handle, &body);
+        }
         let Some(link) = self.link(&handle) else { return 404 };
         let direct = Target::Handle(handle.clone());
         if body["type"] == "approval" {
@@ -419,6 +426,20 @@ impl Plugin {
                 Err(error) => log("WARN", "attachment fetch failed", &[("error", &error)]),
             }
         }
+        200
+    }
+
+    /// The owner approved linking `handle` in the app.
+    fn linked(&self, handle: &str, body: &serde_json::Value) -> u16 {
+        let Some(link) = Link::from_reply(body) else { return 400 };
+        if !self.allowlist().allows_bot(handle, &link.bot_id, &link.bot_name) {
+            return 403;
+        }
+        // Polymux repeats this only when the plugin didn't answer, so each one is its own note.
+        let id = format!("linked:{}", polymux_plugin_kit::random_text());
+        let name = link.bot_name.clone();
+        self.set_link(handle, Some(link));
+        self.queue(id, Target::Handle(handle.to_owned()), Item::Text(format!("Polymux: Linked to {name}.")), None);
         200
     }
 

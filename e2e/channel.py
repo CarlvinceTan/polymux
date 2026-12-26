@@ -283,10 +283,43 @@ def checks():
     status, _ = as_client("POST", "/threads/link", {"handle": "+15550001", "code": "WRONGCOD"})
     check("a wrong code doesn't link", status == 403, status)
     status, body = as_client("POST", "/threads/link", {"handle": "+15550001", "code": code.lower()})
-    check("the owner's code links their handle", status == 200 and body.get("threadID") == bot and body.get("role") == "owner"
+    check("the owner's code only asks to link", status == 202 and body.get("pending") is True and body.get("threadID") == bot
           and body.get("bot") == {"id": bot, "name": "Alpha"}, (status, body))
     status, _ = as_client("POST", "/threads/link", {"handle": "+15559999", "code": code})
     check("the code works only once", status == 403, status)
+    check("nothing is linked before the owner approves", api("GET", f"/threads/{bot}/channels")["links"] == [], "")
+
+    def link_card():
+        listed = api("GET", f"/threads/{bot}/messages")
+        listed = listed.get("messages", listed) if isinstance(listed, dict) else listed
+        return next((m for m in reversed(listed) if m["id"].startswith("channel_link:")
+                     and not m["parts"][0].get("answerID")), None)
+    card = wait("link card", link_card)
+    check("the app asks to link the handle as the owner's", card["parts"][0]["question"] == "Link +15550001 as your Test Channel for Alpha?"
+          and [o["id"] for o in card["parts"][0]["options"]] == ["_link", "_deny"], card)
+    answer = f"/threads/{bot}/messages/{card['id']}/answer"
+    status, _ = as_client("POST", answer, {"optionID": "_link"})
+    check("the plugin can't answer the link card", status == 403, status)
+    status, _ = request("POST", answer, {"optionID": "_link"}, {**OWNER, "Origin": "polymux-plugin://" + NAME})
+    check("a plugin page can't answer the link card", status == 403, status)
+    for guess in (code, card["id"].split(":", 1)[1][:6], "_link"):
+        status, _ = as_client("POST", "/threads/approve", {"handle": "+15550001", "code": guess})
+        check(f"an approval code ({guess[:8]}) can't approve the link", status in (403, 404), status)
+    check("still nothing linked", api("GET", f"/threads/{bot}/channels")["links"] == [], "")
+    api("POST", answer, {"optionID": "_link"})
+    roles = {link["handle"]: link["role"] for link in api("GET", f"/threads/{bot}/channels")["links"]}
+    check("approved in the app, the handle is the owner's", roles == {"+15550001": "owner"}, roles)
+    told = wait("linked", lambda: next((s for s in sends("/send") if s["body"].get("type") == "linked"), None))
+    check("the plugin hears the link once approved", told["body"]["handle"] == "+15550001" and told["body"]["role"] == "owner"
+          and told["body"]["bot"] == {"id": bot, "name": "Alpha"}, told)
+    status, _ = request("POST", answer, {"optionID": "_link"}, OWNER)
+    check("the card answers once", status == 409, status)
+    denied = api("POST", f"/threads/{bot}/channels")["code"]
+    status, _ = as_client("POST", "/threads/link", {"handle": "+15550009", "code": denied})
+    card = wait("second link card", link_card)
+    api("POST", f"/threads/{bot}/messages/{card['id']}/answer", {"optionID": "_deny"})
+    links = [link["handle"] for link in api("GET", f"/threads/{bot}/channels")["links"]]
+    check("a denied link links nothing", status == 202 and "+15550009" not in links, (status, links))
     guest = api("POST", f"/threads/{bot}/channels?role=guest")["code"]
     as_client("POST", "/threads/link", {"handle": "+15550002", "code": guest})
     roles = {link["handle"]: link["role"] for link in api("GET", f"/threads/{bot}/channels")["links"]}

@@ -96,6 +96,44 @@ fn refused(error: ChannelError) -> Response<Body> {
     }
 }
 
+/// The owner's answer in the app to a card asking to link a handle as theirs. Approving links it only while the
+/// code's time hasn't run out, then tells the plugin with `{"type":"linked"}` on its `/send`.
+pub(crate) fn decide_link(state: &State, host: &Arc<PluginHost>, thread: &str, card: &str, option: &str) -> Response<Body> {
+    let approve = match option {
+        polymux_store::LINK_YES => true,
+        polymux_store::LINK_NO | "_dismissed" => false,
+        _ => return fail(StatusCode::CONFLICT, "choice", "This question is unavailable or has already been answered."),
+    };
+    let decided = state.lock().unwrap().channel_decide(thread, card, approve);
+    match decided {
+        Ok(Some(link)) => {
+            let bot = state.lock().unwrap().channel_bot_of(&link.thread).unwrap_or_default();
+            eprintln!("level=INFO msg=\"channel link approved\" plugin={} thread={}", link.plugin, link.thread);
+            let body = serde_json::json!({ "type": "linked", "handle": link.handle, "threadID": link.thread,
+                "role": link.role, "bot": { "id": bot.0, "name": bot.1 } })
+            .to_string();
+            let host = host.clone();
+            tokio::spawn(async move {
+                for attempt in 0..TRIES {
+                    if host.post_hook(&link.plugin, "/send", body.clone(), WAIT).await.is_some() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                }
+            });
+        }
+        Ok(None) => {}
+        Err(ChannelError::Code) => {
+            return fail(StatusCode::CONFLICT, "choice", "This link request expired or was already answered.");
+        }
+        Err(error) => return refused(error),
+    }
+    match state.lock().unwrap().saved_message(thread, card) {
+        Ok(Some(message)) => json(StatusCode::OK, &message),
+        _ => fail(StatusCode::NOT_FOUND, "not_found", "Message not found."),
+    }
+}
+
 fn json<T: Serialize>(status: StatusCode, value: &T) -> Response<Body> {
     let body = serde_json::to_string(value).unwrap_or_default();
     response(status, "application/json", full(format!("{body}\n")))
@@ -219,9 +257,30 @@ pub(crate) async fn request(
                 Err(reply) => return reply,
             };
             let linked = state.lock().unwrap().channel_link(kind, &input.handle, &input.code);
-            let link = linked.and_then(|_| state.lock().unwrap().channel_link_of(kind, &input.handle)?.ok_or(ChannelError::Unlinked));
-            match link {
-                Ok(link) => link_reply(state, &link),
+            match linked {
+                // The owner's handle waits for an app-only card; the plugin hears `linked` on /send once approved.
+                Ok(polymux_store::Linked::Pending { id, thread }) => {
+                    let title = plugins_api::title(state, kind);
+                    if let Err(error) = state.lock().unwrap().channel_link_card(&id, &title) {
+                        return refused(error);
+                    }
+                    eprintln!("level=INFO msg=\"channel link waits for approval\" plugin={kind} thread={thread}");
+                    let bot = state.lock().unwrap().channel_bot_of(&thread).unwrap_or_default();
+                    json(
+                        StatusCode::ACCEPTED,
+                        &serde_json::json!({ "pending": true, "threadID": thread, "role": polymux_store::OWNER,
+                            "bot": { "id": bot.0, "name": bot.1 } }),
+                    )
+                }
+                Ok(polymux_store::Linked::Active(_)) => {
+                    // Bound first, so the store's lock is released before link_reply takes it again.
+                    let link = state.lock().unwrap().channel_link_of(kind, &input.handle);
+                    match link {
+                        Ok(Some(link)) => link_reply(state, &link),
+                        Ok(None) => refused(ChannelError::Unlinked),
+                        Err(error) => refused(error),
+                    }
+                }
                 Err(error) => refused(error),
             }
         }
@@ -659,6 +718,8 @@ pub(crate) fn start(state: State, host: Arc<PluginHost>, retention: Arc<dyn Fn()
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            // A link card whose code ran out closes as denied.
+            let _ = triggers.lock().unwrap().channel_expire_links();
             let at = triggers.lock().unwrap().timestamp().unwrap_or_default();
             let body = serde_json::json!({ "at": at }).to_string();
             for plugin in plugins_api::ready_capable(&triggers, plugins_api::CAPABILITY_TRIGGER) {

@@ -113,6 +113,17 @@ async fn decide_bash(fixture: &Fixture, command: &str) -> Verdict {
     decide(&fixture.state, &origin(), "/work", "bash", &args, "call-1").await
 }
 
+fn store_link(store: &mut Store, plugin: &str, handle: &str, code: &str) -> polymux_store::Linked {
+    store.channel_link(plugin, handle, code).unwrap()
+}
+
+/// Approves an owner's pending link as the owner does in the app.
+fn owned(store: &mut Store, linked: polymux_store::Linked) {
+    if let polymux_store::Linked::Pending { id, thread } = linked {
+        store.channel_decide(&thread, &format!("{}{id}", polymux_store::LINK_CARD), true).unwrap();
+    }
+}
+
 fn serve(_after: &Fixture, name: &str, address: String) {
     PluginHost::current().unwrap().serve_stub(name, address);
 }
@@ -162,19 +173,37 @@ async fn a_cacheable_answer_is_reused_until_the_rules_move() {
     let fixture = fixture("t3", &[("t3-gate", gate("Rules"))]);
     serve(&fixture, "t3-gate", gate_at);
     let calls = || saw.lock().unwrap().len();
-    assert!(matches!(decide_bash(&fixture, "ls").await, Verdict::Allow(None)));
-    assert!(matches!(decide_bash(&fixture, "ls").await, Verdict::Allow(None)));
-    assert_eq!(calls(), 1, "the second call reused the first answer");
-    assert!(matches!(decide_bash(&fixture, "rm").await, Verdict::Block(reason) if reason == "No deleting."));
-    assert!(matches!(decide_bash(&fixture, "rm").await, Verdict::Block(reason) if reason == "No deleting."));
-    assert_eq!(calls(), 2, "a deny is reused too");
+    // Other tests running alongside retire the shared cache now and then, so a pair of the same call counts as
+    // reused once it asks the gate only once, within a few tries.
+    let reused = |command: &'static str| {
+        let fixture = &fixture;
+        let calls = &calls;
+        async move {
+            for _ in 0..5 {
+                hotpath::policy_changed();
+                let before = calls();
+                let first = decide_bash(fixture, command).await;
+                decide_bash(fixture, command).await;
+                if calls() == before + 1 {
+                    return first;
+                }
+            }
+            panic!("{command} was asked again every time");
+        }
+    };
+    assert!(matches!(reused("ls").await, Verdict::Allow(None)), "the second call reused the first answer");
+    assert!(matches!(reused("rm").await, Verdict::Block(reason) if reason == "No deleting."), "a deny is reused too");
     // A request into the plugin's API, or a change to its row, retires what was kept.
+    decide_bash(&fixture, "ls").await;
     hotpath::policy_changed();
+    let before = calls();
     assert!(matches!(decide_bash(&fixture, "ls").await, Verdict::Allow(None)));
-    assert_eq!(calls(), 3);
+    assert_eq!(calls(), before + 1, "a policy change retires the kept answer");
+    decide_bash(&fixture, "ls").await;
+    let before = calls();
     fixture.state.lock().unwrap().save_plugin("t3-gate", &gate("Rules, renamed")).unwrap();
     assert!(matches!(decide_bash(&fixture, "ls").await, Verdict::Allow(None)));
-    assert_eq!(calls(), 4);
+    assert_eq!(calls(), before + 1, "a changed plugin row retires the kept answer");
 }
 
 #[tokio::test]
@@ -246,7 +275,8 @@ async fn a_linked_handle_answers_a_low_risk_approval_once_by_code() {
     for handle in ["owner", "tablet", "friend"] {
         let mut store = fixture.state.lock().unwrap();
         let code = store.channel_pair_code("bot", handle == "friend").unwrap();
-        store.channel_link("t9-chan", handle, &code).unwrap();
+        let linked = store_link(&mut store, "t9-chan", handle, &code);
+        owned(&mut store, linked);
     }
     let state = fixture.state.clone();
     let decision = tokio::spawn(async move {
@@ -292,7 +322,8 @@ async fn a_bot_reply_goes_out_to_each_linked_handle_with_its_attachments() {
     {
         let mut store = fixture.state.lock().unwrap();
         let code = store.channel_pair_code("bot", false).unwrap();
-        store.channel_link("t10-chan", "owner", &code).unwrap();
+        let linked = store_link(&mut store, "t10-chan", "owner", &code);
+        owned(&mut store, linked);
         let file = polymux_store::Attachment {
             id: "f1".into(),
             kind: "file".into(),

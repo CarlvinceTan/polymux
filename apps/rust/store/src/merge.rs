@@ -38,6 +38,7 @@ const SKIPPED: &[&str] = &[
     "channel_links",
     "channel_media",
     "channel_misses",
+    "channel_pending",
     "channel_reads",
     "cleanups",
     "credentials",

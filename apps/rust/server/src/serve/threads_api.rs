@@ -287,10 +287,18 @@ async fn answer(
         }
         Err(_) => return server_error(),
     }
+    // A card asking to link a handle as the owner's is answered only here, in the app, never by a page or a code.
+    let linking = message.starts_with(polymux_store::LINK_CARD);
+    if linking && let Some(denial) = native_denial(&request) {
+        return denial;
+    }
     let input = match body::object::<ChoiceAnswer>(request).await {
         Ok(input) => input,
         Err(reply) => return reply,
     };
+    if linking {
+        return super::channel_api::decide_link(state, &http.plugins, thread_id, message, &input.option_id);
+    }
     let answered = state.lock().unwrap().answer_choice(
         thread_id,
         message,

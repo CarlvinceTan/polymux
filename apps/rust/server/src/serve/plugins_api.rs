@@ -1739,6 +1739,14 @@ pub(crate) fn ready_hooks(state: &State, hook: &str, chat: &str, event: bool) ->
 }
 
 /// The ready plugins that provide `capability`, in plugin order.
+/// A plugin's title, for text that names it.
+pub(crate) fn title(state: &State, name: &str) -> String {
+    records(state)
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|(saved, ..)| saved == name).map(|(_, value, _)| value.title))
+        .unwrap_or_default()
+}
+
 pub(crate) fn ready_capable(state: &State, capability: &str) -> Vec<String> {
     let Ok(rows) = plugin_rows(&state.lock().unwrap()) else {
         return Vec::new();
