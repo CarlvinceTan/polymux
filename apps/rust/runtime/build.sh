@@ -58,4 +58,5 @@ else
     export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
     cargo build --locked --manifest-path "$source/Cargo.toml" -p polymux-runtime >&2
 fi
-printf '%s\n' "$CARGO_TARGET_DIR/$profile/polymux-runtime"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) suffix=.exe ;; *) suffix= ;; esac
+printf '%s\n' "$CARGO_TARGET_DIR/$profile/polymux-runtime$suffix"

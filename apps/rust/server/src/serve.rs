@@ -595,7 +595,9 @@ fn private(ip: std::net::IpAddr) -> bool {
 /// one does.
 fn bundled_worker() -> Option<OsString> {
     let binary = env::current_exe().ok()?;
-    let candidate = binary.parent()?.join("polymux-runtime");
+    let candidate = binary
+        .parent()?
+        .join(format!("polymux-runtime{}", env::consts::EXE_SUFFIX));
     candidate.is_file().then(|| candidate.into_os_string())
 }
 
