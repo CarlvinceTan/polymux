@@ -550,7 +550,7 @@ impl Drop for OwnerOnly {
 
 /// The DACL of an open kernel object, as SDDL.
 #[cfg(test)]
-pub(crate) fn dacl(handle: impl AsRawHandle) -> io::Result<String> {
+pub(crate) fn dacl(handle: &impl AsRawHandle) -> io::Result<String> {
     use windows_sys::Win32::Security::{
         Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_KERNEL_OBJECT},
         DACL_SECURITY_INFORMATION,
