@@ -20,26 +20,26 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-const VERSION: &str = "0.40.0";
+const VERSION: &str = "0.40.4";
 const ARCHIVE_LIMIT: u64 = 64 << 20;
 
 /// Pinned release archives; a download that does not match is never run.
 const CHECKSUMS: [(&str, &str); 4] = [
     (
         "darwin-aarch64",
-        "69cbaf8beb0e1278a02e4c79b26507ac9fb87216c830a587e225ec59337ab30e",
+        "5d445cc123d9d615ae12f0e2a8e98d256cbc0692ff43b44d7418df6abccb6a77",
     ),
     (
         "darwin-x86_64",
-        "423d3bde2e480320e20dc630136bbc61b6d20f0a27e2d6c8c845c43a82df74d2",
+        "4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c99",
     ),
     (
         "linux-aarch64",
-        "9b5797cdfeb3d4a91575e1a7696971eec9403e400121744c88891b8ecbf2d26f",
+        "71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7",
     ),
     (
         "linux-x86_64",
-        "bce08ab425dbe2642f8e89ba7e0d8e910a2da36cca662e56f793054a69f68b30",
+        "579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46",
     ),
 ];
 

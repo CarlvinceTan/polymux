@@ -19,4 +19,4 @@ sha2 = "0.11"
 subtle = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
-tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.55", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
