@@ -521,13 +521,13 @@ impl RegistryKey {
     fn read(&self, allow_keyless: bool) -> Result<Zeroizing<String>> {
         let keys = Keychain::new(&self.directory);
         let manifest = format!("{}#auth", self.id);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let result = if !polymux_providers::keychain::file_backend() {
             self.read_scoped(&keys, &manifest)
         } else {
             self.read_file(&keys, &manifest)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let result = self.read_file(&keys, &manifest);
         Self::validate(result?, allow_keyless)
     }
@@ -578,6 +578,25 @@ impl RegistryKey {
             .read_to_string(&mut key)
             .map_err(|_| "invalid scoped provider API key")?;
         Ok(Some(key))
+    }
+
+    #[cfg(windows)]
+    fn read_scoped(&self, keys: &Keychain, manifest: &str) -> Result<Option<Zeroizing<String>>> {
+        let lookup = |id: &str| -> Result<Option<Zeroizing<Vec<u8>>>> {
+            keys.credential_lookup(id)
+                .map(|found| found.map(Zeroizing::new))
+                .map_err(|_| "could not check the scoped provider credential type".into())
+        };
+        if lookup(manifest)?.is_some() {
+            return Err(
+                "serve registry model does not support structured provider credentials".into(),
+            );
+        }
+        let Some(raw) = lookup(&self.id)? else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&raw).map_err(|_| "invalid scoped provider API key")?;
+        Ok(Some(Zeroizing::new(text.to_owned())))
     }
 
     #[cfg(target_os = "macos")]

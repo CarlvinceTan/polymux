@@ -706,7 +706,47 @@ fn patient_client() -> Result<reqwest::Client, Box<dyn std::error::Error + Send 
         .build()?)
 }
 
+/// What lives in Credential Manager, hex-encoded as the Keychain would give it.
+#[cfg(windows)]
+fn move_keys(data: &Path) -> Result<Vec<MovedKey>, Box<dyn std::error::Error + Send + Sync>> {
+    use polymux_vault::Keys as _;
+    if polymux_providers::keychain::file_backend() {
+        return Ok(Vec::new());
+    }
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let mut found = Vec::new();
+    let vault = polymux_vault::WinKeys {
+        dir: data.join("vault"),
+    };
+    if let Ok(password) = vault.load() {
+        found.push(MovedKey {
+            service: VAULT_SERVICE.to_owned(),
+            folder: "vault".to_owned(),
+            suffix: "/password".to_owned(),
+            value: hex(&password),
+        });
+    }
+    let keys = polymux_providers::Keychain::new(data.join("provider-keys"));
+    for id in provider_keys(data)? {
+        if let Some(value) = keys.credential_lookup(&id)? {
+            found.push(MovedKey {
+                service: PROVIDER_SERVICE.to_owned(),
+                folder: "provider-keys".to_owned(),
+                suffix: format!("/{id}"),
+                value: hex(&value),
+            });
+        }
+    }
+    Ok(found)
+}
+
 /// What lives outside the data folder. Off macOS these are files in it already.
+#[cfg(not(windows))]
 fn move_keys(data: &Path) -> Result<Vec<MovedKey>, Box<dyn std::error::Error + Send + Sync>> {
     if !cfg!(target_os = "macos") || polymux_providers::keychain::file_backend() {
         return Ok(Vec::new());
@@ -765,6 +805,7 @@ fn key_account(data: &Path, folder: &str, suffix: &str) -> String {
 
 /// Reads one Keychain item. Go treats exit code 44 as "not there" and anything
 /// else as a reason to stop, such as a locked Keychain.
+#[cfg(not(windows))]
 fn keychain_find(
     service: &str,
     account: &str,
@@ -1039,13 +1080,15 @@ fn vault_password(dir: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error + Sen
             dir: dir.to_path_buf(),
             keychain: None,
         })
-    } else if polymux_providers::keychain::file_allowed() {
+    } else if cfg!(windows) && !polymux_vault::file_backend() {
+        Box::new(polymux_vault::WinKeys {
+            dir: dir.to_path_buf(),
+        })
+    } else {
         Box::new(polymux_vault::FileKeys {
             dir: dir.to_path_buf(),
             protection: "owner-only file",
         })
-    } else {
-        Box::new(polymux_vault::NoKeys)
     };
     Ok(keys.load()?)
 }

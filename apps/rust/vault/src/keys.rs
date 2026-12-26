@@ -71,11 +71,42 @@ impl Keys for FileKeys {
     }
 }
 
-/// No store: Windows has none yet, so the vault stays locked rather than keep its
-/// password in a file nobody opted into.
-pub struct NoKeys;
+/// The Windows Credential Manager item, one per vault folder, named like the Keychain's.
+pub struct WinKeys {
+    pub dir: PathBuf,
+}
 
-impl Keys for NoKeys {
+impl WinKeys {
+    pub fn target(&self) -> String {
+        format!("{SERVICE}/{}", account(&self.dir))
+    }
+}
+
+#[cfg(windows)]
+impl Keys for WinKeys {
+    fn load(&self) -> Result<Vec<u8>, Error> {
+        match polymux_wincred::read(&self.target(), &self.dir.join("password.dpapi")) {
+            Ok(Some(key)) if !key.is_empty() => Ok(key),
+            _ => Err(Error::Unavailable),
+        }
+    }
+
+    fn save(&self, key: &[u8]) -> Result<(), Error> {
+        if key.is_empty() || key.len() > 1024 {
+            return Err(Error::Unavailable);
+        }
+        polymux_wincred::write(&self.target(), key, &self.dir.join("password.dpapi"))
+            .map_err(|_| Error::Unavailable)
+    }
+
+    fn protection(&self) -> &'static str {
+        "credential manager"
+    }
+}
+
+/// Credential Manager exists only on Windows; elsewhere the store refuses every call.
+#[cfg(not(windows))]
+impl Keys for WinKeys {
     fn load(&self) -> Result<Vec<u8>, Error> {
         Err(Error::Unavailable)
     }
@@ -85,7 +116,7 @@ impl Keys for NoKeys {
     }
 
     fn protection(&self) -> &'static str {
-        "unavailable"
+        "credential manager"
     }
 }
 
@@ -99,22 +130,28 @@ pub struct MacKeys {
 
 impl MacKeys {
     fn account(&self) -> String {
-        let dir = std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone());
-        // filepath.Abs also cleans the path: "." and ".." are resolved lexically.
-        let mut clean = PathBuf::new();
-        for part in dir.components() {
-            match part {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    clean.pop();
-                }
-                part => clean.push(part),
-            }
-        }
-        let sum = digest::digest(&digest::SHA256, clean.as_os_str().as_encoded_bytes());
-        let hex: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        format!("{hex}/password")
+        account(&self.dir)
     }
+}
+
+/// The vault folder's item account: a hash of its absolute path, so two profiles
+/// never share a password.
+fn account(dir: &std::path::Path) -> String {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // filepath.Abs also cleans the path: "." and ".." are resolved lexically.
+    let mut clean = PathBuf::new();
+    for part in dir.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            part => clean.push(part),
+        }
+    }
+    let sum = digest::digest(&digest::SHA256, clean.as_os_str().as_encoded_bytes());
+    let hex: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{hex}/password")
 }
 
 const SERVICE: &str = "com.polymux.vault";
@@ -284,5 +321,24 @@ mod tests {
             keys.account(),
             "61f97427d95425dfafd2e5b80dbaf785eb07c5d1f8c31ad3d1ecb613ceec46f2/password"
         );
+    }
+
+    // A fresh folder gives a target no install uses; it is deleted before asserting.
+    #[cfg(windows)]
+    #[test]
+    fn credential_manager_keeps_the_vault_password() {
+        let dir = std::env::temp_dir().join(format!("polymux-vault-{}", uuid::Uuid::new_v4()));
+        let keys = WinKeys { dir: dir.clone() };
+        let before = keys.load();
+        let saved = keys.save(b"password").and_then(|()| keys.load());
+        let spill = dir.join("password.dpapi");
+        let removed = polymux_wincred::delete(&keys.target(), &spill).unwrap();
+        let after = keys.load();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(before.is_err());
+        assert_eq!(saved.unwrap(), b"password");
+        assert!(removed);
+        assert!(after.is_err());
+        assert_eq!(keys.protection(), "credential manager");
     }
 }

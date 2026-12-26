@@ -14,15 +14,18 @@ use std::time::Duration;
 pub const SERVICE: &str = "com.polymux.provider";
 
 const FAILED: &str = "provider keychain operation failed";
+#[cfg(not(windows))]
+const NO_CREDENTIALS: &str = "Credential Manager exists only on Windows";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where secrets go: the Keychain on macOS, an owner-only file elsewhere.
+/// Where secrets go: the Keychain on macOS, Credential Manager on Windows, an
+/// owner-only file elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Security,
     File,
-    /// No store: every call fails. Windows has no credential store yet.
-    Unavailable,
+    /// Windows Credential Manager, with DPAPI-sealed spill files for large secrets.
+    Credential,
 }
 
 pub struct Keychain {
@@ -47,25 +50,17 @@ pub fn file_backend() -> bool {
     cfg!(test) || std::env::var_os(BACKEND_ENV).is_some_and(|value| value == "file")
 }
 
-const NO_STORE: &str = "Windows has no credential store yet; set POLYMUX_KEYCHAIN_BACKEND=file to accept the experimental file store";
-
-/// Whether secrets may go in files. On Windows only an explicit
-/// POLYMUX_KEYCHAIN_BACKEND=file allows it, with a warning once per process,
-/// since the files are guarded only by the user profile's permissions.
-pub fn file_allowed() -> bool {
-    if !cfg!(windows) {
-        return true;
-    }
-    let allowed = file_backend();
+/// Warns once per process that Windows secrets are in plain files, which only an
+/// explicit POLYMUX_KEYCHAIN_BACKEND=file chooses over Credential Manager.
+pub fn warn_file_store() {
     static WARNED: std::sync::Once = std::sync::Once::new();
-    if allowed && !cfg!(test) {
+    if cfg!(windows) && !cfg!(test) {
         WARNED.call_once(|| {
             eprintln!(
                 "level=WARN msg=\"experimental: secrets are stored in plain files guarded only by Windows profile permissions\""
             );
         });
     }
-    allowed
 }
 
 /// The tool that reads and writes Keychain items.
@@ -80,10 +75,11 @@ impl Keychain {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         let backend = if cfg!(target_os = "macos") && !file_backend() {
             Backend::Security
-        } else if file_allowed() {
-            Backend::File
+        } else if cfg!(windows) && !file_backend() {
+            Backend::Credential
         } else {
-            Backend::Unavailable
+            warn_file_store();
+            Backend::File
         };
         Self::with_backend(dir, backend)
     }
@@ -139,15 +135,64 @@ impl Keychain {
             )?;
             return unhex(&value).ok_or_else(|| FAILED.to_owned());
         }
-        self.available()?;
+        if self.backend == Backend::Credential {
+            return self.credential_read(id);
+        }
         std::fs::read(self.file(id)).map_err(|_| FAILED.to_owned())
     }
 
-    fn available(&self) -> Result<(), String> {
-        match self.backend {
-            Backend::Unavailable => Err(NO_STORE.to_owned()),
-            _ => Ok(()),
+    /// The Credential Manager target: the Keychain's service and scoped account.
+    pub fn target(&self, id: &str) -> String {
+        format!("{SERVICE}/{}", self.account(id))
+    }
+
+    /// Where a secret too large for one credential is kept, sealed with DPAPI.
+    #[cfg(windows)]
+    fn spill(&self, id: &str) -> PathBuf {
+        self.file(id).with_extension("dpapi")
+    }
+
+    #[cfg(windows)]
+    fn credential_read(&self, id: &str) -> Result<Vec<u8>, String> {
+        match polymux_wincred::read(&self.target(id), &self.spill(id)) {
+            Ok(Some(value)) => Ok(value),
+            _ => Err(FAILED.to_owned()),
         }
+    }
+
+    /// This profile's Credential Manager secret, or `None` when there is none.
+    #[cfg(windows)]
+    pub fn credential_lookup(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        polymux_wincred::read(&self.target(id), &self.spill(id)).map_err(|_| FAILED.to_owned())
+    }
+
+    #[cfg(windows)]
+    fn credential_write(&self, id: &str, value: &[u8]) -> Result<(), String> {
+        polymux_wincred::write(&self.target(id), value, &self.spill(id))
+            .map_err(|_| FAILED.to_owned())
+    }
+
+    #[cfg(windows)]
+    fn credential_delete(&self, id: &str) -> Result<(), String> {
+        match polymux_wincred::delete(&self.target(id), &self.spill(id)) {
+            Ok(true) => Ok(()),
+            _ => Err(FAILED.to_owned()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn credential_read(&self, _id: &str) -> Result<Vec<u8>, String> {
+        Err(NO_CREDENTIALS.to_owned())
+    }
+
+    #[cfg(not(windows))]
+    fn credential_write(&self, _id: &str, _value: &[u8]) -> Result<(), String> {
+        Err(NO_CREDENTIALS.to_owned())
+    }
+
+    #[cfg(not(windows))]
+    fn credential_delete(&self, _id: &str) -> Result<(), String> {
+        Err(NO_CREDENTIALS.to_owned())
     }
 
     fn security(&self, input: &str, args: &[&str]) -> Result<String, String> {
@@ -229,7 +274,9 @@ impl SecretStore for Keychain {
             );
             return self.security(&script, &["-i"]).map(|_| ());
         }
-        self.available()?;
+        if self.backend == Backend::Credential {
+            return self.credential_write(id, value);
+        }
         make_owner_dir(&self.dir)?;
         write_owner_only(&self.file(id), value)
     }
@@ -246,7 +293,9 @@ impl SecretStore for Keychain {
                 Err(_) => self.migrate(id),
             };
         }
-        self.available()?;
+        if self.backend == Backend::Credential {
+            return self.credential_read(id);
+        }
         std::fs::read(self.file(id)).map_err(|_| FAILED.to_owned())
     }
 
@@ -265,7 +314,9 @@ impl SecretStore for Keychain {
             let _ = self.security("", &["delete-generic-password", "-s", SERVICE, "-a", id]);
             return error;
         }
-        self.available()?;
+        if self.backend == Backend::Credential {
+            return self.credential_delete(id);
+        }
         std::fs::remove_file(self.file(id)).map_err(|_| FAILED.to_owned())
     }
 }
@@ -360,15 +411,37 @@ mod tests {
         assert_eq!(Keychain::new(temp("backend")).backend, Backend::File);
     }
 
+    // Each run gets its own folder, so its targets are unique and deleted below.
+    #[cfg(windows)]
     #[test]
-    fn an_unavailable_store_refuses_every_call() {
-        let dir = temp("unavailable");
-        let mut store = Keychain::with_backend(&dir, Backend::Unavailable);
-        assert!(store.set("p1", b"secret").is_err());
-        assert!(store.get("p1").is_err());
-        assert!(store.get_scoped("p1").is_err());
-        assert!(store.delete("p1").is_err());
-        assert!(!dir.exists());
+    fn credential_manager_round_trips_a_key_and_deletes_it() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = temp(&format!("credential-{nanos}"));
+        let mut store = Keychain::with_backend(&dir, Backend::Credential);
+        let big = "k".repeat(4000);
+        let result = (|| {
+            assert!(store.get("p1").is_err());
+            store.set("p1", b"secret")?;
+            assert_eq!(store.get("p1")?, b"secret");
+            assert_eq!(store.get_scoped("p1")?, b"secret");
+            // Nothing lands in the folder for a key that fits one credential.
+            assert!(!store.file("p1").exists() && !store.spill("p1").exists());
+            store.set("p2", big.as_bytes())?;
+            assert_eq!(store.get("p2")?, big.as_bytes());
+            assert!(store.spill("p2").exists());
+            store.delete("p1")?;
+            store.delete("p2")?;
+            assert!(store.get("p1").is_err() && store.get("p2").is_err());
+            assert!(!store.spill("p2").exists());
+            Ok::<(), String>(())
+        })();
+        let _ = store.delete("p1");
+        let _ = store.delete("p2");
+        std::fs::remove_dir_all(&dir).ok();
+        result.unwrap();
     }
 
     #[test]
