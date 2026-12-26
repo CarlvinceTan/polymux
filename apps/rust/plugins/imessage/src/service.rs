@@ -6,7 +6,7 @@ use crate::config::{self, Allowlist, Watched};
 use crate::macos::{self, Automation};
 use crate::outbox::{self, Entry, Outbox};
 use crate::reader::{self, Reader, Row, normalise};
-use crate::send::{self, AppleScript, Cap, Item, Record, Sender, Target};
+use crate::send::{self, AppleScript, Cap, Item, Sender, Target};
 use crate::Options;
 use polymux_plugin_kit::{App, Incoming, Reply, Route, bytes_reply, log, read_body, status};
 use serde::{Deserialize, Serialize};
@@ -173,6 +173,15 @@ impl Plugin {
             log("WARN", "allowlist.json isn't valid, so no handle is read", &[("error", &error)]);
         }
         allow.value.clone()
+    }
+
+    /// A person must be listed; a group is answered only while someone is.
+    fn may_reach(&self, target: &Target) -> bool {
+        let allow = self.allowlist();
+        match target {
+            Target::Handle(handle) => allow.allows(handle),
+            Target::Chat(_) => !allow.handles.is_empty(),
+        }
     }
 
     fn queue(&self, id: String, target: Target, item: Item, row: Option<i64>) {
@@ -399,6 +408,9 @@ impl Plugin {
             return self.linked(&handle, &body);
         }
         let Some(link) = self.link(&handle) else { return 404 };
+        if !self.allowlist().allows_bot(&handle, &link.bot_id, &link.bot_name) {
+            return 403;
+        }
         let direct = Target::Handle(handle.clone());
         if body["type"] == "approval" {
             if !link.owner() {
@@ -550,6 +562,12 @@ async fn sending(plugin: Arc<Plugin>) {
             continue;
         }
         tokio::time::sleep(send::pause(&item)).await;
+        // The allowlist is checked again as each send goes, so emptying or breaking it stops what's queued too.
+        if !plugin.may_reach(&target) {
+            log("WARN", "not sent: the recipient isn't in allowlist.json", &[("id", &id)]);
+            plugin.outbox.lock().unwrap().finish(&id);
+            continue;
+        }
         let cap = Cap::new(&plugin.data.join("sent"), plugin.daily_cap());
         if !cap.take(&today()) {
             log("WARN", "not sent: the daily cap is reached", &[("cap", &cap.limit.to_string()), ("id", &id)]);
@@ -640,10 +658,10 @@ pub async fn run(options: Options) -> Result<(), String> {
         token: std::env::var("POLYMUX_CLIENT_TOKEN").map_err(|_| "no channel client token")?,
     };
     let major = options.major.unwrap_or_else(macos::major);
-    let (sender, automation, stub): (Arc<dyn Sender>, Automation, bool) = match &options.record {
-        Some(file) => (Arc::new(Record { file: file.clone(), major }), Automation::Granted, true),
-        None => (Arc::new(AppleScript { major }), macos::automation(), false),
-    };
+    let sender: Arc<dyn Sender> = Arc::new(AppleScript { major });
+    // A test's stand-in for osascript never reaches Messages, so Messages' Automation consent doesn't apply.
+    let stub = send::shim().is_some();
+    let automation = if stub { Automation::Granted } else { macos::automation() };
     // Without Full Disk Access the plugin only sends; without Automation it only reads.
     let reading = reader::probe(&options.db).is_ok();
     let links: BTreeMap<String, Link> = std::fs::read(data.join("links.json"))

@@ -1,5 +1,5 @@
 //! Sending through Messages with AppleScript, always over iMessage and never as SMS. Values reach the script as
-//! arguments, never spliced into its source. A stub records each call instead, for tests.
+//! arguments, never spliced into its source.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,18 @@ pub fn recipient(target: &Target, major: u32) -> String {
     }
 }
 
+const OSASCRIPT: &str = "/usr/bin/osascript";
+
+/// In debug builds only, a program run in place of `osascript` with the same arguments, so tests record sends.
+/// Release builds don't contain the variable's name.
+pub fn shim() -> Option<std::ffi::OsString> {
+    #[cfg(debug_assertions)]
+    if let Some(program) = std::env::var_os("POLYMUX_IMESSAGE_OSASCRIPT").filter(|p| !p.is_empty()) {
+        return Some(program);
+    }
+    None
+}
+
 /// Sends with `osascript`.
 pub struct AppleScript {
     pub major: u32,
@@ -73,7 +85,7 @@ impl Sender for AppleScript {
             Item::Text(text) => text.clone(),
             Item::File(path) => path.to_string_lossy().into_owned(),
         };
-        let output = std::process::Command::new("/usr/bin/osascript")
+        let output = std::process::Command::new(shim().unwrap_or_else(|| OSASCRIPT.into()))
             .arg("-e")
             .arg(script(target, item, self.major))
             .arg(recipient(target, self.major))
@@ -85,34 +97,6 @@ impl Sender for AppleScript {
         } else {
             Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
         }
-    }
-}
-
-/// Records each send as a JSON line with its script, instead of sending.
-pub struct Record {
-    pub file: PathBuf,
-    pub major: u32,
-}
-
-impl Sender for Record {
-    fn send(&self, target: &Target, item: &Item) -> Result<(), String> {
-        use std::io::Write;
-        let (kind, value) = match item {
-            Item::Text(text) => ("text", text.clone()),
-            Item::File(path) => ("file", path.to_string_lossy().into_owned()),
-        };
-        let line = serde_json::json!({
-            "recipient": recipient(target, self.major),
-            "kind": kind,
-            "value": value,
-            "script": script(target, item, self.major),
-        });
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file)
-            .map_err(|error| error.to_string())?;
-        writeln!(file, "{line}").map_err(|error| error.to_string())
     }
 }
 

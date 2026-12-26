@@ -18,7 +18,7 @@ The plugin's page (`ui/`, opened from a chat it's on) links phones, lists linked
 
 ## Files in the data folder
 
-`allowlist.json`, read strictly and again whenever it changes: only these handles' messages are ever read, so a handle must be listed before it can pair. Removing one stops it at once. A file that doesn't parse allows no one.
+`allowlist.json`, read strictly and again whenever it changes: only these handles' messages are ever read and only they are sent to, so a handle must be listed before it can pair. Removing one stops it at once, sends already queued included. A file that doesn't parse allows no one.
 
 ```json
 { "handles": ["+15550001111", "friend@example.com"], "bots": { "Alpha": ["friend@example.com"] } }
@@ -39,4 +39,6 @@ The plugin also keeps `links.json`, `cursor` (the last row fully handled), `queu
 
 ## Testing
 
-[`e2e/imessage.py`](../../e2e/imessage.py) runs the real plugin on a throwaway server against a synthetic `chat.db`, with sends recorded instead of made. `python3 e2e/imessage.py --ui` drives the page in a throwaway app with [`verify-ui.js`](verify-ui.js). The service's tests use synthetic schemas for each macOS generation: `scripts/test.sh plugins`.
+[`e2e/imessage.py`](../../e2e/imessage.py) runs the real plugin on a throwaway server against a synthetic `chat.db` built from [`e2e/imessage-schema.json`](../../e2e/imessage-schema.json). A debug build runs the program `POLYMUX_IMESSAGE_OSASCRIPT` names in place of `osascript`, so the e2e logs each send's script and arguments instead of making it; release builds don't contain that seam. `python3 e2e/imessage.py --ui` drives the page in a throwaway app with [`verify-ui.js`](verify-ui.js). The service's tests use synthetic schemas for each macOS generation: `scripts/test.sh plugins`.
+
+`polymux-imessage probe` checks this Mac's `chat.db` without reading a row: it opens it read-only and runs only `SELECT name FROM sqlite_master WHERE type='table'`, `PRAGMA user_version` and `PRAGMA table_info`, then reports whether every table and column the reader queries is there, and Messages' Automation state without asking. Its `tables` are the format `e2e/imessage-schema.json` keeps.

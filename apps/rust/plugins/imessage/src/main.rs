@@ -2,13 +2,14 @@
 //! `chat.db` for the handles in `allowlist.json` only, passes them to Polymux through the restricted channel client,
 //! and sends the bots' replies with AppleScript, never as SMS, at a person's pace and within a daily cap.
 //!
-//! Flags, for tests: `--db <chat.db>`, `--sender record:<file>` (record sends instead of making them),
-//! `--macos <major>`, `--poll <ms>`.
+//! Flags, for tests: `--db <chat.db>`, `--macos <major>`, `--poll <ms>`. A debug build runs the program
+//! `POLYMUX_IMESSAGE_OSASCRIPT` names in place of `osascript`. `probe [--db <chat.db>]` checks the schema and exits.
 
 mod client;
 mod config;
 mod macos;
 mod outbox;
+mod probe;
 mod reader;
 mod send;
 mod service;
@@ -26,22 +27,18 @@ use std::process::ExitCode;
 
 pub struct Options {
     pub db: PathBuf,
-    pub record: Option<PathBuf>,
     pub major: Option<u32>,
     pub poll: u64,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let mut options = Options { db: home.join("Library/Messages/chat.db"), record: None, major: None, poll: 2_000 };
+    let mut options = Options { db: home.join("Library/Messages/chat.db"), major: None, poll: 2_000 };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--db" => options.db = PathBuf::from(value),
-            "--sender" => {
-                options.record = Some(PathBuf::from(value.strip_prefix("record:").ok_or("--sender takes record:<file>")?))
-            }
             "--macos" => options.major = Some(value.parse().map_err(|_| "--macos takes a number")?),
             "--poll" => options.poll = value.parse().map_err(|_| "--poll takes milliseconds")?,
             _ => return Err(format!("unknown flag {flag}")),
@@ -53,6 +50,19 @@ fn options(args: &[String]) -> Result<Options, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "probe") {
+        return match options(&args[1..]) {
+            Ok(options) => {
+                let (report, ok) = probe::run(&options.db);
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = match options(&args) {
         Ok(options) => service::run(options).await,
         Err(error) => Err(error),
