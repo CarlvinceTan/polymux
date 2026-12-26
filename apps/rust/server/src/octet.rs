@@ -74,6 +74,7 @@ mod tool_search;
 pub(crate) mod tools;
 mod validate;
 mod words;
+pub(crate) mod worker;
 pub(crate) mod worktree;
 
 pub(crate) struct Runtime {
@@ -376,14 +377,50 @@ pub(crate) fn shared_memory(root: &Path) -> Arc<std::sync::Mutex<polymux_store::
         .clone()
 }
 
+/// A worker turn a Stop can reach from the moment it begins, forgotten when it ends.
 struct Ended {
     turns: Arc<Turns>,
-    pid: u32,
+    token: u64,
+    input: Arc<std::sync::OnceLock<worker::Input>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Ended {
+    fn track(turns: &Arc<Turns>, thread: &str, agent: &str, run: Option<&str>) -> Self {
+        let input = Arc::new(std::sync::OnceLock::<worker::Input>::new());
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bound, flag) = (input.clone(), stopped.clone());
+        let token = turns.began_run(
+            thread,
+            agent,
+            run,
+            Arc::new(move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                if let Some(input) = bound.get() {
+                    input.abort();
+                }
+            }),
+        );
+        Self {
+            turns: turns.clone(),
+            token,
+            input,
+            stopped,
+        }
+    }
+
+    /// The turn is on the worker now; a Stop that came first ends it at once.
+    fn bind(&self, input: &worker::Input) {
+        let _ = self.input.set(input.clone());
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            input.abort();
+        }
+    }
 }
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        self.turns.ended_pid(self.pid);
+        self.turns.ended_run(self.token);
     }
 }
 
@@ -1932,43 +1969,11 @@ impl Runtime {
         }
         let _cleanup = RemoveFile(path);
 
-        let mut command = Command::new(&self.worker);
-        command
-            .current_dir(&self.sessions)
-            .env_clear()
-            .env("HOME", &self.sessions)
-            .env("PATH", "/usr/bin:/bin")
-            .env("OCTET_CACHE_WARMING", "off")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let mut worker = command.spawn()?;
-        let _ended = worker.id().map(|pid| {
-            self.turns.began_agent(thread, thread, pid);
-            Ended {
-                turns: self.turns.clone(),
-                pid,
-            }
-        });
+        let worker = worker::Worker::shared(&self.worker, &self.sessions);
+        let ended = Ended::track(&self.turns, thread, thread, None);
         let result = async {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
-            let mut output =
-                BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
-            timeout_at(
-                deadline,
-                send(
-                    &mut input,
-                    json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
-                ),
-            )
-            .await??;
-            let line = timeout_at(deadline, output.next_line()).await??;
-            let hello = frame(
-                serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?,
-                "hello",
-                1,
-            )?;
+            let hello = frame(timeout_at(deadline, worker.hello()).await??, "hello", 1)?;
             if hello.kind != "hello" || hello.data["features"]["polymux_wire"] != true {
                 return Err(WRONG_WORKER.into());
             }
@@ -2032,7 +2037,13 @@ impl Runtime {
             }
             let provider_url = request["base_url"].as_str().unwrap_or_default().to_owned();
             let mut hold = load::Hold::default();
-            timeout_at(deadline, send(&mut input, request)).await??;
+            let worker = if signed_in.as_ref().is_some_and(|s| s.shape["auth"] == "anthropic-oauth") {
+                worker::Worker::dedicated(&self.worker, &self.sessions)
+            } else {
+                worker.clone()
+            };
+            let (input, mut output) = timeout_at(deadline, worker.begin(request)).await??;
+            ended.bind(&input);
             let mut seq = 1;
             let answer = loop {
                 let line = wire(timeout_at(deadline, output.next_line()).await??)?;
@@ -2040,7 +2051,7 @@ impl Runtime {
                 match raw["type"].as_str() {
                     Some("slot") => {
                         timeout_at(deadline, hold.take(&provider_url)).await?;
-                        timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                        input.send(json!({"type":"slot"}))?;
                         continue;
                     }
                     Some("slot_status") => {
@@ -2055,7 +2066,7 @@ impl Runtime {
                 }
                 if raw["type"] == "credential" {
                     let fresh = self.signed_in(&session, &hello).await?.ok_or("the provider sign-in is gone")?;
-                    timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                    input.send(json!({"type":"credential","api_key":fresh.api_key.as_str()}))?;
                     continue;
                 }
                 let event = frame(raw, "run", seq)?;
@@ -2070,16 +2081,12 @@ impl Runtime {
                     _ => {}
                 }
             };
-            drop(input);
-            let _ = timeout_at(deadline, worker.wait()).await;
+            let _ = timeout_at(deadline, output.finish()).await;
             // Go's routing call is a conversation of its own, made, asked once and forgotten.
             mints::ephemeral(&self.data);
             Ok(answer)
         }
         .await;
-        if result.is_err() {
-            let _ = worker.kill().await;
-        }
         result
     }
 
@@ -2394,44 +2401,16 @@ impl Runtime {
         if turn.path.extension().is_none_or(|ext| ext != "jsonl") {
             return Err("expected .jsonl transcript".into());
         }
-        let mut command = Command::new(&self.worker);
-        command
-            .current_dir(dir)
-            .env_clear()
-            .env("HOME", dir)
-            .env("PATH", "/usr/bin:/bin")
-            .env("OCTET_CACHE_WARMING", "off")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let mut worker = command.spawn()?;
-        let _ended = match worker.id() {
-            Some(pid) => {
-                self.turns
-                    .began_run(&run.conversation_id, &run.agent_id, Some(&run.id), pid);
-                Some(Ended {
-                    turns: self.turns.clone(),
-                    pid,
-                })
-            }
-            None => None,
-        };
-        let result = async {
+        let worker = worker::Worker::shared(&self.worker, dir);
+        let ended = Ended::track(&self.turns, &run.conversation_id, &run.agent_id, Some(&run.id));
         let silence = Duration::from_millis(self.request.timeout_ms.unwrap_or(600_000));
         let mut deadline = Instant::now() + silence;
-        let mut input = worker.stdin.take().ok_or("missing worker stdin")?;
-        let mut output =
-            BufReader::new(worker.stdout.take().ok_or("missing worker stdout")?).lines();
-        timeout_at(deadline, send(
-            &mut input,
-            json!({"protocol_version":1,"request_id":"hello","command":"hello"}),
-        )).await??;
-        let line = timeout_at(deadline, output.next_line()).await??;
-        let hello = frame(serde_json::from_str(&wire(Some(line.ok_or(HELLO_EOF)?))?)?, "hello", 1)?;
+        let hello = frame(timeout_at(deadline, worker.hello()).await??, "hello", 1)?;
         if hello.kind != "hello"
             || hello.data["sdk_version"] != "0.10.10"
             || hello.data["features"]["streaming"] != true
             || hello.data["features"]["polymux_wire"] != true
+            || hello.data["features"]["multiplex"] != true
             || (self.request.fixture_steering || self.definition.is_some()) && hello.data["features"]["fixture_steer_batch"] != true
         {
             return Err(WRONG_WORKER.into());
@@ -2669,7 +2648,15 @@ impl Runtime {
         if request.get("input_images").is_some() && request.to_string().len() >= (1 << 20) - 1 {
             request.as_object_mut().map(|object| object.remove("input_images"));
         }
-        timeout_at(deadline, send(&mut input, request)).await??;
+        // The worker keeps an Anthropic subscription's bearer process-wide, so that turn gets a process of its own.
+        let worker = if signed_in.as_ref().is_some_and(|s| s.shape["auth"] == "anthropic-oauth") {
+            worker::Worker::dedicated(&self.worker, dir)
+        } else {
+            worker
+        };
+        let (input, mut output) = timeout_at(deadline, worker.begin(request)).await??;
+        ended.bind(&input);
+        let result = async {
         let mut seq = 1;
         let mut usage = Usage::default();
         if session_commit || prompt_data.is_some() {
@@ -2699,7 +2686,7 @@ impl Runtime {
                         store.commit_octet_session(&run.agent_id, &turn.path.to_string_lossy())?;
                     }
                 }
-                timeout_at(deadline, send(&mut input, json!({"type":"session_commit"}))).await??;
+                input.send(json!({"type":"session_commit"}))?;
             }
             seq += 1;
         }
@@ -2713,7 +2700,7 @@ impl Runtime {
             *receipt = Some(prompt::Receipt::record(
                 data, &turn.path, run, serde_json::from_value(checkpoint.data)?, &parts,
             )?);
-            timeout_at(deadline, send(&mut input, json!({"type":"prompt_commit"}))).await??;
+            input.send(json!({"type":"prompt_commit"}))?;
             seq += 1;
         }
         let (cancel, _cancel_guard) = self.turns.track_run(&run.conversation_id, &run.id);
@@ -2738,7 +2725,7 @@ impl Runtime {
                 let fresh = turn.fresh.as_ref().ok_or("unexpected fresh request")?;
                 let parts = self.fresh_parts(state, run, fresh);
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"fresh_result","call_id":call,"parts":parts}))).await??;
+                input.send(json!({"type":"fresh_result","call_id":call,"parts":parts}))?;
                 continue;
             }
             match raw["type"].as_str() {
@@ -2762,7 +2749,7 @@ impl Runtime {
                         () = hold.take(&provider_url) => {}
                     }
                     deadline = Instant::now() + silence;
-                    timeout_at(deadline, send(&mut input, json!({"type":"slot"}))).await??;
+                    input.send(json!({"type":"slot"}))?;
                     continue;
                 }
                 Some("slot_status") => {
@@ -2790,13 +2777,11 @@ impl Runtime {
                 };
                 if run.trigger == "review" && self.review_notice.is_some() {
                     // Go's finish_review returns Terminate: true, ending the turn without another model call.
-                    drop(input);
-                    let _ = worker.kill().await;
-                    let _ = worker.wait().await;
+                    input.abort();
                     return Ok((String::new(), usage));
                 }
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, result)).await??;
+                input.send(result)?;
                 if self.chain.is_some() {
                     quiet = Some(Instant::now() + fallback::FIRST_EVENT);
                 }
@@ -2806,14 +2791,14 @@ impl Runtime {
                 // PiG resolves the sign-in at every stream call, refreshing one inside its five-minute margin.
                 let fresh = self.signed_in(session, &hello).await?.ok_or("the provider sign-in is gone")?;
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"credential","api_key":fresh.api_key.as_str()}))).await??;
+                input.send(json!({"type":"credential","api_key":fresh.api_key.as_str()}))?;
                 continue;
             }
             if raw["type"] == "steer_ready" && steering {
                 let call = raw["call_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing steer boundary ID")?;
                 let (jobs, parts) = steer_parts(state, &run.id, self.definition.is_some())?;
                 deadline = Instant::now() + silence;
-                timeout_at(deadline, send(&mut input, json!({"type":"steer_batch","call_id":call,"messages":parts}))).await??;
+                input.send(json!({"type":"steer_batch","call_id":call,"messages":parts}))?;
                 if !jobs.is_empty() {
                     let ack = wire(timeout_at(deadline, output.next_line()).await??)?;
                     let ack: Value = serde_json::from_str(&ack)?;
@@ -2821,7 +2806,7 @@ impl Runtime {
                         return Err("missing Octet steer persistence acknowledgement".into());
                     }
                     state.lock().unwrap().finish_steers(&run.id, &jobs)?;
-                    timeout_at(deadline, send(&mut input, json!({"type":"steer_commit","call_id":call}))).await??;
+                    input.send(json!({"type":"steer_commit","call_id":call}))?;
                 }
                 continue;
             }
@@ -2879,15 +2864,11 @@ impl Runtime {
                 _ => {}
             }
         };
-        drop(input);
-        if !timeout_at(deadline, worker.wait()).await??.success() {
+        if !timeout_at(deadline, output.finish()).await? {
             return Err("Octet worker exited unsuccessfully".into());
         }
         Ok((answer, usage))
         }.await;
-        if result.is_err() {
-            let _ = worker.kill().await;
-        }
         result
     }
 

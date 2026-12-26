@@ -683,6 +683,7 @@ pub struct Refresh {
     pub anthropic_oauth: bool,
     /// The host resolved the sign-in just before it started the run, so the first request keeps it.
     pub started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub wire: crate::Wire,
 }
 
 impl Refresh {
@@ -691,7 +692,7 @@ impl Refresh {
             return Ok(());
         }
         let denied = || AiError::Auth(octet_ai::AuthError::Resolve);
-        crate::write(&json!({"type": "credential"})).map_err(|_| denied())?;
+        self.wire.write(&json!({"type": "credential"})).map_err(|_| denied())?;
         let key = self.replies.lock().await.recv().await.ok_or_else(denied)?;
         if key.is_empty() {
             return Err(denied());
