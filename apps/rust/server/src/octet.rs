@@ -2492,14 +2492,19 @@ impl Runtime {
             return Err(WRONG_WORKER.into());
         }
         self.turn_pool = tool_search::Pool::of_schemas(&unloaded);
+        drop(unloaded);
         self.turn_names = unloaded_names;
         self.loaded_path = Some(sidecar);
+        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
+        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
         let mut request = json!({
             "protocol_version":1,"request_id":"run","command":"run","run_id":"run",
             "session_id":session,"dir":dir,"create":create,"resume":!create,"resume_without_input":turn.parts.is_none(),
             "model":self.model,"base_url":signed_in.as_ref().map_or_else(|| self.provider.to_string(), |s| s.base_url.clone()),"context_window_tokens":self.context_window,"api_key":signed_in.as_ref().map_or(self.api_key.as_str(), |s| s.api_key.as_str()),
-            "display_text":"","system_prompt":profile.prompt,"tools":tools,
+            "display_text":"","system_prompt":profile.prompt,"tools":null,
         });
+        // Moved, not copied: the request is the turn's one copy of its schemas until it is sent.
+        request["tools"] = Value::Array(tools);
         if !headers.is_empty() {
             if hello.data["features"]["provider_headers"] != true {
                 return Err("Octet worker does not support provider headers".into());
@@ -2581,8 +2586,6 @@ impl Runtime {
         // conversation was made.
         // The delegate tool lists the coding agents found on the machine, so a registry refresh between turns changes
         // its declaration, which Go plans as a configuration change like any other.
-        // A tool still deferred behind tool_search is not declared to the model, so it is no part of the configuration.
-        let declared: Vec<Value> = tools.iter().filter(|tool| tool["deferred"] != true).cloned().collect();
         let shown = mints::Shown {
             instructions: mints::configuration(&[&profile.prompt]),
             tools: declared
@@ -2610,6 +2613,7 @@ impl Runtime {
             &shown,
             mints::length(&turn.path),
         );
+        drop((declared, shown, profile.prompt));
         request["conversation_digits"] = json!(conversation.to_string().len());
         // PiG's history carries a configuration change as an entry newer than every earlier reply, which the window
         // estimate counts after the last reply's usage.
