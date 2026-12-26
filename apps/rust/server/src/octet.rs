@@ -358,6 +358,24 @@ struct Fresh {
     voiced: bool,
 }
 
+/// Go's one `Server.memory` per profile: every turn reads and writes the same
+/// store, so its owner databases open once rather than once per turn.
+pub(crate) fn shared_memory(root: &Path) -> Arc<std::sync::Mutex<polymux_store::MemoryStore>> {
+    type Stores = std::sync::Mutex<HashMap<PathBuf, Arc<std::sync::Mutex<polymux_store::MemoryStore>>>>;
+    static STORES: std::sync::OnceLock<Stores> = std::sync::OnceLock::new();
+    let root = match (root.parent().map(crate::sys::canonicalize), root.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => root.to_owned(),
+    };
+    STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(root.clone())
+        .or_insert_with(|| Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(root))))
+        .clone()
+}
+
 struct Ended {
     turns: Arc<Turns>,
     pid: u32,
@@ -514,12 +532,12 @@ impl Runtime {
             ids: 0,
             foreground: false,
             turns: Arc::new(Turns::default()),
-            memory: Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                crate::sys::canonicalize(db)?
+            memory: shared_memory(
+                &crate::sys::canonicalize(db)?
                     .parent()
                     .ok_or("expected fixture database directory")?
                     .join("memory"),
-            ))),
+            ),
             admission: None,
             zone: String::new(),
             clients: Clients::default(),
@@ -563,9 +581,7 @@ impl Runtime {
         runtime.foreground = true;
         runtime.definition = Some(definition.clone());
         if let Some(data) = crate::sys::canonicalize(db)?.parent() {
-            runtime.memory = Arc::new(std::sync::Mutex::new(polymux_store::MemoryStore::open(
-                data.join("memory"),
-            )));
+            runtime.memory = shared_memory(&data.join("memory"));
             runtime.installed = skills::install(&data.join("skills"));
         }
         Ok(runtime)
@@ -4364,8 +4380,10 @@ impl Runtime {
             let agent = id.clone();
             std::thread::spawn(move || worktree::retire_agent(&data, &workspace, &agent, &emptied));
             // The bot's durable memory goes with it, as Go's memory.Delete does.
-            let mut memory = polymux_store::MemoryStore::open(self.data.join("memory"));
-            let _ = memory.delete(&id);
+            let _ = shared_memory(&self.data.join("memory"))
+                .lock()
+                .unwrap()
+                .delete(&id);
         }
     }
 
