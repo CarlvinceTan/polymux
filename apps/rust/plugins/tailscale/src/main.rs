@@ -321,7 +321,7 @@ fn first_line(out: &[u8], error: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polymux_plugin_kit::testing::{TempDir, script, sh_path};
+    use polymux_plugin_kit::testing::{TempDir, script};
     use std::fs;
 
     const RUNNING: &str =
@@ -330,13 +330,19 @@ mod tests {
     /// A tailscale command that logs its arguments and answers from files in the folder.
     fn fake_cli(status: &str) -> (String, TempDir) {
         let dir = TempDir::new("tailscale-test");
-        let root = sh_path(&dir.0);
-        let body = format!(
+        let root = dir.0.display();
+        let sh = format!(
             "echo \"$@\" >> {root}/log\ncase \"$1\" in\nstatus) cat {root}/status ;;\n\
              serve) if [ -f {root}/fail ]; then echo 'Serve is not enabled on your tailnet.' >&2; \
              echo 'Visit https://login.tailscale.com' >&2; exit 1; fi ;;\nesac\n"
         );
-        let path = script(&dir.0, "tailscale", &body);
+        let cmd = format!(
+            ">>\"{root}\\log\" echo(%ARGS%\nif \"%1\"==\"status\" type \"{root}\\status\"\n\
+             if \"%1\"==\"serve\" if exist \"{root}\\fail\" (\n\
+             >&2 echo Serve is not enabled on your tailnet.\n\
+             >&2 echo Visit https://login.tailscale.com\nexit /b 1\n)\n"
+        );
+        let path = script(&dir.0, "tailscale", &sh, &cmd);
         fs::write(dir.0.join("status"), status).unwrap();
         (path.to_string_lossy().into_owned(), dir)
     }
@@ -356,7 +362,7 @@ mod tests {
 
     fn logged(dir: &TempDir) -> Vec<String> {
         let data = fs::read_to_string(dir.0.join("log")).unwrap_or_default();
-        data.trim().split('\n').map(String::from).collect()
+        data.lines().map(String::from).collect()
     }
 
     #[tokio::test]

@@ -307,7 +307,7 @@ fn reason(out: &[u8], error: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polymux_plugin_kit::testing::{TempDir, script, sh_path};
+    use polymux_plugin_kit::testing::{TempDir, script};
     use std::fs;
 
     const ROUTE_URL: &str = "https://polymux.abcdefghijkl.opentunnel.xyz";
@@ -315,12 +315,17 @@ mod tests {
     /// An opentunnel command that logs its arguments and prints `out`.
     fn fake_cli(out: &str) -> (String, TempDir) {
         let dir = TempDir::new("opentunnel-test");
-        let root = sh_path(&dir.0);
-        let body = format!(
+        let root = dir.0.display();
+        let sh = format!(
             "echo \"$@\" >> {root}/log\n\
              if [ -f {root}/fail ]; then echo 'Error: no such host' >&2; exit 1; fi\ncat {root}/out\n"
         );
-        let path = script(&dir.0, "opentunnel", &body);
+        let cmd = format!(
+            ">>\"{root}\\log\" echo(%ARGS%\n\
+             if exist \"{root}\\fail\" (\n>&2 echo Error: no such host\nexit /b 1\n)\n\
+             type \"{root}\\out\"\n"
+        );
+        let path = script(&dir.0, "opentunnel", &sh, &cmd);
         fs::write(dir.0.join("out"), out).unwrap();
         (path.to_string_lossy().into_owned(), dir)
     }
@@ -346,7 +351,7 @@ mod tests {
 
     fn logged(dir: &TempDir) -> Vec<String> {
         let data = fs::read_to_string(dir.0.join("log")).unwrap_or_default();
-        data.trim().split('\n').map(String::from).collect()
+        data.lines().map(String::from).collect()
     }
 
     #[tokio::test]

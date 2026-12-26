@@ -1,18 +1,23 @@
 //! Starts the real binary with the plugin environment and exercises its routes.
 
-use polymux_plugin_kit::testing::{Running, TempDir, script, sh_path};
+use polymux_plugin_kit::testing::{Running, TempDir, script};
 use std::fs;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_polymux-tailscale");
 
 /// A tailscale command that reports a running node and accepts every serve call.
 fn install_cli(dir: &TempDir) -> String {
-    let root = sh_path(&dir.0);
-    let body = format!(
-        "echo \"$@\" >> {root}/log\ncase \"$1\" in\n\
-         status) echo '{{\"BackendState\":\"Running\",\"Self\":{{\"DNSName\":\"mini.tail1234.ts.net.\"}}}}' ;;\nesac\n"
-    );
-    script(&dir.0, "tailscale", &body)
+    let root = dir.0.display();
+    fs::write(
+        dir.0.join("status"),
+        r#"{"BackendState":"Running","Self":{"DNSName":"mini.tail1234.ts.net."}}"#,
+    )
+    .unwrap();
+    let sh =
+        format!("echo \"$@\" >> {root}/log\n[ \"$1\" = status ] && cat {root}/status\nexit 0\n");
+    let cmd =
+        format!(">>\"{root}\\log\" echo(%ARGS%\nif \"%1\"==\"status\" type \"{root}\\status\"\n");
+    script(&dir.0, "tailscale", &sh, &cmd)
         .to_string_lossy()
         .into_owned()
 }

@@ -53,37 +53,30 @@ impl Drop for TempDir {
     }
 }
 
-/// A program called `name` in `dir` that runs `body` with sh, standing in for a real
-/// command. Windows gets a `.cmd` that hands the script to Git for Windows' bash.
-pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let script = format!("#!/bin/sh\n{body}");
+/// A program called `name` in `dir` standing in for a real command: `sh` runs as a
+/// shell script on Unix, `cmd` as a batch file on Windows. Windows avoids Git's
+/// bash, whose processes can abort at startup when many start at once
+/// (git-for-windows/git#6368). The batch file gets its arguments, unquoted, in
+/// `%ARGS%`, since Rust quotes batch arguments such as `--https=443`.
+pub fn script(dir: &Path, name: &str, sh: &str, cmd: &str) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let _ = cmd;
         let path = dir.join(name);
-        std::fs::write(&path, script).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{sh}")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
     #[cfg(windows)]
     {
-        // Git's own tools, such as cat, live in its /usr/bin.
-        let script = script.replacen('\n', "\nPATH=/usr/bin:$PATH\n", 1);
-        std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
+        let _ = sh;
         let path = dir.join(format!("{name}.cmd"));
-        // The plugin may run with a bare environment, so name bash by its full path.
-        let programs =
-            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
-        let bash = Path::new(&programs).join(r"Git\bin\bash.exe");
-        let wrapper = format!("@\"{}\" \"%~dp0{name}.sh\" %*\r\n", bash.display());
-        std::fs::write(&path, wrapper).unwrap();
+        let script =
+            format!("@echo off\nset \"ARGS=%*\"\nif defined ARGS set \"ARGS=%ARGS:\"=%\"\n{cmd}");
+        std::fs::write(&path, script.replace('\n', "\r\n")).unwrap();
         path
     }
-}
-
-/// `path` as sh writes it: forward slashes, which Git's bash reads on Windows too.
-pub fn sh_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 /// The port the OS hands out, for a plugin to listen on.
