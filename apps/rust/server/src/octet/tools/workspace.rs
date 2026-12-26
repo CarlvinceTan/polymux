@@ -395,7 +395,7 @@ impl Tools<'_> {
                                 failed,
                             );
                             if let Err(error) = queued {
-                                eprintln!("level=ERROR msg=\"report background command\" run={} error={error}", owner.run);
+                                log!("level=ERROR msg=\"report background command\" run={} error={error}", owner.run);
                             }
                         }
                         drop(fork);

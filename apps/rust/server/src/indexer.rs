@@ -28,10 +28,10 @@ pub(crate) async fn run(http: Arc<Http>, mut stop: watch::Receiver<bool>) {
     // Go prepares semantic rows and identifies the model before the first pass.
     if worker.search().embedder().is_some() {
         if let Err(error) = worker.state().prepare_semantic() {
-            eprintln!("prepare semantic index: {error}");
+            log!("prepare semantic index: {error}");
         }
         if let Err(error) = worker.reindex(true).await {
-            eprintln!("reindex stale vectors: {error}");
+            log!("reindex stale vectors: {error}");
         }
     }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -49,7 +49,7 @@ pub(crate) async fn run(http: Arc<Http>, mut stop: watch::Receiver<bool>) {
             continue;
         };
         if let Err(error) = worker.batch().await {
-            eprintln!("index batch: {error}");
+            log!("index batch: {error}");
         }
         drop(admit);
     }
@@ -79,7 +79,7 @@ impl Worker<'_> {
         let ids = self.state().pending_index().map_err(failure)?;
         for id in ids {
             if let Err(error) = self.ingest(&id).await {
-                eprintln!("index message {id}: {error}");
+                log!("index message {id}: {error}");
                 if let Err(error) = self.state().index_failed(&id) {
                     return Err(failure(error));
                 }
@@ -208,7 +208,7 @@ impl Worker<'_> {
                     Err(error) => {
                         *self.failures.entry(record.id.clone()).or_default() += 1;
                         record.indexing_state = "error".to_owned();
-                        eprintln!("extract attachment {}: {error}", record.id);
+                        log!("extract attachment {}: {error}", record.id);
                     }
                 }
                 changed = true;

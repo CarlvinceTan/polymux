@@ -510,7 +510,7 @@ pub(crate) async fn start() -> Result<Backend, String> {
         };
         if embedder.media {
             if let Err(error) = embedder.check_media().await {
-                eprintln!("media embedding disabled: {error}");
+                log!("media embedding disabled: {error}");
                 embedder.media = false;
             }
         }

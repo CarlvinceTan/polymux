@@ -348,12 +348,12 @@ pub(super) async fn actor(
             continue;
         };
         if let Err(error) = turn(&roster, &http, &thread, &job, &stop, &mut submissions).await {
-            eprintln!("group {thread} turn {job} failed: {error}");
+            log!("group {thread} turn {job} failed: {error}");
         }
         // Always finish the job, cancelling any unchosen or un-dispatched runs and handoffs.
         let mut store = http.state.lock().unwrap();
         if let Err(error) = store.finish_job(&job) {
-            eprintln!("finish group job {job} failed: {error}");
+            log!("finish group job {job} failed: {error}");
         }
     }
     Ok(thread)
@@ -487,7 +487,7 @@ async fn turn(
         let mut runtime = match runtime {
             Ok(runtime) => runtime,
             Err((error, summary)) => {
-                eprintln!("group {thread} bot {target} cannot run: {}", error.detail);
+                log!("group {thread} bot {target} cannot run: {}", error.detail);
                 let mut store = http.state.lock().unwrap();
                 refuse_member(&mut store, thread, &target, &member_work, error, summary)?;
                 paused.insert(target);
@@ -514,7 +514,7 @@ async fn turn(
                 if store.thread(thread)?.is_none() || !store.has_definition(&target)? {
                     continue;
                 }
-                eprintln!("group {thread} bot {target} could not run job {job}: {error}");
+                log!("group {thread} bot {target} could not run job {job}: {error}");
                 refuse_member(
                     &mut store,
                     thread,
@@ -540,13 +540,13 @@ async fn turn(
             )
         {
             if let Err(error) = store.receipt(delivery, &stored, &reply) {
-                eprintln!("finish group invitation {delivery} failed: {error}");
+                log!("finish group invitation {delivery} failed: {error}");
                 break;
             }
         }
         if stored.status == "completed" && reply.status == "done" {
             if let Err(error) = relay(&mut store, thread, &stored, &member_work, &reply) {
-                eprintln!("invite group peers in {thread} failed: {error}");
+                log!("invite group peers in {thread} failed: {error}");
             }
         }
         let mut is_paused = stored.status != "completed"

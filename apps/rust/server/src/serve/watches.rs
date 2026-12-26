@@ -46,7 +46,7 @@ async fn check(http: &Http) {
     let due = match due {
         Ok(due) => due,
         Err(error) => {
-            eprintln!("read content watches: {error}");
+            log!("read content watches: {error}");
             return;
         }
     };
@@ -71,7 +71,7 @@ async fn check(http: &Http) {
             if let Err(error) =
                 store.check_watch(&routine, content.as_deref(), error.as_deref(), now)
             {
-                eprintln!("save content watch: {error}");
+                log!("save content watch: {error}");
             }
         }
     }

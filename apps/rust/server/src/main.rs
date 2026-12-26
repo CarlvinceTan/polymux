@@ -1,3 +1,10 @@
+/// A server log line on stderr, stamped as Go's slog text handler stamps it.
+macro_rules! log {
+    ($($arg:tt)*) => {
+        eprintln!("{}", $crate::stamped(&format!($($arg)*)))
+    };
+}
+
 mod acp;
 mod admit;
 mod approval;
@@ -69,6 +76,23 @@ async fn main() {
         eprintln!("polymux: {error}");
         std::process::exit(1);
     }
+}
+
+/// Go's slog `time=` field: local time to the millisecond, then the line.
+fn stamped(line: &str) -> String {
+    let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%.3f%:z");
+    format!("time={now} {line}")
+}
+
+#[cfg(test)]
+#[test]
+fn log_lines_carry_gos_timestamp() {
+    let line = stamped("level=INFO msg=ready");
+    let shape = regex::Regex::new(
+        r"^time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d level=INFO msg=ready$",
+    )
+    .unwrap();
+    assert!(shape.is_match(&line), "{line}");
 }
 
 async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -184,7 +208,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                 let job = match claim(actor.clone(), &actor_thread).await {
                     Ok(job) => job,
                     Err(error) => {
-                        eprintln!("Octet fixture claim failed: {error}");
+                        log!("Octet fixture claim failed: {error}");
                         break;
                     }
                 };
@@ -198,7 +222,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                     )
                     .await
                 {
-                    eprintln!("Octet fixture turn failed: {error}");
+                    log!("Octet fixture turn failed: {error}");
                 }
             }
         });
@@ -220,12 +244,12 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                             )
                             .await
                         {
-                            eprintln!("Octet fixture turn failed: {error}");
+                            log!("Octet fixture turn failed: {error}");
                         }
                     } else {
                         tokio::task::spawn_blocking(move || {
                             if let Err(error) = dispatch(actor, actor_thread, job) {
-                                eprintln!("fixture dispatch: {error}");
+                                log!("fixture dispatch: {error}");
                             }
                         });
                     }

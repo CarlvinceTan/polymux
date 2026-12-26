@@ -45,6 +45,18 @@ pub(crate) struct Health {
     wake: watch::Sender<u64>,
 }
 
+/// Go's `failureReason`: the provider's own words for a failed request, else what the worker saw.
+pub(crate) fn reason(report: &Value) -> &str {
+    ["verbatim", "detail", "body", "text"]
+        .iter()
+        .find_map(|key| report[*key].as_str().filter(|text| !text.is_empty()))
+        .unwrap_or(if report["timeout"] == true {
+            "no response from the provider"
+        } else {
+            ""
+        })
+}
+
 /// What a failed request told the host.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Failure {

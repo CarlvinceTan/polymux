@@ -25,7 +25,7 @@ pub(crate) fn sweep(state: &State, data: &Path) -> bool {
                 }
             }
             Err(error) => {
-                eprintln!("deletion cleanup failed for {}: {error}", step.kind);
+                log!("deletion cleanup failed for {}: {error}", step.kind);
                 left = true;
             }
         }

@@ -268,7 +268,7 @@ async fn run_move(http: Arc<Http>, peer: PeerRecord, merge: bool) {
             http.exit.send_replace(super::Exit::Retire);
         }
         Err(err) if !matches!(http.data.join(".move-unknown").try_exists(), Ok(false)) => {
-            eprintln!("move outcome unknown; keeping this server stopped: {err}");
+            log!("move outcome unknown; keeping this server stopped: {err}");
             http.exit.send_replace(super::Exit::Stop);
         }
         Err(err) => {
@@ -306,16 +306,16 @@ fn release(http: &Http, id: &str) {
     if let Some(maintenance) = http.maintenance.as_ref()
         && let Err(err) = maintenance.release(id)
     {
-        eprintln!("resume after a failed move: {err}");
+        log!("resume after a failed move: {err}");
     }
 }
 
 /// A failed move leaves its reason where clients look for it.
 fn failed(http: &Http, err: &dyn fmt::Display) {
-    eprintln!("move failed: {err}");
+    log!("move failed: {err}");
     *http.moving.lock().unwrap() = None;
     if let Err(err) = write_private(&http.data.join(ISSUE), b"Couldn't move this server.") {
-        eprintln!("record a failed move: {err}");
+        log!("record a failed move: {err}");
     }
 }
 
@@ -533,7 +533,7 @@ fn walk(tar: &mut Builder<GzEncoder<&mut impl Write>>, root: &Path, rel: &Path) 
             let target = fs::read_link(entry.path())?;
             let inside = !target.is_absolute() && safe_rel_path(&rel.join(&target)).is_ok();
             if !inside {
-                eprintln!("Skipping {name}: it links outside the data directory.");
+                log!("Skipping {name}: it links outside the data directory.");
                 continue;
             }
             header.set_entry_type(EntryType::Symlink);
@@ -913,7 +913,7 @@ pub(super) fn finish_stage(
     {
         return refuse_unavailable(&mut staged, &folder, caller, transfer, merge).unwrap_or_else(
             |err| {
-                eprintln!("clean up unavailable move: {err}");
+                log!("clean up unavailable move: {err}");
                 fail(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "move_unknown",
@@ -936,7 +936,7 @@ pub(super) fn finish_stage(
     };
     if merge.is_none() {
         if let Err(err) = discard(&folder, stage, caller, transfer) {
-            eprintln!("abort move: {err}");
+            log!("abort move: {err}");
             return fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "abort_failed",
@@ -973,13 +973,13 @@ pub(super) fn finish_stage(
             stage.acknowledge(accepted(), "committed")
         }
         Err(err) if err.is::<takeover::Published>() => {
-            eprintln!("commit move: {err}");
+            log!("commit move: {err}");
             recover_reply(http.exit.clone())
         }
         Err(err) => {
-            eprintln!("refuse move: {err}");
+            log!("refuse move: {err}");
             if let Err(err) = discard(&folder, stage, caller, transfer) {
-                eprintln!("clean up refused move: {err}");
+                log!("clean up refused move: {err}");
                 *staged = None;
                 return recover_reply(http.exit.clone());
             }
@@ -1008,28 +1008,28 @@ fn absorb(http: &Http, peer: &PeerRecord, maintenance: &Maintenance) -> super::R
     )?;
     // Sealing lasts through a restart, and this one has nothing left to wait for.
     if let Err(err) = maintenance.finish() {
-        eprintln!("finish a merge: {err}");
+        log!("finish a merge: {err}");
     }
     // The chats are in. What's left can't undo that, so a failure here is
     // reported, not returned.
     let issues = apply(http, found);
     if !issues.is_empty() {
         for issue in &issues {
-            eprintln!("finish a merge: {issue}");
+            log!("finish a merge: {issue}");
         }
         if let Err(err) = write_private(
             &http.data.join(ISSUE),
             b"Some keys from the merged server didn't arrive.",
         ) {
-            eprintln!("record an incomplete merge: {err}");
+            log!("record an incomplete merge: {err}");
         }
     }
     if let Err(err) = http.auth.devices(|store| Ok(store.absorb(&peer.id)?)) {
-        eprintln!("finish a merge: {err}");
+        log!("finish a merge: {err}");
     }
     if let Err(err) = fs::remove_dir_all(&folder) {
         // The merge already committed. Startup can discard the unmarked staging folder.
-        eprintln!("clean up merged copy: {err}");
+        log!("clean up merged copy: {err}");
     }
     Ok(())
 }

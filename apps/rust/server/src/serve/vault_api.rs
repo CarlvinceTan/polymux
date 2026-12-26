@@ -607,7 +607,7 @@ async fn fill(http: &Http, device: &str, id: &str, request: Request<Incoming>) -
         );
     };
     let audit = |outcome: &str| {
-        eprintln!(
+        log!(
             "level=INFO msg=\"vault fill\" device={device:?} item={id:?} origin={origin:?} fields={fields:?} outcome={outcome}"
         );
     };

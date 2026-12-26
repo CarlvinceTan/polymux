@@ -122,7 +122,7 @@ fn unavailable() -> Response<Body> {
 }
 
 fn server_error(err: impl std::fmt::Display) -> Response<Body> {
-    eprintln!("reaction request failed: {err}");
+    log!("reaction request failed: {err}");
     fail(
         StatusCode::INTERNAL_SERVER_ERROR,
         "server",
