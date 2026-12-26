@@ -95,23 +95,21 @@ pub fn free_port() -> u16 {
 }
 
 impl Running {
-    /// Starts `binary` with the plugin environment plus `extra`, and waits until it accepts connections.
+    /// Starts `binary` with the plugin environment plus `extra`, and waits until it answers.
+    /// Another test can take the free port before the plugin binds it, so the plugin is
+    /// ready only once it answers its own token, and is started again on a new port if
+    /// it exits.
     pub fn start(binary: &str, dir: &TempDir, extra: &[(&str, &str)]) -> Running {
-        let port = free_port();
-        let token = "test-token".to_string();
         let mut command = Command::new(binary);
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &dir.0)
             .env("TMPDIR", &dir.0)
-            .env("POLYMUX_PLUGIN_PORT", port.to_string())
-            .env("POLYMUX_PLUGIN_TOKEN", &token)
             .env("POLYMUX_PLUGIN_DATA", dir.0.join("data"))
             .env("POLYMUX_PLUGIN_ROOT", &dir.0)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap());
+            .stdout(Stdio::null());
         // The server passes these on Windows, where programs need them to load system
         // libraries and find their profile.
         #[cfg(windows)]
@@ -136,25 +134,37 @@ impl Running {
         for (key, value) in extra {
             command.env(key, value);
         }
-        let mut child = command.spawn().expect("start the plugin");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "the plugin exited early: {}",
-                std::fs::read_to_string(dir.0.join("stderr.log")).unwrap_or_default()
-            );
-            assert!(Instant::now() < deadline, "the plugin never listened");
-            std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..5 {
+            let port = free_port();
+            let token = format!("test-{}", crate::random_text());
+            let mut child = command
+                .env("POLYMUX_PLUGIN_PORT", port.to_string())
+                .env("POLYMUX_PLUGIN_TOKEN", &token)
+                .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap())
+                .spawn()
+                .expect("start the plugin");
+            let auth = format!("Bearer {token}");
+            while child.try_wait().unwrap().is_none() {
+                let health = try_request(port, "GET", "/health", Some(&auth), None);
+                if health.is_ok_and(|response| response.status == 200) {
+                    return Running {
+                        child,
+                        #[cfg(windows)]
+                        stop,
+                        port,
+                        token,
+                        dir: dir.0.clone(),
+                    };
+                }
+                assert!(Instant::now() < deadline, "the plugin never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
-        Running {
-            child,
-            #[cfg(windows)]
-            stop,
-            port,
-            token,
-            dir: dir.0.clone(),
-        }
+        panic!(
+            "the plugin exited early: {}",
+            std::fs::read_to_string(dir.0.join("stderr.log")).unwrap_or_default()
+        );
     }
 
     /// Sends one request. `auth` is the Authorization header value, if any.
@@ -206,10 +216,19 @@ pub fn request(
     auth: Option<&str>,
     body: Option<&str>,
 ) -> Response {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+    try_request(port, method, path, auth, body)
+        .unwrap_or_else(|error| panic!("{method} {path}: {error}"))
+}
+
+fn try_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+    body: Option<&str>,
+) -> std::io::Result<Response> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     let mut text = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     if let Some(auth) = auth {
         text.push_str(&format!("Authorization: {auth}\r\n"));
@@ -222,17 +241,14 @@ pub fn request(
     }
     text.push_str("\r\n");
     text.push_str(body.unwrap_or(""));
-    stream.write_all(text.as_bytes()).unwrap();
+    stream.write_all(text.as_bytes())?;
     let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    parse(&raw)
+    stream.read_to_end(&mut raw)?;
+    parse(&raw).ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
 }
 
-fn parse(raw: &[u8]) -> Response {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .expect("a response head");
+fn parse(raw: &[u8]) -> Option<Response> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let mut lines = head.split("\r\n");
     let status = lines
@@ -264,9 +280,9 @@ fn parse(raw: &[u8]) -> Response {
         }
         body = &decoded;
     }
-    Response {
+    Some(Response {
         status,
         headers,
         body: String::from_utf8_lossy(body).into_owned(),
-    }
+    })
 }
