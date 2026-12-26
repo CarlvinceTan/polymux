@@ -417,6 +417,7 @@ fn exposed_follows_commands() {
 }
 
 /// The outcome each ask option carries for a call every rule kind asks about.
+#[cfg(unix)]
 fn outcomes(call: &Call) -> Vec<(String, String)> {
     let rules = [
         rule(EFFECT_ASK, KIND_TOOL, ""),
@@ -429,6 +430,7 @@ fn outcomes(call: &Call) -> Vec<(String, String)> {
     ask.options.into_iter().map(|option| (option.id, option.outcome)).collect()
 }
 
+#[cfg(unix)]
 fn remote(call: &Call) -> bool {
     let options = outcomes(call);
     assert_eq!(options[1], ("allow_always".to_string(), "allow".to_string()), "always is never answered by code");
@@ -440,6 +442,8 @@ fn remote(call: &Call) -> bool {
     }
 }
 
+// Unix only: it makes an unprivileged symlink.
+#[cfg(unix)]
 #[test]
 fn only_low_risk_asks_can_be_allowed_once_away_from_the_app() {
     let dir = std::env::temp_dir().join(format!("permissions-risk-{}", std::process::id()));
