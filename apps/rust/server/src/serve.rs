@@ -1301,6 +1301,8 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             aside.push(format!(".moved-{}", polymux_store::new_id()));
             fs::rename(&data, PathBuf::from(aside))?;
             crate::sys::sync_dir(data.parent().ok_or("missing retirement parent")?)?;
+            #[cfg(windows)]
+            crate::host::retire()?;
         }
     }
     result?;

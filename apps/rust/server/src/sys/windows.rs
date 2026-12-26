@@ -815,16 +815,112 @@ fn resume(pid: u32) -> io::Result<()> {
     }
 }
 
+/// Set by `host run` for the server it starts: the named event that asks it to stop,
+/// since a server with no console gets no Ctrl+C.
+pub(crate) const STOP_EVENT: &str = "POLYMUX_STOP_EVENT";
+
 pub(crate) fn stop_requests() -> io::Result<impl Future<Output = ()>> {
     use tokio::signal::windows::{ctrl_c, ctrl_close};
     let mut interrupt = ctrl_c()?;
     let mut close = ctrl_close()?;
+    let event = match std::env::var(STOP_EVENT) {
+        Ok(name) if !name.is_empty() => Some(signalled(open_event(&name)?)),
+        _ => None,
+    };
     Ok(async move {
+        let event = async {
+            match event {
+                Some(event) => {
+                    let _ = event.await;
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = close.recv() => {}
             _ = interrupt.recv() => {}
+            _ = event => {}
         }
     })
+}
+
+fn wide_name(name: &str) -> Vec<u16> {
+    OsStr::new(name).encode_wide().chain([0]).collect()
+}
+
+fn take_handle(handle: HANDLE) -> io::Result<OwnedHandle> {
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the caller passes a handle it just received and owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle as _) })
+}
+
+/// Holds the named mutex `name`, or `None` when another process already holds it.
+pub(crate) fn hold_mutex(name: &str) -> io::Result<Option<OwnedHandle>> {
+    use windows_sys::Win32::{Foundation::ERROR_ALREADY_EXISTS, System::Threading::CreateMutexW};
+    // SAFETY: the name is NUL-terminated; default security.
+    let handle = take_handle(unsafe { CreateMutexW(null(), 0, wide_name(name).as_ptr()) })?;
+    if io::Error::last_os_error().raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+        return Ok(None);
+    }
+    Ok(Some(handle))
+}
+
+/// Whether some process holds the named mutex `name`.
+pub(crate) fn mutex_exists(name: &str) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: the name is NUL-terminated.
+    take_handle(unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide_name(name).as_ptr()) })
+        .is_ok()
+}
+
+/// A manual-reset named event, unset.
+pub(crate) fn create_event(name: &str) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    // SAFETY: the name is NUL-terminated; default security.
+    take_handle(unsafe { CreateEventW(null(), 1, 0, wide_name(name).as_ptr()) })
+}
+
+fn open_event(name: &str) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: the name is NUL-terminated.
+    take_handle(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide_name(name).as_ptr()) })
+}
+
+/// Sets the named event `name`; false when nothing has created it.
+pub(crate) fn set_event(name: &str) -> io::Result<bool> {
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    // SAFETY: the name is NUL-terminated.
+    let Ok(event) =
+        take_handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide_name(name).as_ptr()) })
+    else {
+        return Ok(false);
+    };
+    // SAFETY: the handle is open with EVENT_MODIFY_STATE.
+    if unsafe { SetEvent(event.as_raw_handle() as HANDLE) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Resolves once `event` is set. A detached thread waits, so it never holds up exit.
+pub(crate) fn signalled(event: OwnedHandle) -> tokio::sync::oneshot::Receiver<()> {
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    let (done, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the handle stays open for the wait.
+        if unsafe { WaitForSingleObject(event.as_raw_handle() as HANDLE, INFINITE) } == 0 {
+            let _ = done.send(());
+        }
+    });
+    receiver
+}
+
+/// Leaves the console this process was started with, closing its window.
+pub(crate) fn detach_console() {
+    // SAFETY: no arguments; failing just means there was no console.
+    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
 }
 
 /// "Windows_NT", the version, and the CPU, as Node's `os` reports them.
