@@ -63,8 +63,14 @@ pub fn script(dir: &Path, name: &str, sh: &str, cmd: &str) -> PathBuf {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = cmd;
+        // cp writes the program, so this process never holds it open for writing: a
+        // child forked meanwhile by another test would inherit that descriptor, and
+        // Linux refuses to run a file open for writing (ETXTBSY).
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{sh}")).unwrap();
+        let source = dir.join(format!("{name}.src"));
+        std::fs::write(&source, format!("#!/bin/sh\n{sh}")).unwrap();
+        let copied = Command::new("/bin/cp").arg(&source).arg(&path).status();
+        assert!(copied.is_ok_and(|status| status.success()), "cp {name}");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
