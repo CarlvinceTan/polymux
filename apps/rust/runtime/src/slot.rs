@@ -46,7 +46,9 @@ impl Slot {
     /// The provider answered with this status.
     pub fn response(&self, status: u16) {
         if self.held.load(Ordering::SeqCst) {
-            let _ = self.wire.write(&json!({"type": "slot_status", "status": status}));
+            let _ = self
+                .wire
+                .write(&json!({"type": "slot_status", "status": status}));
             if !(200..300).contains(&status) {
                 self.held.store(false, Ordering::SeqCst);
             }

@@ -428,11 +428,16 @@ fn prompt_image(image: &ResultImage) -> Result<octet_ai::Media> {
         ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&image.mime_type.as_str()),
         "unsupported prompt image type"
     );
-    let octet_ai::ImageSource::Inline(bytes) = serde_json::from_value(json!({"Inline": image.data}))? else {
+    let octet_ai::ImageSource::Inline(bytes) =
+        serde_json::from_value(json!({"Inline": image.data}))?
+    else {
         anyhow::bail!("expected inline image bytes");
     };
     ensure!(!bytes.is_empty(), "empty prompt image");
-    Ok(octet_ai::Media::image_bytes(bytes, image.mime_type.parse()?))
+    Ok(octet_ai::Media::image_bytes(
+        bytes,
+        image.mime_type.parse()?,
+    ))
 }
 
 fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
@@ -1734,7 +1739,13 @@ fn inbox() -> (Sinks, Inbox) {
     let (credentials, credentials_rx) = mpsc::unbounded_channel();
     let (grants, grants_rx) = mpsc::unbounded_channel();
     (
-        Sinks { results, steer, fresh, credentials, grants },
+        Sinks {
+            results,
+            steer,
+            fresh,
+            credentials,
+            grants,
+        },
         Inbox {
             results: results_rx,
             steers,
@@ -1785,7 +1796,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
             }
         }
     });
-    let running = run_turn(turn, events, dir, inbox);
+    let running = octet_ai::with_malformed_arguments(run_turn(turn, events, dir, inbox));
     if !turn.stop_on_host_eof {
         return running.await;
     }
@@ -1796,12 +1807,7 @@ async fn run(turn: &Turn, events: &mut Events<'_>) -> Result<()> {
     }
 }
 
-async fn run_turn(
-    turn: &Turn,
-    events: &mut Events<'_>,
-    dir: PathBuf,
-    inbox: Inbox,
-) -> Result<()> {
+async fn run_turn(turn: &Turn, events: &mut Events<'_>, dir: PathBuf, inbox: Inbox) -> Result<()> {
     let Inbox {
         results: receive,
         mut steers,
@@ -1977,7 +1983,10 @@ async fn run_turn(
                 let mut parts = fixed;
                 if callback {
                     parts = Vec::new();
-                    if wire.write(&json!({"type": "fresh_request", "call_id": call})).is_ok() {
+                    if wire
+                        .write(&json!({"type": "fresh_request", "call_id": call}))
+                        .is_ok()
+                    {
                         let mut fresh = fresh.lock().await;
                         while let Some((id, answer)) = fresh.recv().await {
                             if id == call {
@@ -1995,7 +2004,12 @@ async fn run_turn(
         }));
     }
     agent.set_abort_pending_tools(turn.abort_pending_tools);
-    let mut parts: Vec<InputPart> = turn.input_parts.iter().cloned().map(InputPart::Text).collect();
+    let mut parts: Vec<InputPart> = turn
+        .input_parts
+        .iter()
+        .cloned()
+        .map(InputPart::Text)
+        .collect();
     for image in &turn.input_images {
         parts.push(InputPart::Media(prompt_image(image)?));
     }
@@ -2305,7 +2319,9 @@ async fn multiplex(first: Value) -> Result<()> {
             start_turn(frame, &mut turns, &mut sessions);
             continue;
         }
-        let Some(Value::String(id)) = frame.as_object_mut().and_then(|frame| frame.remove("turn_id"))
+        let Some(Value::String(id)) = frame
+            .as_object_mut()
+            .and_then(|frame| frame.remove("turn_id"))
         else {
             continue;
         };
@@ -2363,10 +2379,16 @@ fn start_turn(
             let _ = previous.await;
         }
         let task = tokio::spawn(async move {
-            let mut events = Events { turn: &turn, seq: 0 };
+            let mut events = Events {
+                turn: &turn,
+                seq: 0,
+            };
             let work = async {
                 let result = match checked_dir(&turn) {
-                    Ok(dir) => run_turn(&turn, &mut events, dir, inbox).await,
+                    Ok(dir) => {
+                        octet_ai::with_malformed_arguments(run_turn(&turn, &mut events, dir, inbox))
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 match result {
@@ -2394,6 +2416,62 @@ fn start_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A malformed call's arguments text, as the stream assembler records it for one turn.
+    fn malformed_turn(call: &str, arguments: &str) {
+        use octet_ai::{
+            CanonicalStreamAssembler, ModelId, Protocol, StopReason, StreamEvent, ToolCallId,
+        };
+        let mut stream =
+            CanonicalStreamAssembler::new(ModelId("m".into()), Protocol::OpenAiChat, None, &[])
+                .unwrap();
+        stream
+            .push(StreamEvent::Started { response_id: None })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallStart {
+                async_execution: false,
+                index: 0,
+                id: ToolCallId(call.into()),
+                name: "read".into(),
+            })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallArgsDelta {
+                index: 0,
+                delta: arguments.into(),
+            })
+            .unwrap();
+        stream
+            .push(StreamEvent::ToolCallEnd {
+                index: 0,
+                argument_error: None,
+            })
+            .unwrap();
+        stream.finish(StopReason::ToolUse).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_arguments_stay_with_their_turn() {
+        let both = Arc::new(tokio::sync::Barrier::new(2));
+        let (first, second) = (both.clone(), both.clone());
+        let broken = tokio::spawn(octet_ai::with_malformed_arguments(async move {
+            malformed_turn("call_1", "{\"path\": oops");
+            first.wait().await;
+            first.wait().await;
+            octet_ai::take_malformed_arguments("call_1")
+        }));
+        let clean = tokio::spawn(octet_ai::with_malformed_arguments(async move {
+            second.wait().await;
+            malformed_turn("call_1", "{\"path\": \"a\"}");
+            let seen = octet_ai::take_malformed_arguments("call_1");
+            second.wait().await;
+            seen
+        }));
+        assert_eq!(broken.await.unwrap().as_deref(), Some("{\"path\": oops"));
+        assert_eq!(clean.await.unwrap(), None);
+        assert_eq!(octet_ai::take_malformed_arguments("call_1"), None);
+    }
 
     /// PiG's transcripts as the three wire APIs carry them (recorded from PiG v0.7.0).
     #[test]

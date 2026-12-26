@@ -288,7 +288,11 @@ impl Running {
         self.stdin = Some(input);
         self.stdout = Some(received);
         self.write(
-            format!("{}\n", json!({"protocol_version":1,"request_id":"hello","command":"hello"})).into_bytes(),
+            format!(
+                "{}\n",
+                json!({"protocol_version":1,"request_id":"hello","command":"hello"})
+            )
+            .into_bytes(),
         );
         let hello = match next(&mut self.stdout).await {
             Some(line) => serde_json::from_str::<Value>(&super::wire(Some(line))?)?,

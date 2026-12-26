@@ -692,7 +692,9 @@ impl Refresh {
             return Ok(());
         }
         let denied = || AiError::Auth(octet_ai::AuthError::Resolve);
-        self.wire.write(&json!({"type": "credential"})).map_err(|_| denied())?;
+        self.wire
+            .write(&json!({"type": "credential"}))
+            .map_err(|_| denied())?;
         let key = self.replies.lock().await.recv().await.ok_or_else(denied)?;
         if key.is_empty() {
             return Err(denied());

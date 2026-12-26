@@ -113,7 +113,13 @@ pub(crate) struct Turns(Mutex<Active>);
 
 impl Turns {
     /// Registers a worker turn; `abort` ends just that turn.
-    pub(crate) fn began_run(&self, thread: &str, agent: &str, run: Option<&str>, abort: Abort) -> u64 {
+    pub(crate) fn began_run(
+        &self,
+        thread: &str,
+        agent: &str,
+        run: Option<&str>,
+        abort: Abort,
+    ) -> u64 {
         let mut active = self.0.lock().unwrap();
         active.next += 1;
         let token = active.next;
