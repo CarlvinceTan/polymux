@@ -1,11 +1,16 @@
 #!/bin/sh
-# Run tests. Usage: scripts/test.sh [server|plugins|swift|tools|all] [test args...]
+# Run tests. Usage: scripts/test.sh [server|crates|plugins|swift|tools|all] [test args...]
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TARGET=${1:-all}
 [ $# -gt 0 ] && shift
 
 server() { (cd "$ROOT/apps/rust/server" && cargo test --locked "$@"); }
+crate_tests() {
+  for package in store providers settings vault; do
+    (cd "$ROOT/apps/rust/$package" && cargo test --locked "$@")
+  done
+}
 plugin_tests() {
   for package in plugins permissions canvas; do
     (cd "$ROOT/apps/rust/$package" && cargo test --locked "$@")
@@ -22,11 +27,12 @@ tool_tests() {
 
 case "$TARGET" in
   server) server "$@" ;;
+  crates) crate_tests "$@" ;;
   plugins) plugin_tests "$@" ;;
   swift) swift_tests "$@" ;;
   tools) tool_tests ;;
   all)
-    [ $# = 0 ] || { echo 'Choose server, plugins or swift when passing test arguments.' >&2; exit 2; }
-    server; plugin_tests; swift_tests; tool_tests ;;
-  *) echo "usage: $0 [server|plugins|swift|tools|all] [test args...]" >&2; exit 2 ;;
+    [ $# = 0 ] || { echo 'Choose server, crates, plugins or swift when passing test arguments.' >&2; exit 2; }
+    server; crate_tests; plugin_tests; swift_tests; tool_tests ;;
+  *) echo "usage: $0 [server|crates|plugins|swift|tools|all] [test args...]" >&2; exit 2 ;;
 esac
