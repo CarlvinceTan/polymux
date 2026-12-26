@@ -52,7 +52,7 @@ pub use open_work::{WorkError, WorkItem};
 pub use agents::session_revision;
 pub use mcp::{McpError, McpRecord, McpWrite, McpWriteError};
 pub use memory::{Document, MemoryError, MemoryStore, NOTE_FADE_SECONDS, tier_rank};
-pub use channels::{APPROVAL_SECONDS, GUEST, LINK_CARD, LINK_NO, LINK_YES, OWNER, ApprovalCode, Approved, ChannelError, ChannelLink, Inbound, Linked, PAIR_SECONDS};
+pub use channels::{APPROVAL_SECONDS, GUEST, LINK_CARD, LINK_NO, LINK_YES, OWNER, ApprovalCode, Approved, ChannelError, ChannelLink, Inbound, Linked, Origin, PAIR_SECONDS};
 pub use plugins::{PluginEvent, PluginRecord};
 pub use projects::{Project, ProjectError, valid_slug};
 

@@ -152,6 +152,15 @@ fn missed(tx: &rusqlite::Transaction<'_>, key: &str, at: i64) -> rusqlite::Resul
     Ok(())
 }
 
+/// Where a chat message came in through a channel: the plugin, the sender's handle and the channel's own id for it.
+/// A run answers one origin only, and its reply goes back there.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin<'a> {
+    pub plugin: &'a str,
+    pub handle: &'a str,
+    pub inbound: &'a str,
+}
+
 /// What redeeming a pairing code did.
 #[derive(Debug, PartialEq)]
 pub enum Linked {
@@ -519,15 +528,6 @@ impl Store {
             )
             .and_then(|mut query| query.query_row([run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))
             .ok()
-    }
-
-    /// Remembers which channel message a chat message came from, so the reply to it names that message.
-    pub fn channel_job(&self, job: &str, plugin: &str, handle: &str, inbound: &str) -> Result<(), ChannelError> {
-        self.0.execute(
-            "INSERT OR IGNORE INTO channel_jobs(job_id,plugin,handle,inbound) VALUES(?,?,?,?)",
-            params![job, plugin, handle, inbound],
-        )?;
-        Ok(())
     }
 
     /// Whether any handle is linked, so the server keeps reading messages for channels.

@@ -412,6 +412,8 @@ impl Plugin {
         }
         // A reply to a group message goes back to that group; everything else to the handle alone.
         let Some(message) = body["messageID"].as_str().filter(|id| !id.is_empty()) else { return 400 };
+        // Keyed by recipient too, so one message sent to two handles is two sends; only a retry to the same one is not.
+        let message = format!("{message}:{handle}");
         let route = body["replyTo"]
             .as_str()
             .and_then(|id| self.routes.lock().unwrap().iter().find(|(guid, ..)| guid == id).map(|(_, t, row)| (t.clone(), *row)));

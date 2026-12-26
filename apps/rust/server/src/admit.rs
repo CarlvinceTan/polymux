@@ -74,7 +74,8 @@ pub(crate) async fn post(
     accept(state, target, request, device, clients, shutdown, draining, None)
 }
 
-/// Admits a message to a direct or group chat, as the app sends it; `source` names the channel it came in through.
+/// Admits a message to a direct or group chat, as the app sends it; `origin` is the channel and handle it came in
+/// through.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn accept(
     state: State,
@@ -84,7 +85,7 @@ pub(crate) fn accept(
     clients: &crate::client::Clients,
     shutdown: Option<&tokio::sync::watch::Receiver<bool>>,
     draining: bool,
-    source: Option<&str>,
+    origin: Option<polymux_store::Origin<'_>>,
 ) -> Response<Body> {
     let thread_info = match state.lock().unwrap().thread(target) {
         Ok(Some(info)) => info,
@@ -201,7 +202,7 @@ pub(crate) fn accept(
         draining || std::env::var("POLYMUX_TEST_PROMPT_RECEIPT").as_deref() == Ok("1"),
         reply,
         (&targets, routing, request.mentions.as_deref()),
-        source,
+        origin,
     );
     if matches!(&result, Ok(DirectAdmission::Accepted(_)))
         && let Some(device) = device

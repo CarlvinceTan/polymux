@@ -137,6 +137,10 @@ class Fake(BaseHTTPRequestHandler):
                 call = {"index": 0, "id": "call_" + key, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
                 return self.stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
         users = [text_of(m) for m in body.get("messages", []) if m.get("role") == "user"]
+        # SLOW#n# holds the reply n seconds, so a test can send while a turn is still running.
+        slow = re.search(r"SLOW#(\d+)#", users[-1]) if users else None
+        if slow:
+            time.sleep(int(slow.group(1)))
         guest = bool(users) and "GUEST" in users[-1]
         echo = re.search(r"ECHO#(\w+)#", users[-1]) if users else None
         if echo:
@@ -409,6 +413,42 @@ def checks():
     check("the guest only ever got replies to its own messages",
           all(s["body"].get("type") == "message" and s["body"].get("text") == "guest reply done"
               for s in sends("/send") if s["body"].get("handle") == "+15550002"), sends("/send"))
+
+    print("overlapping senders", flush=True)
+    def replies_to(handle, words):
+        return [s["body"] for s in sends("/send") if s["body"].get("handle") == handle and words in s["body"].get("text", "")]
+    before = {h: len([s for s in sends("/send") if s["body"].get("handle") == h]) for h in ("+15550001", "+15550002")}
+    as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "o-slow", "sender": "Me", "text": "SLOW#3# owner long task"})
+    wait("owner turn running", lambda: request_with("owner long task"))
+    status, _ = as_client("POST", "/threads/inbound", {"handle": "+15550002", "id": "g-mid", "sender": "Sam", "text": "GUEST mid owner turn"})
+    check("a guest message during the owner's turn is accepted", status == 202, status)
+    mid = wait("guest turn during the owner's", lambda: request_with("GUEST mid owner turn"))
+    check("it gets its own guest turn, with no tools", not mid.get("tools") and "owner long task" not in history(mid), mid.get("tools"))
+    wait("both replies", lambda: replies_to("+15550002", "guest reply done")[before["+15550002"]:] and len(
+        [s for s in sends("/send") if s["body"].get("handle") == "+15550001"]) > before["+15550001"] or None)
+    time.sleep(2)
+    owner_new = [s["body"] for s in sends("/send") if s["body"].get("handle") == "+15550001"][before["+15550001"]:]
+    guest_new = [s["body"] for s in sends("/send") if s["body"].get("handle") == "+15550002"][before["+15550002"]:]
+    check("the guest's reply goes only to the guest", [b["text"] for b in guest_new] == ["guest reply done"]
+          and all("guest reply done" not in b.get("text", "") for b in owner_new), (owner_new, guest_new))
+    check("the owner's turn never saw the guest's words", all("GUEST mid owner turn" not in history(r) for r in requests
+          if r.get("tools")), "")
+    before = {h: len([s for s in sends("/send") if s["body"].get("handle") == h]) for h in ("+15550001", "+15550002")}
+    before_messages = len([s for s in sends("/send") if s["body"].get("handle") == "+15550001" and s["body"].get("type") == "message"])
+    as_client("POST", "/threads/inbound", {"handle": "+15550002", "id": "g-slow", "sender": "Sam", "text": "GUEST SLOW#3# guest long"})
+    wait("guest turn running", lambda: request_with("guest long"))
+    as_client("POST", "/threads/inbound", {"handle": "+15550001", "id": "o-mid", "sender": "Me", "text": "owner mid guest turn"})
+    owner_mid = wait("owner turn during the guest's", lambda: request_with("owner mid guest turn"))
+    check("an owner message during a guest's turn is its own turn, with tools", bool(owner_mid.get("tools"))
+          and "guest long" not in history(owner_mid), history(owner_mid)[-300:])
+    wait("both replies again", lambda: len([s for s in sends("/send") if s["body"].get("handle") == "+15550001"
+                                            and s["body"].get("type") == "message"]) > before_messages
+         and len([s for s in sends("/send") if s["body"].get("handle") == "+15550002"]) > before["+15550002"] or None)
+    time.sleep(2)
+    owner_new = [s["body"] for s in sends("/send") if s["body"].get("handle") == "+15550001"][before["+15550001"]:]
+    guest_new = [s["body"] for s in sends("/send") if s["body"].get("handle") == "+15550002"][before["+15550002"]:]
+    check("each reply goes back to its own sender", [b["text"] for b in owner_new if b.get("type") == "message"] == ["channel reply done"]
+          and [b.get("text") for b in guest_new] == ["guest reply done"], (owner_new, guest_new))
 
     print("owner commands", flush=True)
     for path in ("/threads/bots", "/threads/switch", "/threads/new", "/threads/stop"):

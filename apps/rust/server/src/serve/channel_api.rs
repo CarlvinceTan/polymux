@@ -380,9 +380,8 @@ fn owner_message(
         ..Default::default()
     };
     eprintln!("level=INFO msg=\"channel message\" source={kind} thread={}", link.thread);
-    let job = send.id.clone();
-    let inbound = input.id.clone();
-    let reply = crate::admit::accept(
+    let origin = polymux_store::Origin { plugin: kind, handle: &link.handle, inbound: &input.id };
+    crate::admit::accept(
         state.clone(),
         &link.thread,
         send,
@@ -390,12 +389,8 @@ fn owner_message(
         admission.clients,
         admission.shutdown,
         admission.draining,
-        Some(kind),
-    );
-    if reply.status().is_success() {
-        let _ = state.lock().unwrap().channel_job(&job, kind, &link.handle, &inbound);
-    }
-    reply
+        Some(origin),
+    )
 }
 
 /// The text in a channel attachment: plain text read directly, anything else through the media-text tool in the
@@ -638,10 +633,12 @@ fn sends(state: &State, thread: &str, message: &str) -> Vec<(String, String)> {
     if text.trim().is_empty() && files.is_empty() {
         return Vec::new();
     }
-    // The owner's handles see the whole chat; a guest only the replies to its own messages.
+    // A reply goes back only to the handle whose message began its run; one to the app's own message goes to the
+    // owner's handles.
     let origin = found.run_id.as_deref().and_then(|run| store.channel_origin(run));
-    let reaches = |link: &&polymux_store::ChannelLink| {
-        link.is_owner() || origin.as_ref().is_some_and(|(plugin, handle, _)| *plugin == link.plugin && *handle == link.handle)
+    let reaches = |link: &&polymux_store::ChannelLink| match &origin {
+        Some((plugin, handle, _)) => *plugin == link.plugin && *handle == link.handle,
+        None => link.is_owner(),
     };
     for link in links.iter().filter(reaches) {
         for file in &files {
