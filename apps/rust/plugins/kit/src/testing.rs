@@ -64,9 +64,15 @@ pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     }
     #[cfg(windows)]
     {
+        // Git's own tools, such as cat, live in its /usr/bin.
+        let script = script.replacen('\n', "\nPATH=/usr/bin:$PATH\n", 1);
         std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
         let path = dir.join(format!("{name}.cmd"));
-        let wrapper = format!("@\"%ProgramFiles%\\Git\\bin\\bash.exe\" \"%~dp0{name}.sh\" %*\r\n");
+        // The plugin may run with a bare environment, so name bash by its full path.
+        let programs =
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+        let bash = Path::new(&programs).join(r"Git\bin\bash.exe");
+        let wrapper = format!("@\"{}\" \"%~dp0{name}.sh\" %*\r\n", bash.display());
         std::fs::write(&path, wrapper).unwrap();
         path
     }

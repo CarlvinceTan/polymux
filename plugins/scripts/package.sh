@@ -8,10 +8,11 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 NAME=${1:?usage: plugins/scripts/package.sh <plugin> [out dir]}
 OUT=${2:-$ROOT/../dist/plugins/$NAME}
 [ -f "$ROOT/$NAME/plugin.json" ] || { echo "No plugin named $NAME." >&2; exit 2; }
-# Windows may have only `python`; its `python3` can be a Store placeholder that fails.
+# Windows may have only `python`, whose output ends lines with CRLF; its `python3`
+# can be a Store placeholder that fails.
 if python3 -c '' 2>/dev/null; then PY=python3; else PY=python; fi
-VERSION=$($PY -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$ROOT/$NAME/plugin.json")
-SERVICE=$($PY -c "import json,sys;print(json.load(open(sys.argv[1]))['service'])" "$ROOT/$NAME/plugin.json")
+VERSION=$($PY -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$ROOT/$NAME/plugin.json" | tr -d '\r')
+SERVICE=$($PY -c "import json,sys;print(json.load(open(sys.argv[1]))['service'])" "$ROOT/$NAME/plugin.json" | tr -d '\r')
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case $OS in mingw* | msys* | cygwin*) OS=windows ;; esac
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
@@ -20,7 +21,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/$(dirname "$SERVICE")" "$OUT"
 cp "$ROOT/$NAME/plugin.json" "$STAGE/"
-PAGE=$($PY -c "import json,sys;print(json.load(open(sys.argv[1])).get('page', ''))" "$ROOT/$NAME/plugin.json")
+PAGE=$($PY -c "import json,sys;print(json.load(open(sys.argv[1])).get('page', ''))" "$ROOT/$NAME/plugin.json" | tr -d '\r')
 if [ -n "$PAGE" ]; then
   case "$PAGE" in /*|../*|*/../*|*/..) echo 'The page must stay inside the plugin.' >&2; exit 2 ;; esac
   UI=$(dirname "$PAGE")
@@ -29,7 +30,7 @@ if [ -n "$PAGE" ]; then
   mkdir -p "$STAGE/$UI"
   cp -R "$ROOT/$NAME/$UI/." "$STAGE/$UI/"
 fi
-$PY -c "import json,sys;print('\n'.join(json.load(open(sys.argv[1])).get('skills',[])))" "$ROOT/$NAME/plugin.json" | while read -r skill; do
+$PY -c "import json,sys;print('\n'.join(json.load(open(sys.argv[1])).get('skills',[])))" "$ROOT/$NAME/plugin.json" | tr -d '\r' | while read -r skill; do
   [ -n "$skill" ] || continue
   mkdir -p "$STAGE/$(dirname "$skill")"
   cp "$ROOT/$NAME/$skill" "$STAGE/$skill"
