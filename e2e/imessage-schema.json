@@ -1,0 +1,447 @@
+{
+ "source": "polymux-imessage probe of the plugin's macOS 26 fixture schema (fixtures.rs) plus thread_originator_part and message_summary_info; not taken from a real chat.db",
+ "caps": "Caps { attributed_body: true, associated: true, chat_style: true, service: true, attachments: true }",
+ "tables": {
+  "attachment": [
+   {
+    "default": null,
+    "name": "ROWID",
+    "notnull": false,
+    "pk": 1,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "guid",
+    "notnull": true,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "created_date",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "filename",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "uti",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "mime_type",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "transfer_state",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "is_outgoing",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "transfer_name",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "total_bytes",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   }
+  ],
+  "chat": [
+   {
+    "default": null,
+    "name": "ROWID",
+    "notnull": false,
+    "pk": 1,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "guid",
+    "notnull": true,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "style",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "state",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "account_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "chat_identifier",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "service_name",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "display_name",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   }
+  ],
+  "chat_handle_join": [
+   {
+    "default": null,
+    "name": "chat_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "handle_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   }
+  ],
+  "chat_message_join": [
+   {
+    "default": null,
+    "name": "chat_id",
+    "notnull": false,
+    "pk": 1,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "message_id",
+    "notnull": false,
+    "pk": 2,
+    "type": "INTEGER"
+   }
+  ],
+  "handle": [
+   {
+    "default": null,
+    "name": "ROWID",
+    "notnull": false,
+    "pk": 1,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "id",
+    "notnull": true,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "country",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "service",
+    "notnull": true,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "uncanonicalized_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   }
+  ],
+  "message": [
+   {
+    "default": null,
+    "name": "ROWID",
+    "notnull": false,
+    "pk": 1,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "guid",
+    "notnull": true,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "text",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": "0",
+    "name": "replace",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "service_center",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": "0",
+    "name": "handle_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "subject",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "country",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": "0",
+    "name": "version",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "type",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "service",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "account",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "date",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "date_read",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "date_delivered",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "is_delivered",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "is_finished",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "is_from_me",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "cache_has_attachments",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "cache_roomnames",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "attributedBody",
+    "notnull": false,
+    "pk": 0,
+    "type": "BLOB"
+   },
+   {
+    "default": null,
+    "name": "associated_message_guid",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": "0",
+    "name": "associated_message_type",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "thread_originator_guid",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "thread_originator_part",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": null,
+    "name": "destination_caller_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "TEXT"
+   },
+   {
+    "default": "0",
+    "name": "date_edited",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "date_retracted",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "part_count",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "message_summary_info",
+    "notnull": false,
+    "pk": 0,
+    "type": "BLOB"
+   },
+   {
+    "default": "0",
+    "name": "is_stewie",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": "0",
+    "name": "scheduled_type",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   }
+  ],
+  "message_attachment_join": [
+   {
+    "default": null,
+    "name": "message_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   },
+   {
+    "default": null,
+    "name": "attachment_id",
+    "notnull": false,
+    "pk": 0,
+    "type": "INTEGER"
+   }
+  ]
+ }
+}
