@@ -107,9 +107,14 @@ pub(super) fn assert_private(stream: &Stream, _path: &str) {
         dacl.starts_with("D:P(A;") && dacl.matches('(').count() == 1,
         "the pipe admits more than one entry: {dacl}"
     );
+    let trustee = dacl
+        .trim_end_matches(')')
+        .rsplit(';')
+        .next()
+        .unwrap_or_default();
     assert!(
-        dacl.ends_with(&format!(";;;{sid})")),
-        "the pipe is not this user's: {dacl}"
+        crate::sys::same_sid(trustee, &sid),
+        "the pipe is not this user's ({sid}): {dacl}"
     );
 }
 

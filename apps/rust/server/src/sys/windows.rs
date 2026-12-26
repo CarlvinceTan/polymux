@@ -548,6 +548,29 @@ impl Drop for OwnerOnly {
     }
 }
 
+/// Whether two SIDs in SDDL text are the same account; SDDL may abbreviate one, as
+/// `LA` for the built-in Administrator.
+#[cfg(test)]
+pub(crate) fn same_sid(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let parse = |text: &str| {
+        let mut sid: PSID = null_mut();
+        // SAFETY: the text is NUL-terminated; the call allocates the SID.
+        let ok = unsafe { ConvertStringSidToSidW(wide_name(text).as_ptr(), &mut sid) } != 0;
+        ok.then_some(sid)
+    };
+    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    // SAFETY: both SIDs are valid until freed below.
+    let same = unsafe { EqualSid(a, b) } != 0;
+    unsafe {
+        LocalFree(a);
+        LocalFree(b);
+    }
+    same
+}
+
 /// The DACL of an open kernel object, as SDDL.
 #[cfg(test)]
 pub(crate) fn dacl(handle: &impl AsRawHandle) -> io::Result<String> {
