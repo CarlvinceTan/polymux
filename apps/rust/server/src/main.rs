@@ -9,6 +9,9 @@ mod embed;
 mod generate;
 #[cfg(target_os = "macos")]
 mod host;
+#[cfg(windows)]
+#[path = "host_windows.rs"]
+mod host;
 mod indexer;
 mod lan;
 mod maintenance;
@@ -82,7 +85,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some("pair") => return cli::pair::run(args).await,
         Some("move") => return cli::move_cmd::run(args).await,
         Some(name @ ("export" | "import")) => return cli::migrate::command(name, args),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         Some("host") => return host::run(args).await,
         Some("serve" | "server") => return serve::run(args).await,
         Some("drain") => return drain::run(args).await,

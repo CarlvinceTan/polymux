@@ -917,11 +917,11 @@ fn supervised() -> bool {
     if std::env::var_os("INVOCATION_ID").is_some_and(|v| !v.is_empty()) {
         return true;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         crate::host::supervised()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         false
     }
