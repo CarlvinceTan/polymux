@@ -1,26 +1,24 @@
 //! Go's `internal/sshagent`: a bot's saved SSH keys served to its commands over
-//! a private unix socket. A command can sign with a key but never read it, so
-//! keys stay black boxes.
+//! a private unix socket, or on Windows a named pipe only this user can open. A
+//! command can sign with a key but never read it, so keys stay black boxes.
 //!
 //! The wire protocol is `draft-miller-ssh-agent`: a four-byte big-endian length,
 //! a one-byte message number, then the payload.
 
-use base64::Engine as _;
 use std::{
     collections::HashMap,
-    fs,
     io::{self, Write as _},
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 mod material;
+#[cfg_attr(unix, path = "sshagent/unix.rs")]
+#[cfg_attr(windows, path = "sshagent/windows.rs")]
+mod transport;
 
 use material::Material;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use transport::{Listener, Place};
 
 /// A key a bot saved: its private key and the name it is offered under.
 #[derive(Clone)]
@@ -59,7 +57,7 @@ const MUTATING: [u8; 6] = [17, 18, 19, 22, 23, 25];
 const LIMIT: usize = 256 * 1024;
 
 pub(crate) struct Agent {
-    dir: PathBuf,
+    place: Place,
     keys: Keys,
     /// The host agent a command would otherwise reach, kept alongside the bot's keys.
     parent: Option<String>,
@@ -68,21 +66,20 @@ pub(crate) struct Agent {
 
 #[derive(Default)]
 struct Live {
-    sockets: HashMap<String, PathBuf>,
+    sockets: HashMap<String, String>,
+    tasks: Vec<tokio::task::AbortHandle>,
     next: usize,
     closed: bool,
 }
 
 impl Agent {
-    /// Prepares a private directory for agent sockets.
+    /// Prepares a private place for agent sockets.
     pub(crate) fn start(keys: Keys) -> io::Result<Self> {
         let parent = std::env::var("SSH_AUTH_SOCK")
             .ok()
             .filter(|path| !path.is_empty());
         Ok(Self {
-            // A unix socket path is short, so sockets live in a temporary
-            // directory rather than under the server's data directory.
-            dir: temp_dir()?,
+            place: Place::new()?,
             keys,
             parent,
             live: Mutex::new(Live::default()),
@@ -108,34 +105,34 @@ impl Agent {
             return Err(());
         }
         if let Some(path) = live.sockets.get(owner) {
-            return Ok(path.to_string_lossy().into_owned());
+            return Ok(path.clone());
         }
-        let path = self.dir.join(format!("{}.sock", live.next));
+        let next = live.next;
         live.next += 1;
-        let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|_| ())?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|_| ())?;
-        listener.set_nonblocking(true).map_err(|_| ())?;
-        let listener = UnixListener::from_std(listener).map_err(|_| ())?;
+        let (path, listener) = self.place.bind(next).map_err(|_| ())?;
         live.sockets.insert(owner.to_owned(), path.clone());
-        drop(live);
         let agent = Serve {
             keys: Arc::clone(&self.keys),
             parent: self.parent.clone(),
             owner: owner.to_owned(),
             own: path.clone(),
         };
-        tokio::spawn(async move { agent.run(listener).await });
-        Ok(path.to_string_lossy().into_owned())
+        let task = tokio::spawn(async move { agent.run(listener).await });
+        live.tasks.push(task.abort_handle());
+        Ok(path)
     }
 
-    /// Removes every socket it made.
+    /// Removes every socket it made and stops listening on them.
     pub(crate) fn close(&self) -> io::Result<()> {
         {
             let mut live = self.live.lock().unwrap();
             live.closed = true;
             live.sockets.clear();
+            for task in live.tasks.drain(..) {
+                task.abort();
+            }
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        self.place.remove();
         Ok(())
     }
 }
@@ -152,17 +149,17 @@ struct Serve {
     keys: Keys,
     parent: Option<String>,
     owner: String,
-    own: PathBuf,
+    own: String,
 }
 
 impl Serve {
-    async fn run(self, listener: UnixListener) {
-        while let Ok((stream, _)) = listener.accept().await {
+    async fn run(self, mut listener: Listener) {
+        while let Ok(stream) = listener.accept().await {
             let keys = (self.keys)(&self.owner);
             let parent = self
                 .parent
                 .clone()
-                .filter(|path| PathBuf::from(path) != self.own);
+                .filter(|path| PathBuf::from(path) != PathBuf::from(&self.own));
             tokio::spawn(async move {
                 let _ = converse(stream, keys, parent).await;
             });
@@ -172,7 +169,7 @@ impl Serve {
 
 /// Answers one connection until it closes.
 async fn converse(
-    mut stream: UnixStream,
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
     keys: Vec<AgentKey>,
     parent: Option<String>,
 ) -> io::Result<()> {
@@ -256,14 +253,7 @@ fn sign(keys: &[AgentKey], parent: Option<&str>, request: &[u8]) -> (u8, Vec<u8>
 /// Asks the host agent, returning nothing when it is unreachable.
 fn forward(parent: &str, kind: u8, payload: &[u8]) -> Option<(u8, Vec<u8>)> {
     use std::io::Read as _;
-    let socket = std::os::unix::net::UnixStream::connect(parent).ok()?;
-    socket
-        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .ok()?;
-    socket
-        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
-        .ok()?;
-    let mut socket = socket;
+    let mut socket = transport::dial(parent)?;
     let mut message = Vec::new();
     message.extend_from_slice(&((payload.len() + 1) as u32).to_be_bytes());
     message.push(kind);
@@ -280,7 +270,7 @@ fn forward(parent: &str, kind: u8, payload: &[u8]) -> Option<(u8, Vec<u8>)> {
     Some((reply[0], reply[1..].to_vec()))
 }
 
-async fn read_message(stream: &mut UnixStream) -> Option<(u8, Vec<u8>)> {
+async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> Option<(u8, Vec<u8>)> {
     let mut length = [0u8; 4];
     stream.read_exact(&mut length).await.ok()?;
     let length = u32::from_be_bytes(length) as usize;
@@ -292,7 +282,11 @@ async fn read_message(stream: &mut UnixStream) -> Option<(u8, Vec<u8>)> {
     Some((message[0], message[1..].to_vec()))
 }
 
-async fn write_message(stream: &mut UnixStream, kind: u8, payload: &[u8]) -> io::Result<()> {
+async fn write_message(
+    stream: &mut (impl AsyncWrite + Unpin),
+    kind: u8,
+    payload: &[u8],
+) -> io::Result<()> {
     let mut message = Vec::with_capacity(payload.len() + 5);
     message.extend_from_slice(&((payload.len() + 1) as u32).to_be_bytes());
     message.push(kind);
@@ -347,20 +341,12 @@ fn valid_owner(owner: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// A private directory for the sockets, short enough for a unix socket path.
-fn temp_dir() -> io::Result<PathBuf> {
+/// A random name part, so no other process can guess or claim the socket first.
+fn token() -> io::Result<String> {
     let mut raw = [0u8; 8];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw)
         .map_err(|_| io::Error::other("socket randomness unavailable"))?;
-    let name = format!("polymux-ssh-{}", hex(&raw));
-    let mut base = std::env::temp_dir();
-    if base.to_string_lossy().len() > 60 {
-        base = PathBuf::from("/tmp");
-    }
-    let dir = base.join(name);
-    fs::create_dir(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    Ok(dir)
+    Ok(hex(&raw))
 }
 
 fn hex(raw: &[u8]) -> String {
@@ -374,8 +360,10 @@ fn hex(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
     use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
-    use std::sync::Arc;
+    use std::{fs, sync::Arc};
+    use transport::Stream;
 
     /// A fresh Ed25519 key, as if the bot had saved one.
     fn key(comment: &str) -> AgentKey {
@@ -399,13 +387,13 @@ mod tests {
         Agent::start(keys).expect("agent")
     }
 
-    async fn connect(agent: &Agent, owner: &str) -> (UnixStream, PathBuf) {
+    async fn connect(agent: &Agent, owner: &str) -> (Stream, String) {
         let path = agent.env(owner).expect("socket")["SSH_AUTH_SOCK"].clone();
-        let stream = UnixStream::connect(&path).await.expect("connect");
-        (stream, PathBuf::from(path))
+        let stream = transport::connect(&path).await.expect("connect");
+        (stream, path)
     }
 
-    async fn ask(stream: &mut UnixStream, kind: u8, payload: &[u8]) -> Option<(u8, Vec<u8>)> {
+    async fn ask(stream: &mut Stream, kind: u8, payload: &[u8]) -> Option<(u8, Vec<u8>)> {
         write_message(stream, kind, payload).await.ok()?;
         read_message(stream).await
     }
@@ -442,8 +430,7 @@ mod tests {
             .verify(data, signature)
             .expect("the signature verifies");
 
-        let mode = fs::metadata(&path).expect("socket").permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "the socket is not private");
+        transport::assert_private(&stream, &path);
     }
 
     #[tokio::test]
@@ -509,12 +496,38 @@ mod tests {
     async fn close_removes_the_sockets() {
         let agent = agent(vec![key("one")]);
         let path = agent.env("assistant").expect("socket")["SSH_AUTH_SOCK"].clone();
-        assert!(PathBuf::from(&path).exists());
+        drop(transport::connect(&path).await.expect("listening"));
         agent.close().expect("close");
-        assert!(!PathBuf::from(&path).exists());
+        assert!(transport::gone(&path).await, "the socket outlived close");
         assert!(
             agent.env("assistant").is_none(),
             "a closed agent still listens"
+        );
+    }
+
+    /// Windows OpenSSH reaches the agent through SSH_AUTH_SOCK, as a bot's command would.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_openssh_lists_the_keys() {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let ssh_add = PathBuf::from(root).join(r"System32\OpenSSH\ssh-add.exe");
+        if !ssh_add.is_file() {
+            eprintln!("skipped: {} is not installed", ssh_add.display());
+            return;
+        }
+        let agent = agent(vec![key("deploy")]);
+        let path = agent.env("assistant").expect("pipe")["SSH_AUTH_SOCK"].clone();
+        let output = tokio::process::Command::new(&ssh_add)
+            .arg("-l")
+            .env("SSH_AUTH_SOCK", &path)
+            .output()
+            .await
+            .expect("run ssh-add");
+        let listed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && listed.contains("deploy") && listed.contains("ED25519"),
+            "ssh-add -l: {listed} {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 

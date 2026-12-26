@@ -46,9 +46,12 @@ use windows_sys::{
         NetworkManagement::Ndis::IfOperStatusUp,
         Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6},
         Security::{
-            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+            },
             EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+            SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_NORMAL,
@@ -468,6 +471,147 @@ pub(crate) fn owned(file: &File) -> io::Result<bool> {
 /// Administrators stand in for root through the token's owner SID.
 pub(crate) fn owned_or_root(file: &File) -> io::Result<bool> {
     owned(file)
+}
+
+/// Text a Windows call allocated with LocalAlloc, freed once copied.
+fn take_text(text: *mut u16) -> String {
+    // SAFETY: the caller passes a NUL-terminated string from LocalAlloc.
+    unsafe {
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let copy = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        copy
+    }
+}
+
+/// This process's user SID as text, such as `S-1-5-21-…`.
+pub(crate) fn user_sid() -> io::Result<String> {
+    let mut token: HANDLE = null_mut();
+    // SAFETY: the pseudo handle needs no closing; token is writable.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: OpenProcessToken returned an owned handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
+    let sid = token_sid(token.as_raw_handle() as HANDLE, TokenUser)?;
+    let mut text = null_mut();
+    // SAFETY: the SID is valid; the call allocates `text`.
+    if unsafe { ConvertSidToStringSidW(sid.as_ptr() as PSID, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_text(text))
+}
+
+/// A security descriptor whose DACL admits this user alone, with nothing inherited.
+pub(crate) struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+// SAFETY: the descriptor is immutable once built and freed only on drop.
+unsafe impl Send for OwnerOnly {}
+unsafe impl Sync for OwnerOnly {}
+
+impl OwnerOnly {
+    pub(crate) fn new() -> io::Result<Self> {
+        let sddl: Vec<u16> = OsStr::new(&format!("D:P(A;;GA;;;{})", user_sid()?))
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let mut descriptor = null_mut();
+        // SAFETY: the SDDL is NUL-terminated; the call allocates the descriptor.
+        let built = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        };
+        if built == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(descriptor))
+    }
+
+    /// Attributes for a create call; they borrow the descriptor, so keep `self` alive.
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+impl Drop for OwnerOnly {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor came from LocalAlloc.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Whether two SIDs in SDDL text are the same account; SDDL may abbreviate one, as
+/// `LA` for the built-in Administrator.
+#[cfg(test)]
+pub(crate) fn same_sid(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let parse = |text: &str| {
+        let mut sid: PSID = null_mut();
+        // SAFETY: the text is NUL-terminated; the call allocates the SID.
+        let ok = unsafe { ConvertStringSidToSidW(wide_name(text).as_ptr(), &mut sid) } != 0;
+        ok.then_some(sid)
+    };
+    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    // SAFETY: both SIDs are valid until freed below.
+    let same = unsafe { EqualSid(a, b) } != 0;
+    unsafe {
+        LocalFree(a);
+        LocalFree(b);
+    }
+    same
+}
+
+/// The DACL of an open kernel object, as SDDL.
+#[cfg(test)]
+pub(crate) fn dacl(handle: &impl AsRawHandle) -> io::Result<String> {
+    use windows_sys::Win32::Security::{
+        Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_KERNEL_OBJECT},
+        DACL_SECURITY_INFORMATION,
+    };
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: the handle is open; the call allocates the descriptor.
+    let code = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle() as HANDLE,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    let mut text = null_mut();
+    // SAFETY: the descriptor is valid; the call allocates `text`.
+    let converted = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            null_mut(),
+        )
+    };
+    // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
+    unsafe { LocalFree(descriptor) };
+    if converted == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_text(text))
 }
 
 pub(crate) fn mode(_info: &Metadata) -> u32 {
