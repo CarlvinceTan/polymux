@@ -733,7 +733,27 @@ pub(crate) fn kill_group(pid: u32) {
     }
 }
 
+/// Stop events children watch, by pid; see `stop_with`.
+fn stops() -> &'static Mutex<HashMap<u32, OwnedHandle>> {
+    static STOPS: OnceLock<Mutex<HashMap<u32, OwnedHandle>>> = OnceLock::new();
+    STOPS.get_or_init(Default::default)
+}
+
+/// Lets `terminate_group` ask a child to stop by setting `event`, which the child
+/// watches through POLYMUX_STOP_EVENT, since a windowless process gets no Ctrl+C.
+pub(crate) fn stop_with(group: &Group, event: OwnedHandle) {
+    stops().lock().unwrap().insert(group.pid, event);
+}
+
+/// Asks a child with a stop event to stop; ends any other at once.
 pub(crate) fn terminate_group(pid: u32) {
+    use windows_sys::Win32::System::Threading::SetEvent;
+    if let Some(event) = stops().lock().unwrap().get(&pid) {
+        // SAFETY: the event handle is open while it is in the map.
+        if unsafe { SetEvent(event.as_raw_handle() as HANDLE) } != 0 {
+            return;
+        }
+    }
     kill_group(pid);
 }
 
@@ -746,6 +766,7 @@ pub(crate) struct Group {
 impl Drop for Group {
     fn drop(&mut self) {
         jobs().lock().unwrap().remove(&self.pid);
+        stops().lock().unwrap().remove(&self.pid);
     }
 }
 
@@ -838,8 +859,8 @@ fn resume(pid: u32) -> io::Result<()> {
     }
 }
 
-/// Set by `host run` for the server it starts: the named event that asks it to stop,
-/// since a server with no console gets no Ctrl+C.
+/// The named event that asks a windowless process to stop, since it gets no Ctrl+C:
+/// set by `host run` for its server and by the server for each plugin.
 pub(crate) const STOP_EVENT: &str = "POLYMUX_STOP_EVENT";
 
 pub(crate) fn stop_requests() -> io::Result<impl Future<Output = ()>> {

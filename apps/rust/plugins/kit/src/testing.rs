@@ -24,6 +24,9 @@ impl Response {
 /// A running plugin process, stopped when dropped.
 pub struct Running {
     child: Child,
+    /// The plugin's stop event, which `stop` sets as the server would.
+    #[cfg(windows)]
+    stop: std::os::windows::io::OwnedHandle,
     pub port: u16,
     pub token: String,
     pub dir: PathBuf,
@@ -125,6 +128,12 @@ impl Running {
                 command.env(name, value);
             }
         }
+        #[cfg(windows)]
+        let stop = {
+            let name = format!(r"Local\polymux-plugin-test-{}", crate::random_text());
+            command.env("POLYMUX_STOP_EVENT", &name);
+            crate::event::create(&name).expect("a stop event")
+        };
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -141,6 +150,8 @@ impl Running {
         }
         Running {
             child,
+            #[cfg(windows)]
+            stop,
             port,
             token,
             dir: dir.0.clone(),
@@ -165,9 +176,12 @@ impl Running {
 
     /// Asks the process to stop and returns whether it exited cleanly in time.
     pub fn stop(&mut self) -> bool {
+        #[cfg(unix)]
         let _ = Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
             .status();
+        #[cfg(windows)]
+        crate::event::set(&self.stop);
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {

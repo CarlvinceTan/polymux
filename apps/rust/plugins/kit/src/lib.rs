@@ -1,6 +1,8 @@
 //! Shared plumbing for the first-party plugin services: the loopback server with bearer auth and
 //! Go-style routing, JSON helpers that match Go's encoding, subprocess helpers and logging.
 
+#[cfg(windows)]
+mod event;
 pub mod json;
 pub mod proc;
 mod server;

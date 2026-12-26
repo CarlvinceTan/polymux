@@ -255,6 +255,7 @@ dependencies = [
  "subtle",
  "time",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]
