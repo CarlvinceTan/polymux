@@ -73,7 +73,7 @@ jobs:
             *) echo "unknown runner $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           file=$(POLYMUX_PLUGIN_TARGET=$target plugins/scripts/package.sh tailscale "$RUNNER_TEMP/packages")
-          tar -tzf "$file" | tee "$RUNNER_TEMP/contents"
+          tar -tzf - < "$file" | tee "$RUNNER_TEMP/contents"
           grep -qx "./bin/polymux-tailscale$exe" "$RUNNER_TEMP/contents"
           test -s "$file.sha256"
       - name: Test permissions

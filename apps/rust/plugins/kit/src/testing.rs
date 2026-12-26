@@ -109,7 +109,22 @@ impl Running {
             .env("POLYMUX_PLUGIN_ROOT", &dir.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap());
+        // The server passes these on Windows, where programs need them to load system
+        // libraries and find their profile.
+        #[cfg(windows)]
+        for name in [
+            "SystemRoot",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -118,7 +133,8 @@ impl Running {
         while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
             assert!(
                 child.try_wait().unwrap().is_none(),
-                "the plugin exited early"
+                "the plugin exited early: {}",
+                std::fs::read_to_string(dir.0.join("stderr.log")).unwrap_or_default()
             );
             assert!(Instant::now() < deadline, "the plugin never listened");
             std::thread::sleep(Duration::from_millis(20));

@@ -43,6 +43,7 @@ if [ -n "${POLYMUX_PLUGIN_BINARIES:-}" ]; then
 fi
 chmod 755 "$STAGE/$(dirname "$SERVICE")"/*
 FILE="$OUT/$NAME-$VERSION-$TARGET.tgz"
-tar -czf "$FILE" -C "$STAGE" .
+# Write through stdout: GNU tar on Windows reads "D:\..." as a remote host.
+tar -czf - -C "$STAGE" . > "$FILE"
 { shasum -a 256 "$FILE" 2>/dev/null || sha256sum "$FILE"; } | cut -d' ' -f1 > "$FILE.sha256"
 echo "$FILE"
