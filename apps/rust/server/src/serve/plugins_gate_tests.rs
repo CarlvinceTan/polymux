@@ -17,6 +17,16 @@ fn store() -> (tempfile_dir::Dir, Store) {
     (dir, store)
 }
 
+/// A store in memory, with the same schema and revision triggers, for properties that open many: each write to a
+/// file syncs it, which costs seconds per case on Windows runners.
+fn memory_store() -> Store {
+    let mut store = Store::open(std::path::Path::new(":memory:")).expect("store");
+    for chat in CHATS {
+        add_chat(&mut store, chat);
+    }
+    store
+}
+
 fn add_chat(store: &mut Store, id: &str) {
     let _ = store.create_agent(
         NewAgent {
@@ -117,7 +127,7 @@ fn cached_gates_match_the_rows_after_any_change() {
     property(
         (ops(), gens::vec(gens::bool(), 3..=3)),
         |_cx, (ops, asked)| {
-            let (_dir, mut store) = store();
+            let mut store = memory_store();
             let chats: Vec<String> = CHATS
                 .iter()
                 .zip(&asked)
@@ -132,8 +142,6 @@ fn cached_gates_match_the_rows_after_any_change() {
             }
         },
     )
-    // Each case opens a store and writes it per change, which is slow on Windows runners.
-    .total_generation_timeout_ms(Some(120_000))
     .check();
 }
 
