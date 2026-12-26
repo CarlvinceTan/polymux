@@ -486,13 +486,21 @@ mod tests {
         let path = dir.join("dumbpipe");
         let starts = dir.join("starts");
         fs::write(
-            &path,
+            &path.with_extension("src"),
             format!(
                 "#!/bin/sh\necho $$ >> '{}'\necho \"connect with: dumbpipe connect-tcp {TICKET}\" >&2\nexec /bin/sleep 60\n",
                 starts.display()
             ),
         )
         .unwrap();
+        // cp writes the program, so this process never holds it open for writing: a child
+        // another test forks meanwhile would inherit that descriptor, and Linux refuses to
+        // run a file open for writing (ETXTBSY).
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(path.with_extension("src"))
+            .arg(&path)
+            .status();
+        assert!(copied.is_ok_and(|status| status.success()), "cp path");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
