@@ -521,7 +521,7 @@ pub(crate) struct Policy {
 pub(crate) struct Catalogue {
     pub order: Vec<String>,
     pub choices: HashMap<String, Vec<String>>,
-    pub preferred: HashMap<String, String>,
+    pub preferences: HashMap<String, Vec<String>>,
 }
 
 /// The catalogue of the connections a chat may use, from Settings: each enabled connection of a provider this server can
@@ -548,9 +548,12 @@ pub(crate) fn catalogue(providers: &[polymux_settings::Provider]) -> Catalogue {
             catalogue
                 .choices
                 .insert(connection.id.clone(), models.clone());
-            catalogue.preferred.insert(
+            catalogue.preferences.insert(
                 connection.id,
-                polymux_providers::preferred(&provider.kind).to_owned(),
+                polymux_providers::preferences(&provider.kind)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             );
         }
     }
@@ -583,13 +586,16 @@ impl Catalogue {
             .is_some_and(|models| models.iter().any(|m| m == model))
     }
 
-    /// The provider's preferred model, else its first enabled one.
+    /// The provider's first enabled preference. A provider with preferences offers nothing when none is enabled, since
+    /// its first enabled model may be a legacy one; one without (a custom endpoint) offers its first enabled model.
     fn suitable(&self, provider: &str) -> Option<&String> {
         let models = self.choices.get(provider)?;
-        self.preferred
-            .get(provider)
-            .and_then(|preferred| models.iter().find(|m| *m == preferred))
-            .or_else(|| models.first())
+        match self.preferences.get(provider) {
+            Some(preferences) if !preferences.is_empty() => preferences
+                .iter()
+                .find_map(|preferred| models.iter().find(|m| *m == preferred)),
+            _ => models.first(),
+        }
     }
 
     /// What may answer a request: the bot's own model, then where its policy sends it.
@@ -998,8 +1004,34 @@ mod tests {
                 ("plain".into(), models(&["smaller", "favourite"])),
                 ("twin".into(), models(&["chosen"])),
             ]),
-            preferred: HashMap::from([("plain".into(), "favourite".into())]),
+            preferences: HashMap::from([("plain".into(), vec!["favourite".into()])]),
         }
+    }
+
+    #[test]
+    fn auto_fallbacks_walk_the_preferences_and_never_take_a_model_for_being_first() {
+        let providers: Vec<polymux_settings::Provider> = serde_json::from_value(json!([
+            {"id":"own","type":"anthropic","enabled":true,"models":[
+                {"id":"claude-opus-4-8","enabled":true,"tags":["text"]}]},
+            {"id":"next","type":"openai","enabled":true,"models":[
+                {"id":"gpt-4","enabled":true,"tags":["text"]},
+                {"id":"gpt-6.2-sol","enabled":false,"tags":["text"]},
+                {"id":"gpt-6-sol","enabled":true,"tags":["text"]}]},
+            {"id":"legacy","type":"openai-codex","enabled":true,"models":[
+                {"id":"gpt-4","enabled":true,"tags":["text"]}]},
+            {"id":"local","type":"custom","enabled":true,"models":[
+                {"id":"first","enabled":true},{"id":"second","enabled":true}]}
+        ]))
+        .unwrap();
+        let picked: Vec<String> = super::catalogue(&providers)
+            .chain(("own", "claude-opus-4-8"), "", &Policy::default())
+            .iter()
+            .map(Entry::id)
+            .collect();
+        assert_eq!(
+            picked,
+            ["own/claude-opus-4-8", "next/gpt-6-sol", "local/first"]
+        );
     }
 
     fn tried(chain: &[Entry]) -> Vec<(String, String, String)> {

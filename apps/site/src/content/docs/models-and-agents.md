@@ -32,7 +32,7 @@ Provider settings belong to the server, so your other clients use the same setup
 
 Each bot decides what happens when its model can't answer. Open the bot's profile, choose **Capabilities**, and press the gear beside **Model**.
 
-- **Auto** moves to the same model on another provider, then to each remaining provider's preferred model, following your provider order. New bots start here.
+- **Auto** moves to the same model on another provider, then to each remaining provider's preferred model, or its next best when that one is turned off, following your provider order. A built-in provider with none of those turned on is skipped. New bots start here.
 - **Custom** tries the models you list, in order, each with its own reasoning level.
 - **Off** stays on the bot's model.
 
