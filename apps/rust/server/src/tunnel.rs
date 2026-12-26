@@ -24,7 +24,7 @@ const VERSION: &str = "0.40.0";
 const ARCHIVE_LIMIT: u64 = 64 << 20;
 
 /// Pinned release archives; a download that does not match is never run.
-const CHECKSUMS: [(&str, &str); 4] = [
+const CHECKSUMS: [(&str, &str); 5] = [
     (
         "darwin-aarch64",
         "69cbaf8beb0e1278a02e4c79b26507ac9fb87216c830a587e225ec59337ab30e",
@@ -41,7 +41,17 @@ const CHECKSUMS: [(&str, &str); 4] = [
         "linux-x86_64",
         "bce08ab425dbe2642f8e89ba7e0d8e910a2da36cca662e56f793054a69f68b30",
     ),
+    (
+        "windows-x86_64",
+        "38dcb05aca4e1730bf3793e105a3f8fd2352c970c4f390b24710dda20fc3fe2b",
+    ),
 ];
+/// The program inside a release archive.
+const PROGRAM: &str = if cfg!(windows) {
+    "dumbpipe.exe"
+} else {
+    "dumbpipe"
+};
 
 /// Where the dumbpipe sidecar comes from.
 pub(crate) enum Binary {
@@ -162,7 +172,8 @@ impl Sidecar {
         };
         let secret = secret(&self.dir)?;
         let origin = origin(&secret)?;
-        let mut child = Command::new(&binary)
+        let mut command = Command::new(&binary);
+        command
             .arg("listen-tcp")
             .arg("--host")
             .arg(self.target.to_string())
@@ -171,8 +182,15 @@ impl Sidecar {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        // Windows networking needs SystemRoot to load its libraries.
+        #[cfg(windows)]
+        for name in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let mut child = command.spawn()?;
         let mut lines = BufReader::new(
             child
                 .stderr
@@ -210,7 +228,10 @@ impl Sidecar {
         if let Some(path) = crate::acp::registry::look("dumbpipe") {
             return Ok(path);
         }
-        let path = self.dir.join(format!("dumbpipe-{VERSION}"));
+        let path = self.dir.join(format!(
+            "dumbpipe-{VERSION}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         if !path.exists() {
             download(&path).await?;
         }
@@ -247,14 +268,20 @@ async fn download(path: &Path) -> io::Result<()> {
         "macos" => "darwin",
         other => other,
     };
-    let platform = format!("{os}-{}", std::env::consts::ARCH);
+    let arch = match (os, std::env::consts::ARCH) {
+        // dumbpipe has no Windows ARM64 build; Windows 11 on ARM runs the x64 one.
+        ("windows", "aarch64") => "x86_64",
+        (_, arch) => arch,
+    };
+    let platform = format!("{os}-{arch}");
     let want = CHECKSUMS
         .iter()
         .find(|(name, _)| *name == platform)
         .map(|(_, sum)| *sum)
         .ok_or_else(|| io::Error::other(format!("no tunnel build for {platform}")))?;
+    let kind = if os == "windows" { "zip" } else { "tar.gz" };
     let url = format!(
-        "https://github.com/n0-computer/dumbpipe/releases/download/v{VERSION}/dumbpipe-v{VERSION}-{platform}.tar.gz"
+        "https://github.com/n0-computer/dumbpipe/releases/download/v{VERSION}/dumbpipe-v{VERSION}-{platform}.{kind}"
     );
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -289,33 +316,53 @@ fn install(archive: &[u8], want: &str, path: &Path) -> io::Result<()> {
     if sum != want {
         return Err(io::Error::other("tunnel download failed its checksum"));
     }
-    let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    for entry in entries.entries()? {
-        let entry = entry?;
-        if entry.header().entry_type() != tar::EntryType::Regular
-            || entry.path()?.file_name() != Some("dumbpipe".as_ref())
-        {
-            continue;
+    // Windows releases are zip files; the others are gzipped tar.
+    if archive.starts_with(b"PK\x03\x04") {
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(archive)).map_err(io::Error::other)?;
+        for index in 0..zip.len() {
+            let entry = zip.by_index(index).map_err(io::Error::other)?;
+            if entry.is_file()
+                && entry
+                    .enclosed_name()
+                    .is_some_and(|name| name.file_name() == Some(PROGRAM.as_ref()))
+            {
+                return place(entry, path);
+            }
         }
-        if let Some(parent) = path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
+    } else {
+        let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        for entry in entries.entries()? {
+            let entry = entry?;
+            if entry.header().entry_type() == tar::EntryType::Regular
+                && entry.path()?.file_name() == Some(PROGRAM.as_ref())
+            {
+                return place(entry, path);
+            }
         }
-        let mut partial = path.as_os_str().to_owned();
-        partial.push(".partial");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o700)
-            .open(&partial)?;
-        io::copy(&mut entry.take(ARCHIVE_LIMIT), &mut file)?;
-        file.sync_all()?;
-        return fs::rename(partial, path);
     }
     Err(io::Error::other("tunnel archive has no dumbpipe binary"))
+}
+
+/// Writes the program beside its final name, then renames it into place.
+fn place(entry: impl Read, path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o700)
+        .open(&partial)?;
+    io::copy(&mut entry.take(ARCHIVE_LIMIT), &mut file)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(partial, path)
 }
 
 fn secret(dir: &Path) -> io::Result<Zeroizing<String>> {
@@ -371,6 +418,50 @@ fn secret(dir: &Path) -> io::Result<Zeroizing<String>> {
         Err(err) => return Err(err),
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    fn digest(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn zipped(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file(name, options).unwrap();
+        writer.write_all(body).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_zip_release_installs_only_when_it_matches_the_pin() {
+        let dir = std::env::temp_dir().join(format!(
+            "polymux-tunnel-zip-{}-{}",
+            std::process::id(),
+            polymux_store::new_id()
+        ));
+        let path = dir.join(format!(
+            "tunnel/dumbpipe-0.40.0{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let bytes = zipped(PROGRAM, b"binary");
+        assert!(install(&bytes, &"0".repeat(64), &path).is_err());
+        assert!(!path.exists());
+        install(&bytes, &digest(&bytes), &path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"binary");
+        let other = zipped("README.md", b"notes");
+        let missing = dir.join("tunnel/other");
+        assert!(install(&other, &digest(&other), &missing).is_err());
+        assert!(!missing.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]

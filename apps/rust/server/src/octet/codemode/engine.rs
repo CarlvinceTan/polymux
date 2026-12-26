@@ -1021,6 +1021,29 @@ mod tests {
         );
     }
 
+    /// Output that commonly differs between hosts: libm results, number formatting,
+    /// JSON, Unicode, sorting and dates. QuickJS runs inside wasm, so every platform
+    /// must print exactly this.
+    #[test]
+    fn a_script_prints_the_same_on_every_platform() {
+        let seen = run_script(
+            "return [Math.sin(1), Math.exp(1), Math.atan2(1, 3), Math.cbrt(7), Math.log10(2), \
+             Math.pow(2, 0.5), 0.1 + 0.2, 1e21, 5e-324, -0, 2 ** 53 + 1, (123.456).toFixed(2), \
+             (0.000001234).toPrecision(2), (255).toString(36), parseFloat('3.14abc'), \
+             JSON.stringify({b: 1, a: [1.5, -0, null]}), ['b', 'a', 'C', 'é'].sort().join(), \
+             'Ame\\u0301lie'.normalize('NFC').length, /\\p{L}+/u.test('é'), 'İ'.toLowerCase().length, \
+             new Date(Date.UTC(2024, 1, 29, 12, 30)).toISOString(), Date.parse('2024-03-01T00:00:00Z'), \
+             encodeURIComponent('a b/é'), [3, 1, 2].toString(), String(Symbol('s').description)].join('|');",
+        );
+        let done = seen
+            .iter()
+            .find(|m| m.starts_with("Done"))
+            .expect("a result");
+        // Recorded on macOS arm64.
+        let want = r##"Done { ok: true, value: Some("\"0.8414709848078965|2.718281828459045|0.3217505543966422|1.9129311827723892|0.3010299956639812|1.4142135623730951|0.30000000000000004|1e+21|5e-324|0|9007199254740992|123.46|0.0000012|73|3.14|{\\\"b\\\":1,\\\"a\\\":[1.5,0,null]}|C,a,b,é|6|true|2|2024-02-29T12:30:00.000Z|1709251200000|a%20b%2F%C3%A9|3,1,2|s\""), writes: Some("[]"), error_text: "" }"##;
+        assert_eq!(done, want);
+    }
+
     #[test]
     fn a_thrown_error_and_a_syntax_error_come_back_as_script_errors() {
         let seen = run_script("throw new TypeError('boom');");
