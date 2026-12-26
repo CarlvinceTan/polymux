@@ -872,7 +872,7 @@ async fn place(dir: &Path, entry: &Entry, release: &Release) -> Result<Manifest,
             if manifest.name != want_name || manifest.version != want_version {
                 return Err("The package doesn't match its listing.".into());
             }
-            if !manifest.service.is_empty() && !runs(&staged.join(&manifest.service)) {
+            if !manifest.service.is_empty() && !runs(&service_file(&staged, &manifest.service)) {
                 return Err("The package's service can't run.".into());
             }
             swap(&dir, &name, &staged).map_err(|_| DID_NOT_FINISH.to_owned())?;
@@ -886,6 +886,19 @@ async fn place(dir: &Path, entry: &Entry, release: &Release) -> Result<Manifest,
 }
 
 // runs is Go's stat plus owner-execute check on the packaged service.
+/// The service binary a manifest names; Windows packages carry it with `.exe`.
+pub(super) fn service_file(root: &Path, service: &str) -> std::path::PathBuf {
+    let path = root.join(service);
+    if cfg!(windows)
+        && path
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+    {
+        return root.join(format!("{service}.exe"));
+    }
+    path
+}
+
 fn runs(binary: &Path) -> bool {
     std::fs::metadata(binary).is_ok_and(|meta| crate::sys::executable(&meta, 0o100))
 }

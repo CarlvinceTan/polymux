@@ -17,11 +17,15 @@ case ${3:-} in
   darwin-amd64) TRIPLE=x86_64-apple-darwin ;;
   linux-arm64) TRIPLE=aarch64-unknown-linux-gnu ;;
   linux-amd64) TRIPLE=x86_64-unknown-linux-gnu ;;
+  windows-arm64) TRIPLE=aarch64-pc-windows-msvc ;;
+  windows-amd64) TRIPLE=x86_64-pc-windows-msvc ;;
   *) echo "No Rust target for $3." >&2; exit 2 ;;
 esac
+# Windows programs end in .exe, built for Windows or on it.
+case "${3:-}:$(uname -s)" in windows-*:* | :MINGW* | :MSYS* | :CYGWIN*) EXE=.exe ;; *) EXE= ;; esac
 # A target that is this machine's own builds into the plain release folder.
 if [ "$TRIPLE" = "$(rustc -vV | sed -n 's/^host: //p')" ]; then TRIPLE=; fi
 cargo build --locked --release --manifest-path "$MANIFEST" -p "polymux-$NAME" ${TRIPLE:+--target "$TRIPLE"}
-BUILT=${CARGO_TARGET_DIR:-$(dirname "$MANIFEST")/target}/${TRIPLE:+$TRIPLE/}release/polymux-$NAME
+BUILT=${CARGO_TARGET_DIR:-$(dirname "$MANIFEST")/target}/${TRIPLE:+$TRIPLE/}release/polymux-$NAME$EXE
 mkdir -p "$(dirname "$OUT")"
 cp "$BUILT" "$OUT"

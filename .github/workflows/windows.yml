@@ -60,9 +60,22 @@ jobs:
       - name: Test server
         if: ${{ !cancelled() }}
         run: cd apps/rust/server && cargo test --locked
-      - name: Test plugin kit
+      - name: Test plugin kit and tunnel plugins
         if: ${{ !cancelled() }}
-        run: cd apps/rust/plugins && cargo test --locked -p polymux-plugin-kit
+        run: cd apps/rust/plugins && cargo test --locked -p polymux-plugin-kit -p polymux-tailscale -p polymux-opentunnel
+      # Builds a package as plugin-release.yml would, without uploading or publishing it.
+      - name: Package a plugin
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Windows-X64) target=windows-amd64 exe=.exe ;; Windows-ARM64) target=windows-arm64 exe=.exe ;;
+            macOS-ARM64) target=darwin-arm64 exe= ;; Linux-X64) target=linux-amd64 exe= ;;
+            *) echo "unknown runner $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          file=$(POLYMUX_PLUGIN_TARGET=$target plugins/scripts/package.sh tailscale "$RUNNER_TEMP/packages")
+          tar -tzf "$file" | tee "$RUNNER_TEMP/contents"
+          grep -qx "./bin/polymux-tailscale$exe" "$RUNNER_TEMP/contents"
+          test -s "$file.sha256"
       - name: Test permissions
         if: ${{ !cancelled() }}
         run: cd apps/rust/permissions && cargo test --locked

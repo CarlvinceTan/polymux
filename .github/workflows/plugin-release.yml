@@ -38,14 +38,28 @@ jobs:
           - { runner: macos-26, target: darwin-arm64 }
           - { runner: ubuntu-24.04, target: linux-amd64 }
           - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          # Experimental: only the tunnel plugins build for Windows.
+          - { runner: windows-latest, target: windows-amd64 }
+          - { runner: windows-11-arm, target: windows-arm64 }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
       NAME: ${{ needs.plugin.outputs.name }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - id: support
+        run: |
+          case "${{ matrix.target }}:$NAME" in
+            windows-*:tailscale | windows-*:opentunnel | darwin-*:* | linux-*:*) echo "build=1" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - if: steps.support.outputs.build
+        uses: actions/checkout@v7
+      - if: steps.support.outputs.build
+        uses: dtolnay/rust-toolchain@stable
       - name: Test plugin
+        if: steps.support.outputs.build
         run: |
           case "$NAME" in
             canvas|permissions) manifest="apps/rust/$NAME/Cargo.toml" ;;
@@ -53,13 +67,16 @@ jobs:
           esac
           cargo test --locked --manifest-path "$manifest" -p "polymux-$NAME"
       # A plugin that ships other programs beside its service says how to get them.
-      - run: |
+      - if: steps.support.outputs.build
+        run: |
           if [ -x "plugins/$NAME/prepare.sh" ]; then
             "plugins/$NAME/prepare.sh" ${{ matrix.target }} .build/binaries
             echo "POLYMUX_PLUGIN_BINARIES=$PWD/.build/binaries" >> "$GITHUB_ENV"
           fi
-      - run: POLYMUX_PLUGIN_TARGET=${{ matrix.target }} plugins/scripts/package.sh "$NAME" dist/packages
-      - uses: actions/upload-artifact@v7
+      - if: steps.support.outputs.build
+        run: POLYMUX_PLUGIN_TARGET=${{ matrix.target }} plugins/scripts/package.sh "$NAME" dist/packages
+      - if: steps.support.outputs.build
+        uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.target }}
           path: dist/packages

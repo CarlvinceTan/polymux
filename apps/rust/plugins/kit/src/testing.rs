@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,33 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A program called `name` in `dir` that runs `body` with sh, standing in for a real
+/// command. Windows gets a `.cmd` that hands the script to Git for Windows' bash.
+pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let script = format!("#!/bin/sh\n{body}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+    #[cfg(windows)]
+    {
+        std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
+        let path = dir.join(format!("{name}.cmd"));
+        let wrapper = format!("@\"%ProgramFiles%\\Git\\bin\\bash.exe\" \"%~dp0{name}.sh\" %*\r\n");
+        std::fs::write(&path, wrapper).unwrap();
+        path
+    }
+}
+
+/// `path` as sh writes it: forward slashes, which Git's bash reads on Windows too.
+pub fn sh_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// The port the OS hands out, for a plugin to listen on.

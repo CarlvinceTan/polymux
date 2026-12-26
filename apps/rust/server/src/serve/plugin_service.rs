@@ -356,7 +356,7 @@ impl PluginHost {
         }
         let home = self.dir.join(name);
         let root = home.join("package");
-        let binary = root.join(service_rel);
+        let binary = super::plugins_api::service_file(&root, service_rel);
         let data = home.join("data");
         let mut env = vec![(
             "POLYMUX_PLUGIN_SETTINGS".to_owned(),

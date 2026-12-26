@@ -81,11 +81,40 @@ fn signal_name(signal: i32) -> String {
 /// The first executable file called `name` on the PATH, like Go's `exec.LookPath`.
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
     let dirs = std::env::var_os("PATH")?;
-    // Windows runs any file with an executable extension; Unix needs an execute bit.
+    let extensions = std::env::var("PATHEXT").unwrap_or_default();
+    find(name, std::env::split_paths(&dirs), &extensions)
+}
+
+/// Windows runs a file whose extension is in PATHEXT (`.COM;.EXE;…`), tried in order
+/// unless `name` already has one, as Go does; Unix needs an execute bit.
+fn find(
+    name: &str,
+    dirs: impl Iterator<Item = std::path::PathBuf>,
+    _extensions: &str,
+) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
-    let name = &format!("{name}.exe");
-    std::env::split_paths(&dirs)
-        .map(|dir| dir.join(name))
+    let names: Vec<String> = {
+        let extensions: Vec<String> = match _extensions {
+            "" => vec![".com".into(), ".exe".into(), ".bat".into(), ".cmd".into()],
+            list => list
+                .split(';')
+                .filter(|ext| ext.starts_with('.'))
+                .map(str::to_ascii_lowercase)
+                .collect(),
+        };
+        let lower = name.to_ascii_lowercase();
+        if extensions.iter().any(|ext| lower.ends_with(ext.as_str())) {
+            vec![name.to_owned()]
+        } else {
+            extensions
+                .iter()
+                .map(|ext| format!("{name}{ext}"))
+                .collect()
+        }
+    };
+    #[cfg(not(windows))]
+    let names = [name.to_owned()];
+    dirs.flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|path| {
             path.metadata()
                 .is_ok_and(|meta| meta.is_file() && runnable(&meta))
@@ -177,6 +206,28 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn finds_a_program_by_its_runnable_name() {
+        let dir = std::env::temp_dir().join(format!("polymux-which-{}", std::process::id()));
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let program = if cfg!(windows) { "tool.exe" } else { "tool" };
+        std::fs::write(dir.join(program), b"").unwrap();
+        // A plain file of the same name earlier on the PATH is not a program.
+        std::fs::write(other.join("tool"), b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runnable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.join(program), runnable).unwrap();
+        }
+        let dirs = || [other.clone(), dir.clone()].into_iter();
+        assert_eq!(find("tool", dirs(), ".COM;.EXE"), Some(dir.join(program)));
+        assert_eq!(find(program, dirs(), ".COM;.EXE"), Some(dir.join(program)));
+        assert_eq!(find("missing", dirs(), ".COM;.EXE"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
