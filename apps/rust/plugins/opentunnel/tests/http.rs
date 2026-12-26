@@ -1,18 +1,17 @@
 //! Starts the real binary with the plugin environment and exercises its routes.
 
-use polymux_plugin_kit::testing::{Running, TempDir};
+use polymux_plugin_kit::testing::{Running, TempDir, script, sh_path};
 use std::fs;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_polymux-opentunnel");
 const URL: &str = "https://polymux.abcdefghijkl.opentunnel.xyz";
 
 fn install_cli(dir: &TempDir) -> String {
-    let path = dir.0.join("opentunnel");
-    let root = dir.0.display();
-    let script = format!("#!/bin/sh\necho \"$@\" >> {root}/log\necho 'Added route'\necho {URL}\n");
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    path.to_string_lossy().into_owned()
+    let root = sh_path(&dir.0);
+    let body = format!("echo \"$@\" >> {root}/log\necho 'Added route'\necho {URL}\n");
+    script(&dir.0, "opentunnel", &body)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn start(dir: &TempDir) -> Running {

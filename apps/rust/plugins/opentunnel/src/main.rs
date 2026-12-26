@@ -85,15 +85,33 @@ fn cli_path() -> String {
     if let Some(path) = proc::which("opentunnel") {
         return path.to_string_lossy().into_owned();
     }
+    installed()
+        .into_iter()
+        .find(|path| path.exists())
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(not(windows))]
+fn installed() -> Vec<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [
+    vec![
         home.join(".local").join("bin").join("opentunnel"),
         PathBuf::from("/opt/homebrew/bin/opentunnel"),
         PathBuf::from("/usr/local/bin/opentunnel"),
     ]
-    .into_iter()
-    .find(|path| path.exists())
-    .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+}
+
+/// opentunnel ships no Windows build; `cargo install` and `npm install -g` put it here.
+#[cfg(windows)]
+fn installed() -> Vec<PathBuf> {
+    let place = |name: &str| env::var_os(name).map(PathBuf::from).unwrap_or_default();
+    vec![
+        place("USERPROFILE")
+            .join(".cargo")
+            .join("bin")
+            .join("opentunnel.exe"),
+        place("APPDATA").join("npm").join("opentunnel.cmd"),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -289,7 +307,7 @@ fn reason(out: &[u8], error: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polymux_plugin_kit::testing::TempDir;
+    use polymux_plugin_kit::testing::{TempDir, script, sh_path};
     use std::fs;
 
     const ROUTE_URL: &str = "https://polymux.abcdefghijkl.opentunnel.xyz";
@@ -297,14 +315,12 @@ mod tests {
     /// An opentunnel command that logs its arguments and prints `out`.
     fn fake_cli(out: &str) -> (String, TempDir) {
         let dir = TempDir::new("opentunnel-test");
-        let path = dir.0.join("opentunnel");
-        let root = dir.0.display();
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" >> {root}/log\n\
+        let root = sh_path(&dir.0);
+        let body = format!(
+            "echo \"$@\" >> {root}/log\n\
              if [ -f {root}/fail ]; then echo 'Error: no such host' >&2; exit 1; fi\ncat {root}/out\n"
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = script(&dir.0, "opentunnel", &body);
         fs::write(dir.0.join("out"), out).unwrap();
         (path.to_string_lossy().into_owned(), dir)
     }

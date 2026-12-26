@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,9 @@ impl Response {
 /// A running plugin process, stopped when dropped.
 pub struct Running {
     child: Child,
+    /// The plugin's stop event, which `stop` sets as the server would.
+    #[cfg(windows)]
+    stop: std::os::windows::io::OwnedHandle,
     pub port: u16,
     pub token: String,
     pub dir: PathBuf,
@@ -48,6 +51,39 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A program called `name` in `dir` that runs `body` with sh, standing in for a real
+/// command. Windows gets a `.cmd` that hands the script to Git for Windows' bash.
+pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let script = format!("#!/bin/sh\n{body}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+    #[cfg(windows)]
+    {
+        // Git's own tools, such as cat, live in its /usr/bin.
+        let script = script.replacen('\n', "\nPATH=/usr/bin:$PATH\n", 1);
+        std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
+        let path = dir.join(format!("{name}.cmd"));
+        // The plugin may run with a bare environment, so name bash by its full path.
+        let programs =
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+        let bash = Path::new(&programs).join(r"Git\bin\bash.exe");
+        let wrapper = format!("@\"{}\" \"%~dp0{name}.sh\" %*\r\n", bash.display());
+        std::fs::write(&path, wrapper).unwrap();
+        path
+    }
+}
+
+/// `path` as sh writes it: forward slashes, which Git's bash reads on Windows too.
+pub fn sh_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// The port the OS hands out, for a plugin to listen on.
@@ -76,7 +112,28 @@ impl Running {
             .env("POLYMUX_PLUGIN_ROOT", &dir.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap());
+        // The server passes these on Windows, where programs need them to load system
+        // libraries and find their profile.
+        #[cfg(windows)]
+        for name in [
+            "SystemRoot",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        #[cfg(windows)]
+        let stop = {
+            let name = format!(r"Local\polymux-plugin-test-{}", crate::random_text());
+            command.env("POLYMUX_STOP_EVENT", &name);
+            crate::event::create(&name).expect("a stop event")
+        };
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -85,13 +142,16 @@ impl Running {
         while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
             assert!(
                 child.try_wait().unwrap().is_none(),
-                "the plugin exited early"
+                "the plugin exited early: {}",
+                std::fs::read_to_string(dir.0.join("stderr.log")).unwrap_or_default()
             );
             assert!(Instant::now() < deadline, "the plugin never listened");
             std::thread::sleep(Duration::from_millis(20));
         }
         Running {
             child,
+            #[cfg(windows)]
+            stop,
             port,
             token,
             dir: dir.0.clone(),
@@ -116,9 +176,12 @@ impl Running {
 
     /// Asks the process to stop and returns whether it exited cleanly in time.
     pub fn stop(&mut self) -> bool {
+        #[cfg(unix)]
         let _ = Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
             .status();
+        #[cfg(windows)]
+        crate::event::set(&self.stop);
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {

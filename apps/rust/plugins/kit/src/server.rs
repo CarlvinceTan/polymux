@@ -353,15 +353,30 @@ fn stop_requests() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
+/// On Windows the server sets the named event in POLYMUX_STOP_EVENT instead, since a
+/// plugin has no console to receive Ctrl+C.
 #[cfg(windows)]
 fn stop_requests() -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::windows::{ctrl_c, ctrl_close};
     let mut interrupt = ctrl_c()?;
     let mut close = ctrl_close()?;
+    let event = match std::env::var("POLYMUX_STOP_EVENT") {
+        Ok(name) if !name.is_empty() => Some(crate::event::signalled(&name)?),
+        _ => None,
+    };
     Ok(async move {
+        let event = async {
+            match event {
+                Some(event) => {
+                    let _ = event.await;
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = interrupt.recv() => {}
             _ = close.recv() => {}
+            _ = event => {}
         }
     })
 }

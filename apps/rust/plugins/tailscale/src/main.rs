@@ -12,6 +12,7 @@ use std::time::Duration;
 
 const REFRESH: Duration = Duration::from_secs(30);
 const COMMAND_WAIT: Duration = Duration::from_secs(20);
+#[cfg(not(windows))]
 const MAC_CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +81,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Finds the tailscale command: an override, the PATH, then the Mac app's own.
+/// Finds the tailscale command: an override, the PATH, then the Mac app's own or
+/// the one the Windows installer puts in Program Files.
 fn cli_path() -> String {
     if let Some(path) = env::var("POLYMUX_TAILSCALE_CLI")
         .ok()
@@ -88,10 +90,22 @@ fn cli_path() -> String {
     {
         return path;
     }
-    proc::which("tailscale").map_or_else(
-        || MAC_CLI.into(),
-        |path| path.to_string_lossy().into_owned(),
-    )
+    proc::which("tailscale").map_or_else(installed, |path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(not(windows))]
+fn installed() -> String {
+    MAC_CLI.into()
+}
+
+#[cfg(windows)]
+fn installed() -> String {
+    let base = env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+    std::path::Path::new(&base)
+        .join("Tailscale")
+        .join("tailscale.exe")
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Deserialize, Default)]
@@ -307,7 +321,7 @@ fn first_line(out: &[u8], error: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polymux_plugin_kit::testing::TempDir;
+    use polymux_plugin_kit::testing::{TempDir, script, sh_path};
     use std::fs;
 
     const RUNNING: &str =
@@ -316,15 +330,13 @@ mod tests {
     /// A tailscale command that logs its arguments and answers from files in the folder.
     fn fake_cli(status: &str) -> (String, TempDir) {
         let dir = TempDir::new("tailscale-test");
-        let path = dir.0.join("tailscale");
-        let root = dir.0.display();
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" >> {root}/log\ncase \"$1\" in\nstatus) cat {root}/status ;;\n\
+        let root = sh_path(&dir.0);
+        let body = format!(
+            "echo \"$@\" >> {root}/log\ncase \"$1\" in\nstatus) cat {root}/status ;;\n\
              serve) if [ -f {root}/fail ]; then echo 'Serve is not enabled on your tailnet.' >&2; \
              echo 'Visit https://login.tailscale.com' >&2; exit 1; fi ;;\nesac\n"
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = script(&dir.0, "tailscale", &body);
         fs::write(dir.0.join("status"), status).unwrap();
         (path.to_string_lossy().into_owned(), dir)
     }

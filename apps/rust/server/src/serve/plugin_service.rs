@@ -368,7 +368,7 @@ impl PluginHost {
         }
         let home = self.dir.join(name);
         let root = home.join("package");
-        let binary = root.join(service_rel);
+        let binary = super::plugins_api::service_file(&root, service_rel);
         let data = home.join("data");
         let mut env = vec![(
             "POLYMUX_PLUGIN_SETTINGS".to_owned(),
@@ -585,9 +585,16 @@ async fn run_once(
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
-    cmd.creation_flags(crate::sys::SUSPENDED);
+    let event = {
+        let name = format!(r"Local\polymux-plugin-{}", random_hex().ok_or(())?);
+        cmd.env(crate::sys::STOP_EVENT, &name);
+        cmd.creation_flags(crate::sys::SUSPENDED);
+        crate::sys::create_event(&name).map_err(|_| ())?
+    };
     let mut child = cmd.spawn().map_err(|_| ())?;
     let _group = crate::sys::adopt(child.id()).map_err(|_| ())?;
+    #[cfg(windows)]
+    crate::sys::stop_with(&_group, event);
     let pid = child.id();
     let address = format!("127.0.0.1:{port}");
     enum StartOutcome {
