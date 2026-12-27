@@ -1,5 +1,5 @@
 use crate::Store;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
 const COPIED: &[&str] = &[
@@ -139,7 +139,7 @@ impl Store {
     }
 }
 
-fn merge(tx: &Transaction<'_>, name: &str, from: &str, to: &str) -> Result<Merged, MergeError> {
+fn merge(tx: &Connection, name: &str, from: &str, to: &str) -> Result<Merged, MergeError> {
     let section = merge_sections(tx, name)?;
     // An untouched default bot from there would only duplicate this server's.
     let dropped = crate::default_bot::untouched_defaults(tx, "src")?;
@@ -181,7 +181,7 @@ fn merge(tx: &Transaction<'_>, name: &str, from: &str, to: &str) -> Result<Merge
 
 // Rows of the skipped bots stay behind.
 fn copy_rows(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     table: &str,
     mode: &str,
     skip: &[String],
@@ -233,7 +233,7 @@ fn copy_rows(
     Ok(())
 }
 
-fn merge_sections(tx: &Transaction<'_>, name: &str) -> Result<String, MergeError> {
+fn merge_sections(tx: &Connection, name: &str) -> Result<String, MergeError> {
     let mut position: f64 = tx.query_row(
         "SELECT coalesce(max(position),0) FROM main.sections",
         [],
@@ -274,7 +274,7 @@ fn merge_sections(tx: &Transaction<'_>, name: &str) -> Result<String, MergeError
     Ok(id)
 }
 
-fn free_section(tx: &Transaction<'_>, wanted: &str, source: &str) -> Result<String, MergeError> {
+fn free_section(tx: &Connection, wanted: &str, source: &str) -> Result<String, MergeError> {
     for candidate in [wanted.to_owned(), format!("{wanted} ({source})")] {
         let taken: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sections WHERE name=? COLLATE NOCASE)",
@@ -288,7 +288,7 @@ fn free_section(tx: &Transaction<'_>, wanted: &str, source: &str) -> Result<Stri
     Err(MergeError::SectionTaken(wanted.to_owned()))
 }
 
-fn tag_bots(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<()> {
+fn tag_bots(tx: &Connection, name: &str) -> rusqlite::Result<()> {
     let clashes = {
         let mut query = tx.prepare(
             "SELECT s.id,json_extract(s.data,'$.name') FROM src.agents s

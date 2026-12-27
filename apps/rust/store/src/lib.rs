@@ -89,7 +89,7 @@ pub use notices::{
 };
 pub use readers::Readers;
 pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
-pub use recovery::PromptSettlement;
+pub use recovery::{Group, PromptSettlement};
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use search_index::{SearchEntity, SearchThread, corpus_text};
 pub use secrets::{

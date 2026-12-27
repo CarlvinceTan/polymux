@@ -1,5 +1,5 @@
 use crate::{JournalError, Message, Part, Run, Store, Work, clock, journal, runs};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, value::RawValue};
 
@@ -1529,7 +1529,7 @@ fn go_quote(text: &str) -> String {
 }
 
 /// Go's `introText`: the first request names who created the bot.
-fn queue_intro(tx: &Transaction<'_>, id: &str, creator: Option<&str>) -> Result<(), JournalError> {
+fn queue_intro(tx: &Connection, id: &str, creator: Option<&str>) -> Result<(), JournalError> {
     let text = match creator {
         None => INTRO.to_owned(),
         Some(name) => INTRO.replacen(
@@ -1564,7 +1564,7 @@ fn queue_intro(tx: &Transaction<'_>, id: &str, creator: Option<&str>) -> Result<
 // start_job mirrors Go's queueTx: the job, its queued run and the run.start
 // card, all inside the caller's transaction.
 fn start_job(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: &str,
     trigger: &str,
     work: Work,
@@ -1629,7 +1629,7 @@ fn start_job(
     Ok(())
 }
 
-fn publish_placement(tx: &Transaction<'_>, id: &str) -> Result<(), JournalError> {
+fn publish_placement(tx: &Connection, id: &str) -> Result<(), JournalError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Section {

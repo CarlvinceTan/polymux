@@ -131,7 +131,7 @@ fn valid(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.len() <= limit && !text.contains('\0')
 }
 
-fn locked(tx: &rusqlite::Transaction<'_>, key: &str, at: i64) -> rusqlite::Result<bool> {
+fn locked(tx: &rusqlite::Connection, key: &str, at: i64) -> rusqlite::Result<bool> {
     let until: Option<(i64, i64)> = tx
         .query_row(
             "SELECT fails,until FROM channel_misses WHERE key=?",
@@ -142,7 +142,7 @@ fn locked(tx: &rusqlite::Transaction<'_>, key: &str, at: i64) -> rusqlite::Resul
     Ok(until.is_some_and(|(fails, until)| fails >= MISSES && until > at))
 }
 
-fn missed(tx: &rusqlite::Transaction<'_>, key: &str, at: i64) -> rusqlite::Result<()> {
+fn missed(tx: &rusqlite::Connection, key: &str, at: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO channel_misses(key,fails,until) VALUES(?1,1,?2)
          ON CONFLICT(key) DO UPDATE SET
@@ -176,7 +176,7 @@ pub const LINK_YES: &str = "_link";
 pub const LINK_NO: &str = "_deny";
 
 /// Marks a link card answered without starting a turn.
-fn close_card(tx: &rusqlite::Transaction<'_>, thread: &str, card: &str, answer: &str) -> Result<(), ChannelError> {
+fn close_card(tx: &rusqlite::Connection, thread: &str, card: &str, answer: &str) -> Result<(), ChannelError> {
     let data: Option<String> = tx
         .query_row("SELECT data FROM messages WHERE id=? AND thread_id=?", params![card, thread], |row| row.get(0))
         .optional()?;

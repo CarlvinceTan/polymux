@@ -1,5 +1,5 @@
 use crate::{Attachment, Run, Store, clock};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -393,7 +393,7 @@ pub(crate) fn encoded(value: &impl Serialize) -> Result<String, JournalError> {
 }
 
 pub(crate) fn append(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     event: MessageEvent,
     message: Option<Message>,
 ) -> Result<MessageEvent, JournalError> {
@@ -403,7 +403,7 @@ pub(crate) fn append(
 // append_activity mirrors Store.routineActivityTx: an agent-thread event
 // carrying a ready-made activity payload.
 pub(crate) fn append_activity(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     wake: Option<&crate::wake::WakeHub>,
     agent: &str,
     activity: &Activity,
@@ -457,7 +457,7 @@ struct ActivityEvent<'a> {
 }
 
 pub(crate) fn append_waking(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     mut event: MessageEvent,
     message: Option<Message>,
     wake: Option<&crate::wake::WakeHub>,
@@ -519,7 +519,7 @@ pub(crate) fn append_waking(
     Ok(event)
 }
 
-pub(crate) fn next_seq(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<i64> {
+pub(crate) fn next_seq(tx: &Connection, thread: &str) -> rusqlite::Result<i64> {
     tx.query_row(
         "UPDATE threads SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq",
         [thread],
@@ -543,7 +543,7 @@ struct Notice<'a> {
     created_at: String,
 }
 
-fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<(), JournalError> {
+fn save_notice(tx: &Connection, kind: &str, message: &Message) -> Result<(), JournalError> {
     if message.role != "assistant"
         || message.status != "done"
         || !matches!(kind, "message.start" | "message.done")
@@ -576,7 +576,7 @@ fn save_notice(tx: &Transaction<'_>, kind: &str, message: &Message) -> Result<()
     persist_notice(tx, notice, Some(&message.id), &message.id)
 }
 
-fn notice_title(tx: &Transaction<'_>, agent: Option<&str>) -> String {
+fn notice_title(tx: &Connection, agent: Option<&str>) -> String {
     agent
         .and_then(|id| {
             tx.query_row(
@@ -590,7 +590,7 @@ fn notice_title(tx: &Transaction<'_>, agent: Option<&str>) -> String {
         .unwrap_or_else(|| "Polymux".to_owned())
 }
 
-pub(crate) fn turn_notice(tx: &Transaction<'_>, run: &Run) -> Result<(), JournalError> {
+pub(crate) fn turn_notice(tx: &Connection, run: &Run) -> Result<(), JournalError> {
     if run.outcome.as_deref() == Some("silent") {
         return Ok(());
     }
@@ -647,7 +647,7 @@ pub(crate) fn turn_notice(tx: &Transaction<'_>, run: &Run) -> Result<(), Journal
 }
 
 fn persist_notice(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     mut notice: Notice<'_>,
     message_id: Option<&str>,
     key: &str,

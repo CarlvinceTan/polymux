@@ -203,7 +203,7 @@ impl Store {
 
 /// Lists attachments only the selected threads reference, as `(id, path)` pairs.
 fn owned_attachments(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<(Vec<String>, Vec<String>), rusqlite::Error> {
@@ -220,7 +220,7 @@ fn owned_attachments(
 
 /// Drops rows for attachments nothing keeps, and queues their files for the sweeper.
 fn release(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     attachments: &[String],
     files: &[String],
 ) -> Result<(), rusqlite::Error> {

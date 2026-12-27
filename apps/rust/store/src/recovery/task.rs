@@ -76,7 +76,7 @@ fn read_task(db: &Connection, id: &str) -> Result<Task, JournalError> {
     Ok(task)
 }
 
-fn save_task(tx: &Transaction<'_>, task: &Task, due: Option<i64>) -> Result<(), JournalError> {
+fn save_task(tx: &Connection, task: &Task, due: Option<i64>) -> Result<(), JournalError> {
     tx.execute(
         "INSERT INTO tasks(id,agent_id,thread_id,status,next_at,data) VALUES(?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status,next_at=excluded.next_at,data=excluded.data",

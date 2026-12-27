@@ -424,7 +424,7 @@ impl Store {
 
 // Queues the bot's next turn for a card's answer message.
 fn queue_answer(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     agent: &str,
     thread: &str,
     seq: i64,
