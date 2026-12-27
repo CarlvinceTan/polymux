@@ -24,6 +24,7 @@ mod open_work;
 mod plugins;
 mod projects;
 mod reactions;
+mod readers;
 mod recovery;
 mod repair;
 mod runs;
@@ -86,8 +87,9 @@ pub use migrate::{migrate_schema, upgrade_legacy};
 pub use notices::{
     DeviceError, Notice, NoticeError, NoticePage, Push, PushDevice, PushResult, PushState,
 };
-pub use recovery::PromptSettlement;
+pub use readers::Readers;
 pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
+pub use recovery::PromptSettlement;
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use search_index::{SearchEntity, SearchThread, corpus_text};
 pub use secrets::{

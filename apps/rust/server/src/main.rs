@@ -49,7 +49,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use polymux_store::{Attachment, MessageEvent, Store};
+use polymux_store::{Attachment, MessageEvent, Readers, Store};
 use serde::Deserialize;
 use std::{
     convert::Infallible,
@@ -68,6 +68,8 @@ use tokio::{
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 type State = Arc<Mutex<Store>>;
 const PAGE: i64 = 500;
+/// Read-only connections for plain reads.
+const READERS: usize = 4;
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 #[tokio::main]
@@ -191,6 +193,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         store.reset_presence(&thread)?;
     }
     store.recover()?;
+    let readers = Arc::new(Readers::open(&sys::canonicalize(&file)?, READERS)?);
     let state = Arc::new(Mutex::new(store));
     let clients = Arc::new(client::Clients::default());
     let actor_clients = Arc::clone(&clients);
@@ -266,6 +269,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     loop {
         let (socket, _) = listener.accept().await?;
         let state = Arc::clone(&state);
+        let readers = Arc::clone(&readers);
         let thread = Arc::clone(&thread);
         let auth = auth.clone();
         let clients = Arc::clone(&clients);
@@ -275,6 +279,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         tokio::spawn(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let state = Arc::clone(&state);
+                let readers = Arc::clone(&readers);
                 let thread = Arc::clone(&thread);
                 let auth = auth.clone();
                 let clients = Arc::clone(&clients);
@@ -322,7 +327,7 @@ async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                         )
                         .await
                     } else {
-                        route(state, request).await
+                        route(state, &readers, request).await
                     };
                     let reply = match (auth, device) {
                         (Some(auth), Some(device)) => auth.guard_stream(reply, device, None),
@@ -392,11 +397,12 @@ fn dispatch(state: State, thread: String, job: String) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
+/// Plain reads go to `readers`; streams and writes stay on `state`, where wakes and in-memory state live.
+async fn route(state: State, readers: &Readers, req: Request<Incoming>) -> Response<Body> {
     if matches!(*req.method(), Method::GET | Method::HEAD)
         && let Some(id) = read::profile_id(req.uri().path())
     {
-        return read::profile(&state, id);
+        return read::profile(readers, id);
     }
     if matches!(req.uri().path(), "/agents" | "/threads" | "/sidebar") {
         if req.method() != Method::GET && req.method() != Method::HEAD {
@@ -411,7 +417,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
             );
             return reply;
         }
-        let mut store = state.lock().unwrap();
+        let mut store = readers.get();
         let sidebar = req.uri().path() == "/sidebar";
         let json = match req.uri().path() {
             "/agents" => store
@@ -486,7 +492,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     if *action == "read" {
         return read::acknowledge(state, &id, req).await;
     }
-    match state.lock().unwrap().has_thread(&id) {
+    match readers.get().has_thread(&id) {
         Ok(true) => {}
         Ok(false) => {
             return fail(
@@ -524,7 +530,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     if matches!(*action, "messages" | "tool-runs") {
         let limit = param("limit").map_or(100, |value| page_limit(&value));
         let json = {
-            let store = state.lock().unwrap();
+            let store = readers.get();
             if *action == "messages" {
                 store
                     .messages(&id, after, limit)
@@ -552,7 +558,7 @@ async fn route(state: State, req: Request<Incoming>) -> Response<Body> {
     }
     if *action == "events" {
         let limit = param("limit").map_or(100, |value| page_limit(&value));
-        return match state.lock().unwrap().event_records(&id, after, limit) {
+        return match readers.get().event_records(&id, after, limit) {
             Ok(records) => response(
                 StatusCode::OK,
                 "application/json",

@@ -22,12 +22,12 @@ pub(crate) fn profile_id(path: &str) -> Option<&str> {
     Some(id)
 }
 
-pub(crate) fn profile(state: &State, id: &str) -> Response<Body> {
+pub(crate) fn profile(readers: &polymux_store::Readers, id: &str) -> Response<Body> {
     let missing = || fail(StatusCode::NOT_FOUND, "not_found", "Agent not found.");
     let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
         return missing();
     };
-    let mut profile = match state.lock().unwrap().profile(&id) {
+    let mut profile = match readers.get().profile(&id) {
         Ok(Some(profile)) => profile,
         Ok(None) => return missing(),
         Err(_) => return server_error(),
