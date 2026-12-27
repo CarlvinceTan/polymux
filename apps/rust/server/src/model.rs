@@ -60,18 +60,30 @@ fn auto_model<'a>(
 ) -> Option<(&'a str, &'a str)> {
     let mut first = None;
     for provider in providers.iter().filter(|p| polymux_providers::usable(p)) {
-        let preferred = polymux_providers::preferred(&provider.kind);
-        let mut choice = None;
-        for model in provider.models.0.iter().flatten().filter(|m| chat_model(m)) {
-            let pair = (provider.id.as_str(), model.id.as_str());
-            if pair == default {
-                return Some(pair);
-            }
-            if choice.is_none() || model.id == preferred {
-                choice = Some(pair);
-            }
+        let models: Vec<&str> = provider
+            .models
+            .0
+            .iter()
+            .flatten()
+            .filter(|m| chat_model(m))
+            .map(|m| m.id.as_str())
+            .collect();
+        if let Some(model) = models
+            .iter()
+            .find(|m| (provider.id.as_str(), **m) == default)
+        {
+            return Some((provider.id.as_str(), model));
         }
-        first = first.or(choice);
+        // As auto fallbacks choose: a built-in provider with none of its preferences enabled offers nothing.
+        let preferences = polymux_providers::preferences(&provider.kind);
+        let choice = if preferences.is_empty() {
+            models.first().copied()
+        } else {
+            preferences
+                .iter()
+                .find_map(|preferred| models.iter().copied().find(|m| m == preferred))
+        };
+        first = first.or(choice.map(|model| (provider.id.as_str(), model)));
     }
     first
 }
@@ -759,6 +771,37 @@ mod tests {
         assert!(matches!(err.downcast_ref(), Some(Unconfigured::Missing)));
         let err = Model::for_turn(dir, &unset, &[], ("", "")).err().unwrap();
         assert!(matches!(err.downcast_ref(), Some(Unconfigured::None)));
+    }
+
+    #[test]
+    fn unset_walks_the_preferences_and_never_takes_a_model_for_being_first() {
+        let providers = |list: serde_json::Value| -> Vec<polymux_settings::Provider> {
+            serde_json::from_value(list).unwrap()
+        };
+        let legacy = json!({"id":"legacy","type":"openai","enabled":true,"models":[
+            {"id":"gpt-4","enabled":true,"tags":["text"]},
+            {"id":"gpt-6.2-sol","enabled":false,"tags":["text"]}]});
+        let next = json!({"id":"next","type":"openai","enabled":true,"models":[
+            {"id":"gpt-4","enabled":true,"tags":["text"]},
+            {"id":"gpt-6.2-sol","enabled":false,"tags":["text"]},
+            {"id":"gpt-6-sol","enabled":true,"tags":["text"]}]});
+        let local = json!({"id":"local","type":"custom","enabled":true,"models":[
+            {"id":"first","enabled":true},{"id":"second","enabled":true}]});
+        let none = ("", "");
+        assert_eq!(
+            auto_model(&providers(json!([legacy, next])), none),
+            Some(("next", "gpt-6-sol"))
+        );
+        assert_eq!(
+            auto_model(&providers(json!([legacy, local])), none),
+            Some(("local", "first"))
+        );
+        assert_eq!(auto_model(&providers(json!([legacy])), none), None);
+        assert_eq!(
+            auto_model(&providers(json!([legacy])), ("legacy", "gpt-4")),
+            Some(("legacy", "gpt-4")),
+            "the default model the user chose still wins"
+        );
     }
 
     #[test]
