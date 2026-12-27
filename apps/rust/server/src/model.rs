@@ -32,6 +32,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 pub(crate) enum Unconfigured {
     Missing,
     None,
+    /// Providers are set up, but none has a model a bot with no model of its own may take.
+    Unsuitable,
 }
 
 impl std::fmt::Display for Unconfigured {
@@ -39,6 +41,7 @@ impl std::fmt::Display for Unconfigured {
         f.write_str(match self {
             Self::Missing => "this bot's provider is no longer configured; choose a model in its profile",
             Self::None => "no provider is set up",
+            Self::Unsuitable => "no suitable model is turned on",
         })
     }
 }
@@ -133,7 +136,12 @@ impl Model {
         turn: Result<Self>,
     ) -> Result<Self> {
         match turn {
-            Err(error) if matches!(error.downcast_ref(), Some(Unconfigured::None)) => {
+            Err(error)
+                if matches!(
+                    error.downcast_ref(),
+                    Some(Unconfigured::None | Unconfigured::Unsuitable)
+                ) =>
+            {
                 Self::load_with(data, env, || Err(error))
             }
             model => model,
@@ -264,7 +272,13 @@ impl Model {
         default: (&str, &str),
     ) -> Result<Self> {
         let (provider, model) = if definition.model().is_empty() {
-            auto_model(providers, default).ok_or(Unconfigured::None)?
+            auto_model(providers, default).ok_or_else(|| {
+                if providers.iter().any(polymux_providers::usable) {
+                    Unconfigured::Unsuitable
+                } else {
+                    Unconfigured::None
+                }
+            })?
         } else {
             definition.chat_model().ok_or("missing model provider")?
         };
@@ -797,6 +811,30 @@ mod tests {
             Some(("local", "first"))
         );
         assert_eq!(auto_model(&providers(json!([legacy])), none), None);
+        let unset = polymux_store::Agent::default();
+        let reason = |list: serde_json::Value| {
+            let err = Model::for_turn(Path::new("."), &unset, &providers(list), none)
+                .err()
+                .unwrap();
+            match err.downcast_ref::<Unconfigured>() {
+                Some(Unconfigured::None) => "none",
+                Some(Unconfigured::Unsuitable) => "unsuitable",
+                _ => "other",
+            }
+        };
+        assert_eq!(
+            reason(json!([legacy])),
+            "unsuitable",
+            "a provider is set up, just nothing suitable on it"
+        );
+        assert_eq!(reason(json!([])), "none");
+        let off = json!({"id":"off","type":"custom","enabled":false,"models":[
+            {"id":"m","enabled":true}]});
+        assert_eq!(
+            reason(json!([off])),
+            "none",
+            "a turned-off provider is not set up for a turn"
+        );
         assert_eq!(
             auto_model(&providers(json!([legacy])), ("legacy", "gpt-4")),
             Some(("legacy", "gpt-4")),
