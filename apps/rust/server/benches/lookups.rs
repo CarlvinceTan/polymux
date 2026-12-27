@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 fn main() {
     divan::main();
@@ -69,7 +70,26 @@ fn seed_vault(dir: &Path, count: usize) -> VaultStore {
     vault
 }
 
+/// Seeds on another thread: macOS runs a thread slower for a while after it waits on F_FULLFSYNC, which the
+/// measured lookups on this thread would otherwise pick up.
 fn seed_credentials(dir: &Path, count: usize) -> (Store, CredentialStore) {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| seed_here(dir, count))
+            .join()
+            .expect("seed credentials")
+    })
+}
+
+/// Runs a lookup untimed for 200 ms, so the CPU is back at speed after the seeding's flushes when divan measures.
+fn warm_up<T>(mut lookup: impl FnMut() -> T) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(200) {
+        divan::black_box(lookup());
+    }
+}
+
+fn seed_here(dir: &Path, count: usize) -> (Store, CredentialStore) {
     let store = Store::open(&dir.join("polymux.db")).expect("open store");
     let mut secrets =
         CredentialStore::open(&store, &dir.join("credentials")).expect("open credentials");
@@ -192,6 +212,11 @@ fn proxy_bound_check_miss(bencher: divan::Bencher) {
 fn secret_warm_lookup_durable(bencher: divan::Bencher) {
     let dir = Scratch::new("secret-durable");
     let (store, mut secrets) = seed_credentials(dir.path(), 5);
+    warm_up(|| {
+        secrets
+            .get(&store, "bot00", "api_0")
+            .expect("get durable secret")
+    });
     bencher.bench_local(|| {
         secrets
             .get(&store, "bot00", divan::black_box("api_0"))
@@ -203,6 +228,11 @@ fn secret_warm_lookup_durable(bencher: divan::Bencher) {
 fn secret_warm_lookup_ephemeral(bencher: divan::Bencher) {
     let dir = Scratch::new("secret-ephemeral");
     let (store, mut secrets) = seed_credentials(dir.path(), 5);
+    warm_up(|| {
+        secrets
+            .get(&store, "bot00", "session_token")
+            .expect("get ephemeral secret")
+    });
     bencher.bench_local(|| {
         secrets
             .get(&store, "bot00", divan::black_box("session_token"))
