@@ -8,20 +8,26 @@ use std::os::unix::fs::PermissionsExt;
 const BINARY: &str = env!("CARGO_BIN_EXE_polymux-computer-use");
 
 fn start(dir: &TempDir) -> Running {
+    // The profile folder's examples: two levels up in Cargo's older layout, further in its newer one.
     let exe = std::env::current_exe().unwrap();
     let fake = exe
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join("fake_cua");
+        .ancestors()
+        .map(|dir| dir.join("examples").join("fake_cua"))
+        .find(|path| path.is_file())
+        .expect("the fake_cua example is built");
     let driver = dir.0.join("cua-driver");
+    // cp writes the program, so this process never holds it open for writing (Linux's ETXTBSY).
+    let source = dir.0.join("cua-driver.src");
     fs::write(
-        &driver,
+        &source,
         format!("#!/bin/sh\nexec {} \"$@\"\n", fake.display()),
     )
     .unwrap();
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(&source)
+        .arg(&driver)
+        .status();
+    assert!(copied.is_ok_and(|status| status.success()), "cp cua-driver");
     fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
     Running::start(
         BINARY,
