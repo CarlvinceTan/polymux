@@ -193,7 +193,7 @@ async fn pass(http: &Arc<Http>) {
             Ok(Some(item)) => item,
             Ok(None) => break,
             Err(error) => {
-                eprintln!("claim push notification: {error}");
+                log!("claim push notification: {error}");
                 break;
             }
         };
@@ -208,13 +208,13 @@ async fn pass(http: &Arc<Http>) {
                 .finish_push(&item, &rejected)
                 .and_then(|()| store.revoke_push(&item.pairing))
             {
-                eprintln!("cancel revoked push notification: {error}");
+                log!("cancel revoked push notification: {error}");
             }
             continue;
         }
         let result = sender.send(&item, None).await;
         if let Err(error) = http.state.lock().unwrap().finish_push(&item, &result) {
-            eprintln!("save push notification outcome: {error}");
+            log!("save push notification outcome: {error}");
         }
     }
 }

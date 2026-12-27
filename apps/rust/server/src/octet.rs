@@ -2316,7 +2316,7 @@ impl Runtime {
         ) {
             Ok(parts) => parts,
             Err(error) => {
-                eprintln!("level=WARN msg=\"read memory\" error={error:?}");
+                log!("level=WARN msg=\"read memory\" error={error:?}");
                 vec![memory_ctx::MEMORY_UNAVAILABLE.to_owned()]
             }
         }
@@ -3037,15 +3037,15 @@ impl Runtime {
                     self.show_retry(state, run, attempts)?;
                 }
                 attempts += 1;
-                if entry.model != chain.own.1 {
-                    let notice = self.switch_notice(
+                // Said only once this model has replied, so a failed fallback never claims it answered.
+                let notice = (entry.model != chain.own.1).then(|| {
+                    self.switch_notice(
                         &providers,
                         chain,
                         entry,
                         health.limited(&format!("{}/{}", chain.own.0, chain.own.1)),
-                    );
-                    self.show_notice(state, run, notice)?;
-                }
+                    )
+                });
                 let (mut tries, mut waited) = (0u32, Duration::ZERO);
                 let failure = loop {
                     self.retarget(build()?, chain.allow_keyless)?;
@@ -3070,6 +3070,9 @@ impl Runtime {
                         Ok(done) => {
                             health.settle(&id, epoch, None, Clock::now());
                             chain.current = Some(id);
+                            if let Some(notice) = notice {
+                                self.show_notice(state, run, notice)?;
+                            }
                             return Ok(done);
                         }
                         Err(error) => error,
@@ -3077,7 +3080,10 @@ impl Runtime {
                     let report = match error.downcast_ref::<ProviderFailed>() {
                         Some(ProviderFailed(report)) => report.clone(),
                         None => {
-                            eprintln!("level=WARN msg=\"model attempt failed\" error={error}");
+                            log!(
+                                "level=WARN msg=\"model attempt failed\" model={id} error={:?}",
+                                error.to_string()
+                            );
                             return Err(error);
                         }
                     };
@@ -3090,6 +3096,11 @@ impl Runtime {
                         ..turn.clone()
                     };
                     let failure = Failure::read(&report, SystemTime::now());
+                    log!(
+                        "level=WARN msg=\"model attempt failed\" model={id} status={} error={:?}",
+                        failure.status,
+                        redacted(fallback::reason(&report))
+                    );
                     if failure.started || failure.context_full {
                         break (report, failure);
                     }
@@ -3179,7 +3190,7 @@ impl Runtime {
     }
 
     fn show_notice(&self, state: &State, run: &mut Run, notice: String) -> Result<()> {
-        eprintln!(
+        log!(
             "level=WARN msg=\"model switched\" run={} notice={notice:?}",
             run.id
         );

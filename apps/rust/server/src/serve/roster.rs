@@ -129,7 +129,7 @@ impl Roster {
             // A child worker exits when its bot is deleted or has nothing queued.
             while let Some(ended) = children.try_join_next() {
                 if let Err(error) = ended {
-                    eprintln!("child worker ended: {error}");
+                    log!("child worker ended: {error}");
                 }
             }
         }
@@ -138,7 +138,7 @@ impl Roster {
         }
         while let Some(ended) = children.join_next().await {
             if let Err(error) = ended {
-                eprintln!("child worker ended: {error}");
+                log!("child worker ended: {error}");
             }
         }
         Ok(())
@@ -181,7 +181,7 @@ impl Roster {
             let claim = match claim {
                 Ok(claim) => claim,
                 Err(error) => {
-                    eprintln!("child worker for {agent} could not claim: {error}");
+                    log!("child worker for {agent} could not claim: {error}");
                     break;
                 }
             };
@@ -198,7 +198,7 @@ impl Roster {
             let mut runtime = match runtime {
                 Ok(runtime) => runtime,
                 Err((error, summary)) => {
-                    eprintln!("child task {job} on {agent} cannot run: {}", error.detail);
+                    log!("child task {job} on {agent} cannot run: {}", error.detail);
                     refuse(&http, &agent, &job, error, summary)?;
                     continue;
                 }
@@ -225,7 +225,7 @@ impl Roster {
                 {
                     break;
                 }
-                eprintln!("child task {job} on {agent} failed: {error}");
+                log!("child task {job} on {agent} failed: {error}");
                 let failed = failed(error.to_string());
                 refuse(&http, &agent, &job, failed, "Reply failed")?;
             }
@@ -283,7 +283,7 @@ impl Roster {
             let mut runtime = match runtime {
                 Ok(runtime) => runtime,
                 Err((error, summary)) => {
-                    eprintln!("bot {agent} cannot run: {}", error.detail);
+                    log!("bot {agent} cannot run: {}", error.detail);
                     refuse(&http, &agent, &job, error, summary)?;
                     continue;
                 }
@@ -306,7 +306,7 @@ impl Roster {
                     break;
                 }
                 // One job the runtime cannot run must not take the server down.
-                eprintln!("bot {agent} could not run job {job}: {error}");
+                log!("bot {agent} could not run job {job}: {error}");
                 let failed = failed(error.to_string());
                 refuse(&http, &agent, &job, failed, "Reply failed")?;
             }

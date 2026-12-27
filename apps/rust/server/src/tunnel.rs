@@ -153,7 +153,7 @@ impl Sidecar {
                 Ok(()) => "the sidecar exited".to_owned(),
                 Err(err) => err.to_string(),
             };
-            eprintln!("level=WARN msg=\"tunnel unavailable\" error={error:?}");
+            log!("level=WARN msg=\"tunnel unavailable\" error={error:?}");
             if started.elapsed() > Duration::from_secs(60) {
                 delay = Duration::from_secs(2);
             }
@@ -211,7 +211,7 @@ impl Sidecar {
                             origin: origin.clone(),
                             ticket: ticket.to_owned(),
                         }));
-                        eprintln!("level=INFO msg=\"tunnel ready\"");
+                        log!("level=INFO msg=\"tunnel ready\"");
                     }
                 }
             }

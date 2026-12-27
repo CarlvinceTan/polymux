@@ -637,7 +637,7 @@ impl Nested {
                                 &run, &thread, &agent, &id, &command, &ended.wrapped, ended.failed,
                             );
                             if let Err(error) = queued {
-                                eprintln!("level=ERROR msg=\"report background command\" run={run} error={error}");
+                                log!("level=ERROR msg=\"report background command\" run={run} error={error}");
                             }
                         }
                         drop(job);

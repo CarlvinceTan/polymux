@@ -121,7 +121,7 @@ impl Files {
             // Complete the file transaction before the request's maintenance permit drops.
             Ok(next) => tokio::task::block_in_place(|| {
                 self.apply(state, &id, &method, next).unwrap_or_else(|err| {
-                    eprintln!("draft request failed: {err}");
+                    log!("draft request failed: {err}");
                     fail(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "server",

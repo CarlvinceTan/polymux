@@ -739,7 +739,7 @@ async fn peer_move_receive(
         if let Err(err) = fs::remove_dir_all(&folder)
             && err.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("clean up invalid transfer: {err}");
+            log!("clean up invalid transfer: {err}");
         }
         return fail(
             StatusCode::UNPROCESSABLE_ENTITY,

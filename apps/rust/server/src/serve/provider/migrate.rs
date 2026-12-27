@@ -30,14 +30,14 @@ pub(crate) fn run(store: &mut Store, settings: &Settings) {
     // a migration that runs again.
     if !remap.is_empty() {
         if let Err(error) = store.rewrite_agents(|data| repoint_agent(data, &remap)) {
-            eprintln!("repoint bots at merged providers: {error}");
+            log!("repoint bots at merged providers: {error}");
             return;
         }
         remap_settings(settings, &remap);
     }
     // What is already saved is kept as it is, even where a save would now refuse it.
     if let Err(error) = settings.store.set_providers(&next) {
-        eprintln!("migrate providers: {error:?}");
+        log!("migrate providers: {error:?}");
     }
     settings.providers_changed();
 }
@@ -77,7 +77,7 @@ fn remap_settings(settings: &Settings, remap: &BTreeMap<String, String>) {
         patch.live_fallback = Some(fallback);
     }
     if let Err(error) = settings.store.update(&patch) {
-        eprintln!("repoint settings at merged providers: {error:?}");
+        log!("repoint settings at merged providers: {error:?}");
     }
 }
 

@@ -69,7 +69,7 @@ fn serves_transport_with_the_plugin_environment() {
         let denied = plugin.request("GET", "/transport", auth, None);
         assert_eq!((denied.status, denied.body.as_str()), (401, ""));
     }
-    let bare = plugin.request("GET", "/health", Some("test-token"), None);
+    let bare = plugin.request("GET", "/health", Some(&plugin.token), None);
     assert_eq!(bare.status, 200, "a bare token passes, as in Go");
     assert!(plugin.stop());
     let log = fs::read_to_string(dir.0.join("log")).unwrap();

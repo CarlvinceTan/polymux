@@ -112,6 +112,13 @@ pub const PREFERRED: &[(&str, &str)] = &[
     ("xiaomi-token-plan-sgp", "mimo-v2.6-pro"),
 ];
 
+/// What auto fallbacks try after a provider's preferred model, best first.
+pub const SUCCESSORS: &[(&str, &[&str])] = &[
+    ("github-copilot", &["gpt-6-sol", "gpt-5.6-sol"]),
+    ("openai", &["gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol"]),
+    ("openai-codex", &["gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol"]),
+];
+
 fn lookup<'a>(table: &'a [(&'a str, &'a str)], key: &str) -> Option<&'a str> {
     table.iter().find(|(id, _)| *id == key).map(|(_, v)| *v)
 }
@@ -173,6 +180,21 @@ pub fn preferred(kind: &str) -> &str {
     lookup(PREFERRED, builtin_id(kind)).unwrap_or_default()
 }
 
+/// The models auto fallbacks may pick for a type, best first: its preferred model, then its successors.
+pub fn preferences(kind: &str) -> Vec<&'static str> {
+    let kind = builtin_id(kind);
+    let first = PREFERRED
+        .iter()
+        .find(|(id, _)| *id == kind)
+        .map(|(_, model)| *model);
+    let rest = SUCCESSORS
+        .iter()
+        .find(|(id, _)| *id == kind)
+        .map(|(_, models)| *models)
+        .unwrap_or_default();
+    first.into_iter().chain(rest.iter().copied()).collect()
+}
+
 /// Whether each provider of this type is its own server, so two of them are two
 /// providers rather than two connections of one.
 pub fn standalone(kind: &str) -> bool {
@@ -207,6 +229,7 @@ mod tests {
             RECOMMENDED.iter().map(|(id, _)| *id).collect(),
             GENERATES.iter().map(|(id, _)| *id).collect(),
             PREFERRED.iter().map(|(id, _)| *id).collect(),
+            SUCCESSORS.iter().map(|(id, _)| *id).collect(),
         ] {
             let names: Vec<&str> = table;
             let mut sorted = names.clone();
@@ -223,6 +246,27 @@ mod tests {
         assert_eq!(builtin_id("gemini"), "google");
         assert_eq!(builtin_id("openai"), "openai");
         assert_eq!(preferred("gemini"), preferred("google"));
+    }
+
+    #[test]
+    fn preferences_start_with_the_preferred_model_and_never_repeat() {
+        assert_eq!(
+            preferences("openai"),
+            ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol"]
+        );
+        assert_eq!(preferences("gemini"), [preferred("gemini")]);
+        assert!(preferences("custom").is_empty());
+        for (kind, _) in SUCCESSORS {
+            let all = preferences(kind);
+            let mut unique = all.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), all.len(), "{kind} repeats a model");
+            assert!(
+                !preferred(kind).is_empty(),
+                "{kind} has successors but no preferred model"
+            );
+        }
     }
 
     #[test]

@@ -251,6 +251,7 @@ Use the shared entrypoints rather than duplicating build commands:
 | Command | Purpose |
 | --- | --- |
 | `scripts/test.sh server [args...]` | Rust server crate tests (`cargo test --locked`); arguments are forwarded. |
+| `scripts/test.sh crates [args...]` | Rust `store`, `providers`, `settings` and `vault` crate tests; arguments are forwarded. |
 | `scripts/test.sh plugins [args...]` | Rust plugin workspace, Permissions and Canvas tests; arguments are forwarded. |
 | `scripts/test.sh swift [args...]` | Swift package tests; filters and other arguments are forwarded. |
 | `scripts/test.sh tools` | Script regression tests, without contacting deployment services. |

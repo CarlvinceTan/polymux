@@ -617,8 +617,9 @@ fn advertisement(
     }
     if crate::lan::advertised_ips(device.ip(), crate::lan::lan_addrs()).is_empty() {
         let message = "level=INFO msg=\"Bonjour advertisement skipped: no eligible IP addresses\"";
-        eprintln!("{message}");
-        writeln!(log, "{message}")?;
+        let line = crate::stamped(&message);
+        eprintln!("{line}");
+        writeln!(log, "{line}")?;
         return Ok(None);
     }
     let text = format!("k={server_id}");
@@ -634,8 +635,9 @@ fn advertisement(
             Some(host) => instance_for(&host),
             None => {
                 let message = "level=WARN msg=\"Bonjour advertisement unavailable\" error=\"bonjour hostname: hostname unavailable\"";
-                eprintln!("{message}");
-                writeln!(log, "{message}")?;
+                let line = crate::stamped(&message);
+                eprintln!("{line}");
+                writeln!(log, "{line}")?;
                 return Ok(None);
             }
         },
@@ -659,8 +661,9 @@ fn advertisement(
         Err(error) => {
             let message =
                 format!("level=WARN msg=\"Bonjour advertisement unavailable\" error={error:?}");
-            eprintln!("{message}");
-            writeln!(log, "{message}")?;
+            let line = crate::stamped(&message);
+            eprintln!("{line}");
+            writeln!(log, "{line}")?;
             Ok(None)
         }
     }
@@ -1213,16 +1216,18 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let message = format!(
         "level=INFO msg=\"Polymux is listening\" address={address} data={data:?} mode={mode}"
     );
-    eprintln!("{message}");
-    writeln!(log, "{message}")?;
+    let line = crate::stamped(&message);
+    eprintln!("{line}");
+    writeln!(log, "{line}")?;
     for (lane, socket) in [("device TLS", &device), ("public HTTP", &public)] {
         if let Some(socket) = socket {
             let message = format!(
                 "level=INFO msg=\"Polymux {lane} listener ready\" address={}",
                 socket.local_addr()?
             );
-            eprintln!("{message}");
-            writeln!(log, "{message}")?;
+            let line = crate::stamped(&message);
+            eprintln!("{line}");
+            writeln!(log, "{line}")?;
         }
     }
     #[cfg(target_os = "macos")]
@@ -1557,7 +1562,7 @@ async fn start_proxy(
     match crate::proxy::Proxy::start(&data.join("proxy"), fill, bound).await {
         Ok(proxy) => Some(proxy),
         Err(error) => {
-            eprintln!("level=WARN msg=\"secret proxy unavailable\" error={error:?}");
+            log!("level=WARN msg=\"secret proxy unavailable\" error={error:?}");
             None
         }
     }
@@ -1589,7 +1594,7 @@ fn start_ssh(
     match crate::sshagent::Agent::start(keys) {
         Ok(agent) => Some(Arc::new(agent)),
         Err(error) => {
-            eprintln!("level=WARN msg=\"SSH key agent unavailable\" error={error:?}");
+            log!("level=WARN msg=\"SSH key agent unavailable\" error={error:?}");
             None
         }
     }

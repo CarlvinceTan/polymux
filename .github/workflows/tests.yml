@@ -53,6 +53,24 @@ jobs:
         if: needs.changes.outputs.server != 'true'
         run: echo 'No server inputs changed; retain a successful server check for the deployer.'
 
+  crates:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Ubuntu 24.04 moved links such as US/Eastern to tzdata-legacy; the store's zone test needs them.
+      - name: Install legacy zone names
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends tzdata-legacy
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test store, providers, settings and vault
+        run: scripts/test.sh crates
+
   plugins:
     needs: changes
     if: needs.changes.outputs.plugins == 'true'

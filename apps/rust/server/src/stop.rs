@@ -346,14 +346,14 @@ pub(crate) async fn thread(
             Ok(true) => match store.has_direct_thread(&target) {
                 Ok(true) => {
                     if let Err(error) = store.stop_direct(&target, withdraw) {
-                        eprintln!("prompt stop failed for {target}: {error}");
+                        log!("prompt stop failed for {target}: {error}");
                         return server_error();
                     }
                     true
                 }
                 Ok(false) => {
                     if let Err(error) = store.stop_group(&target, withdraw) {
-                        eprintln!("group stop failed for {target}: {error}");
+                        log!("group stop failed for {target}: {error}");
                         return server_error();
                     }
                     false
@@ -388,7 +388,7 @@ async fn settle_journal(settle: Option<&Path>) {
                         Some(std::fs::TryLockError::WouldBlock)
                     ) => {}
                 Err(error) => {
-                    eprintln!("prompt stop settlement deferred: {error}");
+                    log!("prompt stop settlement deferred: {error}");
                     break;
                 }
             }
@@ -396,7 +396,7 @@ async fn settle_journal(settle: Option<&Path>) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         if waited && data.join(".prompt-checkpoint").exists() {
-            eprintln!("prompt stop is still awaiting the writer lock");
+            log!("prompt stop is still awaiting the writer lock");
         }
     }
 }

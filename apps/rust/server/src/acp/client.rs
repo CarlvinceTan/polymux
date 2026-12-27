@@ -174,7 +174,7 @@ impl Session {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    eprintln!("acp agent stderr: {line}");
+                    log!("acp agent stderr: {line}");
                 }
             });
         }

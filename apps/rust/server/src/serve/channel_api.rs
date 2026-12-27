@@ -108,7 +108,7 @@ pub(crate) fn decide_link(state: &State, host: &Arc<PluginHost>, thread: &str, c
     match decided {
         Ok(Some(link)) => {
             let bot = state.lock().unwrap().channel_bot_of(&link.thread).unwrap_or_default();
-            eprintln!("level=INFO msg=\"channel link approved\" plugin={} thread={}", link.plugin, link.thread);
+            log!("level=INFO msg=\"channel link approved\" plugin={} thread={}", link.plugin, link.thread);
             let body = serde_json::json!({ "type": "linked", "handle": link.handle, "threadID": link.thread,
                 "role": link.role, "bot": { "id": bot.0, "name": bot.1 } })
             .to_string();
@@ -264,7 +264,7 @@ pub(crate) async fn request(
                     if let Err(error) = state.lock().unwrap().channel_link_card(&id, &title) {
                         return refused(error);
                     }
-                    eprintln!("level=INFO msg=\"channel link waits for approval\" plugin={kind} thread={thread}");
+                    log!("level=INFO msg=\"channel link waits for approval\" plugin={kind} thread={thread}");
                     let bot = state.lock().unwrap().channel_bot_of(&thread).unwrap_or_default();
                     json(
                         StatusCode::ACCEPTED,
@@ -379,7 +379,7 @@ fn owner_message(
         attachments: (!input.attachments.is_empty()).then_some(input.attachments),
         ..Default::default()
     };
-    eprintln!("level=INFO msg=\"channel message\" source={kind} thread={}", link.thread);
+    log!("level=INFO msg=\"channel message\" source={kind} thread={}", link.thread);
     let origin = polymux_store::Origin { plugin: kind, handle: &link.handle, inbound: &input.id };
     crate::admit::accept(
         state.clone(),

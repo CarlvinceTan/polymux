@@ -27,8 +27,8 @@ pub mod registry;
 pub mod sha256;
 
 pub use catalogue::{
-    catalogue, generates, key_hint, media, preferred, recommended, settings_type, standalone,
-    CATALOGUE, GENERATES, LOCAL_LEVELS, PREFERRED, RECOMMENDED,
+    catalogue, generates, key_hint, media, preferences, preferred, recommended, settings_type,
+    standalone, CATALOGUE, GENERATES, LOCAL_LEVELS, PREFERRED, RECOMMENDED, SUCCESSORS,
 };
 pub use connect::{active, key_id, migrate, new_connection_id, next_name, union, usable};
 pub use credentials::{
