@@ -881,6 +881,25 @@ impl Store {
         Ok(event.message.take().expect("append returns its message"))
     }
 
+    /// Commits streamed partial text of an in-flight reply without waiting for the disk.
+    ///
+    /// In WAL mode synchronous=NORMAL skips the sync at commit; the frames become durable at the next FULL commit
+    /// or checkpoint, which syncs the whole log. A power loss before then can only drop the log's unsynced tail:
+    /// each WAL frame carries a checksum chained from the frames before it, so SQLite stops replaying at the first
+    /// frame that didn't reach the disk intact, even if later ones did, and the database stays at an earlier
+    /// commit. What can be lost is the reply's most recent streamed text. Its message is then still `streaming`, so
+    /// restart recovery marks it interrupted, and a resumed turn starts the reply again from empty parts.
+    pub fn append_progress(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+    ) -> Result<Message, JournalError> {
+        let mut store = Progress::new(self)?;
+        let saved = store.append_message(event, message);
+        store.restore()?;
+        saved
+    }
+
     pub fn saved_message(&self, thread: &str, id: &str) -> Result<Option<Message>, JournalError> {
         let data = self
             .0
@@ -1254,6 +1273,49 @@ impl Store {
             .filter(|run| run.trigger != "routine" && self.resume_ready(run))
             .map(|run| run.id)
             .collect())
+    }
+}
+
+/// A store committing at synchronous=NORMAL; it goes back to FULL when restored or dropped, so an error or a panic
+/// can't leave acknowledged writes unsynced.
+struct Progress<'a> {
+    store: &'a mut Store,
+    restored: bool,
+}
+
+impl<'a> Progress<'a> {
+    fn new(store: &'a mut Store) -> rusqlite::Result<Self> {
+        store.0.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(Self {
+            store,
+            restored: false,
+        })
+    }
+
+    fn restore(mut self) -> rusqlite::Result<()> {
+        self.restored = true;
+        self.store.0.pragma_update(None, "synchronous", "FULL")
+    }
+}
+
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self.store.0.pragma_update(None, "synchronous", "FULL");
+        }
+    }
+}
+
+impl std::ops::Deref for Progress<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        self.store
+    }
+}
+
+impl std::ops::DerefMut for Progress<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.store
     }
 }
 
@@ -2449,6 +2511,128 @@ fn recovery_rows_with<T: serde::de::DeserializeOwned + Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synchronous(store: &Store) -> i64 {
+        store
+            .0
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap()
+    }
+
+    fn reply_event(kind: &str, reply: &Message) -> MessageEvent {
+        MessageEvent {
+            conversation_id: reply.thread_id.clone(),
+            kind: kind.to_owned(),
+            message_id: Some(reply.id.clone()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_lost_progress_tail_leaves_a_consistent_store_and_an_interrupted_reply() {
+        let dir = std::env::temp_dir().join(format!("polymux-progress-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("polymux.db");
+        let mut store = Store::open(&file).unwrap();
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('a','{}');
+                 INSERT INTO threads(id,agent_id) VALUES('a','a');",
+            )
+            .unwrap();
+        store
+            .admit_text("a", "first", "hello", None, None, false, (None, None))
+            .unwrap();
+        let mut run = store.new_run("first", "a", "a", "message").unwrap();
+        let reply = Message {
+            id: format!("reply:{}", run.id),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            agent_id: Some("a".to_owned()),
+            run_id: Some(run.id.clone()),
+            reply_to_id: Some("first".to_owned()),
+            ..Default::default()
+        };
+        run.status = "running".to_owned();
+        run.message_id = Some(reply.id.clone());
+        store.run_event(&mut run, "run.update").unwrap();
+        let mut reply = store
+            .append_message(reply_event("message.start", &reply), reply)
+            .unwrap();
+
+        // Everything up to here was acknowledged; the deltas after it are not synced.
+        let wal = dir.join("polymux.db-wal");
+        let acknowledged = fs::metadata(&wal).unwrap().len() as usize;
+        let mut text = String::new();
+        for chunk in ["Once ", "upon ", "a ", "time"] {
+            text.push_str(chunk);
+            reply.parts = Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some(text.clone()),
+                ..Default::default()
+            }]);
+            let event = MessageEvent {
+                text: Some(chunk.to_owned()),
+                ..reply_event("message.delta", &reply)
+            };
+            reply = store.append_progress(event, reply).unwrap();
+            assert_eq!(
+                synchronous(&store),
+                2,
+                "progress left the connection unsynced"
+            );
+        }
+        let log = fs::read(&wal).unwrap();
+        let database = fs::read(&file).unwrap();
+        let page = store
+            .0
+            .pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))
+            .unwrap() as usize;
+        assert!(log.len() >= acknowledged + 4 * (24 + page));
+
+        // A power cut can lose the unsynced tail, or keep a later frame without an earlier one.
+        let tail = log[..acknowledged + (24 + page) / 2].to_vec();
+        let mut torn = log.clone();
+        torn[acknowledged + 24 + 16] ^= 0xff;
+        for (name, wal) in [("tail", tail), ("torn", torn)] {
+            let copy = dir.join(name);
+            fs::create_dir(&copy).unwrap();
+            fs::write(copy.join("polymux.db"), &database).unwrap();
+            fs::write(copy.join("polymux.db-wal"), wal).unwrap();
+            let mut recovered = Store::open(&copy.join("polymux.db")).unwrap();
+            let check: String = recovered
+                .0
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(check, "ok", "{name}");
+            let saved = recovered.saved_message("a", &reply.id).unwrap().unwrap();
+            assert_eq!(saved.status, "streaming", "{name}");
+            assert!(saved.parts.unwrap_or_default().is_empty(), "{name}");
+            recovered.recover().unwrap();
+            let saved = recovered.saved_message("a", &reply.id).unwrap().unwrap();
+            assert_eq!(saved.status, "error", "{name}");
+        }
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_puts_the_sync_back_after_an_error() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        let mut store = Store::new(db);
+        let orphan = Message {
+            id: "orphan".to_owned(),
+            thread_id: "missing".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            ..Default::default()
+        };
+        let failed = store.append_progress(reply_event("message.delta", &orphan), orphan);
+        assert!(failed.is_err());
+        assert_eq!(synchronous(&store), 2);
+    }
 
     #[test]
     fn direct_context_keeps_go_roster_order_and_rejects_unsupported_history() {

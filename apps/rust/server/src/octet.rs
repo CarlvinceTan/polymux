@@ -5257,7 +5257,8 @@ fn append_delta(state: &State, reply: Message, text: String) -> Result<Message> 
         text: Some(text),
         ..reply_event("message.delta", &reply, None)
     };
-    Ok(store.append_message(event, reply)?)
+    // Streamed text is progress: the next acknowledged commit makes it durable.
+    Ok(store.append_progress(event, reply)?)
 }
 
 async fn send(input: &mut tokio::process::ChildStdin, value: Value) -> Result<()> {
