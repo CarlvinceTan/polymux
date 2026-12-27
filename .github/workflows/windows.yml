@@ -51,6 +51,21 @@ jobs:
       - name: Test store
         if: ${{ !cancelled() }}
         run: cd apps/rust/store && cargo test --locked
+      # Advisory: times durable commits on this runner's disk and never fails the build.
+      - name: Measure durable writes
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          cd apps/rust/store && cargo run --locked --release --example durable_writes | tee "$RUNNER_TEMP/durable-writes.md"
+          { echo "### Durable writes ($RUNNER_OS $RUNNER_ARCH)"; cat "$RUNNER_TEMP/durable-writes.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload durable write timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: durable-writes-${{ matrix.os }}
+          path: ${{ runner.temp }}/durable-writes.md
+          if-no-files-found: ignore
       - name: Test vault
         if: ${{ !cancelled() }}
         run: cd apps/rust/vault && cargo test --locked
