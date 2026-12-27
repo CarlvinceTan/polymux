@@ -320,13 +320,14 @@ impl Store {
         )?;
         run.parent_run_id = work.parent_run_id;
         append_run(&tx, &mut run, "run.start")?;
-        tx.sql.commit()?;
+        tx.commit()?;
         Ok(())
     }
 
     pub(crate) fn recovery_tx(&mut self) -> rusqlite::Result<RecoveryTx<'_>> {
+        // A savepoint commits like a transaction on its own and nests inside a `Group`.
         Ok(RecoveryTx {
-            sql: self.0.transaction()?,
+            sql: Sql::Point(self.0.savepoint()?),
             wakes: &self.2,
         })
     }
@@ -408,9 +409,10 @@ impl Store {
         withdraw: bool,
     ) -> Result<bool, JournalError> {
         let tx = RecoveryTx {
-            sql: self
-                .0
-                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            sql: Sql::Tx(
+                self.0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            ),
             wakes: &self.2,
         };
         if withdraw {
@@ -881,6 +883,25 @@ impl Store {
         Ok(event.message.take().expect("append returns its message"))
     }
 
+    /// Commits streamed partial text of an in-flight reply without waiting for the disk.
+    ///
+    /// In WAL mode synchronous=NORMAL skips the sync at commit; the frames become durable at the next FULL commit
+    /// or checkpoint, which syncs the whole log. A power loss before then can only drop the log's unsynced tail:
+    /// each WAL frame carries a checksum chained from the frames before it, so SQLite stops replaying at the first
+    /// frame that didn't reach the disk intact, even if later ones did, and the database stays at an earlier
+    /// commit. What can be lost is the reply's most recent streamed text. Its message is then still `streaming`, so
+    /// restart recovery marks it interrupted, and a resumed turn starts the reply again from empty parts.
+    pub fn append_progress(
+        &mut self,
+        event: MessageEvent,
+        message: Message,
+    ) -> Result<Message, JournalError> {
+        let mut store = Progress::new(self)?;
+        let saved = store.append_message(event, message);
+        store.restore()?;
+        saved
+    }
+
     pub fn saved_message(&self, thread: &str, id: &str) -> Result<Option<Message>, JournalError> {
         let data = self
             .0
@@ -1257,6 +1278,96 @@ impl Store {
     }
 }
 
+/// Store writes that commit together, so they cost one synced commit. Each write's own transaction nests inside as a
+/// savepoint; dropped without `commit`, the group rolls every write back. Wakes fire inside the group, before its
+/// commit, so anything that reads after a wake must read under the store lock, which the group holds until it ends.
+pub struct Group<'a> {
+    store: &'a mut Store,
+    committed: bool,
+}
+
+impl Store {
+    pub fn group(&mut self) -> rusqlite::Result<Group<'_>> {
+        self.0.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(Group {
+            store: self,
+            committed: false,
+        })
+    }
+}
+
+impl Group<'_> {
+    pub fn commit(mut self) -> rusqlite::Result<()> {
+        self.store.0.execute_batch("COMMIT")?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Group<'_> {
+    fn drop(&mut self) {
+        if !self.committed && !self.store.0.is_autocommit() {
+            let _ = self.store.0.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl std::ops::Deref for Group<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        self.store
+    }
+}
+
+impl std::ops::DerefMut for Group<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.store
+    }
+}
+
+/// A store committing at synchronous=NORMAL; it goes back to FULL when restored or dropped, so an error or a panic
+/// can't leave acknowledged writes unsynced.
+struct Progress<'a> {
+    store: &'a mut Store,
+    restored: bool,
+}
+
+impl<'a> Progress<'a> {
+    fn new(store: &'a mut Store) -> rusqlite::Result<Self> {
+        store.0.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(Self {
+            store,
+            restored: false,
+        })
+    }
+
+    fn restore(mut self) -> rusqlite::Result<()> {
+        self.restored = true;
+        self.store.0.pragma_update(None, "synchronous", "FULL")
+    }
+}
+
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self.store.0.pragma_update(None, "synchronous", "FULL");
+        }
+    }
+}
+
+impl std::ops::Deref for Progress<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        self.store
+    }
+}
+
+impl std::ops::DerefMut for Progress<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.store
+    }
+}
+
 fn transcript_key(path: &str) -> (bool, PathBuf) {
     if let Some(id) = path
         .strip_prefix("durable:")
@@ -1286,21 +1397,32 @@ fn transcript_key(path: &str) -> (bool, PathBuf) {
 }
 
 pub(crate) struct RecoveryTx<'a> {
-    sql: Transaction<'a>,
+    sql: Sql<'a>,
     wakes: &'a crate::wake::Wakes,
 }
 
-impl<'a> std::ops::Deref for RecoveryTx<'a> {
-    type Target = Transaction<'a>;
+enum Sql<'a> {
+    Tx(Transaction<'a>),
+    Point(rusqlite::Savepoint<'a>),
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.sql
+impl std::ops::Deref for RecoveryTx<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match &self.sql {
+            Sql::Tx(tx) => tx,
+            Sql::Point(point) => point,
+        }
     }
 }
 
 impl RecoveryTx<'_> {
     pub(crate) fn commit(self) -> rusqlite::Result<()> {
-        self.sql.commit()
+        match self.sql {
+            Sql::Tx(tx) => tx.commit(),
+            Sql::Point(point) => point.commit(),
+        }
     }
 }
 
@@ -2449,6 +2571,268 @@ fn recovery_rows_with<T: serde::de::DeserializeOwned + Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synchronous(store: &Store) -> i64 {
+        store
+            .0
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap()
+    }
+
+    fn reply_event(kind: &str, reply: &Message) -> MessageEvent {
+        MessageEvent {
+            conversation_id: reply.thread_id.clone(),
+            kind: kind.to_owned(),
+            message_id: Some(reply.id.clone()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_lost_progress_tail_leaves_a_consistent_store_and_an_interrupted_reply() {
+        let dir = std::env::temp_dir().join(format!("polymux-progress-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("polymux.db");
+        let mut store = Store::open(&file).unwrap();
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('a','{}');
+                 INSERT INTO threads(id,agent_id) VALUES('a','a');",
+            )
+            .unwrap();
+        store
+            .admit_text("a", "first", "hello", None, None, false, (None, None))
+            .unwrap();
+        let mut run = store.new_run("first", "a", "a", "message").unwrap();
+        let reply = Message {
+            id: format!("reply:{}", run.id),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            agent_id: Some("a".to_owned()),
+            run_id: Some(run.id.clone()),
+            reply_to_id: Some("first".to_owned()),
+            ..Default::default()
+        };
+        run.status = "running".to_owned();
+        run.message_id = Some(reply.id.clone());
+        store.run_event(&mut run, "run.update").unwrap();
+        let mut reply = store
+            .append_message(reply_event("message.start", &reply), reply)
+            .unwrap();
+
+        // Everything up to here was acknowledged; the deltas after it are not synced.
+        let wal = dir.join("polymux.db-wal");
+        let acknowledged = fs::metadata(&wal).unwrap().len() as usize;
+        let mut text = String::new();
+        for chunk in ["Once ", "upon ", "a ", "time"] {
+            text.push_str(chunk);
+            reply.parts = Some(vec![Part {
+                kind: "text".to_owned(),
+                text: Some(text.clone()),
+                ..Default::default()
+            }]);
+            let event = MessageEvent {
+                text: Some(chunk.to_owned()),
+                ..reply_event("message.delta", &reply)
+            };
+            reply = store.append_progress(event, reply).unwrap();
+            assert_eq!(
+                synchronous(&store),
+                2,
+                "progress left the connection unsynced"
+            );
+        }
+        let log = fs::read(&wal).unwrap();
+        let database = fs::read(&file).unwrap();
+        let page = store
+            .0
+            .pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))
+            .unwrap() as usize;
+        assert!(log.len() >= acknowledged + 4 * (24 + page));
+
+        // A power cut can lose the unsynced tail, or keep a later frame without an earlier one.
+        let tail = log[..acknowledged + (24 + page) / 2].to_vec();
+        let mut torn = log.clone();
+        torn[acknowledged + 24 + 16] ^= 0xff;
+        for (name, wal) in [("tail", tail), ("torn", torn)] {
+            let copy = dir.join(name);
+            fs::create_dir(&copy).unwrap();
+            fs::write(copy.join("polymux.db"), &database).unwrap();
+            fs::write(copy.join("polymux.db-wal"), wal).unwrap();
+            let mut recovered = Store::open(&copy.join("polymux.db")).unwrap();
+            let check: String = recovered
+                .0
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(check, "ok", "{name}");
+            let saved = recovered.saved_message("a", &reply.id).unwrap().unwrap();
+            assert_eq!(saved.status, "streaming", "{name}");
+            assert!(saved.parts.unwrap_or_default().is_empty(), "{name}");
+            recovered.recover().unwrap();
+            let saved = recovered.saved_message("a", &reply.id).unwrap().unwrap();
+            assert_eq!(saved.status, "error", "{name}");
+        }
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_puts_the_sync_back_after_an_error() {
+        let db = crate::migrate::open_schema(Path::new(":memory:")).unwrap();
+        let mut store = Store::new(db);
+        let orphan = Message {
+            id: "orphan".to_owned(),
+            thread_id: "missing".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            ..Default::default()
+        };
+        let failed = store.append_progress(reply_event("message.delta", &orphan), orphan);
+        assert!(failed.is_err());
+        assert_eq!(synchronous(&store), 2);
+    }
+
+    /// A queued direct turn in a file store, as the server holds one before it starts.
+    fn queued_turn(dir: &Path) -> (Store, Run, Message) {
+        let _ = fs::remove_dir_all(dir);
+        let mut store = Store::open(&dir.join("polymux.db")).unwrap();
+        store
+            .0
+            .execute_batch(
+                "INSERT INTO agents(id,data) VALUES('a','{}');
+                 INSERT INTO threads(id,agent_id) VALUES('a','a');",
+            )
+            .unwrap();
+        store
+            .admit_text("a", "first", "hello", None, None, false, (None, None))
+            .unwrap();
+        let run = store.new_run("first", "a", "a", "message").unwrap();
+        let reply = Message {
+            id: format!("reply:{}", run.id),
+            thread_id: "a".to_owned(),
+            role: "assistant".to_owned(),
+            status: "streaming".to_owned(),
+            agent_id: Some("a".to_owned()),
+            run_id: Some(run.id.clone()),
+            reply_to_id: Some("first".to_owned()),
+            ..Default::default()
+        };
+        (store, run, reply)
+    }
+
+    /// The server's opening writes of a turn, inside a group.
+    fn open_turn(store: &mut Store, run: &mut Run, reply: &Message) -> Message {
+        run.status = "running".to_owned();
+        run.message_id = Some(reply.id.clone());
+        store.run_event(run, "run.update").unwrap();
+        store.presence("a", true).unwrap();
+        let reply = store
+            .append_message(reply_event("message.start", reply), reply.clone())
+            .unwrap();
+        store.save_session("a", "octet:/session").unwrap();
+        store.run_event(run, "run.update").unwrap();
+        reply
+    }
+
+    fn state(store: &Store, run: &str) -> (String, String, bool, i64) {
+        store
+            .0
+            .query_row(
+                "SELECT (SELECT status FROM runs WHERE id=?1), (SELECT state FROM jobs WHERE id='first'),
+                 (SELECT COALESCE(json_extract(data,'$.active'),0) FROM agents WHERE id='a'),
+                 (SELECT count(*) FROM events WHERE thread_id='a')",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    }
+
+    /// The database as a power cut would leave it now: the file and its log, without the shared memory.
+    fn crash_copy(dir: &Path, name: &str) -> Store {
+        let copy = dir.join(name);
+        fs::create_dir(&copy).unwrap();
+        for file in ["polymux.db", "polymux.db-wal"] {
+            fs::copy(dir.join(file), copy.join(file)).unwrap();
+        }
+        Store::open(&copy.join("polymux.db")).unwrap()
+    }
+
+    #[test]
+    fn a_group_that_fails_midway_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("polymux-group-{}", std::process::id()));
+        let (mut store, mut run, reply) = queued_turn(&dir);
+        let before = state(&store, &run.id);
+        {
+            let mut group = store.group().unwrap();
+            open_turn(&mut group, &mut run, &reply);
+            assert!(group.presence("missing", true).is_err());
+        }
+        assert_eq!(state(&store, &run.id), before);
+        assert!(store.saved_message("a", &reply.id).unwrap().is_none());
+        assert!(store.session("a").is_err());
+        // The connection is back in autocommit, so the next write stands alone.
+        store.presence("a", true).unwrap();
+        assert!(state(&store, &run.id).2);
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_inside_a_turn_group_recovers_as_a_crash_around_it() {
+        let dir = std::env::temp_dir().join(format!("polymux-group-crash-{}", std::process::id()));
+        let (mut store, mut run, reply) = queued_turn(&dir);
+        let queued = state(&store, &run.id);
+
+        // Opening group: a crash before its commit leaves the turn queued, as if it never started.
+        let mut group = store.group().unwrap();
+        let mut reply = open_turn(&mut group, &mut run, &reply);
+        let mut opened = crash_copy(&dir, "opening");
+        group.commit().unwrap();
+        assert_eq!(state(&opened, &run.id), queued);
+        assert!(opened.saved_message("a", &reply.id).unwrap().is_none());
+        opened.recover().unwrap();
+        assert_eq!(opened.job("a").unwrap(), "first");
+        assert_eq!(opened.run(&run.id).unwrap().status, "queued");
+
+        // Closing group: a crash before its commit leaves the turn running, which recovery interrupts.
+        let started = state(&store, &run.id);
+        assert_eq!((started.0.as_str(), started.2), ("running", true));
+        reply.status = "done".to_owned();
+        run.status = "completed".to_owned();
+        let mut group = store.group().unwrap();
+        group
+            .finalize_task(
+                reply_event("message.done", &reply),
+                reply.clone(),
+                &mut run,
+                None,
+                0,
+                0,
+            )
+            .unwrap();
+        group.presence("a", false).unwrap();
+        group.finish_job("first").unwrap();
+        let mut closing = crash_copy(&dir, "closing");
+        group.commit().unwrap();
+        assert_eq!(state(&closing, &run.id), started);
+        closing.recover().unwrap();
+        let recovered = state(&closing, &run.id);
+        assert_ne!(recovered.0, "running");
+        assert_ne!(recovered.1, "running");
+        let saved = closing.saved_message("a", &reply.id).unwrap().unwrap();
+        assert_eq!(saved.status, "error");
+
+        // Committed, the whole close lands at once.
+        let (status, job, active, _) = state(&store, &run.id);
+        assert_eq!(
+            (status.as_str(), job.as_str(), active),
+            ("completed", "done", false)
+        );
+        drop((store, opened, closing));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn direct_context_keeps_go_roster_order_and_rejects_unsupported_history() {

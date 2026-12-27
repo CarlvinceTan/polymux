@@ -188,7 +188,7 @@ impl MemoryStore {
         Ok(rfc3339_nano())
     }
 
-    fn connection(&mut self, owner: &str) -> Result<&mut rusqlite::Connection, MemoryError> {
+    fn available(&self, owner: &str) -> Result<(), MemoryError> {
         if self.closed
             || self.deleted.contains_key(owner)
             || owner.is_empty()
@@ -196,14 +196,32 @@ impl MemoryStore {
         {
             return Err(MemoryError::Invalid("memory owner unavailable".into()));
         }
+        Ok(())
+    }
+
+    /// An owner's database if it was ever written; reading never creates one.
+    fn existing(&mut self, owner: &str) -> Result<Option<&mut rusqlite::Connection>, MemoryError> {
+        self.available(owner)?;
+        if !self.owners.contains_key(owner)
+            && !self.root.join(owner).join("memory.sqlite").is_file()
+        {
+            return Ok(None);
+        }
+        self.connection(owner).map(Some)
+    }
+
+    /// An owner's database, created with its schema on first use.
+    fn connection(&mut self, owner: &str) -> Result<&mut rusqlite::Connection, MemoryError> {
+        self.available(owner)?;
         if !self.owners.contains_key(owner) {
             let path = self.root.join(owner).join("memory.sqlite");
             fs::create_dir_all(path.parent().expect("owner directory"))
                 .map_err(|_| MemoryError::Failed)?;
             let db = rusqlite::Connection::open(&path)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
+            crate::wal::durable_sync(&db)?;
             crate::wal::enable_wal(&db)?;
-            durable_schema(&db)?;
+            crate::migrate::atomic(&db, durable_schema)?;
             private(&path);
             self.owners.insert(owner.to_owned(), db);
         }
@@ -212,7 +230,11 @@ impl MemoryStore {
 
     fn book(&mut self, owner: &str, scope: &str) -> Result<Book, MemoryError> {
         let key = scope_key(scope);
-        let db = self.connection(owner)?;
+        let Some(db) = self.existing(owner)? else {
+            return Ok(Book {
+                entries: Vec::new(),
+            });
+        };
         let value: Option<String> = db
             .query_row(
                 "SELECT content FROM document_revisions r JOIN documents d ON d.id=r.document_id
@@ -523,6 +545,62 @@ mod tests {
             std::env::temp_dir().join(format!("polymux-memory-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn owner_databases_flush_the_drive() {
+        let dir = dir("fullfsync");
+        let mut store = MemoryStore::open(&dir);
+        let synced: i64 = store
+            .connection("assistant")
+            .unwrap()
+            .query_row("PRAGMA fullfsync", [], |row| row.get(0))
+            .unwrap();
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(synced, 1);
+    }
+
+    #[test]
+    fn reading_creates_nothing_until_the_first_write() {
+        let dir = dir("lazy");
+        let mut store = MemoryStore::open(&dir);
+        for bot in 0..50 {
+            let owner = format!("bot{bot:02}");
+            assert!(store.list(&owner, &owner).unwrap().is_empty());
+            assert!(matches!(
+                store.forget(&owner, &owner, "tea", "REV"),
+                Err(MemoryError::Conflict)
+            ));
+        }
+        assert!(!dir.exists(), "reading memory created files");
+
+        let saved = store
+            .save(
+                "bot07",
+                "bot07",
+                Document {
+                    name: "tea".into(),
+                    text: "Prefers green tea.".into(),
+                    tier: "profile".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(dir.join("bot07").join("memory.sqlite").is_file());
+        drop(store);
+        let mut reopened = MemoryStore::open(&dir);
+        let listed = reopened.list("bot07", "bot07").unwrap();
+        let created: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].revision, saved.revision);
+        assert_eq!(created, ["bot07"]);
     }
 
     #[test]

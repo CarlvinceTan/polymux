@@ -426,7 +426,7 @@ fn scope(kind: &str) -> String {
     scope
 }
 
-fn live_thread(tx: &rusqlite::Transaction<'_>, id: &str) -> rusqlite::Result<Option<String>> {
+fn live_thread(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row("SELECT thread_id FROM messages WHERE id=?", [id], |row| {
         row.get::<_, String>(0)
     })
@@ -434,7 +434,7 @@ fn live_thread(tx: &rusqlite::Transaction<'_>, id: &str) -> rusqlite::Result<Opt
 }
 
 fn write_text(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     id: &str,
     thread: &str,
     text: &str,

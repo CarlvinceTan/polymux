@@ -18,7 +18,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use polymux_store::{CredentialStore, DeviceStore, Store};
+use polymux_store::{CredentialStore, DeviceStore, Readers, Store};
 use ring::hmac;
 use serde::Deserialize;
 use serde_json::json;
@@ -993,6 +993,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let secrets = Arc::new(Mutex::new(
         CredentialStore::open(&store, &data.join("credentials")).map_err(|err| err.to_string())?,
     ));
+    let readers = Arc::new(Readers::open(&db, crate::READERS).map_err(|err| err.to_string())?);
     let state = Arc::new(Mutex::new(store));
     let vault = Arc::new(vault_api::open(&data, key_root));
     let publish = plugin_service::Publish {
@@ -1043,6 +1044,7 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let search = crate::embed::start().await?;
     let http = Arc::new(Http {
         state,
+        readers,
         attachments: attachment::Files::new(&data)?,
         drafts: draft::Files::new(&data)?,
         #[cfg(target_os = "linux")]
@@ -1602,6 +1604,8 @@ fn start_ssh(
 
 pub(crate) struct Http {
     pub(crate) state: State,
+    /// Read-only connections for plain reads (`crate::route`).
+    readers: Arc<Readers>,
     attachments: attachment::Files,
     drafts: draft::Files,
     #[cfg(target_os = "linux")]
@@ -1942,7 +1946,7 @@ impl Http {
                 return self.clients.report(&device, request).await;
             }
             if request.method() == Method::POST && request.uri().path().ends_with("/read") {
-                return route(self.state.clone(), request).await;
+                return route(self.state.clone(), &self.readers, request).await;
             }
         }
         if request
@@ -2126,7 +2130,7 @@ impl Http {
             return reply;
         }
         self.auth.clone().guard_stream(
-            route(self.state.clone(), request).await,
+            route(self.state.clone(), &self.readers, request).await,
             device,
             Some(self.admission.clone()),
         )

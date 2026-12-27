@@ -281,7 +281,7 @@ impl Thread {
 }
 
 fn member_names(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     ids: &[String],
     minimum: usize,
 ) -> Result<Vec<String>, ThreadError> {
@@ -318,7 +318,7 @@ fn valid_task(name: &str, description: &str) -> bool {
 }
 
 fn update_pin(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     id: &str,
     pinned: Option<bool>,
     order: Option<f64>,

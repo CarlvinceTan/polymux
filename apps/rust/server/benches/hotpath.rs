@@ -213,7 +213,15 @@ fn percentiles(samples: usize, mut call: impl FnMut()) -> (Duration, Duration) {
 }
 
 fn main() {
-    drop(store());
+    // Seeds on another thread, then runs untimed reads for 200 ms: macOS runs slower for a while after waiting on
+    // F_FULLFSYNC, which every bench here would otherwise time.
+    std::thread::scope(|scope| {
+        scope.spawn(|| drop(store()));
+    });
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(200) {
+        std::hint::black_box(gate_dispatch_cached());
+    }
     divan::main();
     let (runtime, address) = stub();
     let (p50, p99) = percentiles(5000, || {

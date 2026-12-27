@@ -22,9 +22,45 @@ pub(crate) fn enable_wal(db: &Connection) -> rusqlite::Result<String> {
     }
 }
 
+/// Makes a commit survive power loss on macOS, where SQLite's plain fsync leaves it in the drive's cache;
+/// fullfsync also covers checkpoints. Linux's fdatasync and Windows' FlushFileBuffers already flush that cache.
+pub fn durable_sync(db: &Connection) -> rusqlite::Result<()> {
+    #[cfg(target_os = "macos")]
+    db.pragma_update(None, "fullfsync", true)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = db;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn store_connections_flush_the_drive() {
+        let dir = std::env::temp_dir().join(format!("polymux-fullfsync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("polymux.db");
+        let opened = [
+            crate::Store::open(&file).unwrap(),
+            crate::Store::open_locked(&file.canonicalize().unwrap()).unwrap(),
+            crate::Store::open_existing(&file).unwrap(),
+            crate::Store::open_read_only(&file).unwrap(),
+        ];
+        let synced: Vec<i64> = opened
+            .iter()
+            .map(|store| {
+                store
+                    .0
+                    .query_row("PRAGMA fullfsync", [], |row| row.get(0))
+                    .unwrap()
+            })
+            .collect();
+        drop(opened);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(synced, [1, 1, 1, 1]);
+    }
 
     #[test]
     fn waits_for_another_writer() {

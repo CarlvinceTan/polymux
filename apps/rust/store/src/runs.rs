@@ -1,5 +1,5 @@
 use crate::{ChatError, JournalError, Message, Store, clock, sqlite};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -282,7 +282,7 @@ pub(crate) fn terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled" | "interrupted")
 }
 
-pub(crate) fn put_run(tx: &Transaction<'_>, run: &Run, data: &str) -> rusqlite::Result<()> {
+pub(crate) fn put_run(tx: &Connection, run: &Run, data: &str) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO runs(id,job_id,thread_id,agent_id,status,data) VALUES(?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data",

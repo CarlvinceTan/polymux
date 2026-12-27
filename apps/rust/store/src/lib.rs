@@ -24,6 +24,7 @@ mod open_work;
 mod plugins;
 mod projects;
 mod reactions;
+mod readers;
 mod recovery;
 mod repair;
 mod runs;
@@ -39,6 +40,7 @@ mod triggers;
 mod vector;
 mod wake;
 mod wal;
+pub use wal::durable_sync;
 mod watch;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
@@ -85,8 +87,9 @@ pub use migrate::{migrate_schema, upgrade_legacy};
 pub use notices::{
     DeviceError, Notice, NoticeError, NoticePage, Push, PushDevice, PushResult, PushState,
 };
-pub use recovery::PromptSettlement;
+pub use readers::Readers;
 pub use recovery::{Checkpoint, Invite, Member, PeerDelivery, Task, wrap};
+pub use recovery::{Group, PromptSettlement};
 pub use runs::{ExternalAgent, Run, ToolActivity};
 pub use search_index::{SearchEntity, SearchThread, corpus_text};
 pub use secrets::{
@@ -198,6 +201,7 @@ impl Store {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        wal::durable_sync(&db)?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self::new(db))
     }
@@ -206,6 +210,7 @@ impl Store {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        wal::durable_sync(&db)?;
         Ok(Self::new(db))
     }
 

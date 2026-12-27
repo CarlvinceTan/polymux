@@ -2,7 +2,7 @@ use crate::Store;
 use crate::clock;
 use crate::journal;
 use crate::wake::Wake;
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
@@ -254,7 +254,7 @@ fn scan_section(row: &rusqlite::Row<'_>) -> rusqlite::Result<Section> {
     })
 }
 
-pub(crate) fn snapshot(tx: &Transaction<'_>) -> rusqlite::Result<Snapshot> {
+pub(crate) fn snapshot(tx: &Connection) -> rusqlite::Result<Snapshot> {
     let sections = {
         let mut query = tx.prepare(&format!("{SECTION_SELECT} ORDER BY s.position,s.id"))?;
         query
@@ -284,7 +284,7 @@ pub(crate) fn snapshot(tx: &Transaction<'_>) -> rusqlite::Result<Snapshot> {
     })
 }
 
-fn one_section(tx: &Transaction<'_>, id: &str) -> Result<Section, SidebarError> {
+fn one_section(tx: &Connection, id: &str) -> Result<Section, SidebarError> {
     Ok(tx.query_row(
         &format!("{SECTION_SELECT} WHERE s.id=?"),
         [id],
@@ -319,7 +319,7 @@ fn same_sections(before: &[Section], after: &[Section]) -> bool {
 /// Appends the diff of one sidebar mutation as a `sidebar.updated` event. The caller wakes the
 /// changed threads and commits after this returns.
 pub(crate) fn sidebar_commit(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     before: Snapshot,
     deleted: Option<&Section>,
     returned: &[String],
@@ -337,7 +337,7 @@ pub struct SidebarActor {
 /// Go's `sidebarCommit`: the actor, when there is one, is rate limited and its chat gets an
 /// activity line saying what changed.
 pub(crate) fn sidebar_commit_as(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     actor: Option<&SidebarActor>,
     label: &str,
     before: Snapshot,
@@ -462,7 +462,7 @@ pub(crate) fn sidebar_commit_as(
     Ok(changed)
 }
 
-fn reorder_tx(tx: &Transaction<'_>, request: &SidebarOrder<'_>) -> Result<(), SidebarError> {
+fn reorder_tx(tx: &Connection, request: &SidebarOrder<'_>) -> Result<(), SidebarError> {
     let section = request.section_id.filter(|id| *id != UNASSIGNED);
     if request.before_id.is_some() && request.after_id.is_some() {
         return Err(SidebarError::Anchor);
@@ -542,7 +542,7 @@ fn reorder_tx(tx: &Transaction<'_>, request: &SidebarOrder<'_>) -> Result<(), Si
 }
 
 fn update_pin(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: &str,
     pinned: Option<bool>,
     order: Option<f64>,

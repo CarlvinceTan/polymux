@@ -1141,6 +1141,8 @@ impl Runtime {
                 return Ok(());
             }
             let input = self.turn_input(&store, &work, &run, clients, auth, isolated)?;
+            // The turn's opening writes commit as one: a crash before it leaves the run queued, as if not started.
+            let mut store = store.group()?;
             let reply_id = format!("reply:{}", run.id);
             run.status = "running".to_owned();
             run.activity = "preparing".to_owned();
@@ -1212,6 +1214,7 @@ impl Runtime {
                 // Go runs an assigned task in the bot's own chat checkout.
                 thread.to_owned()
             };
+            store.commit()?;
             (
                 run,
                 input,
@@ -1396,12 +1399,14 @@ impl Runtime {
                 }
             }
             let mut store = state.lock().unwrap();
+            let mut store = store.group()?;
             run.activity.clear();
             run.finished_at = Some(store.timestamp()?);
             run.tool_id = None;
             store.finalize_review(&mut reply, &mut run)?;
             store.presence(thread, false)?;
             store.finish_job(job)?;
+            store.commit()?;
             return Ok(());
         }
         // Go appends the handoff line after the model's own words, then ends the stage.
@@ -1497,20 +1502,25 @@ impl Runtime {
         run.activity.clear();
         run.finished_at = Some(store.timestamp()?);
         run.tool_id = None;
-        if self.foreground && input.create && !isolated {
-            store.forget_pending_octet(thread, &input.path.to_string_lossy())?;
-        }
         let tools = chat_state.posts as i64;
         let output = buffer.text.len() as i64;
         let completed =
             run.status == "completed" && matches!(reply.status.as_str(), "done" | "silent");
-        store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
         let reload = std::mem::take(&mut self.reload);
-        if reload && completed {
-            store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+        {
+            // The turn's closing writes commit as one: a crash before it leaves the turn running for recovery.
+            let mut store = store.group()?;
+            if self.foreground && input.create && !isolated {
+                store.forget_pending_octet(thread, &input.path.to_string_lossy())?;
+            }
+            store.finalize_task(event, reply, &mut run, checkpoint.as_ref(), tools, output)?;
+            if reload && completed {
+                store.queue_note(&run, &format!("reload:{}", run.id), manage::RELOAD_NOTE)?;
+            }
+            store.presence(thread, false)?;
+            store.finish_job(job)?;
+            store.commit()?;
         }
-        store.presence(thread, false)?;
-        store.finish_job(job)?;
         if completed {
             // Go erases a deleted bot once its turn's reply has finished.
             self.erase_removals(&mut store);
@@ -5257,7 +5267,8 @@ fn append_delta(state: &State, reply: Message, text: String) -> Result<Message> 
         text: Some(text),
         ..reply_event("message.delta", &reply, None)
     };
-    Ok(store.append_message(event, reply)?)
+    // Streamed text is progress: the next acknowledged commit makes it durable.
+    Ok(store.append_progress(event, reply)?)
 }
 
 async fn send(input: &mut tokio::process::ChildStdin, value: Value) -> Result<()> {
