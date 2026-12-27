@@ -51,8 +51,10 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - id: support
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          case "${{ matrix.target }}:$NAME" in
+          case "$TARGET:$NAME" in
             windows-*:tailscale | windows-*:opentunnel | darwin-*:* | linux-*:*) echo "build=1" >> "$GITHUB_OUTPUT" ;;
           esac
       - if: steps.support.outputs.build
