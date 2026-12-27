@@ -1,4 +1,4 @@
-use super::{has_column, migrate};
+use super::{atomic, has_column, migrate};
 use crate::{clock, vector};
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
@@ -108,13 +108,15 @@ pub(crate) fn open_schema_with(file: &Path, extra: OpenFlags) -> rusqlite::Resul
     db.busy_timeout(Duration::from_secs(5))?;
     crate::wal::enable_wal(&db)?;
     db.pragma_update(None, "foreign_keys", true)?;
-    db.execute_batch(BASE)?;
+    atomic(&db, |db| db.execute_batch(BASE))?;
     migrate(&mut db)?;
-    proactivity(&db)?;
-    db.execute_batch(AUTOMATION)?;
+    atomic(&db, |db| {
+        proactivity(db)?;
+        db.execute_batch(AUTOMATION)
+    })?;
     super::notices::migrate_notices(&mut db)?;
     layout(&mut db)?;
-    db.execute_batch(FEATURES)?;
+    atomic(&db, |db| db.execute_batch(FEATURES))?;
     if !has_column(&db, "channel_jobs", "inbound")? {
         db.execute_batch("ALTER TABLE channel_jobs ADD COLUMN inbound TEXT NOT NULL DEFAULT ''")?;
     }

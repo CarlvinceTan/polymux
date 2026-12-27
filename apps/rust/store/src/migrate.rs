@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 mod notices;
@@ -48,9 +48,20 @@ pub fn upgrade_legacy(file: &Path) -> rusqlite::Result<()> {
     migrate(&mut db)
 }
 
+/// Runs a schema step as one transaction: it lands whole, and a durable connection syncs once, not per statement.
+pub(crate) fn atomic<T>(
+    db: &Connection,
+    step: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let value = step(&tx)?;
+    tx.commit()?;
+    Ok(value)
+}
+
 fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
     if version(db)? < 2 {
-        db.execute_batch(SEQUENCES)?;
+        atomic(db, |db| db.execute_batch(SEQUENCES))?;
     }
     if version(db)? < 3 {
         migrate_groups(db)?;
@@ -91,22 +102,39 @@ fn migrate_inbox(db: &Connection) -> rusqlite::Result<()> {
     if delivery && sequence {
         return Ok(());
     }
-    if !delivery {
-        db.execute_batch("ALTER TABLE jobs ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'")?;
-    }
-    if !sequence {
-        db.execute_batch("ALTER TABLE jobs ADD COLUMN enqueued_seq INTEGER")?;
-    }
-    db.execute_batch(
-        "UPDATE jobs SET delivery = CASE WHEN state='steer' THEN 'steer' ELSE 'queue' END;
+    atomic(db, |db| {
+        if !delivery {
+            db.execute_batch("ALTER TABLE jobs ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'")?;
+        }
+        if !sequence {
+            db.execute_batch("ALTER TABLE jobs ADD COLUMN enqueued_seq INTEGER")?;
+        }
+        db.execute_batch(
+            "UPDATE jobs SET delivery = CASE WHEN state='steer' THEN 'steer' ELSE 'queue' END;
          UPDATE jobs SET enqueued_seq = rowid;
          CREATE UNIQUE INDEX IF NOT EXISTS jobs_inbox_seq ON jobs(thread_id,enqueued_seq);",
-    )
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_schema_step_leaves_nothing_behind() {
+        let db = Connection::open_in_memory().unwrap();
+        let failed = atomic(&db, |db| {
+            db.execute_batch("CREATE TABLE first(x); CREATE TABLE second(y);")?;
+            db.execute_batch("CREATE TABLE first(z)")
+        });
+        assert!(failed.is_err());
+        let tables: i64 = db
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+        assert!(db.is_autocommit());
+    }
 
     #[test]
     fn failed_group_upgrade_rolls_back_and_restores_foreign_keys() {

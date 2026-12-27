@@ -203,7 +203,7 @@ impl MemoryStore {
             let db = rusqlite::Connection::open(&path)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
             crate::wal::enable_wal(&db)?;
-            durable_schema(&db)?;
+            crate::migrate::atomic(&db, durable_schema)?;
             private(&path);
             self.owners.insert(owner.to_owned(), db);
         }
