@@ -9,19 +9,30 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tokio::time::sleep;
 
-/// The fake cua-driver built beside the tests.
+/// The fake cua-driver built beside the tests: in the profile folder's `examples`, which is two levels above the
+/// test binary in Cargo's older layout and further up, past `build/<package>/<hash>/out`, in its newer one.
 pub fn fake_binary() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    exe.parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join("fake_cua")
+    exe.ancestors()
+        .map(|dir| dir.join("examples").join("fake_cua"))
+        .find(|path| path.is_file())
+        .expect("the fake_cua example is built")
 }
 
+/// cp writes the program, so this process never holds it open for writing: a child another test forks meanwhile
+/// would inherit that descriptor, and Linux refuses to run a file open for writing (ETXTBSY).
 fn script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
+    let source = path.with_extension("src");
+    fs::write(&source, body).unwrap();
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(&source)
+        .arg(path)
+        .status();
+    assert!(
+        copied.is_ok_and(|status| status.success()),
+        "cp {}",
+        path.display()
+    );
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 

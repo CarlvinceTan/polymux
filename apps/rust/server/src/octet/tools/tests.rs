@@ -223,7 +223,8 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
     let origin = "https://api.example.com";
     let target = data.join("service.key");
     let start = Arc::new(Barrier::new(2));
-    let (done, completed) = mpsc::channel();
+    // Each worker reports every finished step, then None when it is done.
+    let (done, completed) = mpsc::channel::<Option<()>>();
     let mut workers = Vec::new();
     for proxy in [false, true] {
         let (state, run, access) = (state.clone(), run.clone(), access.clone());
@@ -252,6 +253,7 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
                     let mut filler = Filler::new("keeper".into(), origin, &state, secrets, vault);
                     let filled = filler.fill_lenient("{{secret:service}}", Escape::None);
                     assert!(matches!(filled.as_str(), "{{secret:service}}" | "fixture"));
+                    done.send(Some(())).unwrap();
                 }
             } else {
                 for i in 0..64 {
@@ -267,17 +269,23 @@ fn credential_answers_and_tools_progress_during_proxy_lookups() {
                     let available = credential::execute(&mut tools, "", "request", &reuse).unwrap();
                     assert!(available.contains("\"available\":true"));
                     credential::execute(&mut tools, "", "write", &write).unwrap();
+                    done.send(Some(())).unwrap();
                 }
             }
-            done.send(()).unwrap();
+            done.send(None).unwrap();
         }));
     }
     drop(done);
-    // A blocked std::sync::Mutex can't be interrupted by a Tokio timeout.
-    for _ in 0..2 {
-        completed
+    // A blocked std::sync::Mutex can't be interrupted by a Tokio timeout. A stall is 10 s with no step finished, so
+    // slow disks (each credential step writes the store and a file) don't count as one.
+    let mut finished = 0;
+    while finished < 2 {
+        let step = completed
             .recv_timeout(Duration::from_secs(10))
             .expect("credential or proxy stalled");
+        if step.is_none() {
+            finished += 1;
+        }
     }
     assert_eq!(std::fs::read_to_string(target).unwrap(), "fixture");
     // Windows can't delete the database while a handle to it is open.

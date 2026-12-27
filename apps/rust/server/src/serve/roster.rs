@@ -377,6 +377,12 @@ pub(super) fn unbuilt(
             message: "No provider is set up. Add one in Settings.".to_owned(),
             detail: error.to_string(),
         }, "No provider"),
+        Some(crate::model::Unconfigured::Unsuitable) => return (ChatError {
+            code: "no_suitable_model".to_owned(),
+            message: "No suitable model is turned on. Choose a model for this bot, or turn one on in Settings."
+                .to_owned(),
+            detail: error.to_string(),
+        }, "No suitable model"),
         Some(crate::model::Unconfigured::Missing) => {}
         None => return (failed(error.to_string()), "Reply failed"),
     }
@@ -393,4 +399,41 @@ fn refuse(http: &Http, agent: &str, job: &str, error: ChatError, summary: &str) 
     let mut store = http.state.lock().unwrap();
     store.refuse_job(agent, agent, job, error, summary)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Unconfigured;
+
+    #[test]
+    fn no_provider_and_no_suitable_model_say_different_things() {
+        let dir = std::env::temp_dir().join(format!("polymux-unbuilt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = Settings::open(&dir, dir.join("keys")).unwrap();
+        let store = Store::open(&dir.join("polymux.db")).unwrap();
+        let shown = |error: Unconfigured| {
+            let (error, summary) = unbuilt(&settings, &store, "bot", error.into());
+            (error.code, error.message, summary)
+        };
+        assert_eq!(
+            shown(Unconfigured::None),
+            (
+                "no_provider".into(),
+                "No provider is set up. Add one in Settings.".into(),
+                "No provider"
+            )
+        );
+        assert_eq!(
+            shown(Unconfigured::Unsuitable),
+            (
+                "no_suitable_model".into(),
+                "No suitable model is turned on. Choose a model for this bot, or turn one on in Settings."
+                    .into(),
+                "No suitable model"
+            )
+        );
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
