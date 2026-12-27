@@ -44,6 +44,7 @@ PRAGMA user_version=4;";
 pub fn upgrade_legacy(file: &Path) -> rusqlite::Result<()> {
     let mut db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(5))?;
+    crate::wal::durable_sync(&db)?;
     db.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut db)
 }

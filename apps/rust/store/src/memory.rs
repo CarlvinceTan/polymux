@@ -219,6 +219,7 @@ impl MemoryStore {
                 .map_err(|_| MemoryError::Failed)?;
             let db = rusqlite::Connection::open(&path)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
+            crate::wal::durable_sync(&db)?;
             crate::wal::enable_wal(&db)?;
             crate::migrate::atomic(&db, durable_schema)?;
             private(&path);
@@ -544,6 +545,21 @@ mod tests {
             std::env::temp_dir().join(format!("polymux-memory-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn owner_databases_flush_the_drive() {
+        let dir = dir("fullfsync");
+        let mut store = MemoryStore::open(&dir);
+        let synced: i64 = store
+            .connection("assistant")
+            .unwrap()
+            .query_row("PRAGMA fullfsync", [], |row| row.get(0))
+            .unwrap();
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(synced, 1);
     }
 
     #[test]

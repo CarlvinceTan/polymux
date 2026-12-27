@@ -1136,6 +1136,7 @@ pub(super) fn verify_copy(folder: &Path) -> Result<(), Box<dyn std::error::Error
         }
         // Go opens these read-write, so the close takes the journals it made back.
         let conn = Connection::open(&path)?;
+        polymux_store::durable_sync(&conn)?;
         let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         if check != "ok" {
             return Err(format!("quick_check failed: {check}").into());

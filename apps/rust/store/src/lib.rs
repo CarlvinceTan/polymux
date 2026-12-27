@@ -39,6 +39,7 @@ mod triggers;
 mod vector;
 mod wake;
 mod wal;
+pub use wal::durable_sync;
 mod watch;
 pub use agents::{
     Agent, AgentEdit, AgentProfile, AnimationBlock, Avatar, CreateError, Fallback, FallbackModel,
@@ -198,6 +199,7 @@ impl Store {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        wal::durable_sync(&db)?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self::new(db))
     }
@@ -206,6 +208,7 @@ impl Store {
         vector::register()?;
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        wal::durable_sync(&db)?;
         Ok(Self::new(db))
     }
 

@@ -811,6 +811,7 @@ impl DeviceStore {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
+        crate::wal::durable_sync(&db)?;
         Ok(Self(db))
     }
 
@@ -1039,6 +1040,25 @@ mod tests {
         },
         thread,
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pairing_database_flushes_the_drive() {
+        let dir = std::env::temp_dir().join(format!("polymux-pairing-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        // open and provision both connect here, without following symlinks such as macOS' /var.
+        let file = dir.canonicalize().unwrap().join("pairing.db");
+        fs::write(&file, b"").unwrap();
+        let store = DeviceStore::connect(&file).unwrap();
+        let synced: i64 = store
+            .0
+            .query_row("PRAGMA fullfsync", [], |row| row.get(0))
+            .unwrap();
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(synced, 1);
+    }
 
     #[test]
     fn busy_checkpoint_preserves_writes_until_retry() {

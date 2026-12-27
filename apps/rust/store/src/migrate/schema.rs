@@ -106,6 +106,7 @@ pub(crate) fn open_schema_with(file: &Path, extra: OpenFlags) -> rusqlite::Resul
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | extra,
     )?;
     db.busy_timeout(Duration::from_secs(5))?;
+    crate::wal::durable_sync(&db)?;
     crate::wal::enable_wal(&db)?;
     db.pragma_update(None, "foreign_keys", true)?;
     atomic(&db, |db| db.execute_batch(BASE))?;
